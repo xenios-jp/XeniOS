@@ -179,7 +179,8 @@ static bool IsAppDocumentsEntry(std::string_view name) {
                                                 "screenshots",
                                                 "touch-layouts",
                                                 "xenia.log",
-                                                "xenia.previous.log"};
+                                                "xenia.previous.log",
+                                                "xenia-edge.config.toml"};
   for (const std::string_view known : kNames) {
     if (name == known) {
       return true;
