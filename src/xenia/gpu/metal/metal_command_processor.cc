@@ -6666,56 +6666,55 @@ bool MetalCommandProcessor::IssueCopy() {
   // reads them from the open pass with a tile dispatch.
   if (!render_target_cache_) {
     EndRenderEncoder();
-  } else if (!current_render_encoder_) {
-    XELOGI("tresolve: fallback no_pass");
   }
-  MTL::CommandBuffer* copy_command_buffer = EnsureCommandBuffer();
-  if (!copy_command_buffer) {
-    XELOGE("MetalCommandProcessor::IssueCopy: failed to get command buffer");
-    EndRenderEncoder();
-    return false;
-  }
+}
+MTL::CommandBuffer* copy_command_buffer = EnsureCommandBuffer();
+if (!copy_command_buffer) {
+  XELOGE("MetalCommandProcessor::IssueCopy: failed to get command buffer");
+  EndRenderEncoder();
+  return false;
+}
 
-  if (!render_target_cache_) {
-    XELOGW("MetalCommandProcessor::IssueCopy - No render target cache");
-    return true;
-  }
-
-  uint32_t written_address = 0;
-  uint32_t written_length = 0;
-
-  bool resolved = render_target_cache_->Resolve(
-      *memory_, written_address, written_length, copy_command_buffer);
-  // The pass ends at the resolve, unless a tile resolve kept it open,
-  // recording what it wrote.
-  if (!render_target_cache_->last_resolve_kept_pass()) {
-    EndRenderEncoder();
-  }
-  if (!resolved) {
-    XELOGE("MetalCommandProcessor::IssueCopy - Resolve failed");
-    return false;
-  }
-
-  if (!written_length) {
-    // Keep the submission open for no-op copies and let primary-buffer end,
-    // swap, or explicit sync points choose the commit boundary.
-    return true;
-  }
-
-  // The resolve overwrote any export output here, so no fence need await it.
-  ClearMemexportPages(written_address, written_length);
-  // With zero-copy the resolve writes guest RAM itself, which the guest may
-  // read once a fence or interrupt tells it the GPU got past the resolve.
-  if (shared_memory_->is_zero_copy()) {
-    resolve_last_submission_ = submission_current_;
-  }
-
-  // Later work in the submission that reads the output (draws, texture loads
-  // encoded into the same command buffer) is ordered after the resolve on the
-  // GPU, so the submission stays open. The pending output only makes the end
-  // of the primary buffer commit it.
-  copy_resolve_writes_pending_ = true;
+if (!render_target_cache_) {
+  XELOGW("MetalCommandProcessor::IssueCopy - No render target cache");
   return true;
+}
+
+uint32_t written_address = 0;
+uint32_t written_length = 0;
+
+bool resolved = render_target_cache_->Resolve(
+    *memory_, written_address, written_length, copy_command_buffer);
+// The pass ends at the resolve, unless a tile resolve kept it open,
+// recording what it wrote.
+if (!render_target_cache_->last_resolve_kept_pass()) {
+  EndRenderEncoder();
+}
+if (!resolved) {
+  XELOGE("MetalCommandProcessor::IssueCopy - Resolve failed");
+  return false;
+}
+
+if (!written_length) {
+  // Keep the submission open for no-op copies and let primary-buffer end,
+  // swap, or explicit sync points choose the commit boundary.
+  return true;
+}
+
+// The resolve overwrote any export output here, so no fence need await it.
+ClearMemexportPages(written_address, written_length);
+// With zero-copy the resolve writes guest RAM itself, which the guest may
+// read once a fence or interrupt tells it the GPU got past the resolve.
+if (shared_memory_->is_zero_copy()) {
+  resolve_last_submission_ = submission_current_;
+}
+
+// Later work in the submission that reads the output (draws, texture loads
+// encoded into the same command buffer) is ordered after the resolve on the
+// GPU, so the submission stays open. The pending output only makes the end
+// of the primary buffer commit it.
+copy_resolve_writes_pending_ = true;
+return true;
 }
 
 void MetalCommandProcessor::OnGammaRamp256EntryTableValueWritten() {
