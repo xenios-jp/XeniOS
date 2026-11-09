@@ -1428,379 +1428,390 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
     y1 += pa_sc_window_offset.window_y_offset;
   }
 
-  y1 = std::max(y1, int32_t(strip_merge_bottom));
-}
+  // Apply the scissor and prevent negative origin (behind the EDRAM base).
+  Scissor scissor;
+  // False because clamping to the surface pitch will be done later (it will be
+  // aligned to the resolve alignment here, for resolving from render targets
+  // with a pitch that is not a multiple of 8).
+  GetScissor(regs, scissor, false);
+  int32_t scissor_right = int32_t(scissor.offset[0] + scissor.extent[0]);
+  int32_t scissor_bottom = int32_t(scissor.offset[1] + scissor.extent[1]);
+  x0 = std::clamp(x0, int32_t(scissor.offset[0]), scissor_right);
+  y0 = std::clamp(y0, int32_t(scissor.offset[1]), scissor_bottom);
+  x1 = std::clamp(x1, int32_t(scissor.offset[0]), scissor_right);
+  y1 = std::clamp(y1, int32_t(scissor.offset[1]), scissor_bottom);
 
-// Apply the scissor and prevent negative origin (behind the EDRAM base).
-Scissor scissor;
-// False because clamping to the surface pitch will be done later (it will be
-// aligned to the resolve alignment here, for resolving from render targets
-// with a pitch that is not a multiple of 8).
-GetScissor(regs, scissor, false);
-int32_t scissor_right = int32_t(scissor.offset[0] + scissor.extent[0]);
-int32_t scissor_bottom = int32_t(scissor.offset[1] + scissor.extent[1]);
-x0 = std::clamp(x0, int32_t(scissor.offset[0]), scissor_right);
-y0 = std::clamp(y0, int32_t(scissor.offset[1]), scissor_bottom);
-x1 = std::clamp(x1, int32_t(scissor.offset[0]), scissor_right);
-y1 = std::clamp(y1, int32_t(scissor.offset[1]), scissor_bottom);
-
-assert_true(x0 <= x1 && y0 <= y1);
-
-// Direct3D 9's D3DDevice_Resolve internally rounds the right/bottom of the
-// rectangle internally to 8. While all the alignment should have already been
-// done by Direct3D 9, just for safety of host implementation of resolve,
-// force-align the rectangle by expanding (D3D9 expands to the right/bottom
-// for some reason and takes the left/top as given, only requiring them to be
-// aligned, but logically it would make sense to expand to the left/top too).
-x0 &= ~int32_t(xenos::kResolveAlignmentPixels - 1);
-y0 &= ~int32_t(xenos::kResolveAlignmentPixels - 1);
-x1 = xe::align(x1, int32_t(xenos::kResolveAlignmentPixels));
-y1 = xe::align(y1, int32_t(xenos::kResolveAlignmentPixels));
-
-auto rb_surface_info = regs.Get<reg::RB_SURFACE_INFO>();
-if (rb_surface_info.msaa_samples > xenos::MsaaSamples::k4X) {
-  // Safety check because a lot of code assumes up to 4x.
-  assert_always();
-  XELOGE(
-      "{}x MSAA requested by the guest in a resolve, Xenos only supports up "
-      "to 4x",
-      uint32_t(1) << uint32_t(rb_surface_info.msaa_samples));
-  return false;
-}
-
-// Clamp to the EDRAM surface pitch (maximum possible surface pitch is also
-// assumed to be the largest resolvable size).
-int32_t surface_pitch_aligned =
-    int32_t(rb_surface_info.surface_pitch &
-            ~uint32_t(xenos::kResolveAlignmentPixels - 1));
-if (x1 > surface_pitch_aligned) {
-  XELOGE("Resolve region {} <= x < {} is outside the surface pitch {}", x0, x1,
-         surface_pitch_aligned);
-  x0 = std::min(x0, surface_pitch_aligned);
-  x1 = std::min(x1, surface_pitch_aligned);
-}
-assert_true(x1 - x0 <= int32_t(xenos::kMaxResolveSize));
-
-// Clamp the height to a sane value (to make sure it can fit in the packed
-// shader constant).
-if (y1 - y0 > int32_t(xenos::kMaxResolveSize)) {
-  XELOGE("Resolve region {} <= y < {} is taller than {}", y0, y1,
-         xenos::kMaxResolveSize);
-  y1 = y0 + int32_t(xenos::kMaxResolveSize);
-}
-// If the region is empty or inverted after clipping (e.g., entirely outside
-// EDRAM bounds due to window offset), treat as a no-op rather than an error.
-// The caller checks width/height and skips the resolve.
-// Reduces log spam in Forza Horizon 1/2 which seem to do a lot of these
-// resolves without any visible impact on rendering.
-if (x0 >= x1 || y0 >= y1) {
-  info_out.coordinate_info.width_div_8 = 0;
-  info_out.height_div_8 = 0;
-  return true;
-}
-
-info_out.coordinate_info.width_div_8 =
-    uint32_t(x1 - x0) >> xenos::kResolveAlignmentPixelsLog2;
-info_out.height_div_8 = uint32_t(y1 - y0) >> xenos::kResolveAlignmentPixelsLog2;
-// 3 bits for each.
-assert_true(draw_resolution_scale_x <= 7);
-assert_true(draw_resolution_scale_y <= 7);
-info_out.coordinate_info.draw_resolution_scale_x = draw_resolution_scale_x;
-info_out.coordinate_info.draw_resolution_scale_y = draw_resolution_scale_y;
-
-// Handle the destination.
-bool is_depth =
-    rb_copy_control.copy_src_select >= xenos::kMaxColorRenderTargets;
-// Get the sample selection to safely pass to the shader.
-xenos::CopySampleSelect sample_select = SanitizeCopySampleSelect(
-    rb_copy_control.copy_sample_select, rb_surface_info.msaa_samples, is_depth);
-if (rb_copy_control.copy_sample_select != sample_select) {
-  XELOGW(
-      "Incorrect resolve sample selected for {}-sample {}: {}, treating like "
-      "{}",
-      1 << uint32_t(rb_surface_info.msaa_samples), is_depth ? "depth" : "color",
-      static_cast<uint32_t>(rb_copy_control.copy_sample_select),
-      static_cast<uint32_t>(sample_select));
-}
-info_out.copy_dest_coordinate_info.copy_sample_select = sample_select;
-// Get the format to pass to the shader in a unified way - for depth (for
-// which Direct3D 9 specifies the k_8_8_8_8 uint destination format), make
-// sure the shader won't try to do conversion - pass proper k_24_8 or
-// k_24_8_FLOAT.
-auto rb_copy_dest_info = regs.Get<reg::RB_COPY_DEST_INFO>();
-xenos::TextureFormat dest_format;
-auto rb_depth_info = regs.Get<reg::RB_DEPTH_INFO>();
-if (is_depth) {
-  dest_format = DepthRenderTargetToTextureFormat(rb_depth_info.depth_format);
-} else {
-  dest_format = xenos::TextureFormat(rb_copy_dest_info.copy_dest_format);
-  switch (dest_format) {
-    case xenos::TextureFormat::k_8_A:
-    case xenos::TextureFormat::k_8_B:
-      dest_format = xenos::TextureFormat::k_8;
-      break;
-    case xenos::TextureFormat::k_8_8_8_8_A:
-      dest_format = xenos::TextureFormat::k_8_8_8_8;
-      break;
-    default:
-      break;
+  // A strip-own resolve of a merged tiling session's first strip resolves
+  // every strip's rows at once: the first strip's band and the rows the later
+  // strips' own resolves reached below it (strip_merge.h, resolve_bottoms).
+  if (strip_merge_bottom && y1 > y0) {
+    y1 = std::max(y1, int32_t(strip_merge_bottom));
   }
-}
 
-// Copy command 2 compares each color component with a reference, writing
-// one bit per component (see resolve_dxt3aas1111.xesli).
-bool convert_to_1111_supported = false;
-if (is_convert_to_1111) {
-  if (is_depth || dest_format != xenos::TextureFormat::k_DXT3A_AS_1_1_1_1 ||
-      rb_copy_dest_info.copy_dest_array) {
+  assert_true(x0 <= x1 && y0 <= y1);
+
+  // Direct3D 9's D3DDevice_Resolve internally rounds the right/bottom of the
+  // rectangle internally to 8. While all the alignment should have already been
+  // done by Direct3D 9, just for safety of host implementation of resolve,
+  // force-align the rectangle by expanding (D3D9 expands to the right/bottom
+  // for some reason and takes the left/top as given, only requiring them to be
+  // aligned, but logically it would make sense to expand to the left/top too).
+  x0 &= ~int32_t(xenos::kResolveAlignmentPixels - 1);
+  y0 &= ~int32_t(xenos::kResolveAlignmentPixels - 1);
+  x1 = xe::align(x1, int32_t(xenos::kResolveAlignmentPixels));
+  y1 = xe::align(y1, int32_t(xenos::kResolveAlignmentPixels));
+
+  auto rb_surface_info = regs.Get<reg::RB_SURFACE_INFO>();
+  if (rb_surface_info.msaa_samples > xenos::MsaaSamples::k4X) {
+    // Safety check because a lot of code assumes up to 4x.
+    assert_always();
     XELOGE(
-        "Unsupported resolve copy command 2: source {}, destination {}, "
-        "array {}",
-        is_depth ? "depth" : "color", FormatInfo::GetName(dest_format),
-        bool(rb_copy_dest_info.copy_dest_array));
+        "{}x MSAA requested by the guest in a resolve, Xenos only supports up "
+        "to 4x",
+        uint32_t(1) << uint32_t(rb_surface_info.msaa_samples));
+    return false;
+  }
+
+  // Clamp to the EDRAM surface pitch (maximum possible surface pitch is also
+  // assumed to be the largest resolvable size).
+  int32_t surface_pitch_aligned =
+      int32_t(rb_surface_info.surface_pitch &
+              ~uint32_t(xenos::kResolveAlignmentPixels - 1));
+  if (x1 > surface_pitch_aligned) {
+    XELOGE("Resolve region {} <= x < {} is outside the surface pitch {}", x0,
+           x1, surface_pitch_aligned);
+    x0 = std::min(x0, surface_pitch_aligned);
+    x1 = std::min(x1, surface_pitch_aligned);
+  }
+  assert_true(x1 - x0 <= int32_t(xenos::kMaxResolveSize));
+
+  // Clamp the height to a sane value (to make sure it can fit in the packed
+  // shader constant).
+  if (y1 - y0 > int32_t(xenos::kMaxResolveSize)) {
+    XELOGE("Resolve region {} <= y < {} is taller than {}", y0, y1,
+           xenos::kMaxResolveSize);
+    y1 = y0 + int32_t(xenos::kMaxResolveSize);
+  }
+  // If the region is empty or inverted after clipping (e.g., entirely outside
+  // EDRAM bounds due to window offset), treat as a no-op rather than an error.
+  // The caller checks width/height and skips the resolve.
+  // Reduces log spam in Forza Horizon 1/2 which seem to do a lot of these
+  // resolves without any visible impact on rendering.
+  if (x0 >= x1 || y0 >= y1) {
+    info_out.coordinate_info.width_div_8 = 0;
+    info_out.height_div_8 = 0;
+    return true;
+  }
+
+  info_out.coordinate_info.width_div_8 =
+      uint32_t(x1 - x0) >> xenos::kResolveAlignmentPixelsLog2;
+  info_out.height_div_8 =
+      uint32_t(y1 - y0) >> xenos::kResolveAlignmentPixelsLog2;
+  // 3 bits for each.
+  assert_true(draw_resolution_scale_x <= 7);
+  assert_true(draw_resolution_scale_y <= 7);
+  info_out.coordinate_info.draw_resolution_scale_x = draw_resolution_scale_x;
+  info_out.coordinate_info.draw_resolution_scale_y = draw_resolution_scale_y;
+
+  // Handle the destination.
+  bool is_depth =
+      rb_copy_control.copy_src_select >= xenos::kMaxColorRenderTargets;
+  // Get the sample selection to safely pass to the shader.
+  xenos::CopySampleSelect sample_select =
+      SanitizeCopySampleSelect(rb_copy_control.copy_sample_select,
+                               rb_surface_info.msaa_samples, is_depth);
+  if (rb_copy_control.copy_sample_select != sample_select) {
+    XELOGW(
+        "Incorrect resolve sample selected for {}-sample {}: {}, treating like "
+        "{}",
+        1 << uint32_t(rb_surface_info.msaa_samples),
+        is_depth ? "depth" : "color",
+        static_cast<uint32_t>(rb_copy_control.copy_sample_select),
+        static_cast<uint32_t>(sample_select));
+  }
+  info_out.copy_dest_coordinate_info.copy_sample_select = sample_select;
+  // Get the format to pass to the shader in a unified way - for depth (for
+  // which Direct3D 9 specifies the k_8_8_8_8 uint destination format), make
+  // sure the shader won't try to do conversion - pass proper k_24_8 or
+  // k_24_8_FLOAT.
+  auto rb_copy_dest_info = regs.Get<reg::RB_COPY_DEST_INFO>();
+  xenos::TextureFormat dest_format;
+  auto rb_depth_info = regs.Get<reg::RB_DEPTH_INFO>();
+  if (is_depth) {
+    dest_format = DepthRenderTargetToTextureFormat(rb_depth_info.depth_format);
   } else {
-    auto source_format =
-        regs.Get<reg::RB_COLOR_INFO>(
-                reg::RB_COLOR_INFO::rt_register_indices[rb_copy_control
-                                                            .copy_src_select])
-            .color_format;
-    if (source_format != xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
-        source_format != xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
-      XELOGE("Unsupported resolve copy command 2 source format {}",
-             static_cast<uint32_t>(source_format));
-    } else if (!xenos::IsSingleCopySampleSelected(sample_select)) {
-      XELOGW("Resolve copy command 2 doesn't support sample averaging ({})",
-             static_cast<uint32_t>(sample_select));
-    } else {
-      convert_to_1111_supported = true;
+    dest_format = xenos::TextureFormat(rb_copy_dest_info.copy_dest_format);
+    switch (dest_format) {
+      case xenos::TextureFormat::k_8_A:
+      case xenos::TextureFormat::k_8_B:
+        dest_format = xenos::TextureFormat::k_8;
+        break;
+      case xenos::TextureFormat::k_8_8_8_8_A:
+        dest_format = xenos::TextureFormat::k_8_8_8_8;
+        break;
+      default:
+        break;
     }
   }
-}
-info_out.rb_copy_func = regs[XE_GPU_REG_RB_COPY_FUNC];
-info_out.rb_copy_ref = regs[XE_GPU_REG_RB_COPY_REF];
-info_out.rb_copy_mask = regs[XE_GPU_REG_RB_COPY_MASK];
 
-// Calculate the destination memory extent.
-uint32_t rb_copy_dest_base = regs[XE_GPU_REG_RB_COPY_DEST_BASE];
-uint32_t copy_dest_base_adjusted = rb_copy_dest_base;
-uint32_t copy_dest_extent_start, copy_dest_extent_end;
-auto rb_copy_dest_pitch = regs.Get<reg::RB_COPY_DEST_PITCH>();
-// A 2D destination row has floor(pitch / 32) macro tiles on the console:
-// the texels of a pitch that isn't a multiple of 32 past the last whole
-// macro tile land in the next row's tiles. Direct3D always aligns the
-// pitch to 32. 3D destinations keep the rounded-up pitch, which hasn't
-// been checked against the console.
-const uint32_t copy_dest_pitch_aligned =
-    rb_copy_dest_info.copy_dest_array
-        ? xe::align(rb_copy_dest_pitch.copy_dest_pitch,
-                    texture_address::kStoragePitchHeightAlignmentBlocks)
-        : rb_copy_dest_pitch.copy_dest_pitch &
-              ~(texture_address::kStoragePitchHeightAlignmentBlocks - 1);
-info_out.copy_dest_coordinate_info.pitch_aligned_div_32 =
-    copy_dest_pitch_aligned >> 5;
-// For volume resolves.
-// D3D writes pitch * level height in blocks to RB_COPY_SURFACE_SLICE.
-// Only use copy_dest_height, which instead includes the top of a source
-// rectangle, as a fallback.
-uint32_t copy_dest_height = rb_copy_dest_pitch.copy_dest_height;
-if (rb_copy_dest_info.copy_dest_array) {
-  uint32_t rb_copy_surface_slice = regs[XE_GPU_REG_RB_COPY_SURFACE_SLICE];
-  if (rb_copy_surface_slice && rb_copy_dest_pitch.copy_dest_pitch) {
-    copy_dest_height =
-        rb_copy_surface_slice / rb_copy_dest_pitch.copy_dest_pitch;
+  // Copy command 2 compares each color component with a reference, writing
+  // one bit per component (see resolve_dxt3aas1111.xesli).
+  bool convert_to_1111_supported = false;
+  if (is_convert_to_1111) {
+    if (is_depth || dest_format != xenos::TextureFormat::k_DXT3A_AS_1_1_1_1 ||
+        rb_copy_dest_info.copy_dest_array) {
+      XELOGE(
+          "Unsupported resolve copy command 2: source {}, destination {}, "
+          "array {}",
+          is_depth ? "depth" : "color", FormatInfo::GetName(dest_format),
+          bool(rb_copy_dest_info.copy_dest_array));
+    } else {
+      auto source_format =
+          regs.Get<reg::RB_COLOR_INFO>(
+                  reg::RB_COLOR_INFO::rt_register_indices[rb_copy_control
+                                                              .copy_src_select])
+              .color_format;
+      if (source_format != xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
+          source_format != xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
+        XELOGE("Unsupported resolve copy command 2 source format {}",
+               static_cast<uint32_t>(source_format));
+      } else if (!xenos::IsSingleCopySampleSelected(sample_select)) {
+        XELOGW("Resolve copy command 2 doesn't support sample averaging ({})",
+               static_cast<uint32_t>(sample_select));
+      } else {
+        convert_to_1111_supported = true;
+      }
+    }
   }
-}
-const uint32_t copy_dest_height_aligned = xe::align(
-    copy_dest_height, texture_address::kStoragePitchHeightAlignmentBlocks);
-info_out.copy_dest_coordinate_info.height_aligned_div_32 =
-    copy_dest_height_aligned >> 5;
-const FormatInfo& dest_format_info = *FormatInfo::Get(dest_format);
-if (is_convert_to_1111
-        ? convert_to_1111_supported
-        : (is_depth || dest_format_info.type == FormatType::kResolvable)) {
-  uint32_t bpp_log2 = xe::log2_floor(dest_format_info.bytes_per_block());
-  // The destination coordinates are in blocks, which are 4x4 pixels for
-  // k_DXT3A_AS_1_1_1_1 and 1x1 for other resolvable formats.
-  uint32_t dest_block_size_log2 = is_convert_to_1111 ? 2 : 0;
-  uint32_t dest_base_relative_x_mask =
-      (UINT32_C(1) << xenos::GetTextureTiledXBaseGranularityLog2(
-           bool(rb_copy_dest_info.copy_dest_array), bpp_log2)) -
-      1;
-  uint32_t dest_base_relative_y_mask =
-      (UINT32_C(1) << xenos::GetTextureTiledYBaseGranularityLog2(
-           bool(rb_copy_dest_info.copy_dest_array), bpp_log2)) -
-      1;
-  // D3D advances RB_COPY_DEST_BASE in 32x32 macro tiles based on the
-  // destination point. 8bpp/16bpp macro tiles are smaller than 4KB,
-  // so part of the x offset can be left in the base's low bits.
-  // So this moves that part back into dest_addr_x0 before doing the usual
-  // tiled calculation. 534307D5's water refraction texture's middle 5_6_5
-  // strip hits this at x=480.
-  uint32_t dest_addr_base = rb_copy_dest_base;
-  uint32_t dest_addr_x0 = uint32_t(x0) >> dest_block_size_log2;
-  uint32_t dest_addr_y0 = uint32_t(y0) >> dest_block_size_log2;
-  if (!rb_copy_dest_info.copy_dest_array) {
-    uint32_t dest_macro_tile_bytes_log2 =
-        2 * xenos::kTextureTileWidthHeightLog2 + bpp_log2;
-    uint32_t dest_macro_phase =
-        (rb_copy_dest_base & (xenos::kTextureSubresourceAlignmentBytes - 1)) >>
-        dest_macro_tile_bytes_log2;
-    dest_addr_base -= dest_macro_phase << dest_macro_tile_bytes_log2;
-    dest_addr_x0 += dest_macro_phase << xenos::kTextureTileWidthHeightLog2;
-  }
-  uint32_t dest_addr_x1 =
-      dest_addr_x0 + (uint32_t(x1 - x0) >> dest_block_size_log2);
-  uint32_t dest_addr_y1 =
-      dest_addr_y0 + (uint32_t(y1 - y0) >> dest_block_size_log2);
-  copy_dest_base_adjusted = dest_addr_base;
-  // Keep the shader offsets in pixels / 8, not blocks / 8.
-  info_out.copy_dest_coordinate_info.offset_x_div_8 =
-      ((dest_addr_x0 & dest_base_relative_x_mask) << dest_block_size_log2) >>
-      xenos::kResolveAlignmentPixelsLog2;
-  info_out.copy_dest_coordinate_info.offset_y_div_8 =
-      ((dest_addr_y0 & dest_base_relative_y_mask) << dest_block_size_log2) >>
-      xenos::kResolveAlignmentPixelsLog2;
-  uint32_t dest_base_x = dest_addr_x0 & ~dest_base_relative_x_mask;
-  uint32_t dest_base_y = dest_addr_y0 & ~dest_base_relative_y_mask;
+  info_out.rb_copy_func = regs[XE_GPU_REG_RB_COPY_FUNC];
+  info_out.rb_copy_ref = regs[XE_GPU_REG_RB_COPY_REF];
+  info_out.rb_copy_mask = regs[XE_GPU_REG_RB_COPY_MASK];
+
+  // Calculate the destination memory extent.
+  uint32_t rb_copy_dest_base = regs[XE_GPU_REG_RB_COPY_DEST_BASE];
+  uint32_t copy_dest_base_adjusted = rb_copy_dest_base;
+  uint32_t copy_dest_extent_start, copy_dest_extent_end;
+  auto rb_copy_dest_pitch = regs.Get<reg::RB_COPY_DEST_PITCH>();
+  // A 2D destination row has floor(pitch / 32) macro tiles on the console:
+  // the texels of a pitch that isn't a multiple of 32 past the last whole
+  // macro tile land in the next row's tiles. Direct3D always aligns the
+  // pitch to 32. 3D destinations keep the rounded-up pitch, which hasn't
+  // been checked against the console.
+  const uint32_t copy_dest_pitch_aligned =
+      rb_copy_dest_info.copy_dest_array
+          ? xe::align(rb_copy_dest_pitch.copy_dest_pitch,
+                      texture_address::kStoragePitchHeightAlignmentBlocks)
+          : rb_copy_dest_pitch.copy_dest_pitch &
+                ~(texture_address::kStoragePitchHeightAlignmentBlocks - 1);
+  info_out.copy_dest_coordinate_info.pitch_aligned_div_32 =
+      copy_dest_pitch_aligned >> 5;
+  // For volume resolves.
+  // D3D writes pitch * level height in blocks to RB_COPY_SURFACE_SLICE.
+  // Only use copy_dest_height, which instead includes the top of a source
+  // rectangle, as a fallback.
+  uint32_t copy_dest_height = rb_copy_dest_pitch.copy_dest_height;
   if (rb_copy_dest_info.copy_dest_array) {
-    // The base pointer is already adjusted to the Z / 8 (copy_dest_slice is
-    // 3-bit).
-    copy_dest_base_adjusted += uint32_t(texture_address::Tiled3D(
-        int32_t(dest_base_x), int32_t(dest_base_y), 0, copy_dest_pitch_aligned,
-        copy_dest_height_aligned, bpp_log2));
-    copy_dest_extent_start =
-        dest_addr_base +
-        uint32_t(texture_util::GetTiledAddressLowerBound3D(
-            dest_addr_x0, dest_addr_y0, rb_copy_dest_info.copy_dest_slice,
-            copy_dest_pitch_aligned, copy_dest_height_aligned, bpp_log2));
-    copy_dest_extent_end =
-        dest_addr_base +
-        uint32_t(texture_util::GetTiledAddressUpperBound3D(
-            dest_addr_x1, dest_addr_y1, rb_copy_dest_info.copy_dest_slice + 1,
-            copy_dest_pitch_aligned, copy_dest_height_aligned, bpp_log2));
+    uint32_t rb_copy_surface_slice = regs[XE_GPU_REG_RB_COPY_SURFACE_SLICE];
+    if (rb_copy_surface_slice && rb_copy_dest_pitch.copy_dest_pitch) {
+      copy_dest_height =
+          rb_copy_surface_slice / rb_copy_dest_pitch.copy_dest_pitch;
+    }
+  }
+  const uint32_t copy_dest_height_aligned = xe::align(
+      copy_dest_height, texture_address::kStoragePitchHeightAlignmentBlocks);
+  info_out.copy_dest_coordinate_info.height_aligned_div_32 =
+      copy_dest_height_aligned >> 5;
+  const FormatInfo& dest_format_info = *FormatInfo::Get(dest_format);
+  if (is_convert_to_1111
+          ? convert_to_1111_supported
+          : (is_depth || dest_format_info.type == FormatType::kResolvable)) {
+    uint32_t bpp_log2 = xe::log2_floor(dest_format_info.bytes_per_block());
+    // The destination coordinates are in blocks, which are 4x4 pixels for
+    // k_DXT3A_AS_1_1_1_1 and 1x1 for other resolvable formats.
+    uint32_t dest_block_size_log2 = is_convert_to_1111 ? 2 : 0;
+    uint32_t dest_base_relative_x_mask =
+        (UINT32_C(1) << xenos::GetTextureTiledXBaseGranularityLog2(
+             bool(rb_copy_dest_info.copy_dest_array), bpp_log2)) -
+        1;
+    uint32_t dest_base_relative_y_mask =
+        (UINT32_C(1) << xenos::GetTextureTiledYBaseGranularityLog2(
+             bool(rb_copy_dest_info.copy_dest_array), bpp_log2)) -
+        1;
+    // D3D advances RB_COPY_DEST_BASE in 32x32 macro tiles based on the
+    // destination point. 8bpp/16bpp macro tiles are smaller than 4KB,
+    // so part of the x offset can be left in the base's low bits.
+    // So this moves that part back into dest_addr_x0 before doing the usual
+    // tiled calculation. 534307D5's water refraction texture's middle 5_6_5
+    // strip hits this at x=480.
+    uint32_t dest_addr_base = rb_copy_dest_base;
+    uint32_t dest_addr_x0 = uint32_t(x0) >> dest_block_size_log2;
+    uint32_t dest_addr_y0 = uint32_t(y0) >> dest_block_size_log2;
+    if (!rb_copy_dest_info.copy_dest_array) {
+      uint32_t dest_macro_tile_bytes_log2 =
+          2 * xenos::kTextureTileWidthHeightLog2 + bpp_log2;
+      uint32_t dest_macro_phase =
+          (rb_copy_dest_base &
+           (xenos::kTextureSubresourceAlignmentBytes - 1)) >>
+          dest_macro_tile_bytes_log2;
+      dest_addr_base -= dest_macro_phase << dest_macro_tile_bytes_log2;
+      dest_addr_x0 += dest_macro_phase << xenos::kTextureTileWidthHeightLog2;
+    }
+    uint32_t dest_addr_x1 =
+        dest_addr_x0 + (uint32_t(x1 - x0) >> dest_block_size_log2);
+    uint32_t dest_addr_y1 =
+        dest_addr_y0 + (uint32_t(y1 - y0) >> dest_block_size_log2);
+    copy_dest_base_adjusted = dest_addr_base;
+    // Keep the shader offsets in pixels / 8, not blocks / 8.
+    info_out.copy_dest_coordinate_info.offset_x_div_8 =
+        ((dest_addr_x0 & dest_base_relative_x_mask) << dest_block_size_log2) >>
+        xenos::kResolveAlignmentPixelsLog2;
+    info_out.copy_dest_coordinate_info.offset_y_div_8 =
+        ((dest_addr_y0 & dest_base_relative_y_mask) << dest_block_size_log2) >>
+        xenos::kResolveAlignmentPixelsLog2;
+    uint32_t dest_base_x = dest_addr_x0 & ~dest_base_relative_x_mask;
+    uint32_t dest_base_y = dest_addr_y0 & ~dest_base_relative_y_mask;
+    if (rb_copy_dest_info.copy_dest_array) {
+      // The base pointer is already adjusted to the Z / 8 (copy_dest_slice is
+      // 3-bit).
+      copy_dest_base_adjusted += uint32_t(texture_address::Tiled3D(
+          int32_t(dest_base_x), int32_t(dest_base_y), 0,
+          copy_dest_pitch_aligned, copy_dest_height_aligned, bpp_log2));
+      copy_dest_extent_start =
+          dest_addr_base +
+          uint32_t(texture_util::GetTiledAddressLowerBound3D(
+              dest_addr_x0, dest_addr_y0, rb_copy_dest_info.copy_dest_slice,
+              copy_dest_pitch_aligned, copy_dest_height_aligned, bpp_log2));
+      copy_dest_extent_end =
+          dest_addr_base +
+          uint32_t(texture_util::GetTiledAddressUpperBound3D(
+              dest_addr_x1, dest_addr_y1, rb_copy_dest_info.copy_dest_slice + 1,
+              copy_dest_pitch_aligned, copy_dest_height_aligned, bpp_log2));
+    } else {
+      copy_dest_base_adjusted +=
+          texture_address::Tiled2D(int32_t(dest_base_x), int32_t(dest_base_y),
+                                   copy_dest_pitch_aligned, bpp_log2);
+      copy_dest_extent_start =
+          dest_addr_base +
+          texture_util::GetTiledAddressLowerBound2D(
+              dest_addr_x0, dest_addr_y0, copy_dest_pitch_aligned, bpp_log2);
+      copy_dest_extent_end =
+          dest_addr_base +
+          texture_util::GetTiledAddressUpperBound2D(
+              dest_addr_x1, dest_addr_y1, copy_dest_pitch_aligned, bpp_log2);
+    }
   } else {
-    copy_dest_base_adjusted +=
-        texture_address::Tiled2D(int32_t(dest_base_x), int32_t(dest_base_y),
-                                 copy_dest_pitch_aligned, bpp_log2);
-    copy_dest_extent_start =
-        dest_addr_base +
-        texture_util::GetTiledAddressLowerBound2D(
-            dest_addr_x0, dest_addr_y0, copy_dest_pitch_aligned, bpp_log2);
-    copy_dest_extent_end =
-        dest_addr_base +
-        texture_util::GetTiledAddressUpperBound2D(
-            dest_addr_x1, dest_addr_y1, copy_dest_pitch_aligned, bpp_log2);
+    if (!is_convert_to_1111) {
+      XELOGE("Tried to resolve to format {}, which is not a ColorFormat",
+             FormatInfo::GetName(dest_format));
+    }
+    copy_dest_extent_start = copy_dest_base_adjusted;
+    copy_dest_extent_end = copy_dest_base_adjusted;
   }
-} else {
-  if (!is_convert_to_1111) {
-    XELOGE("Tried to resolve to format {}, which is not a ColorFormat",
-           FormatInfo::GetName(dest_format));
+  assert_true(copy_dest_extent_start >= copy_dest_base_adjusted);
+  assert_true(copy_dest_extent_end >= copy_dest_base_adjusted);
+  assert_true(copy_dest_extent_end >= copy_dest_extent_start);
+  info_out.copy_dest_base = copy_dest_base_adjusted;
+  info_out.copy_dest_extent_start = copy_dest_extent_start;
+  info_out.copy_dest_extent_length =
+      copy_dest_extent_end - copy_dest_extent_start;
+
+  // Offset relative to the beginning of the tile to put it in fewer bits.
+  uint32_t sample_count_log2_x =
+      uint32_t(rb_surface_info.msaa_samples >= xenos::MsaaSamples::k4X);
+  uint32_t sample_count_log2_y =
+      uint32_t(rb_surface_info.msaa_samples >= xenos::MsaaSamples::k2X);
+  uint32_t x0_samples = uint32_t(x0) << sample_count_log2_x;
+  uint32_t y0_samples = uint32_t(y0) << sample_count_log2_y;
+  uint32_t base_offset_x_tiles = x0_samples / xenos::kEdramTileWidthSamples;
+  uint32_t base_offset_y_tiles = y0_samples / xenos::kEdramTileHeightSamples;
+  info_out.coordinate_info.edram_offset_x_div_8 =
+      (x0_samples % xenos::kEdramTileWidthSamples) >> (sample_count_log2_x + 3);
+  info_out.coordinate_info.edram_offset_y_div_8 =
+      (y0_samples % xenos::kEdramTileHeightSamples) >>
+      (sample_count_log2_y + 3);
+  uint32_t surface_pitch_tiles = xenos::GetSurfacePitchTiles(
+      rb_surface_info.surface_pitch, rb_surface_info.msaa_samples, false);
+  uint32_t edram_base_offset_tiles =
+      base_offset_y_tiles * surface_pitch_tiles + base_offset_x_tiles;
+
+  // Write the color/depth EDRAM info.
+  bool fill_half_pixel_offset =
+      (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) &&
+      cvars::resolve_resolution_scale_fill_half_pixel_offset &&
+      cvars::half_pixel_offset &&
+      regs.Get<reg::PA_SU_VTX_CNTL>().pix_center ==
+          xenos::PixelCenter::kD3DZero;
+  int32_t exp_bias = is_depth ? 0 : rb_copy_dest_info.copy_dest_exp_bias;
+  ResolveEdramInfo depth_edram_info;
+  depth_edram_info.packed = 0;
+  if (is_depth || rb_copy_control.depth_clear_enable) {
+    depth_edram_info.pitch_tiles = surface_pitch_tiles;
+    depth_edram_info.msaa_samples = rb_surface_info.msaa_samples;
+    depth_edram_info.is_depth = 1;
+    // If wrapping happens, it's fine, it doesn't matter how many times and
+    // where modulo xenos::kEdramTileCount is applied in this context.
+    depth_edram_info.base_tiles =
+        rb_depth_info.depth_base + edram_base_offset_tiles;
+    depth_edram_info.format = uint32_t(rb_depth_info.depth_format);
+    depth_edram_info.format_is_64bpp = 0;
+    depth_edram_info.fill_half_pixel_offset = uint32_t(fill_half_pixel_offset);
+    info_out.depth_original_base = rb_depth_info.depth_base;
+  } else {
+    info_out.depth_original_base = 0;
   }
-  copy_dest_extent_start = copy_dest_base_adjusted;
-  copy_dest_extent_end = copy_dest_base_adjusted;
-}
-assert_true(copy_dest_extent_start >= copy_dest_base_adjusted);
-assert_true(copy_dest_extent_end >= copy_dest_base_adjusted);
-assert_true(copy_dest_extent_end >= copy_dest_extent_start);
-info_out.copy_dest_base = copy_dest_base_adjusted;
-info_out.copy_dest_extent_start = copy_dest_extent_start;
-info_out.copy_dest_extent_length =
-    copy_dest_extent_end - copy_dest_extent_start;
-
-// Offset relative to the beginning of the tile to put it in fewer bits.
-uint32_t sample_count_log2_x =
-    uint32_t(rb_surface_info.msaa_samples >= xenos::MsaaSamples::k4X);
-uint32_t sample_count_log2_y =
-    uint32_t(rb_surface_info.msaa_samples >= xenos::MsaaSamples::k2X);
-uint32_t x0_samples = uint32_t(x0) << sample_count_log2_x;
-uint32_t y0_samples = uint32_t(y0) << sample_count_log2_y;
-uint32_t base_offset_x_tiles = x0_samples / xenos::kEdramTileWidthSamples;
-uint32_t base_offset_y_tiles = y0_samples / xenos::kEdramTileHeightSamples;
-info_out.coordinate_info.edram_offset_x_div_8 =
-    (x0_samples % xenos::kEdramTileWidthSamples) >> (sample_count_log2_x + 3);
-info_out.coordinate_info.edram_offset_y_div_8 =
-    (y0_samples % xenos::kEdramTileHeightSamples) >> (sample_count_log2_y + 3);
-uint32_t surface_pitch_tiles = xenos::GetSurfacePitchTiles(
-    rb_surface_info.surface_pitch, rb_surface_info.msaa_samples, false);
-uint32_t edram_base_offset_tiles =
-    base_offset_y_tiles * surface_pitch_tiles + base_offset_x_tiles;
-
-// Write the color/depth EDRAM info.
-bool fill_half_pixel_offset =
-    (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) &&
-    cvars::resolve_resolution_scale_fill_half_pixel_offset &&
-    cvars::half_pixel_offset &&
-    regs.Get<reg::PA_SU_VTX_CNTL>().pix_center == xenos::PixelCenter::kD3DZero;
-int32_t exp_bias = is_depth ? 0 : rb_copy_dest_info.copy_dest_exp_bias;
-ResolveEdramInfo depth_edram_info;
-depth_edram_info.packed = 0;
-if (is_depth || rb_copy_control.depth_clear_enable) {
-  depth_edram_info.pitch_tiles = surface_pitch_tiles;
-  depth_edram_info.msaa_samples = rb_surface_info.msaa_samples;
-  depth_edram_info.is_depth = 1;
-  // If wrapping happens, it's fine, it doesn't matter how many times and
-  // where modulo xenos::kEdramTileCount is applied in this context.
-  depth_edram_info.base_tiles =
-      rb_depth_info.depth_base + edram_base_offset_tiles;
-  depth_edram_info.format = uint32_t(rb_depth_info.depth_format);
-  depth_edram_info.format_is_64bpp = 0;
-  depth_edram_info.fill_half_pixel_offset = uint32_t(fill_half_pixel_offset);
-  info_out.depth_original_base = rb_depth_info.depth_base;
-} else {
-  info_out.depth_original_base = 0;
-}
-info_out.depth_edram_info = depth_edram_info;
-ResolveEdramInfo color_edram_info;
-color_edram_info.packed = 0;
-if (!is_depth) {
-  // Color.
-  auto color_info = regs.Get<reg::RB_COLOR_INFO>(
-      reg::RB_COLOR_INFO::rt_register_indices[rb_copy_control.copy_src_select]);
-  uint32_t is_64bpp =
-      uint32_t(xenos::IsColorRenderTargetFormat64bpp(color_info.color_format));
-  color_edram_info.pitch_tiles = surface_pitch_tiles << is_64bpp;
-  color_edram_info.msaa_samples = rb_surface_info.msaa_samples;
-  color_edram_info.is_depth = 0;
-  // If wrapping happens, it's fine, it doesn't matter how many times and
-  // where modulo xenos::kEdramTileCount is applied in this context.
-  color_edram_info.base_tiles =
-      color_info.color_base + (edram_base_offset_tiles << is_64bpp);
-  color_edram_info.format = uint32_t(color_info.color_format);
-  color_edram_info.format_is_64bpp = is_64bpp;
-  color_edram_info.fill_half_pixel_offset = uint32_t(fill_half_pixel_offset);
-  color_edram_info.decode_pwl_gamma = 1;
-  if ((fixed_rg16_truncated_to_minus_1_to_1 &&
-       color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16) ||
-      (fixed_rgba16_truncated_to_minus_1_to_1 &&
-       color_info.color_format ==
-           xenos::ColorRenderTargetFormat::k_16_16_16_16)) {
-    // The texture expects 0x8001 = -32, 0x7FFF = 32, but the hack making
-    // 0x8001 = -1, 0x7FFF = 1 is used - revert (this won't be correct if the
-    // requested exponent bias is 27 or above, but it's a hack anyway, no need
-    // to create a new copy info structure with one more bit just for this).
-    exp_bias = std::min(exp_bias + int32_t(5), int32_t(31));
+  info_out.depth_edram_info = depth_edram_info;
+  ResolveEdramInfo color_edram_info;
+  color_edram_info.packed = 0;
+  if (!is_depth) {
+    // Color.
+    auto color_info = regs.Get<reg::RB_COLOR_INFO>(
+        reg::RB_COLOR_INFO::rt_register_indices[rb_copy_control
+                                                    .copy_src_select]);
+    uint32_t is_64bpp = uint32_t(
+        xenos::IsColorRenderTargetFormat64bpp(color_info.color_format));
+    color_edram_info.pitch_tiles = surface_pitch_tiles << is_64bpp;
+    color_edram_info.msaa_samples = rb_surface_info.msaa_samples;
+    color_edram_info.is_depth = 0;
+    // If wrapping happens, it's fine, it doesn't matter how many times and
+    // where modulo xenos::kEdramTileCount is applied in this context.
+    color_edram_info.base_tiles =
+        color_info.color_base + (edram_base_offset_tiles << is_64bpp);
+    color_edram_info.format = uint32_t(color_info.color_format);
+    color_edram_info.format_is_64bpp = is_64bpp;
+    color_edram_info.fill_half_pixel_offset = uint32_t(fill_half_pixel_offset);
+    color_edram_info.decode_pwl_gamma = 1;
+    if ((fixed_rg16_truncated_to_minus_1_to_1 &&
+         color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16) ||
+        (fixed_rgba16_truncated_to_minus_1_to_1 &&
+         color_info.color_format ==
+             xenos::ColorRenderTargetFormat::k_16_16_16_16)) {
+      // The texture expects 0x8001 = -32, 0x7FFF = 32, but the hack making
+      // 0x8001 = -1, 0x7FFF = 1 is used - revert (this won't be correct if the
+      // requested exponent bias is 27 or above, but it's a hack anyway, no need
+      // to create a new copy info structure with one more bit just for this).
+      exp_bias = std::min(exp_bias + int32_t(5), int32_t(31));
+    }
+    info_out.color_original_base = color_info.color_base;
+  } else {
+    info_out.color_original_base = 0;
   }
-  info_out.color_original_base = color_info.color_base;
-} else {
-  info_out.color_original_base = 0;
-}
-info_out.color_edram_info = color_edram_info;
+  info_out.color_edram_info = color_edram_info;
 
-// Patch and write RB_COPY_DEST_INFO.
-info_out.copy_dest_info = rb_copy_dest_info;
-// Override with the depth format to make sure the shader doesn't have any
-// reason to try to do k_8_8_8_8 packing.
-info_out.copy_dest_info.copy_dest_format = xenos::ColorFormat(dest_format);
-// Handle k_16_16 and k_16_16_16_16 range.
-info_out.copy_dest_info.copy_dest_exp_bias = exp_bias;
-if (is_depth) {
-  // Single component, nothing to swap.
-  info_out.copy_dest_info.copy_dest_swap = false;
-}
+  // Patch and write RB_COPY_DEST_INFO.
+  info_out.copy_dest_info = rb_copy_dest_info;
+  // Override with the depth format to make sure the shader doesn't have any
+  // reason to try to do k_8_8_8_8 packing.
+  info_out.copy_dest_info.copy_dest_format = xenos::ColorFormat(dest_format);
+  // Handle k_16_16 and k_16_16_16_16 range.
+  info_out.copy_dest_info.copy_dest_exp_bias = exp_bias;
+  if (is_depth) {
+    // Single component, nothing to swap.
+    info_out.copy_dest_info.copy_dest_swap = false;
+  }
 
-info_out.rb_depth_clear = regs[XE_GPU_REG_RB_DEPTH_CLEAR];
-info_out.rb_color_clear = regs[XE_GPU_REG_RB_COLOR_CLEAR];
-info_out.rb_color_clear_lo = regs[XE_GPU_REG_RB_COLOR_CLEAR_LO];
+  info_out.rb_depth_clear = regs[XE_GPU_REG_RB_DEPTH_CLEAR];
+  info_out.rb_color_clear = regs[XE_GPU_REG_RB_COLOR_CLEAR];
+  info_out.rb_color_clear_lo = regs[XE_GPU_REG_RB_COLOR_CLEAR_LO];
 
 #if 0
   XELOGD(
@@ -1814,7 +1825,7 @@ info_out.rb_color_clear_lo = regs[XE_GPU_REG_RB_COLOR_CLEAR_LO];
       FormatInfo::GetName(dest_format), rb_copy_dest_base, copy_dest_extent_start,
       copy_dest_extent_end);
 #endif
-return true;
+  return true;
 }
 XE_MSVC_OPTIMIZE_REVERT()
 
