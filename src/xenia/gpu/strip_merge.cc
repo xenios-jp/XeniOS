@@ -251,6 +251,8 @@ DEFINE_bool(strip_merge, true,
             void StripMerge::BeginSession(uint64_t bin_select) {
               ++sessions_;
               session_open_ = true;
+              recording_ = true;
+              dormant_ = false;
               mode_ = Mode::kLearn;
               strip_index_ = 0;
               strip_count_ = 0;
@@ -267,6 +269,14 @@ DEFINE_bool(strip_merge, true,
               }
               session_order_ = frame_session_order_++;
               const SessionSlot& slot = slots_[slot_];
+              if (slot.dormant_sessions) {
+                // Its last learning sessions all failed: only where it ends is
+                // tracked (and whether it draws), no packet is recorded.
+                recording_ = false;
+                dormant_ = true;
+                BeginStrip(bin_select);
+                return;
+              }
               candidate_ = slot.candidate;
               verified_sessions_ = slot.verified_sessions;
               merged_since_learning_ = slot.merged_since_learning;
@@ -319,8 +329,21 @@ DEFINE_bool(strip_merge, true,
               }
             }
 
+            void StripMerge::OnSwap() {
+              // An unrecorded session's swap packet went past the PM4 hooks.
+              if (session_open_ && !recording_) {
+                EndSession();
+              }
+              frame_sessions_ = 0;
+              frame_session_order_ = 0;
+            }
+
             void StripMerge::EndSession() {
               if (!session_open_) {
+                return;
+              }
+              if (dormant_) {
+                EndDormantSession();
                 return;
               }
               EndStrip();
@@ -371,6 +394,7 @@ DEFINE_bool(strip_merge, true,
               for (uint32_t k = 0; k < strip_count_; ++k) {
                 empty &= !strips_[k].draws;
               }
+              const Layout candidate_before = candidate_;
               const char* outcome;
               if (mode_ == Mode::kLearn && empty) {
                 // Nothing drawn or resolved, unmerged: nothing to learn from,
@@ -418,792 +442,856 @@ DEFINE_bool(strip_merge, true,
                   for (const OwnWrite& write : strips_[0].own_writes) {
                     learned_own_used_.push_back(write.used);
                   }
-                  SessionSlot& slot = slots_[slot_];
-                }
-              }
-              if (cvars::strip_merge_log) {
-                XELOGI(
-                    "Strip merge: session {} {} strips {} band {} draws {} "
-                    "records {}{}",
-                    sessions_, outcome, strip_count_, derived.band_rows,
-                    strip_count_ ? strips_[0].draws : 0,
-                    strip_count_ ? uint32_t(strips_[0].records.size()) : 0,
-                    failure_reason_.empty()
-                        ? std::string()
-                        : fmt::format(": {} (strip {})", failure_reason_,
-                                      failure_strip_));
-              }
-              if (cooldown_sessions_) {
-                --cooldown_sessions_;
-              }
-              if (mode_ == Mode::kLearn && empty) {
-                frame_sessions_ = slot_;
-                frame_session_order_ = session_order_;
-              } else {
-                if (strip_count_ >= 2) {
-                  previous_strip_bits_union_ = strip_bits_union_;
-                }
-                SessionSlot& slot = slots_[slot_];
-                slot.candidate = candidate_;
-                slot.verified_sessions = verified_sessions_;
-                slot.merged_since_learning = merged_since_learning_;
-                slot.previous_strip_bits_union = previous_strip_bits_union_;
-              }
-              session_open_ = false;
-              mode_ = Mode::kLearn;
-              current_select_ = 0;
-              current_packet_own_ = false;
-            }
-
-            bool empty = true;
-            for (uint32_t k = 0; k < strip_count_; ++k) {
-              empty &= !strips_[k].draws;
-            }
-            if (cooldown_sessions_) {
-              frame_sessions_ = slot_;
-              frame_session_order_ = session_order_;
-            } else {
-              SessionSlot& slot = slots_[slot_];
-              session_open_ = false;
-              mode_ = Mode::kLearn;
-              current_select_ = 0;
-              current_packet_own_ = false;
-            }
-
-            bool StripMerge::DeriveLayout(Layout& layout_out,
-                                          bool check_resolves) {
-              if (strip_count_ < 2) {
-                Fail("a single strip");
-                return false;
-              }
-              const Strip& first = strips_[0];
-              int32_t band_rows = 0;
-              uint32_t window_br_first = 0;
-              uint32_t frame_rows = 0;
-              // The strips are compared draw by draw: every strip draws as many
-              // times (CompareStrip), and what matters of the strips' own
-              // register writes is what each draw sees of them. D3D's
-              // predicated tiling sets every strip's copy destination before
-              // each strip's resolve, so with more than one resolve surface
-              // strip k sees its own writes in another order around its
-              // resolves than strip 0 (575207D7: strip 0 resolves after its
-              // first and second own writes, strip 1 after its third and
-              // fourth).
-              size_t draw_count = first.draw_own_snapshots.size();
-              auto own_draws = [](const Strip& strip) {
-                return std::count_if(
-                    strip.draw_kinds.cbegin(), strip.draw_kinds.cend(),
-                    [](uint8_t kind) { return kind & kDrawKindOwn; });
-              };
-              for (uint32_t k = 1; k < strip_count_; ++k) {
-                const Strip& strip = strips_[k];
-                if (strip.draw_own_snapshots.size() != draw_count) {
-                  failure_strip_ = k;
-                  // D3D can draw into the first tile alone: 425307D5 clears it
-                  // with a quad masked to that tile only, and the later tiles
-                  // start from what the previous one left. Merging draws
-                  // band-addressed draws into every band.
-                  Fail(strip.draw_own_snapshots.size() < draw_count &&
-                               draw_count - strip.draw_own_snapshots.size() ==
-                                   size_t(own_draws(first) - own_draws(strip))
-                           ? "a strip-own draw only the first strip does"
-                           : "strips with different draw counts");
-                  return false;
-                }
-                if (strip.draw_kinds != first.draw_kinds) {
-                  failure_strip_ = k;
-                  Fail("strip-own draws differ between strips");
-                  return false;
-                }
-              }
-              uint32_t checked[kMaxStrips];
-              std::fill(std::begin(checked), std::end(checked), UINT32_MAX);
-              uint32_t values[kMaxStrips];
-              // Per draw: whether the strips' window offset, and any of their
-              // window registers, differ at it.
-              std::vector<uint8_t> window_differs(draw_count, 0);
-              uint8_t differs = 0;
-              constexpr uint8_t kOffsetDiffers = 1 << 0,
-                                kWindowDiffers = 1 << 1;
-              for (size_t d = 0; d < draw_count; ++d) {
-                bool same = true;
-                for (uint32_t k = 0; k < strip_count_; ++k) {
-                  same &= strips_[k].draw_own_snapshots[d] == checked[k];
-                }
-                if (same) {
-                  // The previous draw saw the same.
-                  window_differs[d] = differs;
-                  continue;
-                }
-                differs = 0;
-                uint32_t first_begin = 0, first_end = 0;
-                for (uint32_t k = 0; k < strip_count_; ++k) {
-                  const Strip& strip = strips_[k];
-                  checked[k] = strip.draw_own_snapshots[d];
-                  uint32_t begin = strip.own_snapshot_starts[checked[k]];
-                  uint32_t end =
-                      checked[k] + 1 < strip.own_snapshot_starts.size()
-                          ? strip.own_snapshot_starts[checked[k] + 1]
-                          : uint32_t(strip.own_snapshot_values.size());
-                  if (!k) {
-                    first_begin = begin;
-                    first_end = end;
-                    continue;
+                  if (!(mode_ == Mode::kLearn && empty)) {
+                    // Dormancy: a pass that never merges costs the recording
+                    // and hashing of every packet and draw in every session.
+                    SessionSlot& slot = slots_[slot_];
+                    bool merged = mode_ == Mode::kMerged && !failed_;
+                    bool verified_outcome = mode_ == Mode::kLearn && verified &&
+                                            draw_checks_ran_ &&
+                                            derived == candidate_before;
+                    bool new_candidate = mode_ == Mode::kLearn && verified &&
+                                         !verified_outcome && !draw_checks_ran_;
+                    if (merged || verified_outcome) {
+                      slot.failed_sessions = 0;
+                      slot.dormant_length = 0;
+                    } else if (!new_candidate && ++slot.failed_sessions >=
+                                                     kDormantAfterSessions) {
+                      slot.dormant_length = std::max(
+                          uint32_t(1),
+                          std::min(slot.dormant_length ? slot.dormant_length * 2
+                                                       : uint32_t(16),
+                                   kDormantMaxSessions));
+                      slot.dormant_sessions = slot.dormant_length;
+                      // One more failing relearn after it doubles the run.
+                      slot.failed_sessions = kDormantAfterSessions - 1;
+                      XELOGI(
+                          "Strip merge: tiling session {} of the frame failed "
+                          "{} times in a "
+                          "row ({}), {} sessions unrecorded",
+                          session_order_, kDormantAfterSessions,
+                          failure_reason_.empty() ? "another layout each time"
+                                                  : failure_reason_.c_str(),
+                          slot.dormant_sessions);
+                    }
                   }
-                  if (end - begin != first_end - first_begin) {
-                    failure_strip_ = k;
-                    Fail(
-                        "a draw sees strip-own values of other registers "
-                        "between strips");
+                  if (cvars::strip_merge_log) {
+                    XELOGI(
+                        "Strip merge: session {} {} strips {} band {} draws {} "
+                        "records {}{}",
+                        sessions_, outcome, strip_count_, derived.band_rows,
+                        strip_count_ ? strips_[0].draws : 0,
+                        strip_count_ ? uint32_t(strips_[0].records.size()) : 0,
+                        failure_reason_.empty()
+                            ? std::string()
+                            : fmt::format(": {} (strip {})", failure_reason_,
+                                          failure_strip_));
+                  }
+                  if (cooldown_sessions_) {
+                    --cooldown_sessions_;
+                  }
+                  if (mode_ == Mode::kLearn && empty) {
+                    frame_sessions_ = slot_;
+                    frame_session_order_ = session_order_;
+                  } else {
+                    if (strip_count_ >= 2) {
+                      previous_strip_bits_union_ = strip_bits_union_;
+                    }
+                    SessionSlot& slot = slots_[slot_];
+                    slot.candidate = candidate_;
+                    slot.verified_sessions = verified_sessions_;
+                    slot.merged_since_learning = merged_since_learning_;
+                    slot.previous_strip_bits_union = previous_strip_bits_union_;
+                  }
+                  session_open_ = false;
+                  mode_ = Mode::kLearn;
+                  current_select_ = 0;
+                  current_packet_own_ = false;
+                }
+
+                void StripMerge::EndDormantSession() {
+                  bool empty = true;
+                  for (uint32_t k = 0; k < strip_count_; ++k) {
+                    empty &= !strips_[k].draws;
+                  }
+                  if (cooldown_sessions_) {
+                    --cooldown_sessions_;
+                  }
+                  if (empty) {
+                    // Like an empty recorded session, it doesn't take the slot.
+                    frame_sessions_ = slot_;
+                    frame_session_order_ = session_order_;
+                  } else {
+                    SessionSlot& slot = slots_[slot_];
+                    if (strip_count_ >= 2) {
+                      slot.previous_strip_bits_union = strip_bits_union_;
+                    }
+                    --slot.dormant_sessions;
+                  }
+                  if (cvars::strip_merge_log) {
+                    XELOGI("Strip merge: session {} dormant strips {} draws {}",
+                           sessions_, strip_count_,
+                           strip_count_ ? strips_[0].draws : 0);
+                  }
+                  session_open_ = false;
+                  recording_ = false;
+                  dormant_ = false;
+                  mode_ = Mode::kLearn;
+                  current_select_ = 0;
+                  current_packet_own_ = false;
+                }
+
+                bool StripMerge::DeriveLayout(Layout & layout_out,
+                                              bool check_resolves) {
+                  if (strip_count_ < 2) {
+                    Fail("a single strip");
                     return false;
                   }
-                  for (uint32_t i = 0; i < end - begin; ++i) {
-                    if (strip.own_snapshot_values[begin + i].reg !=
-                        first.own_snapshot_values[first_begin + i].reg) {
+                  const Strip& first = strips_[0];
+                  int32_t band_rows = 0;
+                  uint32_t window_br_first = 0;
+                  uint32_t frame_rows = 0;
+                  // The strips are compared draw by draw: every strip draws as
+                  // many times (CompareStrip), and what matters of the strips'
+                  // own register writes is what each draw sees of them. D3D's
+                  // predicated tiling sets every strip's copy destination
+                  // before each strip's resolve, so with more than one resolve
+                  // surface strip k sees its own writes in another order around
+                  // its resolves than strip 0 (575207D7: strip 0 resolves after
+                  // its first and second own writes, strip 1 after its third
+                  // and fourth).
+                  size_t draw_count = first.draw_own_snapshots.size();
+                  auto own_draws = [](const Strip& strip) {
+                    return std::count_if(
+                        strip.draw_kinds.cbegin(), strip.draw_kinds.cend(),
+                        [](uint8_t kind) { return kind & kDrawKindOwn; });
+                  };
+                  for (uint32_t k = 1; k < strip_count_; ++k) {
+                    const Strip& strip = strips_[k];
+                    if (strip.draw_own_snapshots.size() != draw_count) {
                       failure_strip_ = k;
-                      Fail(
-                          "a draw sees strip-own values of other registers "
-                          "between "
-                          "strips");
+                      // D3D can draw into the first tile alone: 425307D5 clears
+                      // it with a quad masked to that tile only, and the later
+                      // tiles start from what the previous one left. Merging
+                      // draws band-addressed draws into every band.
+                      Fail(strip.draw_own_snapshots.size() < draw_count &&
+                                   draw_count -
+                                           strip.draw_own_snapshots.size() ==
+                                       size_t(own_draws(first) -
+                                              own_draws(strip))
+                               ? "a strip-own draw only the first strip does"
+                               : "strips with different draw counts");
+                      return false;
+                    }
+                    if (strip.draw_kinds != first.draw_kinds) {
+                      failure_strip_ = k;
+                      Fail("strip-own draws differ between strips");
                       return false;
                     }
                   }
-                }
-                for (uint32_t i = 0; i < first_end - first_begin; ++i) {
-                  for (uint32_t k = 0; k < strip_count_; ++k) {
-                    const Strip& strip = strips_[k];
-                    values[k] =
-                        strip
-                            .own_snapshot_values
-                                [strip.own_snapshot_starts[checked[k]] + i]
-                            .value;
-                  }
-                  uint32_t reg = first.own_snapshot_values[first_begin + i].reg;
-                  if (reg == XE_GPU_REG_PA_SC_WINDOW_OFFSET ||
-                      reg == XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL ||
-                      reg == XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR) {
-                    for (uint32_t k = 1; k < strip_count_; ++k) {
-                      if (values[k] != values[0]) {
-                        differs |= kWindowDiffers;
-                        if (reg == XE_GPU_REG_PA_SC_WINDOW_OFFSET) {
-                          differs |= kOffsetDiffers;
+                  uint32_t checked[kMaxStrips];
+                  std::fill(std::begin(checked), std::end(checked), UINT32_MAX);
+                  uint32_t values[kMaxStrips];
+                  // Per draw: whether the strips' window offset, and any of
+                  // their window registers, differ at it.
+                  std::vector<uint8_t> window_differs(draw_count, 0);
+                  uint8_t differs = 0;
+                  constexpr uint8_t kOffsetDiffers = 1 << 0,
+                                    kWindowDiffers = 1 << 1;
+                  for (size_t d = 0; d < draw_count; ++d) {
+                    bool same = true;
+                    for (uint32_t k = 0; k < strip_count_; ++k) {
+                      same &= strips_[k].draw_own_snapshots[d] == checked[k];
+                    }
+                    if (same) {
+                      // The previous draw saw the same.
+                      window_differs[d] = differs;
+                      continue;
+                    }
+                    differs = 0;
+                    uint32_t first_begin = 0, first_end = 0;
+                    for (uint32_t k = 0; k < strip_count_; ++k) {
+                      const Strip& strip = strips_[k];
+                      checked[k] = strip.draw_own_snapshots[d];
+                      uint32_t begin = strip.own_snapshot_starts[checked[k]];
+                      uint32_t end =
+                          checked[k] + 1 < strip.own_snapshot_starts.size()
+                              ? strip.own_snapshot_starts[checked[k] + 1]
+                              : uint32_t(strip.own_snapshot_values.size());
+                      if (!k) {
+                        first_begin = begin;
+                        first_end = end;
+                        continue;
+                      }
+                      if (end - begin != first_end - first_begin) {
+                        failure_strip_ = k;
+                        Fail(
+                            "a draw sees strip-own values of other registers "
+                            "between strips");
+                        return false;
+                      }
+                      for (uint32_t i = 0; i < end - begin; ++i) {
+                        if (strip.own_snapshot_values[begin + i].reg !=
+                            first.own_snapshot_values[first_begin + i].reg) {
+                          failure_strip_ = k;
+                          Fail(
+                              "a draw sees strip-own values of other registers "
+                              "between "
+                              "strips");
+                          return false;
                         }
                       }
                     }
+                    for (uint32_t i = 0; i < first_end - first_begin; ++i) {
+                      for (uint32_t k = 0; k < strip_count_; ++k) {
+                        const Strip& strip = strips_[k];
+                        values[k] =
+                            strip
+                                .own_snapshot_values
+                                    [strip.own_snapshot_starts[checked[k]] + i]
+                                .value;
+                      }
+                      uint32_t reg =
+                          first.own_snapshot_values[first_begin + i].reg;
+                      if (reg == XE_GPU_REG_PA_SC_WINDOW_OFFSET ||
+                          reg == XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL ||
+                          reg == XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR) {
+                        for (uint32_t k = 1; k < strip_count_; ++k) {
+                          if (values[k] != values[0]) {
+                            differs |= kWindowDiffers;
+                            if (reg == XE_GPU_REG_PA_SC_WINDOW_OFFSET) {
+                              differs |= kOffsetDiffers;
+                            }
+                          }
+                        }
+                      }
+                      if (!CheckOwnValues(reg, values, first.draw_kinds[d],
+                                          band_rows, window_br_first,
+                                          frame_rows)) {
+                        return false;
+                      }
+                    }
+                    window_differs[d] = differs;
                   }
-                  if (!CheckOwnValues(reg, values, first.draw_kinds[d],
-                                      band_rows, window_br_first, frame_rows)) {
+                  if (!band_rows || !window_br_first) {
+                    Fail("no strip window");
+                    return false;
+                  }
+                  // Merging draws a draw on the strip surface once into the
+                  // frame if its window is the first strip's (IsFrameSpace),
+                  // else into every band as the first strip draws it. That's
+                  // every strip's draw only if the strips' windows differ at a
+                  // draw exactly when it's the first strip's window, the window
+                  // offset moving the vertices and the scissor alike.
+                  if (first.draw_window.size() != draw_count ||
+                      first.draw_window_br.size() != draw_count) {
+                    Fail("draws not seen by CheckDraw");
+                    return false;
+                  }
+                  for (size_t d = 0; d < draw_count; ++d) {
+                    uint8_t window = first.draw_window[d];
+                    if ((first.draw_kinds[d] & kDrawKindResolve) ||
+                        !(window & kDrawWindowBanded)) {
+                      continue;
+                    }
+                    bool frame_space =
+                        first.draw_window_br[d] == window_br_first;
+                    if (frame_space !=
+                        bool(window_differs[d] & kWindowDiffers)) {
+                      if (cvars::strip_merge_log) {
+                        XELOGI(
+                            "Strip merge: draw {} {} the first strip's window, "
+                            "the strips' "
+                            "windows {}",
+                            d, frame_space ? "has" : "doesn't have",
+                            window_differs[d] ? "differ" : "are the same");
+                      }
+                      Fail(frame_space ? "a draw in the first strip's window "
+                                         "that every strip draws "
+                                         "alike"
+                                       : "a draw outside the first strip's "
+                                         "window that the strips' "
+                                         "windows move");
+                      return false;
+                    }
+                    if ((window_differs[d] & kOffsetDiffers) &&
+                        (!(window & kDrawWindowVertexOffset) ||
+                         (window & kDrawWindowScissorOffsetDisabled))) {
+                      Fail(
+                          "a frame-space draw the strip's window offset "
+                          "doesn't move");
+                      return false;
+                    }
+                  }
+                  // The last strip's window: its band, or clipped to the frame.
+                  if (frame_rows <= (strip_count_ - 1) * uint32_t(band_rows) ||
+                      frame_rows > strip_count_ * uint32_t(band_rows)) {
+                    Fail("the last strip's window isn't in its band");
+                    return false;
+                  }
+                  layout_out = Layout();
+                  layout_out.strip_count = strip_count_;
+                  layout_out.band_rows = uint32_t(band_rows);
+                  layout_out.frame_rows = frame_rows;
+                  layout_out.window_br_first = window_br_first;
+                  for (uint32_t k = 0; k < strip_count_; ++k) {
+                    layout_out.strip_bits[k] = strips_[k].bits;
+                  }
+                  layout_out.strip_bits_union = strip_bits_union_;
+                  if (!check_resolves) {
+                    // Merged sessions skip the later strips' resolves, the
+                    // surface is the verified one.
+                    layout_out.pitch_tiles_at_32bpp =
+                        layout_.pitch_tiles_at_32bpp;
+                    layout_out.msaa_samples = layout_.msaa_samples;
+                    layout_out.resolve_bottoms = layout_.resolve_bottoms;
+                    layout_out.resolve_clear_bottoms =
+                        layout_.resolve_clear_bottoms;
+                    return true;
+                  }
+                  if (first.own_resolves.empty()) {
+                    Fail("no strip-own resolve");
+                    return false;
+                  }
+                  for (uint32_t k = 1; k < strip_count_; ++k) {
+                    if (strips_[k].own_resolves.size() !=
+                        first.own_resolves.size()) {
+                      failure_strip_ = k;
+                      Fail("strip-own resolves differ between strips");
+                      return false;
+                    }
+                  }
+                  // The destination rows of the strips must follow each other,
+                  // which also needs whole 32-row texture tiles per strip.
+                  if (band_rows % 32) {
+                    Fail("strips not a multiple of 32 rows");
+                    return false;
+                  }
+                  for (size_t j = 0; j < first.own_resolves.size(); ++j) {
+                    const ResolveRecord& resolve = first.own_resolves[j];
+                    if (j == 0) {
+                      layout_out.pitch_tiles_at_32bpp =
+                          resolve.pitch_tiles_at_32bpp;
+                      layout_out.msaa_samples = resolve.msaa_samples;
+                    }
+                    // The merged first strip resolves every strip's rows into
+                    // its destination. Its height only places the slices of 3D
+                    // textures (2D texture rows follow each other at the
+                    // pitch), D3D gives it as the rows left below the strip
+                    // (Halo 3, 434307D2) or the texture's (575207D7).
+                    reg::RB_COPY_DEST_INFO dest_info;
+                    dest_info.value = resolve.copy_dest_info;
+                    if (dest_info.copy_dest_array) {
+                      Fail("a strip-own resolve to a 3D texture");
+                      return false;
+                    }
+                    // D3D clears the next tile's EDRAM with each tile's resolve
+                    // (545407F2, 575207D7, 434307D2; 425307D5 and 4D530805 in
+                    // every strip but the last). The merged resolve clears the
+                    // bands of the first strips_clearing strips, which must
+                    // clear the same way; the others mustn't clear.
+                    constexpr uint32_t kClearBits = 0x300;
+                    uint32_t clear_bits = resolve.copy_control & kClearBits;
+                    uint32_t strips_clearing = 0;
+                    for (uint32_t k = 0; k < strip_count_; ++k) {
+                      const ResolveRecord& other = strips_[k].own_resolves[j];
+                      uint32_t bits = other.copy_control & kClearBits;
+                      if (bits && bits == clear_bits && strips_clearing == k) {
+                        if (other.clear_color != resolve.clear_color ||
+                            other.clear_color_lo != resolve.clear_color_lo ||
+                            other.clear_depth != resolve.clear_depth) {
+                          failure_strip_ = k;
+                          Fail(
+                              "strip-own resolves that clear with other "
+                              "values");
+                          return false;
+                        }
+                        ++strips_clearing;
+                      } else if (bits) {
+                        failure_strip_ = k;
+                        Fail(
+                            "strip-own resolves that clear in other strips "
+                            "than the first "
+                            "few");
+                        return false;
+                      }
+                    }
+                    if (resolve.is_64bpp || resolve.edram_offset_y ||
+                        resolve.dest_offset_y ||
+                        resolve.height_div_8 * 8 != uint32_t(band_rows) ||
+                        resolve.pitch_tiles_at_32bpp !=
+                            layout_out.pitch_tiles_at_32bpp ||
+                        resolve.msaa_samples != layout_out.msaa_samples) {
+                      Fail("a strip-own resolve that isn't the strip's rows");
+                      return false;
+                    }
+                    uint32_t stride = uint32_t(band_rows) *
+                                      resolve.dest_pitch_aligned *
+                                      resolve.dest_bytes_per_pixel;
+                    for (uint32_t k = 1; k < strip_count_; ++k) {
+                      const ResolveRecord& other = strips_[k].own_resolves[j];
+                      // Every strip but the last resolves its whole band; the
+                      // last one may stop short of its band's bottom, where its
+                      // window or the frame ends.
+                      bool rows_match =
+                          k + 1 < strip_count_
+                              ? other.height_div_8 == resolve.height_div_8
+                              : other.height_div_8 &&
+                                    other.height_div_8 <= resolve.height_div_8;
+                      if (other.edram_info != resolve.edram_info ||
+                          other.coordinate_info != resolve.coordinate_info ||
+                          !rows_match ||
+                          other.copy_dest_info != resolve.copy_dest_info ||
+                          other.copy_dest_coordinate_info !=
+                              resolve.copy_dest_coordinate_info ||
+                          (other.copy_control & ~kClearBits) !=
+                              (resolve.copy_control & ~kClearBits) ||
+                          other.copy_dest_base !=
+                              resolve.copy_dest_base + k * stride ||
+                          (other.dest_height_aligned !=
+                               resolve.dest_height_aligned &&
+                           other.dest_height_aligned +
+                                   k * uint32_t(band_rows) !=
+                               resolve.dest_height_aligned)) {
+                        failure_strip_ = k;
+                        Fail(
+                            "strip-own resolve destinations don't follow each "
+                            "other");
+                        return false;
+                      }
+                    }
+                    uint32_t resolve_bottom =
+                        (strip_count_ - 1) * uint32_t(band_rows) +
+                        strips_[strip_count_ - 1].own_resolves[j].height_div_8 *
+                            8;
+                    layout_out.resolve_bottoms.push_back(resolve_bottom);
+                    layout_out.resolve_clear_bottoms.push_back(
+                        strips_clearing == strip_count_
+                            ? resolve_bottom
+                            : strips_clearing * uint32_t(band_rows));
+                  }
+                  Fail("strips not a whole number of EDRAM tile rows");
+                  return false;
+                }
+                return true;
+              }
+
+              bool StripMerge::CheckOwnValues(
+                  uint32_t reg, const uint32_t* values, uint8_t kind,
+                  int32_t& band_rows, uint32_t& window_br_first,
+                  uint32_t& frame_rows) {
+                // What's read of hi-Z control is the enable bit, by draws
+                // (HashDrawState): 4D5307D5 sets other hi-Z bases per tile.
+                uint32_t mask = UINT32_MAX;
+                if (reg == XE_GPU_REG_RB_HIZCONTROL) {
+                  mask = (kind & kDrawKindResolve) ? 0 : kHiZEnableBit;
+                }
+                bool equal = true;
+                for (uint32_t k = 1; k < strip_count_; ++k) {
+                  equal &= ((values[k] ^ values[0]) & mask) == 0;
+                }
+                if (equal) {
+                  // The same in every strip, as if shared.
+                  return true;
+                }
+                auto set_band_rows = [&](int32_t rows) {
+                  if (rows <= 0 || (band_rows && band_rows != rows)) {
+                    return false;
+                  }
+                  band_rows = rows;
+                  return true;
+                };
+                bool resolve = (kind & kDrawKindResolve) != 0;
+                bool own = (kind & kDrawKindOwn) != 0;
+                if (reg == XE_GPU_REG_RB_COPY_DEST_BASE) {
+                  // Only resolves read it. The strip-own ones are compared with
+                  // their destinations in DeriveLayout; a resolve of every
+                  // strip runs once when merging, so it must resolve to the
+                  // same place in every strip.
+                  if (resolve && !own) {
+                    Fail(
+                        "a resolve in every strip has a strip-own destination");
+                    return false;
+                  }
+                  return true;
+                }
+                if (resolve && !own) {
+                  // A resolve of every strip runs once when merging, with the
+                  // first strip's registers.
+                  if (reg == XE_GPU_REG_PA_SC_WINDOW_OFFSET ||
+                      reg == XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL ||
+                      reg == XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR) {
+                    Fail(
+                        "a resolve in every strip sees the strip's own window");
                     return false;
                   }
                 }
-                window_differs[d] = differs;
-              }
-              if (!band_rows || !window_br_first) {
-                Fail("no strip window");
-                return false;
-              }
-              // Merging draws a draw on the strip surface once into the frame
-              // if its window is the first strip's (IsFrameSpace), else into
-              // every band as the first strip draws it. That's every strip's
-              // draw only if the strips' windows differ at a draw exactly when
-              // it's the first strip's window, the window offset moving the
-              // vertices and the scissor alike.
-              if (first.draw_window.size() != draw_count ||
-                  first.draw_window_br.size() != draw_count) {
-                Fail("draws not seen by CheckDraw");
-                return false;
-              }
-              for (size_t d = 0; d < draw_count; ++d) {
-                uint8_t window = first.draw_window[d];
-                if ((first.draw_kinds[d] & kDrawKindResolve) ||
-                    !(window & kDrawWindowBanded)) {
-                  continue;
+                int32_t values_x[kMaxStrips], values_y[kMaxStrips];
+                int32_t slope_x, slope_y;
+                switch (reg) {
+                  case XE_GPU_REG_PA_SC_WINDOW_OFFSET:
+                    for (uint32_t k = 0; k < strip_count_; ++k) {
+                      values_x[k] = WindowOffsetX(values[k]);
+                      values_y[k] = WindowOffsetY(values[k]);
+                    }
+                    if (!IsLinear(values_x, strip_count_, slope_x) || slope_x) {
+                      // 4E4D07DC tiles 1280x720 as four 320-pixel columns,
+                      // 4E4D07D1 as two of 640.
+                      Fail("tiles side by side (the window offset x varies)");
+                      return false;
+                    }
+                    if (!IsLinear(values_y, strip_count_, slope_y) ||
+                        values_y[0] || !set_band_rows(-slope_y)) {
+                      Fail("the window offset isn't the strip's frame row");
+                      return false;
+                    }
+                    return true;
+                  case XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL:
+                  case XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR: {
+                    for (uint32_t k = 0; k < strip_count_; ++k) {
+                      // The window offset disable bit of TL goes with x.
+                      values_x[k] = int32_t(values[k] & 0x8000FFFF);
+                      values_y[k] = int32_t((values[k] >> 16) & 0x3FFF);
+                    }
+                    // Strip k's window is rows [k, k + 1) * band_rows, the last
+                    // strip's bottom may be clipped to the frame (checked in
+                    // DeriveLayout once band_rows is known).
+                    bool br = reg == XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR;
+                    int32_t rows = br ? values_y[0] : values_y[1];
+                    if (!IsLinear(values_x, strip_count_, slope_x) || slope_x) {
+                      Fail("tiles side by side (the window scissor x varies)");
+                      return false;
+                    }
+                    bool rows_ok = set_band_rows(rows);
+                    for (uint32_t k = 0; rows_ok && k < strip_count_; ++k) {
+                      if (br && k + 1 == strip_count_) {
+                        break;
+                      }
+                      rows_ok = values_y[k] == int32_t(br ? k + 1 : k) * rows;
+                    }
+                    if (!rows_ok) {
+                      Fail("the window scissor isn't the strip's rows");
+                      return false;
+                    }
+                    if (br) {
+                      if ((window_br_first && window_br_first != values[0]) ||
+                          (frame_rows &&
+                           frame_rows !=
+                               uint32_t(values_y[strip_count_ - 1]))) {
+                        Fail("strips with more than one frame size");
+                        return false;
+                      }
+                      window_br_first = values[0];
+                      frame_rows = uint32_t(values_y[strip_count_ - 1]);
+                    }
+                    return true;
+                  }
+                  default:
+                    break;
                 }
-                bool frame_space = first.draw_window_br[d] == window_br_first;
-                if (frame_space != bool(window_differs[d] & kWindowDiffers)) {
+                if (reg < XE_GPU_REG_SHADER_CONSTANT_000_X ||
+                    reg >= XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0) {
                   if (cvars::strip_merge_log) {
                     XELOGI(
-                        "Strip merge: draw {} {} the first strip's window, the "
-                        "strips' "
-                        "windows {}",
-                        d, frame_space ? "has" : "doesn't have",
-                        window_differs[d] ? "differ" : "are the same");
+                        "Strip merge: strip-own register {:04X} varies "
+                        "({:08X}, {:08X}) "
+                        "at a {}",
+                        reg, values[0], values[1],
+                        (kind & kDrawKindResolve) ? "resolve" : "draw");
                   }
-                  Fail(frame_space ? "a draw in the first strip's window that "
-                                     "every strip draws "
-                                     "alike"
-                                   : "a draw outside the first strip's window "
-                                     "that the strips' "
-                                     "windows move");
+                  Fail("a strip-own write to a register merging can't vary");
                   return false;
                 }
-                if ((window_differs[d] & kOffsetDiffers) &&
-                    (!(window & kDrawWindowVertexOffset) ||
-                     (window & kDrawWindowScissorOffsetDisabled))) {
-                  Fail(
-                      "a frame-space draw the strip's window offset doesn't "
-                      "move");
-                  return false;
+                if (resolve) {
+                  // Resolves run no shaders.
+                  return true;
                 }
-              }
-              // The last strip's window: its band, or clipped to the frame.
-              if (frame_rows <= (strip_count_ - 1) * uint32_t(band_rows) ||
-                  frame_rows > strip_count_ * uint32_t(band_rows)) {
-                Fail("the last strip's window isn't in its band");
-                return false;
-              }
-              layout_out = Layout();
-              layout_out.strip_count = strip_count_;
-              layout_out.band_rows = uint32_t(band_rows);
-              layout_out.frame_rows = frame_rows;
-              layout_out.window_br_first = window_br_first;
-              for (uint32_t k = 0; k < strip_count_; ++k) {
-                layout_out.strip_bits[k] = strips_[k].bits;
-              }
-              layout_out.strip_bits_union = strip_bits_union_;
-              if (!check_resolves) {
-                // Merged sessions skip the later strips' resolves, the surface
-                // is the verified one.
-                layout_out.pitch_tiles_at_32bpp = layout_.pitch_tiles_at_32bpp;
-                layout_out.msaa_samples = layout_.msaa_samples;
-                layout_out.resolve_bottoms = layout_.resolve_bottoms;
-                layout_out.resolve_clear_bottoms =
-                    layout_.resolve_clear_bottoms;
-                return true;
-              }
-              if (first.own_resolves.empty()) {
-                Fail("no strip-own resolve");
-                return false;
-              }
-              for (uint32_t k = 1; k < strip_count_; ++k) {
-                if (strips_[k].own_resolves.size() !=
-                    first.own_resolves.size()) {
-                  failure_strip_ = k;
-                  Fail("strip-own resolves differ between strips");
-                  return false;
-                }
-              }
-              // The destination rows of the strips must follow each other,
-              // which also needs whole 32-row texture tiles per strip.
-              if (band_rows % 32) {
-                Fail("strips not a multiple of 32 rows");
-                return false;
-              }
-              for (size_t j = 0; j < first.own_resolves.size(); ++j) {
-                const ResolveRecord& resolve = first.own_resolves[j];
-                if (j == 0) {
-                  layout_out.pitch_tiles_at_32bpp =
-                      resolve.pitch_tiles_at_32bpp;
-                  layout_out.msaa_samples = resolve.msaa_samples;
-                }
-                // The merged first strip resolves every strip's rows into its
-                // destination. Its height only places the slices of 3D textures
-                // (2D texture rows follow each other at the pitch), D3D gives
-                // it as the rows left below the strip (Halo 3, 434307D2) or the
-                // texture's (575207D7).
-                reg::RB_COPY_DEST_INFO dest_info;
-                dest_info.value = resolve.copy_dest_info;
-                if (dest_info.copy_dest_array) {
-                  Fail("a strip-own resolve to a 3D texture");
-                  return false;
-                }
-                // D3D clears the next tile's EDRAM with each tile's resolve
-                // (545407F2, 575207D7, 434307D2; 425307D5 and 4D530805 in every
-                // strip but the last). The merged resolve clears the bands of
-                // the first strips_clearing strips, which must clear the same
-                // way; the others mustn't clear.
-                constexpr uint32_t kClearBits = 0x300;
-                uint32_t clear_bits = resolve.copy_control & kClearBits;
-                uint32_t strips_clearing = 0;
+                // A float constant component that is the strip's frame row (or
+                // its negation), 0 in the first strip, so that the merged first
+                // strip's frame-space pixels get the value of every strip's.
+                float floats[kMaxStrips];
                 for (uint32_t k = 0; k < strip_count_; ++k) {
-                  const ResolveRecord& other = strips_[k].own_resolves[j];
-                  uint32_t bits = other.copy_control & kClearBits;
-                  if (bits && bits == clear_bits && strips_clearing == k) {
-                    if (other.clear_color != resolve.clear_color ||
-                        other.clear_color_lo != resolve.clear_color_lo ||
-                        other.clear_depth != resolve.clear_depth) {
-                      failure_strip_ = k;
-                      Fail("strip-own resolves that clear with other values");
-                      return false;
-                    }
-                    ++strips_clearing;
-                  } else if (bits) {
-                    failure_strip_ = k;
-                    Fail(
-                        "strip-own resolves that clear in other strips than "
-                        "the first "
-                        "few");
-                    return false;
-                  }
+                  std::memcpy(&floats[k], &values[k], sizeof(float));
                 }
-                if (resolve.is_64bpp || resolve.edram_offset_y ||
-                    resolve.dest_offset_y ||
-                    resolve.height_div_8 * 8 != uint32_t(band_rows) ||
-                    resolve.pitch_tiles_at_32bpp !=
-                        layout_out.pitch_tiles_at_32bpp ||
-                    resolve.msaa_samples != layout_out.msaa_samples) {
-                  Fail("a strip-own resolve that isn't the strip's rows");
+                float slope = floats[1] - floats[0];
+                bool linear = floats[0] == 0.0f && slope != 0.0f &&
+                              float(int32_t(slope)) == slope;
+                for (uint32_t k = 2; linear && k < strip_count_; ++k) {
+                  linear = floats[k] == slope * float(k);
+                }
+                if (!linear || !set_band_rows(std::abs(int32_t(slope)))) {
+                  Fail("a strip-own constant isn't the strip's frame row");
                   return false;
                 }
-                uint32_t stride = uint32_t(band_rows) *
-                                  resolve.dest_pitch_aligned *
-                                  resolve.dest_bytes_per_pixel;
-                for (uint32_t k = 1; k < strip_count_; ++k) {
-                  const ResolveRecord& other = strips_[k].own_resolves[j];
-                  // Every strip but the last resolves its whole band; the last
-                  // one may stop short of its band's bottom, where its window
-                  // or the frame ends.
-                  bool rows_match =
-                      k + 1 < strip_count_
-                          ? other.height_div_8 == resolve.height_div_8
-                          : other.height_div_8 &&
-                                other.height_div_8 <= resolve.height_div_8;
-                  if (other.edram_info != resolve.edram_info ||
-                      other.coordinate_info != resolve.coordinate_info ||
-                      !rows_match ||
-                      other.copy_dest_info != resolve.copy_dest_info ||
-                      other.copy_dest_coordinate_info !=
-                          resolve.copy_dest_coordinate_info ||
-                      (other.copy_control & ~kClearBits) !=
-                          (resolve.copy_control & ~kClearBits) ||
-                      other.copy_dest_base !=
-                          resolve.copy_dest_base + k * stride ||
-                      (other.dest_height_aligned !=
-                           resolve.dest_height_aligned &&
-                       other.dest_height_aligned + k * uint32_t(band_rows) !=
-                           resolve.dest_height_aligned)) {
-                    failure_strip_ = k;
-                    Fail(
-                        "strip-own resolve destinations don't follow each "
-                        "other");
-                    return false;
-                  }
-                }
-                uint32_t resolve_bottom =
-                    (strip_count_ - 1) * uint32_t(band_rows) +
-                    strips_[strip_count_ - 1].own_resolves[j].height_div_8 * 8;
-                layout_out.resolve_bottoms.push_back(resolve_bottom);
-                layout_out.resolve_clear_bottoms.push_back(
-                    strips_clearing == strip_count_
-                        ? resolve_bottom
-                        : strips_clearing * uint32_t(band_rows));
+                return true;
               }
-              Fail("strips not a whole number of EDRAM tile rows");
-              return false;
-            }
-            return true;
-            }
 
-            bool StripMerge::CheckOwnValues(uint32_t reg,
-                                            const uint32_t* values,
-                                            uint8_t kind, int32_t& band_rows,
-                                            uint32_t& window_br_first,
-                                            uint32_t& frame_rows) {
-              // What's read of hi-Z control is the enable bit, by draws
-              // (HashDrawState): 4D5307D5 sets other hi-Z bases per tile.
-              uint32_t mask = UINT32_MAX;
-              if (reg == XE_GPU_REG_RB_HIZCONTROL) {
-                mask = (kind & kDrawKindResolve) ? 0 : kHiZEnableBit;
-              }
-              bool equal = true;
-              for (uint32_t k = 1; k < strip_count_; ++k) {
-                equal &= ((values[k] ^ values[0]) & mask) == 0;
-              }
-              if (equal) {
-                // The same in every strip, as if shared.
-                return true;
-              }
-              auto set_band_rows = [&](int32_t rows) {
-                if (rows <= 0 || (band_rows && band_rows != rows)) {
+              bool StripMerge::FindFirstStripDraws(std::vector<uint32_t> &
+                                                   draws_out) const {
+                draws_out.clear();
+                // Learning sessions hash every draw's state. A draw of the
+                // first strip that doesn't match the second strip's next one
+                // must be the first strip's own (not a resolve: own resolves
+                // are compared per strip in DeriveLayout).
+                const Strip& first = strips_[0];
+                const Strip& second = strips_[1];
+                if (first.draw_states.size() != first.draw_kinds.size() ||
+                    second.draw_states.size() != second.draw_kinds.size() ||
+                    first.draw_kinds.size() <= second.draw_kinds.size()) {
                   return false;
                 }
-                band_rows = rows;
-                return true;
-              };
-              bool resolve = (kind & kDrawKindResolve) != 0;
-              bool own = (kind & kDrawKindOwn) != 0;
-              if (reg == XE_GPU_REG_RB_COPY_DEST_BASE) {
-                // Only resolves read it. The strip-own ones are compared with
-                // their destinations in DeriveLayout; a resolve of every strip
-                // runs once when merging, so it must resolve to the same place
-                // in every strip.
-                if (resolve && !own) {
-                  Fail("a resolve in every strip has a strip-own destination");
-                  return false;
-                }
-                return true;
-              }
-              if (resolve && !own) {
-                // A resolve of every strip runs once when merging, with the
-                // first strip's registers.
-                if (reg == XE_GPU_REG_PA_SC_WINDOW_OFFSET ||
-                    reg == XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL ||
-                    reg == XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR) {
-                  Fail("a resolve in every strip sees the strip's own window");
-                  return false;
-                }
-              }
-              int32_t values_x[kMaxStrips], values_y[kMaxStrips];
-              int32_t slope_x, slope_y;
-              switch (reg) {
-                case XE_GPU_REG_PA_SC_WINDOW_OFFSET:
-                  for (uint32_t k = 0; k < strip_count_; ++k) {
-                    values_x[k] = WindowOffsetX(values[k]);
-                    values_y[k] = WindowOffsetY(values[k]);
+                size_t j = 0;
+                for (size_t i = 0; i < first.draw_kinds.size(); ++i) {
+                  if (j < second.draw_kinds.size() &&
+                      first.draw_kinds[i] == second.draw_kinds[j] &&
+                      first.draw_states[i] == second.draw_states[j]) {
+                    ++j;
+                    continue;
                   }
-                  if (!IsLinear(values_x, strip_count_, slope_x) || slope_x) {
-                    // 4E4D07DC tiles 1280x720 as four 320-pixel columns,
-                    // 4E4D07D1 as two of 640.
-                    Fail("tiles side by side (the window offset x varies)");
+                  if (first.draw_kinds[i] != kDrawKindOwn) {
+                    draws_out.clear();
                     return false;
                   }
-                  if (!IsLinear(values_y, strip_count_, slope_y) ||
-                      values_y[0] || !set_band_rows(-slope_y)) {
-                    Fail("the window offset isn't the strip's frame row");
-                    return false;
-                  }
-                  return true;
-                case XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL:
-                case XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR: {
-                  for (uint32_t k = 0; k < strip_count_; ++k) {
-                    // The window offset disable bit of TL goes with x.
-                    values_x[k] = int32_t(values[k] & 0x8000FFFF);
-                    values_y[k] = int32_t((values[k] >> 16) & 0x3FFF);
-                  }
-                  // Strip k's window is rows [k, k + 1) * band_rows, the last
-                  // strip's bottom may be clipped to the frame (checked in
-                  // DeriveLayout once band_rows is known).
-                  bool br = reg == XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR;
-                  int32_t rows = br ? values_y[0] : values_y[1];
-                  if (!IsLinear(values_x, strip_count_, slope_x) || slope_x) {
-                    Fail("tiles side by side (the window scissor x varies)");
-                    return false;
-                  }
-                  bool rows_ok = set_band_rows(rows);
-                  for (uint32_t k = 0; rows_ok && k < strip_count_; ++k) {
-                    if (br && k + 1 == strip_count_) {
-                      break;
-                    }
-                    rows_ok = values_y[k] == int32_t(br ? k + 1 : k) * rows;
-                  }
-                  if (!rows_ok) {
-                    Fail("the window scissor isn't the strip's rows");
-                    return false;
-                  }
-                  if (br) {
-                    if ((window_br_first && window_br_first != values[0]) ||
-                        (frame_rows &&
-                         frame_rows != uint32_t(values_y[strip_count_ - 1]))) {
-                      Fail("strips with more than one frame size");
-                      return false;
-                    }
-                    window_br_first = values[0];
-                    frame_rows = uint32_t(values_y[strip_count_ - 1]);
-                  }
-                  return true;
+                  draws_out.push_back(uint32_t(i));
                 }
-                default:
-                  break;
-              }
-              if (reg < XE_GPU_REG_SHADER_CONSTANT_000_X ||
-                  reg >= XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0) {
-                if (cvars::strip_merge_log) {
-                  XELOGI(
-                      "Strip merge: strip-own register {:04X} varies ({:08X}, "
-                      "{:08X}) "
-                      "at a {}",
-                      reg, values[0], values[1],
-                      (kind & kDrawKindResolve) ? "resolve" : "draw");
-                }
-                Fail("a strip-own write to a register merging can't vary");
-                return false;
-              }
-              if (resolve) {
-                // Resolves run no shaders.
-                return true;
-              }
-              // A float constant component that is the strip's frame row (or
-              // its negation), 0 in the first strip, so that the merged first
-              // strip's frame-space pixels get the value of every strip's.
-              float floats[kMaxStrips];
-              for (uint32_t k = 0; k < strip_count_; ++k) {
-                std::memcpy(&floats[k], &values[k], sizeof(float));
-              }
-              float slope = floats[1] - floats[0];
-              bool linear = floats[0] == 0.0f && slope != 0.0f &&
-                            float(int32_t(slope)) == slope;
-              for (uint32_t k = 2; linear && k < strip_count_; ++k) {
-                linear = floats[k] == slope * float(k);
-              }
-              if (!linear || !set_band_rows(std::abs(int32_t(slope)))) {
-                Fail("a strip-own constant isn't the strip's frame row");
-                return false;
-              }
-              return true;
-            }
-
-            bool StripMerge::FindFirstStripDraws(
-                std::vector<uint32_t>& draws_out) const {
-              draws_out.clear();
-              // Learning sessions hash every draw's state. A draw of the first
-              // strip that doesn't match the second strip's next one must be
-              // the first strip's own (not a resolve: own resolves are compared
-              // per strip in DeriveLayout).
-              const Strip& first = strips_[0];
-              const Strip& second = strips_[1];
-              if (first.draw_states.size() != first.draw_kinds.size() ||
-                  second.draw_states.size() != second.draw_kinds.size() ||
-                  first.draw_kinds.size() <= second.draw_kinds.size()) {
-                return false;
-              }
-              size_t j = 0;
-              for (size_t i = 0; i < first.draw_kinds.size(); ++i) {
-                if (j < second.draw_kinds.size() &&
-                    first.draw_kinds[i] == second.draw_kinds[j] &&
-                    first.draw_states[i] == second.draw_states[j]) {
-                  ++j;
-                  continue;
-                }
-                if (first.draw_kinds[i] != kDrawKindOwn) {
+                if (j != second.draw_kinds.size()) {
                   draws_out.clear();
                   return false;
                 }
-                draws_out.push_back(uint32_t(i));
-              }
-              if (j != second.draw_kinds.size()) {
-                draws_out.clear();
-                return false;
-              }
-              return true;
-            }
-
-            bool StripMerge::DropFirstStripDraws(
-                const std::vector<uint32_t>& draws) {
-              if (draws.empty()) {
                 return true;
               }
-              Strip& first = strips_[0];
-              for (uint32_t draw : draws) {
-                if (draw >= first.draw_kinds.size() ||
-                    first.draw_kinds[draw] != kDrawKindOwn) {
-                  failure_strip_ = 0;
-                  Fail("a draw only the first strip does isn't its own");
-                  return false;
-                }
-              }
-              // Every vector indexed by draw, without the dropped ones.
-              auto drop = [&draws](auto& per_draw) {
-                if (per_draw.size() <= draws.back()) {
-                  return;
-                }
-                size_t out = 0, next = 0;
-                for (size_t i = 0; i < per_draw.size(); ++i) {
-                  if (next < draws.size() && draws[next] == i) {
-                    ++next;
-                    continue;
-                  }
-                  per_draw[out++] = per_draw[i];
-                }
-                per_draw.resize(out);
-              };
-              drop(first.draw_kinds);
-              drop(first.draw_window_br);
-              drop(first.draw_window);
-              drop(first.draw_own_snapshots);
-              drop(first.draw_own_states);
-              drop(first.draw_states);
-              first.own_draw_vertices.erase(
-                  std::remove_if(first.own_draw_vertices.begin(),
-                                 first.own_draw_vertices.end(),
-                                 [&draws](const Strip::OwnDrawVertices& v) {
-                                   return std::binary_search(
-                                       draws.cbegin(), draws.cend(), v.draw);
-                                 }),
-                  first.own_draw_vertices.end());
-              first.draws -= std::min(first.draws, uint32_t(draws.size()));
-              return true;
-            }
 
-            bool StripMerge::CheckMasks() {
-              // A mask naming some strips but not all is an object the game
-              // culled per strip (4D530AA4 predicates objects on the strips
-              // they overlap, masks a and 28 over strips 3, c and 30): the
-              // strips draw different things. A mask naming part of one strip's
-              // bits runs in that strip alone, as its own packet (4D5307D5
-              // masks its first tile's clear quad and resolves 2, its second
-              // tile's resolves 8, over strips 3 and c).
-              for (uint32_t k = 0; k < strip_count_; ++k) {
-                for (const Record& record : strips_[k].records) {
-                  uint64_t mask = record.mask & strip_bits_union_;
-                  if (!mask || mask == strip_bits_union_) {
-                    continue;
-                  }
-                  bool one_strip = false;
-                  for (uint32_t i = 0; i < strip_count_ && !one_strip; ++i) {
-                    one_strip = !(mask & ~strips_[i].bits);
-                  }
-                  if (!one_strip) {
-                    failure_strip_ = k;
-                    Fail(
-                        "bin masks naming some strips but not all (objects "
-                        "culled per "
-                        "strip)");
+              bool StripMerge::DropFirstStripDraws(
+                  const std::vector<uint32_t>& draws) {
+                if (draws.empty()) {
+                  return true;
+                }
+                Strip& first = strips_[0];
+                for (uint32_t draw : draws) {
+                  if (draw >= first.draw_kinds.size() ||
+                      first.draw_kinds[draw] != kDrawKindOwn) {
+                    failure_strip_ = 0;
+                    Fail("a draw only the first strip does isn't its own");
                     return false;
                   }
                 }
+                // Every vector indexed by draw, without the dropped ones.
+                auto drop = [&draws](auto& per_draw) {
+                  if (per_draw.size() <= draws.back()) {
+                    return;
+                  }
+                  size_t out = 0, next = 0;
+                  for (size_t i = 0; i < per_draw.size(); ++i) {
+                    if (next < draws.size() && draws[next] == i) {
+                      ++next;
+                      continue;
+                    }
+                    per_draw[out++] = per_draw[i];
+                  }
+                  per_draw.resize(out);
+                };
+                drop(first.draw_kinds);
+                drop(first.draw_window_br);
+                drop(first.draw_window);
+                drop(first.draw_own_snapshots);
+                drop(first.draw_own_states);
+                drop(first.draw_states);
+                first.own_draw_vertices.erase(
+                    std::remove_if(first.own_draw_vertices.begin(),
+                                   first.own_draw_vertices.end(),
+                                   [&draws](const Strip::OwnDrawVertices& v) {
+                                     return std::binary_search(
+                                         draws.cbegin(), draws.cend(), v.draw);
+                                   }),
+                    first.own_draw_vertices.end());
+                first.draws -= std::min(first.draws, uint32_t(draws.size()));
+                return true;
               }
-              return true;
-            }
 
-            // So a vertex is 7 dwords: x, y, z, then the interpolated color.
-            first.vertex_shader_hash != kD3DTilingClearVertexShader ||
-                last.vertex_shader_hash != kD3DTilingClearVertexShader ||
-                const Strip& first = strips_[0];
-            const Strip& strip = strips_[index];
-            auto classify = [this](const Record& record, uint64_t bits) {
-              uint64_t mask = record.mask & strip_bits_union_;
-              if (mask == strip_bits_union_) {
-                return 0;  // Shared.
-              }
-              if (mask && !(mask & ~bits)) {
-                return 1;  // Own, compared through what the draws see of them.
-              }
-              if (!mask) {
-                // Bits outside the strips (above bit 31, 4D530919's bit 32) are
-                // selected the same way for every strip at a point: compared
-                // where they run. First tile only: not compared.
-                return (record.mask & ~kFirstTileBit) && record.executed ? 0
-                                                                         : 1;
-              }
-              if (!(mask & bits)) {
-                // Another strip's. One that ran here through bits above the
-                // strips' isn't compared with anything: partial.
-                return record.executed ? 2 : 1;
-              }
-              return 2;  // Partial.
-            };
-            size_t i = 0, j = 0;
-            for (;;) {
-              while (i < first.records.size()) {
-                int cls = classify(first.records[i], first.bits);
-                if (cls == 2) {
-                  failure_strip_ = 0;
-                  Fail("a bin mask covering some strips but not all");
-                  return false;
+              bool StripMerge::CheckMasks() {
+                // A mask naming some strips but not all is an object the game
+                // culled per strip (4D530AA4 predicates objects on the strips
+                // they overlap, masks a and 28 over strips 3, c and 30): the
+                // strips draw different things. A mask naming part of one
+                // strip's bits runs in that strip alone, as its own packet
+                // (4D5307D5 masks its first tile's clear quad and resolves 2,
+                // its second tile's resolves 8, over strips 3 and c).
+                for (uint32_t k = 0; k < strip_count_; ++k) {
+                  for (const Record& record : strips_[k].records) {
+                    uint64_t mask = record.mask & strip_bits_union_;
+                    if (!mask || mask == strip_bits_union_) {
+                      continue;
+                    }
+                    bool one_strip = false;
+                    for (uint32_t i = 0; i < strip_count_ && !one_strip; ++i) {
+                      one_strip = !(mask & ~strips_[i].bits);
+                    }
+                    if (!one_strip) {
+                      failure_strip_ = k;
+                      Fail(
+                          "bin masks naming some strips but not all (objects "
+                          "culled per "
+                          "strip)");
+                      return false;
+                    }
+                  }
                 }
-                if (!cls) {
+                return true;
+              }
+
+              // So a vertex is 7 dwords: x, y, z, then the interpolated color.
+              first.vertex_shader_hash != kD3DTilingClearVertexShader ||
+                  last.vertex_shader_hash != kD3DTilingClearVertexShader ||
+                  const Strip& first = strips_[0];
+              const Strip& strip = strips_[index];
+              auto classify = [this](const Record& record, uint64_t bits) {
+                uint64_t mask = record.mask & strip_bits_union_;
+                if (mask == strip_bits_union_) {
+                  return 0;  // Shared.
+                }
+                if (mask && !(mask & ~bits)) {
+                  return 1;  // Own, compared through what the draws see of
+                             // them.
+                }
+                if (!mask) {
+                  // Bits outside the strips (above bit 31, 4D530919's bit 32)
+                  // are selected the same way for every strip at a point:
+                  // compared where they run. First tile only: not compared.
+                  return (record.mask & ~kFirstTileBit) && record.executed ? 0
+                                                                           : 1;
+                }
+                if (!(mask & bits)) {
+                  // Another strip's. One that ran here through bits above the
+                  // strips' isn't compared with anything: partial.
+                  return record.executed ? 2 : 1;
+                }
+                return 2;  // Partial.
+              };
+              size_t i = 0, j = 0;
+              for (;;) {
+                while (i < first.records.size()) {
+                  int cls = classify(first.records[i], first.bits);
+                  if (cls == 2) {
+                    failure_strip_ = 0;
+                    Fail("a bin mask covering some strips but not all");
+                    return false;
+                  }
+                  if (!cls) {
+                    break;
+                  }
+                  ++i;
+                }
+                while (j < strip.records.size()) {
+                  int cls = classify(strip.records[j], strip.bits);
+                  if (cls == 2) {
+                    failure_strip_ = index;
+                    Fail("a bin mask covering some strips but not all");
+                    return false;
+                  }
+                  if (!cls) {
+                    break;
+                  }
+                  ++j;
+                }
+                bool first_end = i >= first.records.size();
+                bool strip_end = j >= strip.records.size();
+                if (first_end || strip_end) {
+                  if (first_end != strip_end) {
+                    failure_strip_ = index;
+                    Fail("strips with different shared packet counts");
+                    return false;
+                  }
                   break;
+                }
+                if (first.records[i].hash != strip.records[j].hash ||
+                    first.records[i].opcode != strip.records[j].opcode) {
+                  failure_strip_ = index;
+                  if (cvars::strip_merge_log) {
+                    XELOGI(
+                        "Strip merge: strip {} shared packet {} (opcode "
+                        "{:02X}) differs",
+                        index, j, strip.records[j].opcode);
+                  }
+                  Fail("shared rendering state differs between strips");
+                  return false;
                 }
                 ++i;
-              }
-              while (j < strip.records.size()) {
-                int cls = classify(strip.records[j], strip.bits);
-                if (cls == 2) {
-                  failure_strip_ = index;
-                  Fail("a bin mask covering some strips but not all");
-                  return false;
-                }
-                if (!cls) {
-                  break;
-                }
                 ++j;
               }
-              bool first_end = i >= first.records.size();
-              bool strip_end = j >= strip.records.size();
-              if (first_end || strip_end) {
-                if (first_end != strip_end) {
+              if (first.own_draw_vertices != strip.own_draw_vertices) {
+                failure_strip_ = index;
+                if (cvars::strip_merge_log) {
+                  XELOGI(
+                      "Strip merge: strip {} has {} strip-own draws with "
+                      "vertices, the "
+                      "first {}",
+                      index, strip.own_draw_vertices.size(),
+                      first.own_draw_vertices.size());
+                }
+                Fail("a strip-own draw's vertices differ between strips");
+                failure_strip_ = index;
+                if (cvars::strip_merge_log) {
+                  std::string words;
+                  for (size_t w = 0; w < a.words.size() && w < b.words.size();
+                       ++w) {
+                    float fa, fb;
+                    std::memcpy(&fa, &a.words[w], sizeof(float));
+                    std::memcpy(&fb, &b.words[w], sizeof(float));
+                    words += fmt::format(" {}/{}", fa, fb);
+                  }
+                  XELOGI(
+                      "Strip merge: strip {} own draw {} (vertex shader "
+                      "{:016X}, rows "
+                      "are band rows {}/{}, {}/{} dwords) differs from the "
+                      "first "
+                      "strip's:{}",
+                      index, b.draw, b.vertex_shader_hash, a.rows_are_band_rows,
+                      b.rows_are_band_rows, a.words.size(), b.words.size(),
+                      words);
+                }
+                Fail("a strip-own draw's vertices differ between strips");
+                return false;
+              }
+              if (strip.draws != first.draws) {
+                failure_strip_ = index;
+                Fail("strips with different draw counts");
+                return false;
+              }
+              // Learning sessions hash every draw's state; merged sessions only
+              // what it sees of the strips' own registers (the later strips
+              // skip their draws).
+              if (first.draw_states.size() != strip.draw_states.size() ||
+                  first.draw_own_states.size() !=
+                      strip.draw_own_states.size()) {
+                failure_strip_ = index;
+                Fail("strips with different draw counts");
+                return false;
+              }
+              for (size_t d = 0; d < first.draw_states.size(); ++d) {
+                if (first.draw_states[d] != strip.draw_states[d]) {
                   failure_strip_ = index;
-                  Fail("strips with different shared packet counts");
+                  if (cvars::strip_merge_log) {
+                    XELOGI("Strip merge: strip {} draw {} sees different state",
+                           index, d);
+                  }
+                  Fail("a draw sees different inherited state between strips");
                   return false;
                 }
-                break;
               }
-              if (first.records[i].hash != strip.records[j].hash ||
-                  first.records[i].opcode != strip.records[j].opcode) {
-                failure_strip_ = index;
-                if (cvars::strip_merge_log) {
-                  XELOGI(
-                      "Strip merge: strip {} shared packet {} (opcode {:02X}) "
-                      "differs",
-                      index, j, strip.records[j].opcode);
+              for (size_t d = 0; d < first.draw_own_states.size(); ++d) {
+                if (first.draw_own_states[d] != strip.draw_own_states[d]) {
+                  failure_strip_ = index;
+                  if (cvars::strip_merge_log) {
+                    XELOGI(
+                        "Strip merge: strip {} draw {} sees different own "
+                        "state",
+                        index, d);
+                  }
+                  Fail("a draw sees different strip-own state between strips");
+                  return false;
                 }
-                Fail("shared rendering state differs between strips");
-                return false;
               }
-              ++i;
-              ++j;
-            }
-            if (first.own_draw_vertices != strip.own_draw_vertices) {
-              failure_strip_ = index;
-              if (cvars::strip_merge_log) {
-                XELOGI(
-                    "Strip merge: strip {} has {} strip-own draws with "
-                    "vertices, the "
-                    "first {}",
-                    index, strip.own_draw_vertices.size(),
-                    first.own_draw_vertices.size());
-              }
-              Fail("a strip-own draw's vertices differ between strips");
-              failure_strip_ = index;
-              if (cvars::strip_merge_log) {
-                std::string words;
-                for (size_t w = 0; w < a.words.size() && w < b.words.size();
-                     ++w) {
-                  float fa, fb;
-                  std::memcpy(&fa, &a.words[w], sizeof(float));
-                  std::memcpy(&fb, &b.words[w], sizeof(float));
-                  words += fmt::format(" {}/{}", fa, fb);
-                }
-                XELOGI(
-                    "Strip merge: strip {} own draw {} (vertex shader {:016X}, "
-                    "rows "
-                    "are band rows {}/{}, {}/{} dwords) differs from the first "
-                    "strip's:{}",
-                    index, b.draw, b.vertex_shader_hash, a.rows_are_band_rows,
-                    b.rows_are_band_rows, a.words.size(), b.words.size(),
-                    words);
-              }
-              Fail("a strip-own draw's vertices differ between strips");
-              return false;
-            }
-            if (strip.draws != first.draws) {
-              failure_strip_ = index;
-              Fail("strips with different draw counts");
-              return false;
-            }
-            // Learning sessions hash every draw's state; merged sessions only
-            // what it sees of the strips' own registers (the later strips skip
-            // their draws).
-            if (first.draw_states.size() != strip.draw_states.size() ||
-                first.draw_own_states.size() != strip.draw_own_states.size()) {
-              failure_strip_ = index;
-              Fail("strips with different draw counts");
-              return false;
-            }
-            for (size_t d = 0; d < first.draw_states.size(); ++d) {
-              if (first.draw_states[d] != strip.draw_states[d]) {
-                failure_strip_ = index;
-                if (cvars::strip_merge_log) {
-                  XELOGI("Strip merge: strip {} draw {} sees different state",
-                         index, d);
-                }
-                Fail("a draw sees different inherited state between strips");
-                return false;
-              }
-            }
-            for (size_t d = 0; d < first.draw_own_states.size(); ++d) {
-              if (first.draw_own_states[d] != strip.draw_own_states[d]) {
-                failure_strip_ = index;
-                if (cvars::strip_merge_log) {
-                  XELOGI(
-                      "Strip merge: strip {} draw {} sees different own state",
-                      index, d);
-                }
-                Fail("a draw sees different strip-own state between strips");
-                return false;
-              }
-            }
-            return true;
+              return true;
             }
 
             void StripMerge::OnPacketType3(
@@ -1499,6 +1587,16 @@ DEFINE_bool(strip_merge, true,
               Strip& strip = strips_[strip_index_];
               ++strip.draws;
               first_strip_draw_ = false;
+              if (!recording_) {
+                return true;
+              }
+              if (failed_ && mode_ == Mode::kLearn) {
+                // Nothing more to learn from it: the rest runs unrecorded (it
+                // has drawn, it takes its slot).
+                recording_ = false;
+                merge_planned_ = false;
+                return true;
+              }
               if (merge_planned_) {
                 merge_planned_ = false;
                 if (!failed_ && strip_index_ == 0) {
