@@ -37,8 +37,9 @@ struct RecordHeader {
   uint64_t key_high;
   uint32_t entry_point_length;
   uint32_t metallib_length;
+  uint32_t used_buffer_mask;
 };
-static_assert(sizeof(RecordHeader) == 24);
+static_assert(sizeof(RecordHeader) == 32);
 
 // The main executable's LC_UUID: every link makes a new one.
 std::string ExecutableUuid() {
@@ -159,86 +160,86 @@ void MetalShaderLibraryCache::Open(const std::filesystem::path& path,
       if (end > data.size()) {
         break;
       }
-      locations_[Key{record.key_low, record.key_high}] =
-          Location{entry_point_offset, record.entry_point_length,
-                   metallib_offset, record.metallib_length};
-      offset = end;
-      valid_end = end;
+      locations_[Key{record.key_low, record.key_high}] = Location {
+        offset = end;
+        valid_end = end;
+      }
     }
+
+    if (matches) {
+      // Drop a record cut short, then add to the file.
+      if (valid_end != data.size()) {
+        std::filesystem::resize_file(path, valid_end, ec);
+        data.resize(valid_end);
+      }
+      file_ = xe::filesystem::OpenFile(path, "ab");
+    } else {
+      locations_.clear();
+      data.clear();
+      file_ = xe::filesystem::OpenFile(path, "wb");
+      if (file_) {
+        const uint32_t fingerprint_length = uint32_t(fingerprint.size());
+        std::fwrite(kMagic, 1, sizeof(kMagic), file_);
+        std::fwrite(&fingerprint_length, sizeof(fingerprint_length), 1, file_);
+        std::fwrite(fingerprint.data(), 1, fingerprint.size(), file_);
+        std::fflush(file_);
+      }
+    }
+    if (!file_) {
+      XELOGW("Metal shader library cache: can't open {}",
+             xe::strip_pii(xe::path_to_utf8(path)));
+      locations_.clear();
+      return;
+    }
+    data_ = std::move(data);
+    XELOGI("Metal shader library cache: {} translated shaders on disk{}",
+           locations_.size(), matches ? "" : " (new file for this build)");
   }
 
-  if (matches) {
-    // Drop a record cut short, then add to the file.
-    if (valid_end != data.size()) {
-      std::filesystem::resize_file(path, valid_end, ec);
-      data.resize(valid_end);
-    }
-    file_ = xe::filesystem::OpenFile(path, "ab");
-  } else {
-    locations_.clear();
-    data.clear();
-    file_ = xe::filesystem::OpenFile(path, "wb");
+  void MetalShaderLibraryCache::Close() {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (file_) {
-      const uint32_t fingerprint_length = uint32_t(fingerprint.size());
-      std::fwrite(kMagic, 1, sizeof(kMagic), file_);
-      std::fwrite(&fingerprint_length, sizeof(fingerprint_length), 1, file_);
-      std::fwrite(fingerprint.data(), 1, fingerprint.size(), file_);
-      std::fflush(file_);
+      if (hits_ || misses_) {
+        XELOGI("Metal shader library cache: {} loaded, {} translated", hits_,
+               misses_);
+      }
+      std::fclose(file_);
+      file_ = nullptr;
     }
-  }
-  if (!file_) {
-    XELOGW("Metal shader library cache: can't open {}",
-           xe::strip_pii(xe::path_to_utf8(path)));
+    data_.clear();
+    data_.shrink_to_fit();
     locations_.clear();
-    return;
+    stored_.clear();
+    hits_ = 0;
+    misses_ = 0;
   }
-  data_ = std::move(data);
-  XELOGI("Metal shader library cache: {} translated shaders on disk{}",
-         locations_.size(), matches ? "" : " (new file for this build)");
-}
 
-void MetalShaderLibraryCache::Close() {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (file_) {
-    if (hits_ || misses_) {
-      XELOGI("Metal shader library cache: {} loaded, {} translated", hits_,
-             misses_);
+  bool MetalShaderLibraryCache::Find(const Key& key, Entry& entry_out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!file_) {
+      return false;
     }
-    std::fclose(file_);
-    file_ = nullptr;
+    auto it = locations_.find(key);
+    if (it == locations_.end()) {
+      ++misses_;
+      return false;
+    }
+    const Location& location = it->second;
+    entry_out.entry_point_name.assign(
+        reinterpret_cast<const char*>(data_.data() +
+                                      location.entry_point_offset),
+        location.entry_point_length);
+    entry_out.metallib.assign(
+        data_.data() + location.metallib_offset,
+        data_.data() + location.metallib_offset + location.metallib_length);
+    entry_out.used_buffer_mask = location.used_buffer_mask;
+    ++hits_;
+    return true;
   }
-  data_.clear();
-  data_.shrink_to_fit();
-  locations_.clear();
-  stored_.clear();
-  hits_ = 0;
-  misses_ = 0;
-}
-
-bool MetalShaderLibraryCache::Find(const Key& key, Entry& entry_out) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!file_) {
-    return false;
-  }
-  auto it = locations_.find(key);
-  if (it == locations_.end()) {
-    ++misses_;
-    return false;
-  }
-  const Location& location = it->second;
-  entry_out.entry_point_name.assign(
-      reinterpret_cast<const char*>(data_.data() + location.entry_point_offset),
-      location.entry_point_length);
-  entry_out.metallib.assign(
-      data_.data() + location.metallib_offset,
-      data_.data() + location.metallib_offset + location.metallib_length);
-  ++hits_;
-  return true;
-}
 
 void MetalShaderLibraryCache::Store(const Key& key,
                                     const std::vector<uint8_t>& metallib,
-                                    const std::string& entry_point_name) {
+                                    const std::string& entry_point_name,
   if (metallib.empty() || metallib.size() > kMaxRecordBytes ||
       entry_point_name.size() > 256) {
     return;
@@ -247,28 +248,29 @@ void MetalShaderLibraryCache::Store(const Key& key,
   if (!file_ || locations_.count(key) || !stored_.emplace(key, true).second) {
     return;
   }
-  RecordHeader record{key.low, key.high, uint32_t(entry_point_name.size()),
-                      uint32_t(metallib.size())};
-  // One write per record, so a stop between records leaves whole ones.
-  std::vector<uint8_t> bytes(sizeof(record) + entry_point_name.size() +
-                             metallib.size());
-  std::memcpy(bytes.data(), &record, sizeof(record));
-  std::memcpy(bytes.data() + sizeof(record), entry_point_name.data(),
-              entry_point_name.size());
-  std::memcpy(bytes.data() + sizeof(record) + entry_point_name.size(),
-              metallib.data(), metallib.size());
-  std::fwrite(bytes.data(), 1, bytes.size(), file_);
-  std::fflush(file_);
+  RecordHeader record{
+    key.low, key.high, uint32_t(entry_point_name.size()),
+        uint32_t(metallib.size()), used_buffer_mask,
+        // One write per record, so a stop between records leaves whole ones.
+        std::vector<uint8_t> bytes(sizeof(record) + entry_point_name.size() +
+                                   metallib.size());
+    std::memcpy(bytes.data(), &record, sizeof(record));
+    std::memcpy(bytes.data() + sizeof(record), entry_point_name.data(),
+                entry_point_name.size());
+    std::memcpy(bytes.data() + sizeof(record) + entry_point_name.size(),
+                metallib.data(), metallib.size());
+    std::fwrite(bytes.data(), 1, bytes.size(), file_);
+    std::fflush(file_);
 }
 
 uint32_t MetalShaderLibraryCache::hits() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return hits_;
+    std::lock_guard<std::mutex> lock(mutex_);
+    return hits_;
 }
 
 uint32_t MetalShaderLibraryCache::misses() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return misses_;
+    std::lock_guard<std::mutex> lock(mutex_);
+    return misses_;
 }
 
 }  // namespace metal
