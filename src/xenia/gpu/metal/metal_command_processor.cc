@@ -2640,6 +2640,12 @@ bool MetalCommandProcessor::SetupContext() {
   }
   render_target_cache_->SetStripMerge(&strip_merge_);
   strip_merge_.SetBackend(this);
+  if (render_target_cache_) {
+    render_target_cache_->SetUnfinishedGpuWritesQuery(
+        [this](uint32_t address, uint32_t length) {
+          return UnfinishedGpuWriteSubmission(address, length) != 0;
+        });
+  }
 
   // Fallback for query segment normalization when no draw pinned a scale.
   zpd_draw_resolution_scale_x_ = texture_cache_->draw_resolution_scale_x();
@@ -3250,6 +3256,86 @@ void MetalCommandProcessor::ResolveReadCallbackThunk(
       EndCommandBuffer(CommandBufferKind::kSubmissionWait);
     }
     AwaitSubmissionCompletion(resolve_last_submission_);
+    NoteGpuWait(GpuWaitReason::kResolveBeforeGuestRead, wait_start_ns);
+  }
+
+  void MetalCommandProcessor::NoteWatchedGpuWrite(uint32_t address,
+                                                  uint32_t length) {
+    if (!length || address >= SharedMemory::kBufferSize) {
+      return;
+    }
+    length = std::min(length, SharedMemory::kBufferSize - address);
+    watched_gpu_writes_last_submission_ =
+        std::max(watched_gpu_writes_last_submission_, GetCurrentSubmission());
+    watched_gpu_writes_page_min_ =
+        std::min(watched_gpu_writes_page_min_, address >> 12);
+    watched_gpu_writes_page_max_ =
+        std::max(watched_gpu_writes_page_max_, (address + length - 1) >> 12);
+  }
+
+  uint64_t MetalCommandProcessor::UnfinishedGpuWriteSubmission(
+      uint32_t address, uint32_t length) {
+    if (watched_gpu_writes_page_min_ > watched_gpu_writes_page_max_ ||
+        !length) {
+      return 0;
+    }
+    // As TranslatePhysical masks.
+    address &= 0x1FFFFFFF;
+    uint32_t first_page = address >> 12;
+    uint32_t last_page =
+        uint32_t(std::min(uint64_t(address) + length - 1,
+                          uint64_t(SharedMemory::kBufferSize - 1)) >>
+                 12);
+    if (first_page > watched_gpu_writes_page_max_ ||
+        last_page < watched_gpu_writes_page_min_) {
+      return 0;
+    }
+    uint64_t completed = GetCompletedSubmission();
+    if (watched_gpu_writes_last_submission_ <= completed) {
+      watched_gpu_writes_page_min_ = UINT32_MAX;
+      watched_gpu_writes_page_max_ = 0;
+      return 0;
+    }
+    if (!resolve_page_owners_) {
+      return 0;
+    }
+    first_page = std::max(first_page, watched_gpu_writes_page_min_);
+    last_page = std::min(last_page, watched_gpu_writes_page_max_);
+    uint64_t submission = 0;
+    uint64_t last_owner_key = 0;
+    std::unique_lock<std::mutex> lock(resolve_read_mutex_, std::defer_lock);
+    for (uint32_t page = first_page; page <= last_page; ++page) {
+      uint64_t owner_key =
+          resolve_page_owners_[page].load(std::memory_order_relaxed);
+      if (!owner_key || owner_key == last_owner_key) {
+        continue;
+      }
+      last_owner_key = owner_key;
+      if (!lock.owns_lock()) {
+        lock.lock();
+      }
+      auto owner_it = resolve_owners_.find(owner_key);
+      // Not in_guest_ram: a fault's bounded wait sets it without completion.
+      if (owner_it != resolve_owners_.end() && owner_it->second.copyable &&
+          owner_it->second.submission > completed) {
+        submission = std::max(submission, owner_it->second.submission);
+      }
+    }
+    return submission;
+  }
+
+  void MetalCommandProcessor::AwaitGpuWritesTo(uint32_t physical_address,
+                                               uint32_t length) {
+    uint64_t submission =
+        UnfinishedGpuWriteSubmission(physical_address, length);
+    if (!submission) {
+      return;
+    }
+    int64_t wait_start_ns = GetSteadyTimeNs();
+    if (submission >= submission_current_ && current_command_buffer_) {
+      EndCommandBuffer(CommandBufferKind::kSubmissionWait);
+    }
+    AwaitSubmissionCompletion(submission);
     NoteGpuWait(GpuWaitReason::kResolveBeforeGuestRead, wait_start_ns);
   }
 
@@ -4770,6 +4856,7 @@ void MetalCommandProcessor::ResolveReadCallbackThunk(
     Shader* MetalCommandProcessor::LoadShaderAtAddress(
         xenos::ShaderType shader_type, uint32_t guest_address,
         uint32_t dword_count) {
+      AwaitGpuWritesTo(guest_address, dword_count * sizeof(uint32_t));
       const uint32_t* host_address =
           memory_->TranslatePhysical<const uint32_t*>(guest_address);
       const uint32_t stage = uint32_t(shader_type);
@@ -4902,6 +4989,13 @@ void MetalCommandProcessor::ResolveReadCallbackThunk(
       // A CPU read arrived before the submission of the resolve it reads.
       if (resolve_submit_wanted_.load(std::memory_order_relaxed)) {
         SubmitWantedResolve();
+      }
+      // Guest indices (or adaptive tessellation factors in their place) are
+      // read on this thread: by the primitive processor, the draw extent
+      // estimator and the tessellation factor copy.
+      if (index_buffer_info) {
+        AwaitGpuWritesTo(index_buffer_info->guest_base,
+                         uint32_t(index_buffer_info->length));
       }
 
       // Check for copy mode
@@ -7646,1812 +7740,1851 @@ void MetalCommandProcessor::ResolveReadCallbackThunk(
       if (!render_target_cache_) {
         EndRenderEncoder();
       }
-    }
-    MTL::CommandBuffer* copy_command_buffer = EnsureCommandBuffer();
-    if (!copy_command_buffer) {
-      XELOGE("MetalCommandProcessor::IssueCopy: failed to get command buffer");
-      EndRenderEncoder();
-      return false;
-    }
-
-    if (!render_target_cache_) {
-      XELOGW("MetalCommandProcessor::IssueCopy - No render target cache");
-      return true;
-    }
-
-    uint32_t written_address = 0;
-    uint32_t written_length = 0;
-
-    if (render_target_cache_) {
-      render_target_cache_->SetStripMergeKeepCarries(false);
-    }
-    // Strip merge (strip_merge.h): a strip-own resolve of the merged first
-    // strip resolves every strip's rows. Its source is the strip-merged render
-    // target as one rectangle (GetStripMergedResolveRectangle), so the tile
-    // resolve can read every band from the open merged pass.
-    uint32_t strip_merge_resolve_clear_bottom = 0;
-    uint32_t strip_merge_resolve_bottom =
-        strip_merge_.recording()
-            ? strip_merge_.NoteResolve(trace_writer_,
-                                       strip_merge_resolve_clear_bottom)
-            : 0;
-    render_target_cache_->SetStripMergeResolveBottom(
-        strip_merge_resolve_bottom, strip_merge_resolve_clear_bottom);
-    bool resolved = render_target_cache_->Resolve(
-        *memory_, written_address, written_length, copy_command_buffer);
-    render_target_cache_->SetStripMergeResolveBottom(0);
-    // The pass ends at the resolve, unless a tile resolve kept it open,
-    // recording what it wrote.
-    if (!render_target_cache_->last_resolve_kept_pass()) {
-      EndRenderEncoder();
-    }
-    if (!resolved) {
-      XELOGE("MetalCommandProcessor::IssueCopy - Resolve failed");
-      return false;
-    }
-
-    if (!written_length) {
-      // Keep the submission open for no-op copies and let primary-buffer end,
-      // swap, or explicit sync points choose the commit boundary.
-      return true;
-    }
-
-    // The resolve overwrote any export output here, so no fence need await it.
-    ClearMemexportPages(written_address, written_length);
-    // With zero-copy the resolve writes guest RAM itself, which the guest may
-    // read once a fence or interrupt tells it the GPU got past the resolve.
-    if (shared_memory_->is_zero_copy()) {
-      resolve_last_submission_ = submission_current_;
-      // With the read watch, a CPU access of the output waits for this
-      // submission instead, so guest signals needn't
-      // (GetHeldGpuWritesSubmission).
-      if (ResolveReadWatchActive() &&
-          IsResolveDestinationResident(written_address, written_length)) {
-        NoteResolveForReadback(written_address, written_length, false);
-        // lazy submission.
-        if (AdaptiveResolveSubmitsEarly(
-                MakeReadbackResolveKey(written_address, written_length))) {
-          EndResolveSubmission();
-        }
-      } else {
-        resolve_unwatched_last_submission_ = submission_current_;
+      {
+        // The resolve rectangle is read from vertex buffer 0 on this thread
+        // (draw_util::GetResolveInfo).
+        xenos::xe_gpu_vertex_fetch_t resolve_vertices =
+            register_file_->GetVertexFetch(0);
+        AwaitGpuWritesTo(resolve_vertices.address << 2,
+                         resolve_vertices.size << 2);
       }
-    }
-
-    // Later work in the submission that reads the output (draws, texture loads
-    // encoded into the same command buffer) is ordered after the resolve on the
-    // GPU, so the submission stays open. The pending output only makes the end
-    // of the primary buffer commit it.
-    copy_resolve_writes_pending_ = true;
-    return true;
-  }
-
-  void MetalCommandProcessor::OnGammaRamp256EntryTableValueWritten() {
-    gamma_ramp_256_entry_table_up_to_date_ = false;
-  }
-
-  void MetalCommandProcessor::OnGammaRampPWLValueWritten() {
-    gamma_ramp_pwl_up_to_date_ = false;
-  }
-
-  MetalCommandProcessor::RegisterRangeClass
-  MetalCommandProcessor::ClassifyRegisterRange(uint32_t start_index,
-                                               uint32_t num_registers) {
-    const uint32_t end = start_index + num_registers;
-    auto within = [&](uint32_t first, uint32_t last) {
-      return start_index >= first && end <= last + 1;
-    };
-    auto overlaps = [&](uint32_t first, uint32_t last) {
-      return start_index <= last && first < end;
-    };
-    if (end < start_index || end > RegisterFile::kRegisterCount) {
-      return RegisterRangeClass::kPerRegister;
-    }
-    if (within(XE_GPU_REG_SHADER_CONSTANT_000_X,
-               XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 - 1)) {
-      return RegisterRangeClass::kFloatConstants;
-    }
-    if (within(XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0,
-               XE_GPU_REG_SHADER_CONSTANT_FETCH_31_5)) {
-      return RegisterRangeClass::kFetchConstants;
-    }
-    if (within(XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031,
-               XE_GPU_REG_SHADER_CONSTANT_LOOP_31)) {
-      return RegisterRangeClass::kBoolLoopConstants;
-    }
-    // HandleSpecialRegisterWrite runs for the scratch, coherency and gamma ramp
-    // registers, and a range mixing a shader constant class with anything else
-    // needs the per-register dirtying.
-    if (overlaps(XE_GPU_REG_SCRATCH_REG0, XE_GPU_REG_SCRATCH_REG7) ||
-        overlaps(XE_GPU_REG_COHER_STATUS_HOST, XE_GPU_REG_COHER_STATUS_HOST) ||
-        overlaps(XE_GPU_REG_DC_LUT_RW_INDEX, XE_GPU_REG_DC_LUT_30_COLOR) ||
-        overlaps(XE_GPU_REG_SHADER_CONSTANT_000_X,
-                 XE_GPU_REG_SHADER_CONSTANT_FETCH_31_5) ||
-        overlaps(XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031,
-                 XE_GPU_REG_SHADER_CONSTANT_LOOP_31)) {
-      return RegisterRangeClass::kPerRegister;
-    }
-    return RegisterRangeClass::kOrdinary;
-  }
-
-  void MetalCommandProcessor::WriteRegistersFromMem(
-      uint32_t start_index, uint32_t* base, uint32_t num_registers) {
-    const RegisterRangeClass range_class =
-        ClassifyRegisterRange(start_index, num_registers);
-    if (range_class == RegisterRangeClass::kPerRegister) {
-      CommandProcessor::WriteRegistersFromMem(start_index, base, num_registers);
-      return;
-    }
-    WriteRegisterRangeFromMem(range_class, start_index, base, num_registers);
-  }
-
-  void MetalCommandProcessor::WriteRegisterRangeFromRing(
-      xe::RingBuffer * ring, uint32_t base, uint32_t num_registers) {
-    const RegisterRangeClass range_class =
-        ClassifyRegisterRange(base, num_registers);
-    if (range_class == RegisterRangeClass::kPerRegister) {
-      CommandProcessor::WriteRegisterRangeFromRing(ring, base, num_registers);
-      return;
-    }
-    // A range wrapping around the end of the ring is read in two parts.
-    RingBuffer::ReadRange range =
-        ring->BeginRead(num_registers * sizeof(uint32_t));
-    const uint32_t first_registers =
-        uint32_t(range.first_length / sizeof(uint32_t));
-    WriteRegisterRangeFromMem(
-        range_class, base,
-        reinterpret_cast<uint32_t*>(const_cast<uint8_t*>(range.first)),
-        first_registers);
-    if (range.second) {
-      WriteRegisterRangeFromMem(
-          range_class, base + first_registers,
-          reinterpret_cast<uint32_t*>(const_cast<uint8_t*>(range.second)),
-          num_registers - first_registers);
-    }
-    ring->EndRead(range);
-  }
-
-  void MetalCommandProcessor::WriteRegisterRangeFromMem(
-      RegisterRangeClass range_class, uint32_t start_index, uint32_t* base,
-      uint32_t num_registers) {
-    if (!num_registers) {
-      return;
-    }
-    xe::copy_and_swap_32_unaligned(&register_file_->values[start_index], base,
-                                   num_registers);
-    switch (range_class) {
-      case RegisterRangeClass::kFloatConstants: {
-        // A write to a constant the current shader uses dirties its stage
-        // whether or not the value changed, matching the per-register path.
-        const uint32_t first_constant =
-            (start_index - XE_GPU_REG_SHADER_CONSTANT_000_X) >> 2;
-        const uint32_t last_constant = (start_index + num_registers - 1 -
-                                        XE_GPU_REG_SHADER_CONSTANT_000_X) >>
-                                       2;
-        auto touches_live = [&](const uint64_t* constant_map,
-                                uint32_t stage_first_constant) {
-          if (last_constant < stage_first_constant ||
-              first_constant >= stage_first_constant + 256) {
-            return false;
-          }
-          const uint32_t first_index =
-              std::max(first_constant, stage_first_constant) -
-              stage_first_constant;
-          const uint32_t last_index =
-              std::min(last_constant, stage_first_constant + 255) -
-              stage_first_constant;
-          for (uint32_t word = first_index >> 6; word <= last_index >> 6;
-               ++word) {
-            uint64_t mask = ~uint64_t(0);
-            if (word == first_index >> 6) {
-              mask &= ~uint64_t(0) << (first_index & 63);
-            }
-            if (word == last_index >> 6) {
-              mask &= ~uint64_t(0) >> (63 - (last_index & 63));
-            }
-            if (constant_map[word] & mask) {
-              return true;
-            }
-          }
-          return false;
-        };
-        msl_float_constants_dirty_vertex_ =
-            msl_float_constants_dirty_vertex_ ||
-            touches_live(msl_current_float_constant_map_vertex_.data(), 0);
-        msl_float_constants_dirty_pixel_ =
-            msl_float_constants_dirty_pixel_ ||
-            touches_live(msl_current_float_constant_map_pixel_.data(), 256);
-      } break;
-      case RegisterRangeClass::kFetchConstants: {
-        msl_fetch_constants_dirty_ = true;
-        if (texture_cache_) {
-          const uint32_t dword_start =
-              start_index - XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0;
-          const uint32_t first_fetch = dword_start / 6;
-          const uint32_t last_fetch = (dword_start + num_registers - 1) / 6;
-          texture_cache_->TextureFetchConstantsWrittenIfChanged(first_fetch,
-                                                                last_fetch);
-        }
-      } break;
-      case RegisterRangeClass::kBoolLoopConstants:
-        msl_bool_loop_constants_dirty_ = true;
-        break;
-      default:
-        break;
-    }
-  }
-
-  void MetalCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
-    CommandProcessor::WriteRegister(index, value);
-
-    if (index >= XE_GPU_REG_SHADER_CONSTANT_000_X &&
-        index <= XE_GPU_REG_SHADER_CONSTANT_511_W) {
-      const uint32_t float_constant_index =
-          (index - XE_GPU_REG_SHADER_CONSTANT_000_X) >> 2;
-      const uint32_t stage_constant_index = float_constant_index & 0xFF;
-      const uint32_t map_index = stage_constant_index >> 6;
-      const uint64_t map_bit = uint64_t(1) << (stage_constant_index & 63);
-      if (float_constant_index >= 256) {
-        if (msl_current_float_constant_map_pixel_[map_index] & map_bit) {
-          msl_float_constants_dirty_pixel_ = true;
-        }
-      } else {
-        if (msl_current_float_constant_map_vertex_[map_index] & map_bit) {
-          msl_float_constants_dirty_vertex_ = true;
-        }
-      }
-    } else if (index >= XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 &&
-               index <= XE_GPU_REG_SHADER_CONSTANT_LOOP_31) {
-      msl_bool_loop_constants_dirty_ = true;
-    } else if (index >= XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 &&
-               index <= XE_GPU_REG_SHADER_CONSTANT_FETCH_31_5) {
-      msl_fetch_constants_dirty_ = true;
-      if (texture_cache_) {
-        const uint32_t fetch_index =
-            (index - XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0) / 6;
-        texture_cache_->TextureFetchConstantsWrittenIfChanged(fetch_index,
-                                                              fetch_index);
-      }
-    }
-  }
-
-  MTL::CommandBuffer* MetalCommandProcessor::EnsureCommandBuffer() {
-    SCOPE_profile_cpu_f("gpu");
-    ProcessCompletedSubmissions();
-    if (current_command_buffer_) {
-      return current_command_buffer_;
-    }
-    if (!command_queue_) {
-      XELOGE("EnsureCommandBuffer: no command queue");
-      return nullptr;
-    }
-
-    EnsureCommandBufferAutoreleasePool();
-
-    // Note: commandBuffer() returns an autoreleased object, we must retain it.
-    {
-      SCOPE_profile_cpu_i("gpu", "MetalCommandProcessor::QueueCommandBuffer");
-      uint64_t wait_start = xe::Clock::QueryHostTickCount();
-      current_command_buffer_ = command_queue_->commandBuffer();
-      gpu_timing.wait_ticks.fetch_add(
-          xe::Clock::QueryHostTickCount() - wait_start,
-          std::memory_order_relaxed);
-    }
-    if (!current_command_buffer_) {
-      XELOGE("EnsureCommandBuffer: failed to create command buffer");
-      DrainCommandBufferAutoreleasePool();
-      return nullptr;
-    }
-    current_command_buffer_->retain();
-    if (debug_labels_) {
-      current_command_buffer_->setLabel(
-          NS::String::string("XeniaCommandBuffer", NS::UTF8StringEncoding));
-    }
-    command_buffer_render_passes_ = 0;
-
-    if (!UseDxilPath() && !EnsureSpirvUniformBuffer()) {
-      static auto last_ensure_uniforms_fail_log =
-          std::chrono::steady_clock::time_point{};
-      const auto now = std::chrono::steady_clock::now();
-      if (now - last_ensure_uniforms_fail_log >= std::chrono::seconds(1)) {
-        last_ensure_uniforms_fail_log = now;
+      MTL::CommandBuffer* copy_command_buffer = EnsureCommandBuffer();
+      if (!copy_command_buffer) {
         XELOGE(
-            "EnsureCommandBuffer: failed to prepare SPIRV-Cross uniforms "
-            "buffer");
+            "MetalCommandProcessor::IssueCopy: failed to get command buffer");
+        EndRenderEncoder();
+        return false;
       }
-      current_command_buffer_->release();
-      current_command_buffer_ = nullptr;
-      DrainCommandBufferAutoreleasePool();
-      return nullptr;
-    }
 
-    ++submission_current_;
-    ++command_buffer_kind_counts_[size_t(next_submission_kind_)];
-    next_submission_kind_ = CommandBufferKind::kSubmissionOther;
-    AddGpuTimeHandler(current_command_buffer_);
-    pending_completion_handlers_.fetch_add(1, std::memory_order_relaxed);
-    current_command_buffer_->addCompletedHandler(
-        [this,
-         submission = submission_current_](MTL::CommandBuffer* command_buffer) {
-          // For the adaptive early submit, before the submission counts as
-          // complete.
-          double gpu_time =
-              command_buffer->GPUEndTime() - command_buffer->GPUStartTime();
-          size_t adaptive_slot = size_t(submission & (kAdaptiveRingSize - 1));
-          adaptive_gpu_ns_[adaptive_slot].store(
-              gpu_time > 0.0 ? uint64_t(gpu_time * 1e9) : 0,
-              std::memory_order_relaxed);
-          adaptive_gpu_submission_[adaptive_slot].store(
-              submission, std::memory_order_release);
-          {
-            std::lock_guard<std::mutex> lock(completion_mutex_);
-            completed_command_buffers_.fetch_add(1, std::memory_order_release);
-            completion_cond_.notify_all();
-          }
-          // Publish callback completion after its final owner access and
-          // unlock.
-          pending_completion_handlers_.fetch_sub(1, std::memory_order_release);
-        });
+      if (!render_target_cache_) {
+        XELOGW("MetalCommandProcessor::IssueCopy - No render target cache");
+        return true;
+      }
 
-    if (primitive_processor_) {
-      primitive_processor_->BeginSubmission();
-    }
-    if (texture_cache_) {
-      texture_cache_->BeginSubmission(submission_current_);
-    }
-    if (primitive_processor_ && !frame_open_) {
-      primitive_processor_->BeginFrame();
+      uint32_t written_address = 0;
+      uint32_t written_length = 0;
+
       if (render_target_cache_) {
-        render_target_cache_->BeginFrame();
-        render_target_cache_->AdvanceRenderTargetUseFrame();
+        render_target_cache_->SetStripMergeKeepCarries(false);
       }
-      if (texture_cache_) {
-        texture_cache_->BeginFrame();
+      // Strip merge (strip_merge.h): a strip-own resolve of the merged first
+      // strip resolves every strip's rows. Its source is the strip-merged
+      // render target as one rectangle (GetStripMergedResolveRectangle), so the
+      // tile resolve can read every band from the open merged pass.
+      uint32_t strip_merge_resolve_clear_bottom = 0;
+      uint32_t strip_merge_resolve_bottom =
+          strip_merge_.recording()
+              ? strip_merge_.NoteResolve(trace_writer_,
+                                         strip_merge_resolve_clear_bottom)
+              : 0;
+      render_target_cache_->SetStripMergeResolveBottom(
+          strip_merge_resolve_bottom, strip_merge_resolve_clear_bottom);
+      bool resolved = render_target_cache_->Resolve(
+          *memory_, written_address, written_length, copy_command_buffer);
+      render_target_cache_->SetStripMergeResolveBottom(0);
+      // The pass ends at the resolve, unless a tile resolve kept it open,
+      // recording what it wrote.
+      if (!render_target_cache_->last_resolve_kept_pass()) {
+        EndRenderEncoder();
       }
-      frame_open_ = true;
-    }
-
-    return current_command_buffer_;
-  }
-
-  void MetalCommandProcessor::ProcessCompletedSubmissions() {
-    const uint64_t completed =
-        completed_command_buffers_.load(std::memory_order_relaxed);
-    while (!closed_frames_.empty() &&
-           closed_frames_.front().last_submission <= completed) {
-      frame_completed_ = closed_frames_.front().frame;
-      closed_frames_.pop_front();
-    }
-    if (completed <= submission_completed_processed_) {
-      return;
-    }
-    submission_completed_processed_ = completed;
-    if (primitive_processor_) {
-      primitive_processor_->CompletedSubmissionUpdated();
-    }
-    if (texture_cache_) {
-      texture_cache_->CompletedSubmissionUpdated(completed);
-    }
-  }
-
-  void MetalCommandProcessor::EnsureCommandBufferAutoreleasePool() {
-    if (command_buffer_autorelease_pool_) {
-      return;
-    }
-    command_buffer_autorelease_pool_ = NS::AutoreleasePool::alloc()->init();
-  }
-
-  void MetalCommandProcessor::DrainCommandBufferAutoreleasePool() {
-    if (!command_buffer_autorelease_pool_) {
-      return;
-    }
-    command_buffer_autorelease_pool_->release();
-    command_buffer_autorelease_pool_ = nullptr;
-  }
-
-  void MetalCommandProcessor::ResetMslRenderEncoderStateCache() {
-    msl_bound_vertex_texture_count_ = 0;
-    msl_bound_pixel_texture_count_ = 0;
-    msl_bound_vertex_sampler_count_ = 0;
-    msl_bound_pixel_sampler_count_ = 0;
-    msl_bound_vertex_texture_binding_uid_ = 0;
-    msl_bound_pixel_texture_binding_uid_ = 0;
-    msl_bound_vertex_sampler_binding_uid_ = 0;
-    msl_bound_pixel_sampler_binding_uid_ = 0;
-    msl_bound_vertex_textures_.fill(nullptr);
-    msl_bound_pixel_textures_.fill(nullptr);
-    msl_bound_vertex_samplers_.fill(nullptr);
-    msl_bound_pixel_samplers_.fill(nullptr);
-    msl_bound_shared_memory_buffer_ = nullptr;
-    msl_bound_vertex_argument_buffer_ = nullptr;
-    msl_bound_pixel_argument_buffer_ = nullptr;
-    msl_bound_vertex_argument_buffer_offset_ = 0;
-    msl_bound_pixel_argument_buffer_offset_ = 0;
-    msl_bound_vertex_argument_buffer_offset_valid_ = false;
-    msl_bound_pixel_argument_buffer_offset_valid_ = false;
-    msl_bound_null_buffer_ = nullptr;
-    msl_bound_uniforms_buffer_ = nullptr;
-    msl_bound_uniforms_vs_base_offset_ = 0;
-    msl_bound_uniforms_ps_base_offset_ = 0;
-    msl_bound_uniforms_offsets_valid_ = false;
-    msl_bound_pipeline_state_ = nullptr;
-    msl_viewport_valid_ = false;
-    msl_scissor_valid_ = false;
-    msl_rasterizer_state_valid_ = false;
-    msl_depth_stencil_state_ = nullptr;
-    msl_stencil_reference_valid_ = false;
-    msl_stencil_reference_ = 0;
-    render_encoder_buffers_ = {};
-    ff_blend_factor_valid_ = false;
-    ResetRenderEncoderResourceUsage();
-  }
-
-  void
-  MetalCommandProcessor::InvalidateRenderEncoderStateAfterDrawPassTransfers(
-      MetalRenderTargetCache::DrawPassTransferEncoderMutationMask mutations) {
-    if (!mutations) {
-      return;
-    }
-    using RTC = MetalRenderTargetCache;
-    if (mutations & RTC::kDrawPassTransferEncoderMutationPipeline) {
-      msl_bound_pipeline_state_ = nullptr;
-    }
-    if (mutations & RTC::kDrawPassTransferEncoderMutationDepthStencil) {
-      msl_depth_stencil_state_ = nullptr;
-    }
-    if (mutations & RTC::kDrawPassTransferEncoderMutationStencilReference) {
-      msl_stencil_reference_valid_ = false;
-    }
-    if (mutations & RTC::kDrawPassTransferEncoderMutationViewport) {
-      msl_viewport_valid_ = false;
-    }
-    if (mutations & RTC::kDrawPassTransferEncoderMutationScissor) {
-      msl_scissor_valid_ = false;
-    }
-    if (mutations & RTC::kDrawPassTransferEncoderMutationRasterizer) {
-      msl_rasterizer_state_valid_ = false;
-    }
-    // Transfer draws through the DXIL path bind their own descriptor heap and
-    // argument buffer at the Metal Shader Converter's bind points, which the
-    // mask doesn't name.
-    render_encoder_buffers_ = {};
-    // For the MSL path, shared memory sits at buffer slot 0 and the constant
-    // buffers from slot 1, both stages, and its textures start at fragment
-    // texture 0.
-    if (mutations & (RTC::kDrawPassTransferEncoderMutationVertexSlot0 |
-                     RTC::kDrawPassTransferEncoderMutationFragmentSlot0)) {
-      msl_bound_shared_memory_buffer_ = nullptr;
-    }
-    if (mutations & (RTC::kDrawPassTransferEncoderMutationVertexSlot1 |
-                     RTC::kDrawPassTransferEncoderMutationFragmentSlot1)) {
-      msl_bound_uniforms_offsets_valid_ = false;
-    }
-    if (mutations & RTC::kDrawPassTransferEncoderMutationFragmentTextures) {
-      msl_bound_pixel_textures_.fill(nullptr);
-      msl_bound_pixel_texture_count_ = 0;
-      msl_bound_pixel_texture_binding_uid_ = 0;
-    }
-  }
-
-  void MetalCommandProcessor::ResetMslCrossEncoderReuseCaches() {
-    msl_last_argbuf_vertex_textures_.fill(nullptr);
-    msl_last_argbuf_vertex_texture_count_ = 0;
-    msl_last_argbuf_vertex_samplers_.fill(nullptr);
-    msl_last_argbuf_vertex_sampler_count_ = 0;
-    msl_last_argbuf_vertex_buffer_ = nullptr;
-    msl_last_argbuf_vertex_offset_ = 0;
-    msl_last_argbuf_vertex_translation_ = nullptr;
-    msl_last_argbuf_vertex_encoded_length_ = 0;
-    msl_last_argbuf_vertex_layout_uid_ = 0;
-    msl_last_argbuf_pixel_textures_.fill(nullptr);
-    msl_last_argbuf_pixel_texture_count_ = 0;
-    msl_last_argbuf_pixel_samplers_.fill(nullptr);
-    msl_last_argbuf_pixel_sampler_count_ = 0;
-    msl_last_argbuf_pixel_buffer_ = nullptr;
-    msl_last_argbuf_pixel_offset_ = 0;
-    msl_last_argbuf_pixel_translation_ = nullptr;
-    msl_last_argbuf_pixel_encoded_length_ = 0;
-    msl_last_argbuf_pixel_layout_uid_ = 0;
-  }
-
-  MTL::ComputeCommandEncoder* MetalCommandProcessor::BeginSharedComputeEncoder(
-      MTL::CommandBuffer * command_buffer,
-      MetalBufferHazards::Encoder * *hazards_out) {
-    if (!command_buffer || command_buffer != current_command_buffer_) {
-      return nullptr;
-    }
-    if (!shared_compute_encoder_) {
-      EndRenderEncoder();
-      shared_compute_encoder_ = command_buffer->computeCommandEncoder();
-      if (!shared_compute_encoder_) {
-        return nullptr;
+      if (!resolved) {
+        XELOGE("MetalCommandProcessor::IssueCopy - Resolve failed");
+        return false;
       }
-      shared_compute_encoder_->retain();
-      shared_compute_command_buffer_ = command_buffer;
-      if (shared_memory_ && shared_memory_->hazards()) {
-        shared_compute_hazards_.Begin(*shared_memory_->hazards(),
-                                      command_buffer, shared_compute_encoder_);
+
+      if (!written_length) {
+        // Keep the submission open for no-op copies and let primary-buffer end,
+        // swap, or explicit sync points choose the commit boundary.
+        return true;
       }
-    }
-    *hazards_out = &shared_compute_hazards_;
-    return shared_compute_encoder_;
-  }
 
-  void MetalCommandProcessor::EndSharedComputeEncoder() {
-    if (shared_compute_encoder_) {
-      shared_compute_hazards_.End();
-      shared_compute_encoder_->endEncoding();
-      shared_compute_encoder_->release();
-      shared_compute_encoder_ = nullptr;
-      shared_compute_command_buffer_ = nullptr;
-    }
-    // Fences written with no pass open go before the next encoder. A pass
-    // begins only after this, so no pass is open while they're pending.
-    if (shader_done_fences_outside_pass_) {
-      assert_null(current_render_encoder_);
-      EncodeDeferredShaderDoneFences();
-    }
-  }
+      // The resolve overwrote any export output here, so no fence need await
+      // it.
+      ClearMemexportPages(written_address, written_length);
+      // With zero-copy the resolve writes guest RAM itself, which the guest may
+      // read once a fence or interrupt tells it the GPU got past the resolve.
+      if (shared_memory_->is_zero_copy()) {
+        resolve_last_submission_ = submission_current_;
+        // With the read watch, a CPU access of the output waits for this
+        // submission instead, so guest signals needn't
+        // (GetHeldGpuWritesSubmission).
+        if (ResolveReadWatchActive() &&
+            IsResolveDestinationResident(written_address, written_length)) {
+          NoteResolveForReadback(written_address, written_length, false);
+          NoteWatchedGpuWrite(written_address, written_length);
+          // A destination read recently is submitted only once a read really
+          // arrives before its submission (SubmitWantedResolve).
+          resolve_submit_requested_ = false;
+          // Still submitted now for a destination whose accesses would wait for
+          // a lazy submission.
+          if (AdaptiveResolveSubmitsEarly(
+                  MakeReadbackResolveKey(written_address, written_length))) {
+            EndResolveSubmission();
+          }
+        } else {
+          resolve_unwatched_last_submission_ = submission_current_;
+        }
+      }
 
-  bool MetalCommandProcessor::ExactShadersRequired(bool memexport_used) const {
-    return memexport_used ||
-           (zpd_mode_ != ZPDMode::kFake && !zpd_force_fake_fallback_ &&
-            zpd_current_report_.handle != kInvalidReportHandle);
-  }
-
-  bool MetalCommandProcessor::EncodeHeldDrawPassTransfers() {
-    if (!render_target_cache_) {
+      // Later work in the submission that reads the output (draws, texture
+      // loads encoded into the same command buffer) is ordered after the
+      // resolve on the GPU, so the submission stays open. The pending output
+      // only makes the end of the primary buffer commit it.
+      copy_resolve_writes_pending_ = true;
       return true;
     }
-    const bool in_pass = render_target_cache_->ReleaseHeldDrawPassTransfers();
-    if (!render_target_cache_->HasPendingDrawPassTransfers()) {
-      return true;
-    }
-    if (!in_pass || !current_render_encoder_) {
-      return render_target_cache_->FlushPendingDrawPassTransfers();
-    }
-    // As at the head of the pass, after the clear quads that ran ahead of them.
-    CloseQuerySegment();
-    MetalRenderTargetCache::DrawPassTransferEncoderMutationMask mutations =
-        MetalRenderTargetCache::kDrawPassTransferEncoderMutationNone;
-    bool transfers_encoded =
-        render_target_cache_->EncodePendingDrawPassTransfers(
-            current_render_encoder_, current_render_pass_descriptor_,
-            &mutations);
-    InvalidateRenderEncoderStateAfterDrawPassTransfers(mutations);
-    if (!transfers_encoded) {
-      EndRenderEncoder();
-      return render_target_cache_->FlushPendingDrawPassTransfers();
-    }
-    return true;
-  }
 
-  void MetalCommandProcessor::EndRenderEncoder() {
-    SCOPE_profile_cpu_f("gpu");
-    // Transfers held behind clear quads in this pass belong to it.
-    if (current_render_encoder_ && render_target_cache_ &&
-        render_target_cache_->DrawPassTransfersHeldInPass()) {
-      EncodeHeldDrawPassTransfers();
-      if (!current_render_encoder_) {
+    void MetalCommandProcessor::OnGammaRamp256EntryTableValueWritten() {
+      gamma_ramp_256_entry_table_up_to_date_ = false;
+    }
+
+    void MetalCommandProcessor::OnGammaRampPWLValueWritten() {
+      gamma_ramp_pwl_up_to_date_ = false;
+    }
+
+    MetalCommandProcessor::RegisterRangeClass
+    MetalCommandProcessor::ClassifyRegisterRange(uint32_t start_index,
+                                                 uint32_t num_registers) {
+      const uint32_t end = start_index + num_registers;
+      auto within = [&](uint32_t first, uint32_t last) {
+        return start_index >= first && end <= last + 1;
+      };
+      auto overlaps = [&](uint32_t first, uint32_t last) {
+        return start_index <= last && first < end;
+      };
+      if (end < start_index || end > RegisterFile::kRegisterCount) {
+        return RegisterRangeClass::kPerRegister;
+      }
+      if (within(XE_GPU_REG_SHADER_CONSTANT_000_X,
+                 XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 - 1)) {
+        return RegisterRangeClass::kFloatConstants;
+      }
+      if (within(XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0,
+                 XE_GPU_REG_SHADER_CONSTANT_FETCH_31_5)) {
+        return RegisterRangeClass::kFetchConstants;
+      }
+      if (within(XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031,
+                 XE_GPU_REG_SHADER_CONSTANT_LOOP_31)) {
+        return RegisterRangeClass::kBoolLoopConstants;
+      }
+      // HandleSpecialRegisterWrite runs for the scratch, coherency and gamma
+      // ramp registers, and a range mixing a shader constant class with
+      // anything else needs the per-register dirtying.
+      if (overlaps(XE_GPU_REG_SCRATCH_REG0, XE_GPU_REG_SCRATCH_REG7) ||
+          overlaps(XE_GPU_REG_COHER_STATUS_HOST,
+                   XE_GPU_REG_COHER_STATUS_HOST) ||
+          overlaps(XE_GPU_REG_DC_LUT_RW_INDEX, XE_GPU_REG_DC_LUT_30_COLOR) ||
+          overlaps(XE_GPU_REG_SHADER_CONSTANT_000_X,
+                   XE_GPU_REG_SHADER_CONSTANT_FETCH_31_5) ||
+          overlaps(XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031,
+                   XE_GPU_REG_SHADER_CONSTANT_LOOP_31)) {
+        return RegisterRangeClass::kPerRegister;
+      }
+      return RegisterRangeClass::kOrdinary;
+    }
+
+    void MetalCommandProcessor::WriteRegistersFromMem(
+        uint32_t start_index, uint32_t* base, uint32_t num_registers) {
+      const RegisterRangeClass range_class =
+          ClassifyRegisterRange(start_index, num_registers);
+      if (range_class == RegisterRangeClass::kPerRegister) {
+        CommandProcessor::WriteRegistersFromMem(start_index, base,
+                                                num_registers);
         return;
       }
+      WriteRegisterRangeFromMem(range_class, start_index, base, num_registers);
     }
-    render_encoder_resolve_only_ = false;
-    EndSharedComputeEncoder();
-    render_encoder_memexport_ranges_.clear();
-    render_encoder_tile_resolve_ranges_.clear();
-    render_encoder_index_count_ = 0;
-    render_encoder_tile_member_class_ = 0;
-    render_encoder_memexport_draws_are_pure_ = true;
-    if (!current_render_encoder_) {
-      if (current_render_pass_descriptor_) {
-        current_render_pass_descriptor_->release();
-        current_render_pass_descriptor_ = nullptr;
+
+    void MetalCommandProcessor::WriteRegisterRangeFromRing(
+        xe::RingBuffer * ring, uint32_t base, uint32_t num_registers) {
+      const RegisterRangeClass range_class =
+          ClassifyRegisterRange(base, num_registers);
+      if (range_class == RegisterRangeClass::kPerRegister) {
+        CommandProcessor::WriteRegisterRangeFromRing(ring, base, num_registers);
+        return;
       }
-      render_encoder_has_zpd_visibility_ = false;
-      // Left only by a pass that ended without EndRenderEncoder.
-      FlushPostPassResolves();
-      return;
-    }
-    // Visibility results are scoped to the render encoder and an offset can't
-    // be selected again after it ends, so the segment closes here. The logical
-    // report stays open and resumes on the next encoder.
-    if (zpd_mode_ != ZPDMode::kFake) {
-      CloseQuerySegment();
-    }
-    render_encoder_shared_memory_hazards_.End();
-    if (render_target_cache_) {
-      render_target_cache_->FinalizeRenderPassStoreActions(
-          current_render_encoder_, current_render_pass_descriptor_);
-    }
-    current_render_encoder_->endEncoding();
-    if (render_encoder_has_zpd_visibility_) {
-      zpd_visibility_pool_->EndRenderPass(current_command_buffer_);
-    }
-    current_render_encoder_->release();
-    current_render_encoder_ = nullptr;
-    ++command_buffer_render_passes_;
-    if (current_render_pass_descriptor_) {
-      current_render_pass_descriptor_->release();
-      current_render_pass_descriptor_ = nullptr;
-    }
-    render_encoder_has_zpd_visibility_ = false;
-    ResetMslRenderEncoderStateCache();
-    // The resolve work left to the pass end comes before anything else after
-    // the pass, including the shader-done fences of commands that followed it.
-    FlushPostPassResolves();
-    EncodeDeferredShaderDoneFences();
-  }
-
-  void MetalCommandProcessor::FlushPostPassResolves() {
-    if (!render_target_cache_ || !render_target_cache_->HasPostPassResolves()) {
-      return;
-    }
-    render_target_cache_->FlushPostPassResolves(current_command_buffer_);
-    // Whoever ended the pass expects no encoder open.
-    EndSharedComputeEncoder();
-  }
-
-  void MetalCommandProcessor::ResetRenderEncoderResourceUsage() {
-    render_encoder_resource_usage_.clear();
-    render_encoder_textures_.clear();
-  }
-
-  void MetalCommandProcessor::UseRenderEncoderResource(
-      MTL::Texture * texture, MTL::ResourceUsage usage) {
-    if (current_render_encoder_ && texture &&
-        !render_encoder_resource_usage_.Contains(texture)) {
-      render_encoder_textures_.push_back(texture);
-    }
-    UseRenderEncoderResource(static_cast<MTL::Resource*>(texture), usage);
-  }
-
-  bool MetalCommandProcessor::RenderEncoderUsesAnyTexture(
-      std::span<MTL::Texture* const> textures) const {
-    auto root_texture = [](MTL::Texture* texture) {
-      while (MTL::Texture* parent = texture->parentTexture()) {
-        texture = parent;
+      // A range wrapping around the end of the ring is read in two parts.
+      RingBuffer::ReadRange range =
+          ring->BeginRead(num_registers * sizeof(uint32_t));
+      const uint32_t first_registers =
+          uint32_t(range.first_length / sizeof(uint32_t));
+      WriteRegisterRangeFromMem(
+          range_class, base,
+          reinterpret_cast<uint32_t*>(const_cast<uint8_t*>(range.first)),
+          first_registers);
+      if (range.second) {
+        WriteRegisterRangeFromMem(
+            range_class, base + first_registers,
+            reinterpret_cast<uint32_t*>(const_cast<uint8_t*>(range.second)),
+            num_registers - first_registers);
       }
-      return texture;
-    };
-    for (MTL::Texture* used : render_encoder_textures_) {
-      MTL::Texture* used_root = root_texture(used);
-      for (MTL::Texture* texture : textures) {
-        if (texture && root_texture(texture) == used_root) {
-          return true;
+      ring->EndRead(range);
+    }
+
+    void MetalCommandProcessor::WriteRegisterRangeFromMem(
+        RegisterRangeClass range_class, uint32_t start_index, uint32_t* base,
+        uint32_t num_registers) {
+      if (!num_registers) {
+        return;
+      }
+      xe::copy_and_swap_32_unaligned(&register_file_->values[start_index], base,
+                                     num_registers);
+      switch (range_class) {
+        case RegisterRangeClass::kFloatConstants: {
+          // A write to a constant the current shader uses dirties its stage
+          // whether or not the value changed, matching the per-register path.
+          const uint32_t first_constant =
+              (start_index - XE_GPU_REG_SHADER_CONSTANT_000_X) >> 2;
+          const uint32_t last_constant = (start_index + num_registers - 1 -
+                                          XE_GPU_REG_SHADER_CONSTANT_000_X) >>
+                                         2;
+          auto touches_live = [&](const uint64_t* constant_map,
+                                  uint32_t stage_first_constant) {
+            if (last_constant < stage_first_constant ||
+                first_constant >= stage_first_constant + 256) {
+              return false;
+            }
+            const uint32_t first_index =
+                std::max(first_constant, stage_first_constant) -
+                stage_first_constant;
+            const uint32_t last_index =
+                std::min(last_constant, stage_first_constant + 255) -
+                stage_first_constant;
+            for (uint32_t word = first_index >> 6; word <= last_index >> 6;
+                 ++word) {
+              uint64_t mask = ~uint64_t(0);
+              if (word == first_index >> 6) {
+                mask &= ~uint64_t(0) << (first_index & 63);
+              }
+              if (word == last_index >> 6) {
+                mask &= ~uint64_t(0) >> (63 - (last_index & 63));
+              }
+              if (constant_map[word] & mask) {
+                return true;
+              }
+            }
+            return false;
+          };
+          msl_float_constants_dirty_vertex_ =
+              msl_float_constants_dirty_vertex_ ||
+              touches_live(msl_current_float_constant_map_vertex_.data(), 0);
+          msl_float_constants_dirty_pixel_ =
+              msl_float_constants_dirty_pixel_ ||
+              touches_live(msl_current_float_constant_map_pixel_.data(), 256);
+        } break;
+        case RegisterRangeClass::kFetchConstants: {
+          msl_fetch_constants_dirty_ = true;
+          if (texture_cache_) {
+            const uint32_t dword_start =
+                start_index - XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0;
+            const uint32_t first_fetch = dword_start / 6;
+            const uint32_t last_fetch = (dword_start + num_registers - 1) / 6;
+            texture_cache_->TextureFetchConstantsWrittenIfChanged(first_fetch,
+                                                                  last_fetch);
+          }
+        } break;
+        case RegisterRangeClass::kBoolLoopConstants:
+          msl_bool_loop_constants_dirty_ = true;
+          break;
+        default:
+          break;
+      }
+    }
+
+    void MetalCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
+      CommandProcessor::WriteRegister(index, value);
+
+      if (index >= XE_GPU_REG_SHADER_CONSTANT_000_X &&
+          index <= XE_GPU_REG_SHADER_CONSTANT_511_W) {
+        const uint32_t float_constant_index =
+            (index - XE_GPU_REG_SHADER_CONSTANT_000_X) >> 2;
+        const uint32_t stage_constant_index = float_constant_index & 0xFF;
+        const uint32_t map_index = stage_constant_index >> 6;
+        const uint64_t map_bit = uint64_t(1) << (stage_constant_index & 63);
+        if (float_constant_index >= 256) {
+          if (msl_current_float_constant_map_pixel_[map_index] & map_bit) {
+            msl_float_constants_dirty_pixel_ = true;
+          }
+        } else {
+          if (msl_current_float_constant_map_vertex_[map_index] & map_bit) {
+            msl_float_constants_dirty_vertex_ = true;
+          }
+        }
+      } else if (index >= XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 &&
+                 index <= XE_GPU_REG_SHADER_CONSTANT_LOOP_31) {
+        msl_bool_loop_constants_dirty_ = true;
+      } else if (index >= XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 &&
+                 index <= XE_GPU_REG_SHADER_CONSTANT_FETCH_31_5) {
+        msl_fetch_constants_dirty_ = true;
+        if (texture_cache_) {
+          const uint32_t fetch_index =
+              (index - XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0) / 6;
+          texture_cache_->TextureFetchConstantsWrittenIfChanged(fetch_index,
+                                                                fetch_index);
         }
       }
     }
-    return false;
-  }
 
-  void MetalCommandProcessor::UseRenderEncoderResource(
-      MTL::Resource * resource, MTL::ResourceUsage usage) {
-    if (!current_render_encoder_ || !resource) {
-      return;
-    }
-    // No useHeap: tracking on a tracked heap is heap-granular, so declaring the
-    // heap would make this encoder depend on every write to anything in it.
-    uint32_t usage_bits = static_cast<uint32_t>(usage);
-    bool inserted;
-    uint32_t& declared_usage_bits =
-        render_encoder_resource_usage_.FindOrInsert(resource, inserted);
-    if (!inserted && (declared_usage_bits & usage_bits) == usage_bits) {
-      return;
-    }
-    declared_usage_bits |= usage_bits;
-    current_render_encoder_->useResource(resource, usage);
-  }
-
-  void MetalCommandProcessor::SetRenderEncoderBuffer(
-      RenderEncoderStage stage, MTL::Buffer * buffer, NS::UInteger offset,
-      NS::UInteger index) {
-    bool offset_only = false;
-    if (index < kRenderEncoderTrackedBufferCount) {
-      RenderEncoderBuffer& bound =
-          render_encoder_buffers_[size_t(stage)][index];
-      if (bound.valid && bound.buffer == buffer) {
-        if (bound.offset == offset) {
-          return;
-        }
-        offset_only = true;
+    MTL::CommandBuffer* MetalCommandProcessor::EnsureCommandBuffer() {
+      SCOPE_profile_cpu_f("gpu");
+      ProcessCompletedSubmissions();
+      if (current_command_buffer_) {
+        return current_command_buffer_;
       }
-      bound.buffer = buffer;
-      bound.offset = offset;
-      bound.valid = true;
-    }
-    switch (stage) {
-      case RenderEncoderStage::kVertex:
-        if (offset_only) {
-          current_render_encoder_->setVertexBufferOffset(offset, index);
-        } else {
-          current_render_encoder_->setVertexBuffer(buffer, offset, index);
-        }
-        break;
-      case RenderEncoderStage::kFragment:
-        if (offset_only) {
-          current_render_encoder_->setFragmentBufferOffset(offset, index);
-        } else {
-          current_render_encoder_->setFragmentBuffer(buffer, offset, index);
-        }
-        break;
-      case RenderEncoderStage::kObject:
-        if (offset_only) {
-          current_render_encoder_->setObjectBufferOffset(offset, index);
-        } else {
-          current_render_encoder_->setObjectBuffer(buffer, offset, index);
-        }
-        break;
-      case RenderEncoderStage::kMesh:
-        if (offset_only) {
-          current_render_encoder_->setMeshBufferOffset(offset, index);
-        } else {
-          current_render_encoder_->setMeshBuffer(buffer, offset, index);
-        }
-        break;
-      default:
-        assert_unhandled_case(stage);
-    }
-  }
+      if (!command_queue_) {
+        XELOGE("EnsureCommandBuffer: no command queue");
+        return nullptr;
+      }
 
-  void MetalCommandProcessor::BeginCommandBuffer() {
-    SCOPE_profile_cpu_f("gpu");
-    if (!EnsureCommandBuffer()) {
-      return;
+      EnsureCommandBufferAutoreleasePool();
+
+      // Note: commandBuffer() returns an autoreleased object, we must retain
+      // it.
+      {
+        SCOPE_profile_cpu_i("gpu", "MetalCommandProcessor::QueueCommandBuffer");
+        uint64_t wait_start = xe::Clock::QueryHostTickCount();
+        current_command_buffer_ = command_queue_->commandBuffer();
+        gpu_timing.wait_ticks.fetch_add(
+            xe::Clock::QueryHostTickCount() - wait_start,
+            std::memory_order_relaxed);
+      }
+      if (!current_command_buffer_) {
+        XELOGE("EnsureCommandBuffer: failed to create command buffer");
+        DrainCommandBufferAutoreleasePool();
+        return nullptr;
+      }
+      current_command_buffer_->retain();
+      if (debug_labels_) {
+        current_command_buffer_->setLabel(
+            NS::String::string("XeniaCommandBuffer", NS::UTF8StringEncoding));
+      }
+      command_buffer_render_passes_ = 0;
+
+      if (!UseDxilPath() && !EnsureSpirvUniformBuffer()) {
+        static auto last_ensure_uniforms_fail_log =
+            std::chrono::steady_clock::time_point{};
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_ensure_uniforms_fail_log >= std::chrono::seconds(1)) {
+          last_ensure_uniforms_fail_log = now;
+          XELOGE(
+              "EnsureCommandBuffer: failed to prepare SPIRV-Cross uniforms "
+              "buffer");
+        }
+        current_command_buffer_->release();
+        current_command_buffer_ = nullptr;
+        DrainCommandBufferAutoreleasePool();
+        return nullptr;
+      }
+
+      ++submission_current_;
+      ++command_buffer_kind_counts_[size_t(next_submission_kind_)];
+      next_submission_kind_ = CommandBufferKind::kSubmissionOther;
+      AddGpuTimeHandler(current_command_buffer_);
+      pending_completion_handlers_.fetch_add(1, std::memory_order_relaxed);
+      current_command_buffer_->addCompletedHandler(
+          [this, submission =
+                     submission_current_](MTL::CommandBuffer* command_buffer) {
+            // For the adaptive early submit, before the submission counts as
+            // complete.
+            double gpu_time =
+                command_buffer->GPUEndTime() - command_buffer->GPUStartTime();
+            size_t adaptive_slot = size_t(submission & (kAdaptiveRingSize - 1));
+            adaptive_gpu_ns_[adaptive_slot].store(
+                gpu_time > 0.0 ? uint64_t(gpu_time * 1e9) : 0,
+                std::memory_order_relaxed);
+            adaptive_gpu_submission_[adaptive_slot].store(
+                submission, std::memory_order_release);
+            {
+              std::lock_guard<std::mutex> lock(completion_mutex_);
+              completed_command_buffers_.fetch_add(1,
+                                                   std::memory_order_release);
+              completion_cond_.notify_all();
+            }
+            // Publish callback completion after its final owner access and
+            // unlock.
+            pending_completion_handlers_.fetch_sub(1,
+                                                   std::memory_order_release);
+          });
+
+      if (primitive_processor_) {
+        primitive_processor_->BeginSubmission();
+      }
+      if (texture_cache_) {
+        texture_cache_->BeginSubmission(submission_current_);
+      }
+      if (primitive_processor_ && !frame_open_) {
+        primitive_processor_->BeginFrame();
+        if (render_target_cache_) {
+          render_target_cache_->BeginFrame();
+          render_target_cache_->AdvanceRenderTargetUseFrame();
+        }
+        if (texture_cache_) {
+          texture_cache_->BeginFrame();
+        }
+        frame_open_ = true;
+      }
+
+      return current_command_buffer_;
     }
 
-    // The visibility result buffer has to be on the descriptor before the
-    // encoder is created, so a segment waiting to open needs the pool allocated
-    // now.
-    const bool zpd_segment_pending =
-        zpd_mode_ != ZPDMode::kFake &&
-        zpd_current_report_.handle != kInvalidReportHandle &&
-        active_segment_.segment_pending_begin;
-    if (zpd_segment_pending) {
-      EnsureQueryResources();
+    void MetalCommandProcessor::ProcessCompletedSubmissions() {
+      const uint64_t completed =
+          completed_command_buffers_.load(std::memory_order_relaxed);
+      while (!closed_frames_.empty() &&
+             closed_frames_.front().last_submission <= completed) {
+        frame_completed_ = closed_frames_.front().frame;
+        closed_frames_.pop_front();
+      }
+      if (completed <= submission_completed_processed_) {
+        return;
+      }
+      submission_completed_processed_ = completed;
+      if (primitive_processor_) {
+        primitive_processor_->CompletedSubmissionUpdated();
+      }
+      if (texture_cache_) {
+        texture_cache_->CompletedSubmissionUpdated(completed);
+      }
     }
 
-    if (!current_render_encoder_ && !render_encoder_resource_usage_.empty()) {
+    void MetalCommandProcessor::EnsureCommandBufferAutoreleasePool() {
+      if (command_buffer_autorelease_pool_) {
+        return;
+      }
+      command_buffer_autorelease_pool_ = NS::AutoreleasePool::alloc()->init();
+    }
+
+    void MetalCommandProcessor::DrainCommandBufferAutoreleasePool() {
+      if (!command_buffer_autorelease_pool_) {
+        return;
+      }
+      command_buffer_autorelease_pool_->release();
+      command_buffer_autorelease_pool_ = nullptr;
+    }
+
+    void MetalCommandProcessor::ResetMslRenderEncoderStateCache() {
+      msl_bound_vertex_texture_count_ = 0;
+      msl_bound_pixel_texture_count_ = 0;
+      msl_bound_vertex_sampler_count_ = 0;
+      msl_bound_pixel_sampler_count_ = 0;
+      msl_bound_vertex_texture_binding_uid_ = 0;
+      msl_bound_pixel_texture_binding_uid_ = 0;
+      msl_bound_vertex_sampler_binding_uid_ = 0;
+      msl_bound_pixel_sampler_binding_uid_ = 0;
+      msl_bound_vertex_textures_.fill(nullptr);
+      msl_bound_pixel_textures_.fill(nullptr);
+      msl_bound_vertex_samplers_.fill(nullptr);
+      msl_bound_pixel_samplers_.fill(nullptr);
+      msl_bound_shared_memory_buffer_ = nullptr;
+      msl_bound_vertex_argument_buffer_ = nullptr;
+      msl_bound_pixel_argument_buffer_ = nullptr;
+      msl_bound_vertex_argument_buffer_offset_ = 0;
+      msl_bound_pixel_argument_buffer_offset_ = 0;
+      msl_bound_vertex_argument_buffer_offset_valid_ = false;
+      msl_bound_pixel_argument_buffer_offset_valid_ = false;
+      msl_bound_null_buffer_ = nullptr;
+      msl_bound_uniforms_buffer_ = nullptr;
+      msl_bound_uniforms_vs_base_offset_ = 0;
+      msl_bound_uniforms_ps_base_offset_ = 0;
+      msl_bound_uniforms_offsets_valid_ = false;
+      msl_bound_pipeline_state_ = nullptr;
+      msl_viewport_valid_ = false;
+      msl_scissor_valid_ = false;
+      msl_rasterizer_state_valid_ = false;
+      msl_depth_stencil_state_ = nullptr;
+      msl_stencil_reference_valid_ = false;
+      msl_stencil_reference_ = 0;
+      render_encoder_buffers_ = {};
+      ff_blend_factor_valid_ = false;
       ResetRenderEncoderResourceUsage();
     }
 
-    // An encoder created before the pool existed can never host a query, so
-    // restart it rather than leave the segment pending indefinitely.
-    if (current_render_encoder_ && zpd_segment_pending && IsQueryPoolReady() &&
-        !render_encoder_has_zpd_visibility_) {
-      EndRenderEncoder();
+    void
+    MetalCommandProcessor::InvalidateRenderEncoderStateAfterDrawPassTransfers(
+        MetalRenderTargetCache::DrawPassTransferEncoderMutationMask mutations) {
+      if (!mutations) {
+        return;
+      }
+      using RTC = MetalRenderTargetCache;
+      if (mutations & RTC::kDrawPassTransferEncoderMutationPipeline) {
+        msl_bound_pipeline_state_ = nullptr;
+      }
+      if (mutations & RTC::kDrawPassTransferEncoderMutationDepthStencil) {
+        msl_depth_stencil_state_ = nullptr;
+      }
+      if (mutations & RTC::kDrawPassTransferEncoderMutationStencilReference) {
+        msl_stencil_reference_valid_ = false;
+      }
+      if (mutations & RTC::kDrawPassTransferEncoderMutationViewport) {
+        msl_viewport_valid_ = false;
+      }
+      if (mutations & RTC::kDrawPassTransferEncoderMutationScissor) {
+        msl_scissor_valid_ = false;
+      }
+      if (mutations & RTC::kDrawPassTransferEncoderMutationRasterizer) {
+        msl_rasterizer_state_valid_ = false;
+      }
+      // Transfer draws through the DXIL path bind their own descriptor heap and
+      // argument buffer at the Metal Shader Converter's bind points, which the
+      // mask doesn't name.
+      render_encoder_buffers_ = {};
+      // For the MSL path, shared memory sits at buffer slot 0 and the constant
+      // buffers from slot 1, both stages, and its textures start at fragment
+      // texture 0.
+      if (mutations & (RTC::kDrawPassTransferEncoderMutationVertexSlot0 |
+                       RTC::kDrawPassTransferEncoderMutationFragmentSlot0)) {
+        msl_bound_shared_memory_buffer_ = nullptr;
+      }
+      if (mutations & (RTC::kDrawPassTransferEncoderMutationVertexSlot1 |
+                       RTC::kDrawPassTransferEncoderMutationFragmentSlot1)) {
+        msl_bound_uniforms_offsets_valid_ = false;
+      }
+      if (mutations & RTC::kDrawPassTransferEncoderMutationFragmentTextures) {
+        msl_bound_pixel_textures_.fill(nullptr);
+        msl_bound_pixel_texture_count_ = 0;
+        msl_bound_pixel_texture_binding_uid_ = 0;
+      }
     }
 
-    // A draw reaching below the open pass's render area needs a pass covering
-    // it.
-    if (current_render_encoder_ && render_encoder_area_restricted_ &&
-        GetDrawScissorBottom() > render_encoder_height_) {
-      EndRenderEncoder();
+    void MetalCommandProcessor::ResetMslCrossEncoderReuseCaches() {
+      msl_last_argbuf_vertex_textures_.fill(nullptr);
+      msl_last_argbuf_vertex_texture_count_ = 0;
+      msl_last_argbuf_vertex_samplers_.fill(nullptr);
+      msl_last_argbuf_vertex_sampler_count_ = 0;
+      msl_last_argbuf_vertex_buffer_ = nullptr;
+      msl_last_argbuf_vertex_offset_ = 0;
+      msl_last_argbuf_vertex_translation_ = nullptr;
+      msl_last_argbuf_vertex_encoded_length_ = 0;
+      msl_last_argbuf_vertex_layout_uid_ = 0;
+      msl_last_argbuf_pixel_textures_.fill(nullptr);
+      msl_last_argbuf_pixel_texture_count_ = 0;
+      msl_last_argbuf_pixel_samplers_.fill(nullptr);
+      msl_last_argbuf_pixel_sampler_count_ = 0;
+      msl_last_argbuf_pixel_buffer_ = nullptr;
+      msl_last_argbuf_pixel_offset_ = 0;
+      msl_last_argbuf_pixel_translation_ = nullptr;
+      msl_last_argbuf_pixel_encoded_length_ = 0;
+      msl_last_argbuf_pixel_layout_uid_ = 0;
     }
 
-    // Obtain the render pass descriptor. Prefer the one provided by
-    // MetalRenderTargetCache (host render-target path), falling back to the
-    // legacy descriptor if needed.
-    MTL::RenderPassDescriptor* pass_descriptor =
-        current_render_encoder_ ? current_render_pass_descriptor_
-                                : render_pass_descriptor_;
-    if (render_target_cache_) {
-      // Check attachment identity before asking the cache to rebuild a dirty
-      // descriptor. Rebuilding releases the cache-owned descriptor, and an
-      // allocator may reuse the same address even though the active encoder has
-      // already captured its old attachments.
-      if (current_render_encoder_ &&
-          !render_target_cache_->IsRenderPassDescriptorCompatible(
-              current_render_pass_descriptor_, 1)) {
+    MTL::ComputeCommandEncoder*
+    MetalCommandProcessor::BeginSharedComputeEncoder(
+        MTL::CommandBuffer * command_buffer,
+        MetalBufferHazards::Encoder * *hazards_out) {
+      if (!command_buffer || command_buffer != current_command_buffer_) {
+        return nullptr;
+      }
+      if (!shared_compute_encoder_) {
         EndRenderEncoder();
-        pass_descriptor = render_pass_descriptor_;
-      }
-      if (!current_render_encoder_) {
-        if (MTL::RenderPassDescriptor* cache_desc =
-                render_target_cache_->GetRenderPassDescriptor(1, true)) {
-          pass_descriptor = cache_desc;
+        shared_compute_encoder_ = command_buffer->computeCommandEncoder();
+        if (!shared_compute_encoder_) {
+          return nullptr;
+        }
+        shared_compute_encoder_->retain();
+        shared_compute_command_buffer_ = command_buffer;
+        if (shared_memory_ && shared_memory_->hazards()) {
+          shared_compute_hazards_.Begin(*shared_memory_->hazards(),
+                                        command_buffer,
+                                        shared_compute_encoder_);
         }
       }
-    }
-    if (!pass_descriptor) {
-      XELOGE("BeginCommandBuffer: No render pass descriptor available");
-      return;
+      *hazards_out = &shared_compute_hazards_;
+      return shared_compute_encoder_;
     }
 
-    // Ownership transfers queued for this pass have to be encoded into it ahead
-    // of the guest's draws. Resolve what it cannot take here, while no encoder
-    // exists yet and the descriptor can still be rebuilt.
-    if (render_target_cache_ &&
-        render_target_cache_->HasPendingDrawPassTransfers() &&
-        !render_target_cache_->PreflightPendingDrawPassTransfers(
-            pass_descriptor)) {
-      if (!render_target_cache_->FlushPendingDrawPassTransfers()) {
-        XELOGE("BeginCommandBuffer: failed to perform render target transfers");
-        return;
+    void MetalCommandProcessor::EndSharedComputeEncoder() {
+      if (shared_compute_encoder_) {
+        shared_compute_hazards_.End();
+        shared_compute_encoder_->endEncoding();
+        shared_compute_encoder_->release();
+        shared_compute_encoder_ = nullptr;
+        shared_compute_command_buffer_ = nullptr;
       }
-      // The flush may release the old descriptor, including on a failed
-      // rebuild.
-      pass_descriptor = render_target_cache_->GetRenderPassDescriptor(
-          1, !current_render_encoder_);
-      if (!pass_descriptor) {
-        XELOGE("BeginCommandBuffer: no render pass descriptor after transfers");
-        return;
+      // Fences written with no pass open go before the next encoder. A pass
+      // begins only after this, so no pass is open while they're pending.
+      if (shader_done_fences_outside_pass_) {
+        assert_null(current_render_encoder_);
+        EncodeDeferredShaderDoneFences();
       }
     }
 
-    // Only passes that host a query need the buffer. A segment pending later
-    // restarts the encoder above to pick it up.
-    if (zpd_segment_pending && IsQueryPoolReady()) {
-      pass_descriptor->setVisibilityResultBuffer(
-          zpd_visibility_pool_->visibility_buffer());
-      // Slots from earlier passes may still await CPU readback. The accumulate
-      // result type keeps them across passes; otherwise the pool copies each
-      // pass's slots to readback storage when EndRenderEncoder ends the pass.
-      if (__builtin_available(macOS 26.0, iOS 26.0, *)) {
-        pass_descriptor->setVisibilityResultType(
-            zpd_visibility_pool_->uses_accumulation()
-                ? MTL::VisibilityResultTypeAccumulate
-                : MTL::VisibilityResultTypeReset);
-      }
-    } else {
-      pass_descriptor->setVisibilityResultBuffer(nullptr);
+    bool MetalCommandProcessor::ExactShadersRequired(bool memexport_used)
+        const {
+      return memexport_used ||
+             (zpd_mode_ != ZPDMode::kFake && !zpd_force_fake_fallback_ &&
+              zpd_current_report_.handle != kInvalidReportHandle);
     }
 
-    // Detect Reverse-Z usage and update clear depth.
-    // A resolve clear deferred to this pass brings its own clear depth.
-    if (register_file_ &&
-        !(render_target_cache_ &&
-          render_target_cache_->HasDeferredDepthClear(pass_descriptor))) {
-      auto depth_control = register_file_->Get<reg::RB_DEPTHCONTROL>();
-      bool reverse_z =
-          depth_control.z_enable &&
-          (depth_control.zfunc == xenos::CompareFunction::kGreater ||
-           depth_control.zfunc == xenos::CompareFunction::kGreaterEqual);
-      if (auto* da = pass_descriptor->depthAttachment()) {
-        if (reverse_z) {
-          da->setClearDepth(0.0);
-        } else {
-          da->setClearDepth(1.0);
-        }
+    bool MetalCommandProcessor::EncodeHeldDrawPassTransfers() {
+      if (!render_target_cache_) {
+        return true;
       }
-    }
-
-    // If the render pass configuration has changed since the current render
-    // encoder was created (e.g. dummy RT0 -> real RTs, depth/stencil binding),
-    // restart the render encoder with the updated descriptor.
-    if (current_render_encoder_ &&
-        current_render_pass_descriptor_ != pass_descriptor) {
-      EndRenderEncoder();
-    }
-
-    if (!current_render_encoder_) {
-      if (render_target_cache_) {
-        render_target_cache_->SetRenderPassArea(pass_descriptor,
-                                                GetDrawScissorBottom());
+      const bool in_pass = render_target_cache_->ReleaseHeldDrawPassTransfers();
+      if (!render_target_cache_->HasPendingDrawPassTransfers()) {
+        return true;
       }
-      // A clear quad beginning the pass may overwrite all it would load.
-      const uint32_t clear_quad_dontcare_mask =
-          render_target_cache_
-              ? render_target_cache_->SetClearQuadLoadActions(pass_descriptor)
-              : 0;
-      EndSharedComputeEncoder();
-      // If some path cleared the encoder without going through
-      // EndRenderEncoder, avoid leaking cached binding state into the new
-      // encoder.
-      render_encoder_shared_memory_hazards_.Abandon();
-      ResetMslRenderEncoderStateCache();
-      // Note: renderCommandEncoder() returns an autoreleased object, we must
-      // retain it.
-      current_render_encoder_ =
-          current_command_buffer_->renderCommandEncoder(pass_descriptor);
-      if (!current_render_encoder_) {
-        if (clear_quad_dontcare_mask) {
-          render_target_cache_->RestoreClearQuadLoadActions(
-              clear_quad_dontcare_mask);
-        }
-        XELOGE("Failed to create render command encoder");
-        return;
+      if (!in_pass || !current_render_encoder_) {
+        return render_target_cache_->FlushPendingDrawPassTransfers();
       }
-      current_render_encoder_->retain();
-      if (shared_memory_ && shared_memory_->hazards()) {
-        render_encoder_shared_memory_hazards_.Begin(*shared_memory_->hazards(),
-                                                    current_command_buffer_,
-                                                    current_render_encoder_);
-      }
-      // A non-null encoder will execute the descriptor's first-use clears when
-      // the pass ends. Keep them pending across encoder-creation failures.
-      if (render_target_cache_) {
-        render_target_cache_->ConsumeRenderPassDescriptorClears(
-            pass_descriptor);
-      }
-      ++render_passes_total_;
-      if (debug_labels_) {
-        current_render_encoder_->setLabel(
-            NS::String::string("XeniaRenderEncoder", NS::UTF8StringEncoding));
-      }
-      render_encoder_has_zpd_visibility_ =
-          IsQueryPoolReady() && (pass_descriptor->visibilityResultBuffer() ==
-                                 zpd_visibility_pool_->visibility_buffer());
-      ff_blend_factor_valid_ = false;
-      current_render_pass_descriptor_ = pass_descriptor;
-      current_render_pass_descriptor_->retain();
-      {
-        RenderPassPipelineFormats& formats =
-            current_render_pass_pipeline_formats_;
-        std::fill(std::begin(formats.color), std::end(formats.color),
-                  MTL::PixelFormatInvalid);
-        formats.depth = MTL::PixelFormatInvalid;
-        formats.stencil = MTL::PixelFormatInvalid;
-        formats.sample_count = 1;
-        PopulatePipelineFormatsFromRenderPassDescriptor(
-            pass_descriptor, formats.color, 4, &formats.depth, &formats.stencil,
-            &formats.sample_count);
-      }
-
-      // Start the encoder off covering the whole active render pass rather than
-      // a hard-coded 1280x720. Every draw applies the guest's own viewport and
-      // scissor over this before it runs.
-      uint32_t rt_width = 1;
-      uint32_t rt_height = 1;
-      GetRenderPassSize(pass_descriptor, render_target_width_,
-                        render_target_height_, rt_width, rt_height);
-      render_encoder_width_ = rt_width;
-      render_encoder_height_ = rt_height;
-      render_encoder_area_restricted_ =
-          pass_descriptor->renderTargetHeight() != 0;
-      // The descriptor is reused for later passes, which have to load.
-      if (clear_quad_dontcare_mask) {
-        render_target_cache_->RestoreClearQuadLoadActions(
-            clear_quad_dontcare_mask);
-      }
-      MTL::Viewport viewport = {0.0,
-                                0.0,
-                                static_cast<double>(rt_width),
-                                static_cast<double>(rt_height),
-                                0.0,
-                                1.0};
-      current_render_encoder_->setViewport(viewport);
-      // Must not exceed the render pass dimensions.
-      MTL::ScissorRect scissor = {0, 0, rt_width, rt_height};
-      current_render_encoder_->setScissorRect(scissor);
-    }
-
-    if (render_target_cache_ &&
-        render_target_cache_->HasPendingDrawPassTransfers() &&
-        !render_target_cache_->HoldDrawPassTransfersForQuad()) {
-      // An occlusion query already counting on this encoder would count the
-      // transfer draws too. Closing the segment makes the next draw reopen it
-      // on a fresh pool slot, the only legal way to resume counting
-      // mid-encoder.
+      // As at the head of the pass, after the clear quads that ran ahead of
+      // them.
       CloseQuerySegment();
       MetalRenderTargetCache::DrawPassTransferEncoderMutationMask mutations =
           MetalRenderTargetCache::kDrawPassTransferEncoderMutationNone;
       bool transfers_encoded =
           render_target_cache_->EncodePendingDrawPassTransfers(
-              current_render_encoder_, pass_descriptor, &mutations);
+              current_render_encoder_, current_render_pass_descriptor_,
+              &mutations);
       InvalidateRenderEncoderStateAfterDrawPassTransfers(mutations);
       if (!transfers_encoded) {
-        // Preflight passed, so this is a resource failure part way in. Drop the
-        // pass and run the queue standalone: every attachment loaded DontCare
-        // is one the transfers rewrite in full, so the flush restores it.
-        static bool draw_pass_transfer_encode_failed_logged = false;
-        if (!draw_pass_transfer_encode_failed_logged) {
-          draw_pass_transfer_encode_failed_logged = true;
-          XELOGE(
-              "BeginCommandBuffer: failed to encode the queued render target "
-              "ownership transfers into the draw pass");
-        }
         EndRenderEncoder();
-        if (!render_target_cache_->FlushPendingDrawPassTransfers()) {
-          XELOGE(
-              "BeginCommandBuffer: failed to perform the queued render target "
-              "ownership transfers");
+        return render_target_cache_->FlushPendingDrawPassTransfers();
+      }
+      return true;
+    }
+
+    void MetalCommandProcessor::EndRenderEncoder() {
+      SCOPE_profile_cpu_f("gpu");
+      // Transfers held behind clear quads in this pass belong to it.
+      if (current_render_encoder_ && render_target_cache_ &&
+          render_target_cache_->DrawPassTransfersHeldInPass()) {
+        EncodeHeldDrawPassTransfers();
+        if (!current_render_encoder_) {
+          return;
         }
+      }
+      render_encoder_resolve_only_ = false;
+      EndSharedComputeEncoder();
+      render_encoder_memexport_ranges_.clear();
+      render_encoder_tile_resolve_ranges_.clear();
+      render_encoder_index_count_ = 0;
+      render_encoder_tile_member_class_ = 0;
+      render_encoder_memexport_draws_are_pure_ = true;
+      if (!current_render_encoder_) {
+        if (current_render_pass_descriptor_) {
+          current_render_pass_descriptor_->release();
+          current_render_pass_descriptor_ = nullptr;
+        }
+        render_encoder_has_zpd_visibility_ = false;
+        // Left only by a pass that ended without EndRenderEncoder.
+        FlushPostPassResolves();
         return;
       }
+      // Visibility results are scoped to the render encoder and an offset can't
+      // be selected again after it ends, so the segment closes here. The
+      // logical report stays open and resumes on the next encoder.
+      if (zpd_mode_ != ZPDMode::kFake) {
+        CloseQuerySegment();
+      }
+      render_encoder_shared_memory_hazards_.End();
+      if (render_target_cache_) {
+        render_target_cache_->FinalizeRenderPassStoreActions(
+            current_render_encoder_, current_render_pass_descriptor_);
+      }
+      current_render_encoder_->endEncoding();
+      if (render_encoder_has_zpd_visibility_) {
+        zpd_visibility_pool_->EndRenderPass(current_command_buffer_);
+      }
+      current_render_encoder_->release();
+      current_render_encoder_ = nullptr;
+      ++command_buffer_render_passes_;
+      if (current_render_pass_descriptor_) {
+        current_render_pass_descriptor_->release();
+        current_render_pass_descriptor_ = nullptr;
+      }
+      render_encoder_has_zpd_visibility_ = false;
+      ResetMslRenderEncoderStateCache();
+      // The resolve work left to the pass end comes before anything else after
+      // the pass, including the shader-done fences of commands that followed
+      // it.
+      FlushPostPassResolves();
+      EncodeDeferredShaderDoneFences();
     }
-  }
 
-  bool MetalCommandProcessor::EnsureSpirvUniformBuffer() {
-    if (uniforms_buffer_) {
-      return true;
+    void MetalCommandProcessor::FlushPostPassResolves() {
+      if (!render_target_cache_ ||
+          !render_target_cache_->HasPostPassResolves()) {
+        return;
+      }
+      render_target_cache_->FlushPostPassResolves(current_command_buffer_);
+      // Whoever ended the pass expects no encoder open.
+      EndSharedComputeEncoder();
     }
-    if (!device_) {
-      XELOGE("EnsureSpirvUniformBuffer: Metal device is null");
+
+    void MetalCommandProcessor::ResetRenderEncoderResourceUsage() {
+      render_encoder_resource_usage_.clear();
+      render_encoder_textures_.clear();
+    }
+
+    void MetalCommandProcessor::UseRenderEncoderResource(
+        MTL::Texture * texture, MTL::ResourceUsage usage) {
+      if (current_render_encoder_ && texture &&
+          !render_encoder_resource_usage_.Contains(texture)) {
+        render_encoder_textures_.push_back(texture);
+      }
+      UseRenderEncoderResource(static_cast<MTL::Resource*>(texture), usage);
+    }
+
+    bool MetalCommandProcessor::RenderEncoderUsesAnyTexture(
+        std::span<MTL::Texture* const> textures) const {
+      auto root_texture = [](MTL::Texture* texture) {
+        while (MTL::Texture* parent = texture->parentTexture()) {
+          texture = parent;
+        }
+        return texture;
+      };
+      for (MTL::Texture* used : render_encoder_textures_) {
+        MTL::Texture* used_root = root_texture(used);
+        for (MTL::Texture* texture : textures) {
+          if (texture && root_texture(texture) == used_root) {
+            return true;
+          }
+        }
+      }
       return false;
     }
 
-    // Keep this aligned with the SPIRV-Cross descriptor table layout used by
-    // IssueDrawMsl (6 x 4KB CBVs + texture/sampler descriptor blocks).
-    constexpr size_t kUniformsBytesPerTable = 24576;
-    constexpr size_t kStageCount = 2;
-
-    if (!draw_ring_count_) {
-      XELOGW("SPIRV-Cross: draw ring count was zero, forcing to 1");
-      draw_ring_count_ = 1;
+    void MetalCommandProcessor::UseRenderEncoderResource(
+        MTL::Resource * resource, MTL::ResourceUsage usage) {
+      if (!current_render_encoder_ || !resource) {
+        return;
+      }
+      // No useHeap: tracking on a tracked heap is heap-granular, so declaring
+      // the heap would make this encoder depend on every write to anything in
+      // it.
+      uint32_t usage_bits = static_cast<uint32_t>(usage);
+      bool inserted;
+      uint32_t& declared_usage_bits =
+          render_encoder_resource_usage_.FindOrInsert(resource, inserted);
+      if (!inserted && (declared_usage_bits & usage_bits) == usage_bits) {
+        return;
+      }
+      declared_usage_bits |= usage_bits;
+      current_render_encoder_->useResource(resource, usage);
     }
 
-    // Keep a slightly larger initial pool on iOS to reduce early-frame
-    // pressure.
-#if XE_PLATFORM_IOS
-    constexpr size_t kUniformsBuffersInFlightInitial = 6;
-    // iOS commonly needs extra headroom to avoid command-buffer churn when
-    // submissions retire later than the CPU draw cadence.
-    constexpr size_t kUniformsBuffersInFlightMax = 24;
-#else
-    constexpr size_t kUniformsBuffersInFlightInitial = 4;
-    constexpr size_t kUniformsBuffersInFlightMax = 12;
-#endif
-
-    if (!spirv_uniforms_pool_initialized_) {
-      size_t requested_ring_count = std::max<size_t>(1, draw_ring_count_);
-      while (requested_ring_count >= 1) {
-        const size_t descriptor_table_count =
-            kStageCount * requested_ring_count;
-        const size_t uniforms_buffer_size =
-            kUniformsBytesPerTable * descriptor_table_count;
-
-        std::vector<MTL::Buffer*> new_pool;
-        new_pool.reserve(kUniformsBuffersInFlightInitial);
-        bool allocation_failed = false;
-        for (size_t i = 0; i < kUniformsBuffersInFlightInitial; ++i) {
-          MTL::Buffer* buffer = device_->newBuffer(
-              uniforms_buffer_size, MTL::ResourceStorageModeShared);
-          if (!buffer) {
-            allocation_failed = true;
-            break;
+    void MetalCommandProcessor::SetRenderEncoderBuffer(
+        RenderEncoderStage stage, MTL::Buffer * buffer, NS::UInteger offset,
+        NS::UInteger index) {
+      bool offset_only = false;
+      if (index < kRenderEncoderTrackedBufferCount) {
+        RenderEncoderBuffer& bound =
+            render_encoder_buffers_[size_t(stage)][index];
+        if (bound.valid && bound.buffer == buffer) {
+          if (bound.offset == offset) {
+            return;
           }
-          buffer->setLabel(
-              NS::String::string("MslUniformsBuffer", NS::UTF8StringEncoding));
-          std::memset(buffer->contents(), 0, uniforms_buffer_size);
-          new_pool.push_back(buffer);
+          offset_only = true;
+        }
+        bound.buffer = buffer;
+        bound.offset = offset;
+        bound.valid = true;
+      }
+      switch (stage) {
+        case RenderEncoderStage::kVertex:
+          if (offset_only) {
+            current_render_encoder_->setVertexBufferOffset(offset, index);
+          } else {
+            current_render_encoder_->setVertexBuffer(buffer, offset, index);
+          }
+          break;
+        case RenderEncoderStage::kFragment:
+          if (offset_only) {
+            current_render_encoder_->setFragmentBufferOffset(offset, index);
+          } else {
+            current_render_encoder_->setFragmentBuffer(buffer, offset, index);
+          }
+          break;
+        case RenderEncoderStage::kObject:
+          if (offset_only) {
+            current_render_encoder_->setObjectBufferOffset(offset, index);
+          } else {
+            current_render_encoder_->setObjectBuffer(buffer, offset, index);
+          }
+          break;
+        case RenderEncoderStage::kMesh:
+          if (offset_only) {
+            current_render_encoder_->setMeshBufferOffset(offset, index);
+          } else {
+            current_render_encoder_->setMeshBuffer(buffer, offset, index);
+          }
+          break;
+        default:
+          assert_unhandled_case(stage);
+      }
+    }
+
+    void MetalCommandProcessor::BeginCommandBuffer() {
+      SCOPE_profile_cpu_f("gpu");
+      if (!EnsureCommandBuffer()) {
+        return;
+      }
+
+      // The visibility result buffer has to be on the descriptor before the
+      // encoder is created, so a segment waiting to open needs the pool
+      // allocated now.
+      const bool zpd_segment_pending =
+          zpd_mode_ != ZPDMode::kFake &&
+          zpd_current_report_.handle != kInvalidReportHandle &&
+          active_segment_.segment_pending_begin;
+      if (zpd_segment_pending) {
+        EnsureQueryResources();
+      }
+
+      if (!current_render_encoder_ && !render_encoder_resource_usage_.empty()) {
+        ResetRenderEncoderResourceUsage();
+      }
+
+      // An encoder created before the pool existed can never host a query, so
+      // restart it rather than leave the segment pending indefinitely.
+      if (current_render_encoder_ && zpd_segment_pending &&
+          IsQueryPoolReady() && !render_encoder_has_zpd_visibility_) {
+        EndRenderEncoder();
+      }
+
+      // A draw reaching below the open pass's render area needs a pass covering
+      // it.
+      if (current_render_encoder_ && render_encoder_area_restricted_ &&
+          GetDrawScissorBottom() > render_encoder_height_) {
+        EndRenderEncoder();
+      }
+
+      // Obtain the render pass descriptor. Prefer the one provided by
+      // MetalRenderTargetCache (host render-target path), falling back to the
+      // legacy descriptor if needed.
+      MTL::RenderPassDescriptor* pass_descriptor =
+          current_render_encoder_ ? current_render_pass_descriptor_
+                                  : render_pass_descriptor_;
+      if (render_target_cache_) {
+        // Check attachment identity before asking the cache to rebuild a dirty
+        // descriptor. Rebuilding releases the cache-owned descriptor, and an
+        // allocator may reuse the same address even though the active encoder
+        // has already captured its old attachments.
+        if (current_render_encoder_ &&
+            !render_target_cache_->IsRenderPassDescriptorCompatible(
+                current_render_pass_descriptor_, 1)) {
+          EndRenderEncoder();
+          pass_descriptor = render_pass_descriptor_;
+        }
+        if (!current_render_encoder_) {
+          if (MTL::RenderPassDescriptor* cache_desc =
+                  render_target_cache_->GetRenderPassDescriptor(1, true)) {
+            pass_descriptor = cache_desc;
+          }
+        }
+      }
+      if (!pass_descriptor) {
+        XELOGE("BeginCommandBuffer: No render pass descriptor available");
+        return;
+      }
+
+      // Ownership transfers queued for this pass have to be encoded into it
+      // ahead of the guest's draws. Resolve what it cannot take here, while no
+      // encoder exists yet and the descriptor can still be rebuilt.
+      if (render_target_cache_ &&
+          render_target_cache_->HasPendingDrawPassTransfers() &&
+          !render_target_cache_->PreflightPendingDrawPassTransfers(
+              pass_descriptor)) {
+        if (!render_target_cache_->FlushPendingDrawPassTransfers()) {
+          XELOGE(
+              "BeginCommandBuffer: failed to perform render target transfers");
+          return;
+        }
+        // The flush may release the old descriptor, including on a failed
+        // rebuild.
+        pass_descriptor = render_target_cache_->GetRenderPassDescriptor(
+            1, !current_render_encoder_);
+        if (!pass_descriptor) {
+          XELOGE(
+              "BeginCommandBuffer: no render pass descriptor after transfers");
+          return;
+        }
+      }
+
+      // Only passes that host a query need the buffer. A segment pending later
+      // restarts the encoder above to pick it up.
+      if (zpd_segment_pending && IsQueryPoolReady()) {
+        pass_descriptor->setVisibilityResultBuffer(
+            zpd_visibility_pool_->visibility_buffer());
+        // Slots from earlier passes may still await CPU readback. The
+        // accumulate result type keeps them across passes; otherwise the pool
+        // copies each pass's slots to readback storage when EndRenderEncoder
+        // ends the pass.
+        if (__builtin_available(macOS 26.0, iOS 26.0, *)) {
+          pass_descriptor->setVisibilityResultType(
+              zpd_visibility_pool_->uses_accumulation()
+                  ? MTL::VisibilityResultTypeAccumulate
+                  : MTL::VisibilityResultTypeReset);
+        }
+      } else {
+        pass_descriptor->setVisibilityResultBuffer(nullptr);
+      }
+
+      // Detect Reverse-Z usage and update clear depth.
+      // A resolve clear deferred to this pass brings its own clear depth.
+      if (register_file_ &&
+          !(render_target_cache_ &&
+            render_target_cache_->HasDeferredDepthClear(pass_descriptor))) {
+        auto depth_control = register_file_->Get<reg::RB_DEPTHCONTROL>();
+        bool reverse_z =
+            depth_control.z_enable &&
+            (depth_control.zfunc == xenos::CompareFunction::kGreater ||
+             depth_control.zfunc == xenos::CompareFunction::kGreaterEqual);
+        if (auto* da = pass_descriptor->depthAttachment()) {
+          if (reverse_z) {
+            da->setClearDepth(0.0);
+          } else {
+            da->setClearDepth(1.0);
+          }
+        }
+      }
+
+      // If the render pass configuration has changed since the current render
+      // encoder was created (e.g. dummy RT0 -> real RTs, depth/stencil
+      // binding), restart the render encoder with the updated descriptor.
+      if (current_render_encoder_ &&
+          current_render_pass_descriptor_ != pass_descriptor) {
+        EndRenderEncoder();
+      }
+
+      if (!current_render_encoder_) {
+        if (render_target_cache_) {
+          render_target_cache_->SetRenderPassArea(pass_descriptor,
+                                                  GetDrawScissorBottom());
+        }
+        // A clear quad beginning the pass may overwrite all it would load.
+        const uint32_t clear_quad_dontcare_mask =
+            render_target_cache_
+                ? render_target_cache_->SetClearQuadLoadActions(pass_descriptor)
+                : 0;
+        EndSharedComputeEncoder();
+        // If some path cleared the encoder without going through
+        // EndRenderEncoder, avoid leaking cached binding state into the new
+        // encoder.
+        render_encoder_shared_memory_hazards_.Abandon();
+        ResetMslRenderEncoderStateCache();
+        // Note: renderCommandEncoder() returns an autoreleased object, we must
+        // retain it.
+        current_render_encoder_ =
+            current_command_buffer_->renderCommandEncoder(pass_descriptor);
+        if (!current_render_encoder_) {
+          if (clear_quad_dontcare_mask) {
+            render_target_cache_->RestoreClearQuadLoadActions(
+                clear_quad_dontcare_mask);
+          }
+          XELOGE("Failed to create render command encoder");
+          return;
+        }
+        current_render_encoder_->retain();
+        if (shared_memory_ && shared_memory_->hazards()) {
+          render_encoder_shared_memory_hazards_.Begin(
+              *shared_memory_->hazards(), current_command_buffer_,
+              current_render_encoder_);
+        }
+        // A non-null encoder will execute the descriptor's first-use clears
+        // when the pass ends. Keep them pending across encoder-creation
+        // failures.
+        if (render_target_cache_) {
+          render_target_cache_->ConsumeRenderPassDescriptorClears(
+              pass_descriptor);
+        }
+        ++render_passes_total_;
+        if (debug_labels_) {
+          current_render_encoder_->setLabel(
+              NS::String::string("XeniaRenderEncoder", NS::UTF8StringEncoding));
+        }
+        render_encoder_has_zpd_visibility_ =
+            IsQueryPoolReady() && (pass_descriptor->visibilityResultBuffer() ==
+                                   zpd_visibility_pool_->visibility_buffer());
+        ff_blend_factor_valid_ = false;
+        current_render_pass_descriptor_ = pass_descriptor;
+        current_render_pass_descriptor_->retain();
+        {
+          RenderPassPipelineFormats& formats =
+              current_render_pass_pipeline_formats_;
+          std::fill(std::begin(formats.color), std::end(formats.color),
+                    MTL::PixelFormatInvalid);
+          formats.depth = MTL::PixelFormatInvalid;
+          formats.stencil = MTL::PixelFormatInvalid;
+          formats.sample_count = 1;
+          PopulatePipelineFormatsFromRenderPassDescriptor(
+              pass_descriptor, formats.color, 4, &formats.depth,
+              &formats.stencil, &formats.sample_count);
         }
 
-        if (!allocation_failed &&
-            new_pool.size() == kUniformsBuffersInFlightInitial) {
-          {
-            std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
-            for (MTL::Buffer* old_buffer : spirv_uniforms_pool_) {
-              if (old_buffer) {
-                old_buffer->release();
-              }
-            }
-            spirv_uniforms_pool_ = std::move(new_pool);
-            spirv_uniforms_available_.clear();
-            spirv_uniforms_available_.insert(spirv_uniforms_available_.end(),
-                                             spirv_uniforms_pool_.begin(),
-                                             spirv_uniforms_pool_.end());
-          }
+        // Start the encoder off covering the whole active render pass rather
+        // than a hard-coded 1280x720. Every draw applies the guest's own
+        // viewport and scissor over this before it runs.
+        uint32_t rt_width = 1;
+        uint32_t rt_height = 1;
+        GetRenderPassSize(pass_descriptor, render_target_width_,
+                          render_target_height_, rt_width, rt_height);
+        render_encoder_width_ = rt_width;
+        render_encoder_height_ = rt_height;
+        render_encoder_area_restricted_ =
+            pass_descriptor->renderTargetHeight() != 0;
+        // The descriptor is reused for later passes, which have to load.
+        if (clear_quad_dontcare_mask) {
+          render_target_cache_->RestoreClearQuadLoadActions(
+              clear_quad_dontcare_mask);
+        }
+        MTL::Viewport viewport = {0.0,
+                                  0.0,
+                                  static_cast<double>(rt_width),
+                                  static_cast<double>(rt_height),
+                                  0.0,
+                                  1.0};
+        current_render_encoder_->setViewport(viewport);
+        // Must not exceed the render pass dimensions.
+        MTL::ScissorRect scissor = {0, 0, rt_width, rt_height};
+        current_render_encoder_->setScissorRect(scissor);
+      }
 
-          if (spirv_uniforms_available_semaphore_) {
-#if !OS_OBJECT_USE_OBJC
-            dispatch_release(spirv_uniforms_available_semaphore_);
-#endif
-            spirv_uniforms_available_semaphore_ = nullptr;
-          }
-          spirv_uniforms_available_semaphore_ = dispatch_semaphore_create(
-              static_cast<long>(kUniformsBuffersInFlightInitial));
-          if (!spirv_uniforms_available_semaphore_) {
+      if (render_target_cache_ &&
+          render_target_cache_->HasPendingDrawPassTransfers() &&
+          !render_target_cache_->HoldDrawPassTransfersForQuad()) {
+        // An occlusion query already counting on this encoder would count the
+        // transfer draws too. Closing the segment makes the next draw reopen it
+        // on a fresh pool slot, the only legal way to resume counting
+        // mid-encoder.
+        CloseQuerySegment();
+        MetalRenderTargetCache::DrawPassTransferEncoderMutationMask mutations =
+            MetalRenderTargetCache::kDrawPassTransferEncoderMutationNone;
+        bool transfers_encoded =
+            render_target_cache_->EncodePendingDrawPassTransfers(
+                current_render_encoder_, pass_descriptor, &mutations);
+        InvalidateRenderEncoderStateAfterDrawPassTransfers(mutations);
+        if (!transfers_encoded) {
+          // Preflight passed, so this is a resource failure part way in. Drop
+          // the pass and run the queue standalone: every attachment loaded
+          // DontCare is one the transfers rewrite in full, so the flush
+          // restores it.
+          static bool draw_pass_transfer_encode_failed_logged = false;
+          if (!draw_pass_transfer_encode_failed_logged) {
+            draw_pass_transfer_encode_failed_logged = true;
             XELOGE(
-                "SPIRV-Cross: failed to create uniforms availability "
-                "semaphore");
-            return false;
+                "BeginCommandBuffer: failed to encode the queued render target "
+                "ownership transfers into the draw pass");
           }
-
-          if (requested_ring_count != draw_ring_count_) {
-            XELOGW(
-                "SPIRV-Cross: reduced uniforms ring from {} to {} pages after "
-                "allocation pressure",
-                draw_ring_count_, requested_ring_count);
-            draw_ring_count_ = requested_ring_count;
+          EndRenderEncoder();
+          if (!render_target_cache_->FlushPendingDrawPassTransfers()) {
+            XELOGE(
+                "BeginCommandBuffer: failed to perform the queued render "
+                "target "
+                "ownership transfers");
           }
-          spirv_uniforms_pool_initialized_ = true;
-          break;
-        }
-
-        for (MTL::Buffer* buffer : new_pool) {
-          if (buffer) {
-            buffer->release();
-          }
-        }
-        if (requested_ring_count == 1) {
-          break;
-        }
-        const size_t fallback_ring_count =
-            std::max<size_t>(1, requested_ring_count / 2);
-        XELOGW(
-            "SPIRV-Cross: failed to allocate uniforms pool with {} ring pages, "
-            "retrying with {}",
-            requested_ring_count, fallback_ring_count);
-        requested_ring_count = fallback_ring_count;
-      }
-
-      if (!spirv_uniforms_pool_initialized_) {
-        XELOGE(
-            "Failed to create uniforms buffer pool for SPIRV-Cross path (ring "
-            "pages={}, bytes per table={})",
-            draw_ring_count_, kUniformsBytesPerTable);
-        return false;
-      }
-    }
-
-    if (!spirv_uniforms_available_semaphore_) {
-      XELOGE("SPIRV-Cross: uniforms pool semaphore is not initialized");
-      return false;
-    }
-
-    const auto try_grow_uniforms_pool = [&]() -> bool {
-      size_t pool_size = 0;
-      {
-        std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
-        pool_size = spirv_uniforms_pool_.size();
-        if (pool_size >= kUniformsBuffersInFlightMax) {
-          return false;
+          return;
         }
       }
-      const size_t descriptor_table_count =
-          kStageCount * std::max<size_t>(size_t(1), draw_ring_count_);
-      const size_t uniforms_buffer_size =
-          kUniformsBytesPerTable * descriptor_table_count;
-      MTL::Buffer* buffer = device_->newBuffer(uniforms_buffer_size,
-                                               MTL::ResourceStorageModeShared);
-      if (!buffer) {
-        return false;
-      }
-      buffer->setLabel(
-          NS::String::string("MslUniformsBufferGrow", NS::UTF8StringEncoding));
-      std::memset(buffer->contents(), 0, uniforms_buffer_size);
-      size_t new_pool_size = 0;
-      {
-        std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
-        spirv_uniforms_pool_.push_back(buffer);
-        spirv_uniforms_available_.push_back(buffer);
-        new_pool_size = spirv_uniforms_pool_.size();
-      }
-      dispatch_semaphore_signal(spirv_uniforms_available_semaphore_);
-      XELOGW("SPIRV-Cross: grew uniforms pool to {} buffers under load",
-             new_pool_size);
-      return true;
-    };
-
-    if (dispatch_semaphore_wait(spirv_uniforms_available_semaphore_,
-                                DISPATCH_TIME_NOW) != 0) {
-      bool acquired_after_grow = false;
-      if (try_grow_uniforms_pool()) {
-        acquired_after_grow =
-            dispatch_semaphore_wait(spirv_uniforms_available_semaphore_,
-                                    DISPATCH_TIME_NOW) == 0;
-      }
-      if (!acquired_after_grow) {
-        // Last resort: block until one in-flight command buffer retires.
-        // D3D12-style behavior is to avoid this in common paths by growing
-        // first.
-        static auto last_wait_log = std::chrono::steady_clock::time_point{};
-        static uint32_t suppressed_wait_logs = 0;
-        const auto now = std::chrono::steady_clock::now();
-        if (now - last_wait_log >= std::chrono::seconds(10)) {
-          last_wait_log = now;
-          size_t pool_size = 0;
-          size_t available_size = 0;
-          {
-            std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
-            pool_size = spirv_uniforms_pool_.size();
-            available_size = spirv_uniforms_available_.size();
-          }
-          XELOGW(
-              "SPIRV-Cross: uniforms pool busy; waiting for an in-flight "
-              "command "
-              "buffer to retire (in-use={}, total={}, available={}, ring "
-              "pages={}, suppressed_wait_logs={})",
-              pool_size - available_size, pool_size, available_size,
-              draw_ring_count_, suppressed_wait_logs);
-          suppressed_wait_logs = 0;
-        } else {
-          ++suppressed_wait_logs;
-        }
-        int64_t wait_start_ns = GetSteadyTimeNs();
-        dispatch_semaphore_wait(spirv_uniforms_available_semaphore_,
-                                DISPATCH_TIME_FOREVER);
-        NoteGpuWait(GpuWaitReason::kUniforms, wait_start_ns);
-      }
     }
 
-    {
-      std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
-      if (spirv_uniforms_available_.empty()) {
-        XELOGE(
-            "SPIRV-Cross: uniforms semaphore signaled but no reusable buffer "
-            "is "
-            "available");
-        return false;
-      }
-      uniforms_buffer_ = spirv_uniforms_available_.back();
-      spirv_uniforms_available_.pop_back();
-    }
-    if (uniforms_buffer_) {
-      command_buffer_spirv_uniform_buffers_.push_back(uniforms_buffer_);
-    }
-
-    return uniforms_buffer_ != nullptr;
-  }
-
-  bool MetalCommandProcessor::EnsureSpirvUniformBufferCapacity() {
-    if (!draw_ring_count_) {
-      draw_ring_count_ = 1;
-    }
-    if (!uniforms_buffer_) {
-      return EnsureSpirvUniformBuffer();
-    }
-    if (current_draw_index_ == 0) {
-      return true;
-    }
-    const uint32_t ring_index =
-        current_draw_index_ % uint32_t(std::max<size_t>(1, draw_ring_count_));
-    if (ring_index != 0) {
-      return true;
-    }
-
-    // Try to rotate to another uniforms buffer in the current command buffer to
-    // avoid forcing a split at every ring wrap.
-    uniforms_buffer_ = nullptr;
-    const auto try_acquire_uniforms_buffer = [&]() -> bool {
-      if (!spirv_uniforms_available_semaphore_ ||
-          dispatch_semaphore_wait(spirv_uniforms_available_semaphore_,
-                                  DISPATCH_TIME_NOW) != 0) {
-        return false;
-      }
-      std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
-      if (!spirv_uniforms_available_.empty()) {
-        uniforms_buffer_ = spirv_uniforms_available_.back();
-        spirv_uniforms_available_.pop_back();
-        command_buffer_spirv_uniform_buffers_.push_back(uniforms_buffer_);
+    bool MetalCommandProcessor::EnsureSpirvUniformBuffer() {
+      if (uniforms_buffer_) {
         return true;
       }
-      // Keep semaphore state consistent if availability changed concurrently.
-      dispatch_semaphore_signal(spirv_uniforms_available_semaphore_);
-      return false;
-    };
-
-#if XE_PLATFORM_IOS
-    constexpr size_t kUniformsBuffersInFlightMax = 24;
-#else
-    constexpr size_t kUniformsBuffersInFlightMax = 12;
-#endif
-    const auto try_grow_uniforms_pool = [&]() -> bool {
       if (!device_) {
+        XELOGE("EnsureSpirvUniformBuffer: Metal device is null");
         return false;
       }
-      size_t pool_size = 0;
-      {
-        std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
-        pool_size = spirv_uniforms_pool_.size();
-        if (pool_size >= kUniformsBuffersInFlightMax) {
+
+      // Keep this aligned with the SPIRV-Cross descriptor table layout used by
+      // IssueDrawMsl (6 x 4KB CBVs + texture/sampler descriptor blocks).
+      constexpr size_t kUniformsBytesPerTable = 24576;
+      constexpr size_t kStageCount = 2;
+
+      if (!draw_ring_count_) {
+        XELOGW("SPIRV-Cross: draw ring count was zero, forcing to 1");
+        draw_ring_count_ = 1;
+      }
+
+      // Keep a slightly larger initial pool on iOS to reduce early-frame
+      // pressure.
+#if XE_PLATFORM_IOS
+      constexpr size_t kUniformsBuffersInFlightInitial = 6;
+      // iOS commonly needs extra headroom to avoid command-buffer churn when
+      // submissions retire later than the CPU draw cadence.
+      constexpr size_t kUniformsBuffersInFlightMax = 24;
+#else
+      constexpr size_t kUniformsBuffersInFlightInitial = 4;
+      constexpr size_t kUniformsBuffersInFlightMax = 12;
+#endif
+
+      if (!spirv_uniforms_pool_initialized_) {
+        size_t requested_ring_count = std::max<size_t>(1, draw_ring_count_);
+        while (requested_ring_count >= 1) {
+          const size_t descriptor_table_count =
+              kStageCount * requested_ring_count;
+          const size_t uniforms_buffer_size =
+              kUniformsBytesPerTable * descriptor_table_count;
+
+          std::vector<MTL::Buffer*> new_pool;
+          new_pool.reserve(kUniformsBuffersInFlightInitial);
+          bool allocation_failed = false;
+          for (size_t i = 0; i < kUniformsBuffersInFlightInitial; ++i) {
+            MTL::Buffer* buffer = device_->newBuffer(
+                uniforms_buffer_size, MTL::ResourceStorageModeShared);
+            if (!buffer) {
+              allocation_failed = true;
+              break;
+            }
+            buffer->setLabel(NS::String::string("MslUniformsBuffer",
+                                                NS::UTF8StringEncoding));
+            std::memset(buffer->contents(), 0, uniforms_buffer_size);
+            new_pool.push_back(buffer);
+          }
+
+          if (!allocation_failed &&
+              new_pool.size() == kUniformsBuffersInFlightInitial) {
+            {
+              std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
+              for (MTL::Buffer* old_buffer : spirv_uniforms_pool_) {
+                if (old_buffer) {
+                  old_buffer->release();
+                }
+              }
+              spirv_uniforms_pool_ = std::move(new_pool);
+              spirv_uniforms_available_.clear();
+              spirv_uniforms_available_.insert(spirv_uniforms_available_.end(),
+                                               spirv_uniforms_pool_.begin(),
+                                               spirv_uniforms_pool_.end());
+            }
+
+            if (spirv_uniforms_available_semaphore_) {
+#if !OS_OBJECT_USE_OBJC
+              dispatch_release(spirv_uniforms_available_semaphore_);
+#endif
+              spirv_uniforms_available_semaphore_ = nullptr;
+            }
+            spirv_uniforms_available_semaphore_ = dispatch_semaphore_create(
+                static_cast<long>(kUniformsBuffersInFlightInitial));
+            if (!spirv_uniforms_available_semaphore_) {
+              XELOGE(
+                  "SPIRV-Cross: failed to create uniforms availability "
+                  "semaphore");
+              return false;
+            }
+
+            if (requested_ring_count != draw_ring_count_) {
+              XELOGW(
+                  "SPIRV-Cross: reduced uniforms ring from {} to {} pages "
+                  "after "
+                  "allocation pressure",
+                  draw_ring_count_, requested_ring_count);
+              draw_ring_count_ = requested_ring_count;
+            }
+            spirv_uniforms_pool_initialized_ = true;
+            break;
+          }
+
+          for (MTL::Buffer* buffer : new_pool) {
+            if (buffer) {
+              buffer->release();
+            }
+          }
+          if (requested_ring_count == 1) {
+            break;
+          }
+          const size_t fallback_ring_count =
+              std::max<size_t>(1, requested_ring_count / 2);
+          XELOGW(
+              "SPIRV-Cross: failed to allocate uniforms pool with {} ring "
+              "pages, "
+              "retrying with {}",
+              requested_ring_count, fallback_ring_count);
+          requested_ring_count = fallback_ring_count;
+        }
+
+        if (!spirv_uniforms_pool_initialized_) {
+          XELOGE(
+              "Failed to create uniforms buffer pool for SPIRV-Cross path "
+              "(ring "
+              "pages={}, bytes per table={})",
+              draw_ring_count_, kUniformsBytesPerTable);
           return false;
         }
       }
-      const size_t descriptor_table_count =
-          kStageCount * std::max<size_t>(size_t(1), draw_ring_count_);
-      const size_t uniforms_buffer_size =
-          kUniformsBytesPerTable * descriptor_table_count;
-      MTL::Buffer* buffer = device_->newBuffer(uniforms_buffer_size,
-                                               MTL::ResourceStorageModeShared);
-      if (!buffer) {
+
+      if (!spirv_uniforms_available_semaphore_) {
+        XELOGE("SPIRV-Cross: uniforms pool semaphore is not initialized");
         return false;
       }
-      buffer->setLabel(
-          NS::String::string("MslUniformsBufferGrow", NS::UTF8StringEncoding));
-      std::memset(buffer->contents(), 0, uniforms_buffer_size);
-      size_t new_pool_size = 0;
-      {
-        std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
-        spirv_uniforms_pool_.push_back(buffer);
-        spirv_uniforms_available_.push_back(buffer);
-        new_pool_size = spirv_uniforms_pool_.size();
-      }
-      dispatch_semaphore_signal(spirv_uniforms_available_semaphore_);
-      XELOGW(
-          "SPIRV-Cross: grew uniforms pool to {} buffers at ring-wrap pressure",
-          new_pool_size);
-      return true;
-    };
 
-    if (try_acquire_uniforms_buffer()) {
-      return true;
-    }
-    if (try_grow_uniforms_pool() && try_acquire_uniforms_buffer()) {
-      return true;
-    }
-
-    static bool rollover_logged = false;
-    if (!rollover_logged) {
-      rollover_logged = true;
-      XELOGW(
-          "SPIRV-Cross: uniforms ring exhausted; rotating Metal command "
-          "buffer");
-    }
-
-    EndCommandBuffer(CommandBufferKind::kSubmissionUniformsRollover);
-    BeginCommandBuffer();
-    if (!current_command_buffer_ || !current_render_encoder_ ||
-        !uniforms_buffer_) {
-      XELOGE(
-          "SPIRV-Cross: failed to restart command buffer after uniforms ring "
-          "rollover");
-      return false;
-    }
-    return true;
-  }
-
-  void MetalCommandProcessor::ScheduleSpirvUniformBufferRelease(
-      MTL::CommandBuffer * command_buffer) {
-    if (!command_buffer) {
-      return;
-    }
-
-    std::vector<MTL::Buffer*> submitted_uniforms;
-    if (!command_buffer_spirv_uniform_buffers_.empty()) {
-      submitted_uniforms.swap(command_buffer_spirv_uniform_buffers_);
-    } else if (uniforms_buffer_) {
-      submitted_uniforms.reserve(1);
-      submitted_uniforms.push_back(uniforms_buffer_);
-    }
-    uniforms_buffer_ = nullptr;
-
-    if (submitted_uniforms.empty()) {
-      return;
-    }
-
-    pending_completion_handlers_.fetch_add(1, std::memory_order_relaxed);
-    command_buffer->addCompletedHandler(
-        [this, submitted_uniforms =
-                   std::move(submitted_uniforms)](MTL::CommandBuffer*) mutable {
-          size_t returned_count = 0;
-          {
-            std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
-            for (MTL::Buffer* uniforms : submitted_uniforms) {
-              if (!uniforms) {
-                continue;
-              }
-              spirv_uniforms_available_.push_back(uniforms);
-              ++returned_count;
-            }
+      const auto try_grow_uniforms_pool = [&]() -> bool {
+        size_t pool_size = 0;
+        {
+          std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
+          pool_size = spirv_uniforms_pool_.size();
+          if (pool_size >= kUniformsBuffersInFlightMax) {
+            return false;
           }
-          if (spirv_uniforms_available_semaphore_) {
-            for (size_t i = 0; i < returned_count; ++i) {
-              dispatch_semaphore_signal(spirv_uniforms_available_semaphore_);
+        }
+        const size_t descriptor_table_count =
+            kStageCount * std::max<size_t>(size_t(1), draw_ring_count_);
+        const size_t uniforms_buffer_size =
+            kUniformsBytesPerTable * descriptor_table_count;
+        MTL::Buffer* buffer = device_->newBuffer(
+            uniforms_buffer_size, MTL::ResourceStorageModeShared);
+        if (!buffer) {
+          return false;
+        }
+        buffer->setLabel(NS::String::string("MslUniformsBufferGrow",
+                                            NS::UTF8StringEncoding));
+        std::memset(buffer->contents(), 0, uniforms_buffer_size);
+        size_t new_pool_size = 0;
+        {
+          std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
+          spirv_uniforms_pool_.push_back(buffer);
+          spirv_uniforms_available_.push_back(buffer);
+          new_pool_size = spirv_uniforms_pool_.size();
+        }
+        dispatch_semaphore_signal(spirv_uniforms_available_semaphore_);
+        XELOGW("SPIRV-Cross: grew uniforms pool to {} buffers under load",
+               new_pool_size);
+        return true;
+      };
+
+      if (dispatch_semaphore_wait(spirv_uniforms_available_semaphore_,
+                                  DISPATCH_TIME_NOW) != 0) {
+        bool acquired_after_grow = false;
+        if (try_grow_uniforms_pool()) {
+          acquired_after_grow =
+              dispatch_semaphore_wait(spirv_uniforms_available_semaphore_,
+                                      DISPATCH_TIME_NOW) == 0;
+        }
+        if (!acquired_after_grow) {
+          // Last resort: block until one in-flight command buffer retires.
+          // D3D12-style behavior is to avoid this in common paths by growing
+          // first.
+          static auto last_wait_log = std::chrono::steady_clock::time_point{};
+          static uint32_t suppressed_wait_logs = 0;
+          const auto now = std::chrono::steady_clock::now();
+          if (now - last_wait_log >= std::chrono::seconds(10)) {
+            last_wait_log = now;
+            size_t pool_size = 0;
+            size_t available_size = 0;
+            {
+              std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
+              pool_size = spirv_uniforms_pool_.size();
+              available_size = spirv_uniforms_available_.size();
             }
+            XELOGW(
+                "SPIRV-Cross: uniforms pool busy; waiting for an in-flight "
+                "command "
+                "buffer to retire (in-use={}, total={}, available={}, ring "
+                "pages={}, suppressed_wait_logs={})",
+                pool_size - available_size, pool_size, available_size,
+                draw_ring_count_, suppressed_wait_logs);
+            suppressed_wait_logs = 0;
+          } else {
+            ++suppressed_wait_logs;
           }
-          pending_completion_handlers_.fetch_sub(1, std::memory_order_release);
-        });
-  }
-
-  bool MetalCommandProcessor::AcquireSpirvArgumentBufferSlice(
-      uint32_t bytes, uint32_t alignment, MTL::Buffer** buffer_out,
-      NS::UInteger* offset_out) {
-    if (!buffer_out || !offset_out) {
-      return false;
-    }
-    *buffer_out = nullptr;
-    *offset_out = 0;
-    if (!device_ || !current_command_buffer_ || bytes == 0) {
-      return false;
-    }
-
-    const size_t align = std::max<size_t>(1, size_t(alignment));
-    auto align_up = [](size_t value, size_t alignment) -> size_t {
-      return ((value + alignment - 1) / alignment) * alignment;
-    };
-
-    if (!command_buffer_spirv_argbuf_pages_.empty()) {
-      auto& page = command_buffer_spirv_argbuf_pages_.back();
-      const size_t aligned_offset = align_up(page->offset, align);
-      if (aligned_offset + bytes <= page->bytes) {
-        page->offset = aligned_offset + bytes;
-        *buffer_out = page->buffer;
-        *offset_out = NS::UInteger(aligned_offset);
-        return *buffer_out != nullptr;
-      }
-    }
-
-    constexpr size_t kDefaultSpirvArgumentBufferPageBytes = 1024 * 1024;
-    const size_t required_page_bytes = align_up(bytes, align);
-    const size_t page_bytes =
-        std::max(kDefaultSpirvArgumentBufferPageBytes, required_page_bytes);
-
-    std::shared_ptr<SpirvArgumentBufferPage> page;
-    {
-      std::lock_guard<std::mutex> lock(spirv_argbuf_mutex_);
-      for (auto it = spirv_argbuf_pool_.begin(); it != spirv_argbuf_pool_.end();
-           ++it) {
-        if ((*it) && (*it)->bytes >= page_bytes) {
-          page = *it;
-          spirv_argbuf_pool_.erase(it);
-          break;
+          int64_t wait_start_ns = GetSteadyTimeNs();
+          dispatch_semaphore_wait(spirv_uniforms_available_semaphore_,
+                                  DISPATCH_TIME_FOREVER);
+          NoteGpuWait(GpuWaitReason::kUniforms, wait_start_ns);
         }
       }
+
+      {
+        std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
+        if (spirv_uniforms_available_.empty()) {
+          XELOGE(
+              "SPIRV-Cross: uniforms semaphore signaled but no reusable buffer "
+              "is "
+              "available");
+          return false;
+        }
+        uniforms_buffer_ = spirv_uniforms_available_.back();
+        spirv_uniforms_available_.pop_back();
+      }
+      if (uniforms_buffer_) {
+        command_buffer_spirv_uniform_buffers_.push_back(uniforms_buffer_);
+      }
+
+      return uniforms_buffer_ != nullptr;
     }
-    if (!page) {
-      page = std::make_shared<SpirvArgumentBufferPage>();
-      page->bytes = page_bytes;
-      page->buffer =
-          device_->newBuffer(page_bytes, MTL::ResourceStorageModeShared);
-      if (!page->buffer) {
+
+    bool MetalCommandProcessor::EnsureSpirvUniformBufferCapacity() {
+      if (!draw_ring_count_) {
+        draw_ring_count_ = 1;
+      }
+      if (!uniforms_buffer_) {
+        return EnsureSpirvUniformBuffer();
+      }
+      if (current_draw_index_ == 0) {
+        return true;
+      }
+      const uint32_t ring_index =
+          current_draw_index_ % uint32_t(std::max<size_t>(1, draw_ring_count_));
+      if (ring_index != 0) {
+        return true;
+      }
+
+      // Try to rotate to another uniforms buffer in the current command buffer
+      // to avoid forcing a split at every ring wrap.
+      uniforms_buffer_ = nullptr;
+      const auto try_acquire_uniforms_buffer = [&]() -> bool {
+        if (!spirv_uniforms_available_semaphore_ ||
+            dispatch_semaphore_wait(spirv_uniforms_available_semaphore_,
+                                    DISPATCH_TIME_NOW) != 0) {
+          return false;
+        }
+        std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
+        if (!spirv_uniforms_available_.empty()) {
+          uniforms_buffer_ = spirv_uniforms_available_.back();
+          spirv_uniforms_available_.pop_back();
+          command_buffer_spirv_uniform_buffers_.push_back(uniforms_buffer_);
+          return true;
+        }
+        // Keep semaphore state consistent if availability changed concurrently.
+        dispatch_semaphore_signal(spirv_uniforms_available_semaphore_);
+        return false;
+      };
+
+#if XE_PLATFORM_IOS
+      constexpr size_t kUniformsBuffersInFlightMax = 24;
+#else
+      constexpr size_t kUniformsBuffersInFlightMax = 12;
+#endif
+      const auto try_grow_uniforms_pool = [&]() -> bool {
+        if (!device_) {
+          return false;
+        }
+        size_t pool_size = 0;
+        {
+          std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
+          pool_size = spirv_uniforms_pool_.size();
+          if (pool_size >= kUniformsBuffersInFlightMax) {
+            return false;
+          }
+        }
+        const size_t descriptor_table_count =
+            kStageCount * std::max<size_t>(size_t(1), draw_ring_count_);
+        const size_t uniforms_buffer_size =
+            kUniformsBytesPerTable * descriptor_table_count;
+        MTL::Buffer* buffer = device_->newBuffer(
+            uniforms_buffer_size, MTL::ResourceStorageModeShared);
+        if (!buffer) {
+          return false;
+        }
+        buffer->setLabel(NS::String::string("MslUniformsBufferGrow",
+                                            NS::UTF8StringEncoding));
+        std::memset(buffer->contents(), 0, uniforms_buffer_size);
+        size_t new_pool_size = 0;
+        {
+          std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
+          spirv_uniforms_pool_.push_back(buffer);
+          spirv_uniforms_available_.push_back(buffer);
+          new_pool_size = spirv_uniforms_pool_.size();
+        }
+        dispatch_semaphore_signal(spirv_uniforms_available_semaphore_);
+        XELOGW(
+            "SPIRV-Cross: grew uniforms pool to {} buffers at ring-wrap "
+            "pressure",
+            new_pool_size);
+        return true;
+      };
+
+      if (try_acquire_uniforms_buffer()) {
+        return true;
+      }
+      if (try_grow_uniforms_pool() && try_acquire_uniforms_buffer()) {
+        return true;
+      }
+
+      static bool rollover_logged = false;
+      if (!rollover_logged) {
+        rollover_logged = true;
+        XELOGW(
+            "SPIRV-Cross: uniforms ring exhausted; rotating Metal command "
+            "buffer");
+      }
+
+      EndCommandBuffer(CommandBufferKind::kSubmissionUniformsRollover);
+      BeginCommandBuffer();
+      if (!current_command_buffer_ || !current_render_encoder_ ||
+          !uniforms_buffer_) {
+        XELOGE(
+            "SPIRV-Cross: failed to restart command buffer after uniforms ring "
+            "rollover");
         return false;
       }
-    }
-    page->offset = 0;
-    command_buffer_spirv_argbuf_pages_.push_back(page);
-
-    const size_t aligned_offset = align_up(page->offset, align);
-    if (aligned_offset + bytes > page->bytes) {
-      return false;
-    }
-    page->offset = aligned_offset + bytes;
-    *buffer_out = page->buffer;
-    *offset_out = NS::UInteger(aligned_offset);
-    return *buffer_out != nullptr;
-  }
-
-  void MetalCommandProcessor::ScheduleSpirvArgumentBufferRelease(
-      MTL::CommandBuffer * command_buffer) {
-    // Cached addresses become invalid when these pages enter the recycling
-    // pool.
-    dxil_binder_.ResetUploadCaches();
-    if (!command_buffer || command_buffer_spirv_argbuf_pages_.empty()) {
-      return;
+      return true;
     }
 
-    std::vector<std::shared_ptr<SpirvArgumentBufferPage>> pages;
-    pages.swap(command_buffer_spirv_argbuf_pages_);
-
-    bool add_handler = false;
-    {
-      std::lock_guard<std::mutex> lock(spirv_argbuf_mutex_);
-      auto& pending = pending_spirv_argbuf_releases_[command_buffer];
-      add_handler = pending.empty();
-      pending.reserve(pending.size() + pages.size());
-      for (auto& page : pages) {
-        pending.push_back(std::move(page));
+    void MetalCommandProcessor::ScheduleSpirvUniformBufferRelease(
+        MTL::CommandBuffer * command_buffer) {
+      if (!command_buffer) {
+        return;
       }
-    }
 
-    if (add_handler) {
+      std::vector<MTL::Buffer*> submitted_uniforms;
+      if (!command_buffer_spirv_uniform_buffers_.empty()) {
+        submitted_uniforms.swap(command_buffer_spirv_uniform_buffers_);
+      } else if (uniforms_buffer_) {
+        submitted_uniforms.reserve(1);
+        submitted_uniforms.push_back(uniforms_buffer_);
+      }
+      uniforms_buffer_ = nullptr;
+
+      if (submitted_uniforms.empty()) {
+        return;
+      }
+
       pending_completion_handlers_.fetch_add(1, std::memory_order_relaxed);
-      command_buffer->addCompletedHandler(
-          [this](MTL::CommandBuffer* completed_cmd) {
-            {
-              std::lock_guard<std::mutex> lock(spirv_argbuf_mutex_);
-              auto it = pending_spirv_argbuf_releases_.find(completed_cmd);
-              if (it != pending_spirv_argbuf_releases_.end()) {
-                for (auto& page : it->second) {
-                  if (page) {
-                    page->offset = 0;
-                    spirv_argbuf_pool_.push_back(std::move(page));
-                  }
-                }
-                pending_spirv_argbuf_releases_.erase(it);
-              }
+      command_buffer->addCompletedHandler([this, submitted_uniforms = std::move(
+                                                     submitted_uniforms)](
+                                              MTL::CommandBuffer*) mutable {
+        size_t returned_count = 0;
+        {
+          std::lock_guard<std::mutex> lock(spirv_uniforms_mutex_);
+          for (MTL::Buffer* uniforms : submitted_uniforms) {
+            if (!uniforms) {
+              continue;
             }
-            pending_completion_handlers_.fetch_sub(1,
-                                                   std::memory_order_release);
-          });
+            spirv_uniforms_available_.push_back(uniforms);
+            ++returned_count;
+          }
+        }
+        if (spirv_uniforms_available_semaphore_) {
+          for (size_t i = 0; i < returned_count; ++i) {
+            dispatch_semaphore_signal(spirv_uniforms_available_semaphore_);
+          }
+        }
+        pending_completion_handlers_.fetch_sub(1, std::memory_order_release);
+      });
     }
-  }
 
-  void MetalCommandProcessor::JoinPipelineArchiveSave() {
-    if (archive_save_thread_.joinable()) {
-      archive_save_thread_.join();
-    }
-    archive_save_running_ = false;
-  }
-
-  void MetalCommandProcessor::MaybeSavePipelineArchive() {
-    // Once the stored pipelines are rebuilt and nothing is compiling, so the
-    // compile threads don't wait for the save to add theirs.
-    if (archive_save_running_.load(std::memory_order_acquire) ||
-        !pipeline_archive_.unsaved_additions() ||
-        compile_activity.storage_loading.load(std::memory_order_relaxed)) {
-      return;
-    }
-    if (compile_activity.queued.load(std::memory_order_relaxed) !=
-        compile_activity.finished.load(std::memory_order_relaxed)) {
-      return;
-    }
-    const uint64_t now = xe::Clock::QueryHostTickCount();
-    if (now - archive_saved_ticks_ <
-        kPipelineArchiveSaveSeconds * xe::Clock::QueryHostTickFrequency()) {
-      return;
-    }
-    archive_saved_ticks_ = now;
-    if (archive_save_thread_.joinable()) {
-      archive_save_thread_.join();
-    }
-    archive_save_running_ = true;
-    archive_save_thread_ = std::thread([this]() {
-      pipeline_archive_.Save();
-      archive_save_running_.store(false, std::memory_order_release);
-    });
-  }
-
-  void MetalCommandProcessor::EndCommandBuffer(CommandBufferKind next_kind) {
-    if (shader_storage_flush_needed_ || pipeline_storage_flush_needed_) {
-      storage_writer_.RequestFlush(shader_storage_flush_needed_,
-                                   pipeline_storage_flush_needed_);
-      shader_storage_flush_needed_ = false;
-      pipeline_storage_flush_needed_ = false;
-    }
-    MaybeSavePipelineArchive();
-    if (current_command_buffer_) {
-      next_submission_kind_ = next_kind;
-    }
-    primary_end_commit_at_pass_end_ = false;
-    if (next_kind == CommandBufferKind::kSubmissionWait) {
-      commit_after_drain_armed_ = true;
-    } else if (current_command_buffer_) {
-      commit_after_drain_armed_ = false;
-    }
-    EndRenderEncoder();
-
-    if (current_command_buffer_) {
-      // Only a command buffer fills these. Without one (the worker runs here on
-      // every empty ring) they are already clear.
-      ResetMslCrossEncoderReuseCaches();
-      // Texture loads that need nothing from this command buffer run before it.
-      if (texture_cache_) {
-        texture_cache_->CommitLoadsAhead();
+    bool MetalCommandProcessor::AcquireSpirvArgumentBufferSlice(
+        uint32_t bytes, uint32_t alignment, MTL::Buffer** buffer_out,
+        NS::UInteger* offset_out) {
+      if (!buffer_out || !offset_out) {
+        return false;
       }
-      ScheduleSpirvUniformBufferRelease(current_command_buffer_);
-      ScheduleSpirvArgumentBufferRelease(current_command_buffer_);
-      if (!adaptive_fence_tests_.empty()) {
-        AdaptiveJudgeFenceTests();
+      *buffer_out = nullptr;
+      *offset_out = 0;
+      if (!device_ || !current_command_buffer_ || bytes == 0) {
+        return false;
       }
-      current_command_buffer_->commit();
-      current_command_buffer_->release();
-      current_command_buffer_ = nullptr;
-      current_draw_index_ = 0;
-      if (shared_memory_ && shared_memory_->hazards()) {
-        shared_memory_->hazards()->Retire();
+
+      const size_t align = std::max<size_t>(1, size_t(alignment));
+      auto align_up = [](size_t value, size_t alignment) -> size_t {
+        return ((value + alignment - 1) / alignment) * alignment;
+      };
+
+      if (!command_buffer_spirv_argbuf_pages_.empty()) {
+        auto& page = command_buffer_spirv_argbuf_pages_.back();
+        const size_t aligned_offset = align_up(page->offset, align);
+        if (aligned_offset + bytes <= page->bytes) {
+          page->offset = aligned_offset + bytes;
+          *buffer_out = page->buffer;
+          *offset_out = NS::UInteger(aligned_offset);
+          return *buffer_out != nullptr;
+        }
       }
-      // Resolves recorded into it can now be waited for from a fault, so the
-      // watches reads racing them used up are armed again.
-      resolve_submitted_through_.store(submission_current_,
-                                       std::memory_order_release);
-      OnResolveSubmissionEnded();
-    }
-    copy_resolve_writes_pending_ = false;
-    DrainCommandBufferAutoreleasePool();
-  }
 
-  void MetalCommandProcessor::ApplyDepthStencilState(
-      bool primitive_polygonal, reg::RB_DEPTHCONTROL normalized_depth_control) {
-    SCOPE_profile_cpu_f("gpu");
-    if (!current_render_encoder_ || !device_) {
-      return;
-    }
+      constexpr size_t kDefaultSpirvArgumentBufferPageBytes = 1024 * 1024;
+      const size_t required_page_bytes = align_up(bytes, align);
+      const size_t page_bytes =
+          std::max(kDefaultSpirvArgumentBufferPageBytes, required_page_bytes);
 
-    const RegisterFile& regs = *register_file_;
-    auto stencil_ref_mask_front = regs.Get<reg::RB_STENCILREFMASK>();
-    auto stencil_ref_mask_back =
-        regs.Get<reg::RB_STENCILREFMASK>(XE_GPU_REG_RB_STENCILREFMASK_BF);
-    auto depth_control = normalized_depth_control;
-
-    bool has_depth_attachment = false;
-    bool has_stencil_attachment = false;
-    if (current_render_pass_descriptor_) {
-      if (auto* depth_attachment =
-              current_render_pass_descriptor_->depthAttachment()) {
-        has_depth_attachment = depth_attachment->texture() != nullptr;
+      std::shared_ptr<SpirvArgumentBufferPage> page;
+      {
+        std::lock_guard<std::mutex> lock(spirv_argbuf_mutex_);
+        for (auto it = spirv_argbuf_pool_.begin();
+             it != spirv_argbuf_pool_.end(); ++it) {
+          if ((*it) && (*it)->bytes >= page_bytes) {
+            page = *it;
+            spirv_argbuf_pool_.erase(it);
+            break;
+          }
+        }
       }
-      if (auto* stencil_attachment =
-              current_render_pass_descriptor_->stencilAttachment()) {
-        has_stencil_attachment = stencil_attachment->texture() != nullptr;
+      if (!page) {
+        page = std::make_shared<SpirvArgumentBufferPage>();
+        page->bytes = page_bytes;
+        page->buffer =
+            device_->newBuffer(page_bytes, MTL::ResourceStorageModeShared);
+        if (!page->buffer) {
+          return false;
+        }
       }
-    }
+      page->offset = 0;
+      command_buffer_spirv_argbuf_pages_.push_back(page);
 
-    // Without a depth attachment, the depth test passes and nothing is written
-    // either way, but Metal rejects a state that enables either.
-    if (!has_depth_attachment) {
-      depth_control.z_enable = 0;
-      depth_control.z_write_enable = 0;
-    }
-
-    if (!has_stencil_attachment && depth_control.stencil_enable) {
-      static bool no_stencil_logged = false;
-      if (!no_stencil_logged) {
-        no_stencil_logged = true;
-        XELOGW(
-            "Metal: stencil enabled but no stencil attachment bound; disabling "
-            "stencil for this pass");
+      const size_t aligned_offset = align_up(page->offset, align);
+      if (aligned_offset + bytes > page->bytes) {
+        return false;
       }
-      depth_control.stencil_enable = 0;
-      depth_control.backface_enable = 0;
-      depth_control.stencilfunc = xenos::CompareFunction::kAlways;
-      depth_control.stencilfail = xenos::StencilOp::kKeep;
-      depth_control.stencilzpass = xenos::StencilOp::kKeep;
-      depth_control.stencilzfail = xenos::StencilOp::kKeep;
-      depth_control.stencilfunc_bf = xenos::CompareFunction::kAlways;
-      depth_control.stencilfail_bf = xenos::StencilOp::kKeep;
-      depth_control.stencilzpass_bf = xenos::StencilOp::kKeep;
-      depth_control.stencilzfail_bf = xenos::StencilOp::kKeep;
-      stencil_ref_mask_front.value = 0;
-      stencil_ref_mask_back.value = 0;
+      page->offset = aligned_offset + bytes;
+      *buffer_out = page->buffer;
+      *offset_out = NS::UInteger(aligned_offset);
+      return *buffer_out != nullptr;
     }
 
-    DepthStencilStateKey key;
-    key.depth_control = depth_control.value;
-    key.stencil_ref_mask_front = stencil_ref_mask_front.value;
-    key.stencil_ref_mask_back = stencil_ref_mask_back.value;
-    key.polygonal_and_backface = (primitive_polygonal ? 1u : 0u) |
-                                 (depth_control.backface_enable ? 2u : 0u);
+    void MetalCommandProcessor::ScheduleSpirvArgumentBufferRelease(
+        MTL::CommandBuffer * command_buffer) {
+      // Cached addresses become invalid when these pages enter the recycling
+      // pool.
+      dxil_binder_.ResetUploadCaches();
+      if (!command_buffer || command_buffer_spirv_argbuf_pages_.empty()) {
+        return;
+      }
 
-    MTL::DepthStencilState* state = nullptr;
-    auto it = depth_stencil_state_cache_.find(key);
-    if (it != depth_stencil_state_cache_.end()) {
-      state = it->second;
-    } else {
-      MTL::DepthStencilDescriptor* ds_desc =
-          MTL::DepthStencilDescriptor::alloc()->init();
-      if (depth_control.z_enable) {
-        ds_desc->setDepthCompareFunction(
-            ToMetalCompareFunction(depth_control.zfunc));
-        ds_desc->setDepthWriteEnabled(depth_control.z_write_enable != 0);
+      std::vector<std::shared_ptr<SpirvArgumentBufferPage>> pages;
+      pages.swap(command_buffer_spirv_argbuf_pages_);
+
+      bool add_handler = false;
+      {
+        std::lock_guard<std::mutex> lock(spirv_argbuf_mutex_);
+        auto& pending = pending_spirv_argbuf_releases_[command_buffer];
+        add_handler = pending.empty();
+        pending.reserve(pending.size() + pages.size());
+        for (auto& page : pages) {
+          pending.push_back(std::move(page));
+        }
+      }
+
+      if (add_handler) {
+        pending_completion_handlers_.fetch_add(1, std::memory_order_relaxed);
+        command_buffer->addCompletedHandler(
+            [this](MTL::CommandBuffer* completed_cmd) {
+              {
+                std::lock_guard<std::mutex> lock(spirv_argbuf_mutex_);
+                auto it = pending_spirv_argbuf_releases_.find(completed_cmd);
+                if (it != pending_spirv_argbuf_releases_.end()) {
+                  for (auto& page : it->second) {
+                    if (page) {
+                      page->offset = 0;
+                      spirv_argbuf_pool_.push_back(std::move(page));
+                    }
+                  }
+                  pending_spirv_argbuf_releases_.erase(it);
+                }
+              }
+              pending_completion_handlers_.fetch_sub(1,
+                                                     std::memory_order_release);
+            });
+      }
+    }
+
+    void MetalCommandProcessor::JoinPipelineArchiveSave() {
+      if (archive_save_thread_.joinable()) {
+        archive_save_thread_.join();
+      }
+      archive_save_running_ = false;
+    }
+
+    void MetalCommandProcessor::MaybeSavePipelineArchive() {
+      // Once the stored pipelines are rebuilt and nothing is compiling, so the
+      // compile threads don't wait for the save to add theirs.
+      if (archive_save_running_.load(std::memory_order_acquire) ||
+          !pipeline_archive_.unsaved_additions() ||
+          compile_activity.storage_loading.load(std::memory_order_relaxed)) {
+        return;
+      }
+      if (compile_activity.queued.load(std::memory_order_relaxed) !=
+          compile_activity.finished.load(std::memory_order_relaxed)) {
+        return;
+      }
+      const uint64_t now = xe::Clock::QueryHostTickCount();
+      if (now - archive_saved_ticks_ <
+          kPipelineArchiveSaveSeconds * xe::Clock::QueryHostTickFrequency()) {
+        return;
+      }
+      archive_saved_ticks_ = now;
+      if (archive_save_thread_.joinable()) {
+        archive_save_thread_.join();
+      }
+      archive_save_running_ = true;
+      archive_save_thread_ = std::thread([this]() {
+        pipeline_archive_.Save();
+        archive_save_running_.store(false, std::memory_order_release);
+      });
+    }
+
+    void MetalCommandProcessor::EndCommandBuffer(CommandBufferKind next_kind) {
+      if (shader_storage_flush_needed_ || pipeline_storage_flush_needed_) {
+        storage_writer_.RequestFlush(shader_storage_flush_needed_,
+                                     pipeline_storage_flush_needed_);
+        shader_storage_flush_needed_ = false;
+        pipeline_storage_flush_needed_ = false;
+      }
+      MaybeSavePipelineArchive();
+      if (current_command_buffer_) {
+        next_submission_kind_ = next_kind;
+      }
+      primary_end_commit_at_pass_end_ = false;
+      if (next_kind == CommandBufferKind::kSubmissionWait) {
+        commit_after_drain_armed_ = true;
+      } else if (current_command_buffer_) {
+        commit_after_drain_armed_ = false;
+      }
+      EndRenderEncoder();
+
+      if (current_command_buffer_) {
+        // Only a command buffer fills these. Without one (the worker runs here
+        // on every empty ring) they are already clear.
+        ResetMslCrossEncoderReuseCaches();
+        // Texture loads that need nothing from this command buffer run before
+        // it.
+        if (texture_cache_) {
+          texture_cache_->CommitLoadsAhead();
+        }
+        ScheduleSpirvUniformBufferRelease(current_command_buffer_);
+        ScheduleSpirvArgumentBufferRelease(current_command_buffer_);
+        if (!adaptive_fence_tests_.empty()) {
+          AdaptiveJudgeFenceTests();
+        }
+        current_command_buffer_->commit();
+        current_command_buffer_->release();
+        current_command_buffer_ = nullptr;
+        current_draw_index_ = 0;
+        if (shared_memory_ && shared_memory_->hazards()) {
+          shared_memory_->hazards()->Retire();
+        }
+        // Resolves recorded into it can now be waited for from a fault, so the
+        // watches reads racing them used up are armed again.
+        resolve_submitted_through_.store(submission_current_,
+                                         std::memory_order_release);
+        OnResolveSubmissionEnded();
+      }
+      copy_resolve_writes_pending_ = false;
+      DrainCommandBufferAutoreleasePool();
+    }
+
+    void MetalCommandProcessor::ApplyDepthStencilState(
+        bool primitive_polygonal,
+        reg::RB_DEPTHCONTROL normalized_depth_control) {
+      SCOPE_profile_cpu_f("gpu");
+      if (!current_render_encoder_ || !device_) {
+        return;
+      }
+
+      const RegisterFile& regs = *register_file_;
+      auto stencil_ref_mask_front = regs.Get<reg::RB_STENCILREFMASK>();
+      auto stencil_ref_mask_back =
+          regs.Get<reg::RB_STENCILREFMASK>(XE_GPU_REG_RB_STENCILREFMASK_BF);
+      auto depth_control = normalized_depth_control;
+
+      bool has_depth_attachment = false;
+      bool has_stencil_attachment = false;
+      if (current_render_pass_descriptor_) {
+        if (auto* depth_attachment =
+                current_render_pass_descriptor_->depthAttachment()) {
+          has_depth_attachment = depth_attachment->texture() != nullptr;
+        }
+        if (auto* stencil_attachment =
+                current_render_pass_descriptor_->stencilAttachment()) {
+          has_stencil_attachment = stencil_attachment->texture() != nullptr;
+        }
+      }
+
+      // Without a depth attachment, the depth test passes and nothing is
+      // written either way, but Metal rejects a state that enables either.
+      if (!has_depth_attachment) {
+        depth_control.z_enable = 0;
+        depth_control.z_write_enable = 0;
+      }
+
+      if (!has_stencil_attachment && depth_control.stencil_enable) {
+        static bool no_stencil_logged = false;
+        if (!no_stencil_logged) {
+          no_stencil_logged = true;
+          XELOGW(
+              "Metal: stencil enabled but no stencil attachment bound; "
+              "disabling "
+              "stencil for this pass");
+        }
+        depth_control.stencil_enable = 0;
+        depth_control.backface_enable = 0;
+        depth_control.stencilfunc = xenos::CompareFunction::kAlways;
+        depth_control.stencilfail = xenos::StencilOp::kKeep;
+        depth_control.stencilzpass = xenos::StencilOp::kKeep;
+        depth_control.stencilzfail = xenos::StencilOp::kKeep;
+        depth_control.stencilfunc_bf = xenos::CompareFunction::kAlways;
+        depth_control.stencilfail_bf = xenos::StencilOp::kKeep;
+        depth_control.stencilzpass_bf = xenos::StencilOp::kKeep;
+        depth_control.stencilzfail_bf = xenos::StencilOp::kKeep;
+        stencil_ref_mask_front.value = 0;
+        stencil_ref_mask_back.value = 0;
+      }
+
+      DepthStencilStateKey key;
+      key.depth_control = depth_control.value;
+      key.stencil_ref_mask_front = stencil_ref_mask_front.value;
+      key.stencil_ref_mask_back = stencil_ref_mask_back.value;
+      key.polygonal_and_backface = (primitive_polygonal ? 1u : 0u) |
+                                   (depth_control.backface_enable ? 2u : 0u);
+
+      MTL::DepthStencilState* state = nullptr;
+      auto it = depth_stencil_state_cache_.find(key);
+      if (it != depth_stencil_state_cache_.end()) {
+        state = it->second;
       } else {
-        ds_desc->setDepthCompareFunction(MTL::CompareFunctionAlways);
-        ds_desc->setDepthWriteEnabled(false);
+        MTL::DepthStencilDescriptor* ds_desc =
+            MTL::DepthStencilDescriptor::alloc()->init();
+        if (depth_control.z_enable) {
+          ds_desc->setDepthCompareFunction(
+              ToMetalCompareFunction(depth_control.zfunc));
+          ds_desc->setDepthWriteEnabled(depth_control.z_write_enable != 0);
+        } else {
+          ds_desc->setDepthCompareFunction(MTL::CompareFunctionAlways);
+          ds_desc->setDepthWriteEnabled(false);
+        }
+
+        if (depth_control.stencil_enable) {
+          auto* front = MTL::StencilDescriptor::alloc()->init();
+          front->setStencilCompareFunction(
+              ToMetalCompareFunction(depth_control.stencilfunc));
+          front->setStencilFailureOperation(
+              ToMetalStencilOperation(depth_control.stencilfail));
+          front->setDepthFailureOperation(
+              ToMetalStencilOperation(depth_control.stencilzfail));
+          front->setDepthStencilPassOperation(
+              ToMetalStencilOperation(depth_control.stencilzpass));
+          front->setReadMask(stencil_ref_mask_front.stencilmask);
+          front->setWriteMask(stencil_ref_mask_front.stencilwritemask);
+
+          ds_desc->setFrontFaceStencil(front);
+
+          if (primitive_polygonal && depth_control.backface_enable) {
+            auto* back = MTL::StencilDescriptor::alloc()->init();
+            back->setStencilCompareFunction(
+                ToMetalCompareFunction(depth_control.stencilfunc_bf));
+            back->setStencilFailureOperation(
+                ToMetalStencilOperation(depth_control.stencilfail_bf));
+            back->setDepthFailureOperation(
+                ToMetalStencilOperation(depth_control.stencilzfail_bf));
+            back->setDepthStencilPassOperation(
+                ToMetalStencilOperation(depth_control.stencilzpass_bf));
+            back->setReadMask(stencil_ref_mask_back.stencilmask);
+            back->setWriteMask(stencil_ref_mask_back.stencilwritemask);
+            ds_desc->setBackFaceStencil(back);
+            back->release();
+          } else {
+            ds_desc->setBackFaceStencil(front);
+          }
+
+          front->release();
+        }
+
+        state = device_->newDepthStencilState(ds_desc);
+        ds_desc->release();
+
+        if (!state) {
+          XELOGE("Failed to create Metal depth/stencil state");
+          return;
+        }
+        depth_stencil_state_cache_.emplace(key, state);
+      }
+
+      if (state != msl_depth_stencil_state_) {
+        current_render_encoder_->setDepthStencilState(state);
+        msl_depth_stencil_state_ = state;
       }
 
       if (depth_control.stencil_enable) {
-        auto* front = MTL::StencilDescriptor::alloc()->init();
-        front->setStencilCompareFunction(
-            ToMetalCompareFunction(depth_control.stencilfunc));
-        front->setStencilFailureOperation(
-            ToMetalStencilOperation(depth_control.stencilfail));
-        front->setDepthFailureOperation(
-            ToMetalStencilOperation(depth_control.stencilzfail));
-        front->setDepthStencilPassOperation(
-            ToMetalStencilOperation(depth_control.stencilzpass));
-        front->setReadMask(stencil_ref_mask_front.stencilmask);
-        front->setWriteMask(stencil_ref_mask_front.stencilwritemask);
-
-        ds_desc->setFrontFaceStencil(front);
-
-        if (primitive_polygonal && depth_control.backface_enable) {
-          auto* back = MTL::StencilDescriptor::alloc()->init();
-          back->setStencilCompareFunction(
-              ToMetalCompareFunction(depth_control.stencilfunc_bf));
-          back->setStencilFailureOperation(
-              ToMetalStencilOperation(depth_control.stencilfail_bf));
-          back->setDepthFailureOperation(
-              ToMetalStencilOperation(depth_control.stencilzfail_bf));
-          back->setDepthStencilPassOperation(
-              ToMetalStencilOperation(depth_control.stencilzpass_bf));
-          back->setReadMask(stencil_ref_mask_back.stencilmask);
-          back->setWriteMask(stencil_ref_mask_back.stencilwritemask);
-          ds_desc->setBackFaceStencil(back);
-          back->release();
-        } else {
-          ds_desc->setBackFaceStencil(front);
-        }
-
-        front->release();
+        uint32_t ref_front = stencil_ref_mask_front.stencilref;
+        uint32_t ref_back = primitive_polygonal && depth_control.backface_enable
+                                ? stencil_ref_mask_back.stencilref
+                                : ref_front;
+        current_render_encoder_->setStencilReferenceValues(ref_front, ref_back);
       }
+    }
 
-      state = device_->newDepthStencilState(ds_desc);
-      ds_desc->release();
-
-      if (!state) {
-        XELOGE("Failed to create Metal depth/stencil state");
+    void MetalCommandProcessor::ApplyRasterizerState(bool primitive_polygonal) {
+      SCOPE_profile_cpu_f("gpu");
+      if (!current_render_encoder_ || !render_target_cache_) {
         return;
       }
-      depth_stencil_state_cache_.emplace(key, state);
-    }
 
-    if (state != msl_depth_stencil_state_) {
-      current_render_encoder_->setDepthStencilState(state);
-      msl_depth_stencil_state_ = state;
-    }
+      const RegisterFile& regs = *register_file_;
+      auto pa_su_sc_mode_cntl = regs.Get<reg::PA_SU_SC_MODE_CNTL>();
 
-    if (depth_control.stencil_enable) {
-      uint32_t ref_front = stencil_ref_mask_front.stencilref;
-      uint32_t ref_back = primitive_polygonal && depth_control.backface_enable
-                              ? stencil_ref_mask_back.stencilref
-                              : ref_front;
-      current_render_encoder_->setStencilReferenceValues(ref_front, ref_back);
-    }
-  }
-
-  void MetalCommandProcessor::ApplyRasterizerState(bool primitive_polygonal) {
-    SCOPE_profile_cpu_f("gpu");
-    if (!current_render_encoder_ || !render_target_cache_) {
-      return;
-    }
-
-    const RegisterFile& regs = *register_file_;
-    auto pa_su_sc_mode_cntl = regs.Get<reg::PA_SU_SC_MODE_CNTL>();
-
-    MTL::CullMode cull_mode = MTL::CullModeNone;
-    if (primitive_polygonal) {
-      bool cull_front = pa_su_sc_mode_cntl.cull_front;
-      bool cull_back = pa_su_sc_mode_cntl.cull_back;
-      if (cull_front && !cull_back) {
-        cull_mode = MTL::CullModeFront;
-      } else if (cull_back && !cull_front) {
-        cull_mode = MTL::CullModeBack;
+      MTL::CullMode cull_mode = MTL::CullModeNone;
+      if (primitive_polygonal) {
+        bool cull_front = pa_su_sc_mode_cntl.cull_front;
+        bool cull_back = pa_su_sc_mode_cntl.cull_back;
+        if (cull_front && !cull_back) {
+          cull_mode = MTL::CullModeFront;
+        } else if (cull_back && !cull_front) {
+          cull_mode = MTL::CullModeBack;
+        }
       }
-    }
-    MTL::Winding winding = pa_su_sc_mode_cntl.face
-                               ? MTL::WindingClockwise
-                               : MTL::WindingCounterClockwise;
+      MTL::Winding winding = pa_su_sc_mode_cntl.face
+                                 ? MTL::WindingClockwise
+                                 : MTL::WindingCounterClockwise;
 
-    MTL::TriangleFillMode fill_mode = MTL::TriangleFillModeFill;
-    if (primitive_polygonal &&
-        pa_su_sc_mode_cntl.poly_mode == xenos::PolygonModeEnable::kDualMode) {
-      xenos::PolygonType polygon_type = xenos::PolygonType::kTriangles;
-      if (!pa_su_sc_mode_cntl.cull_front) {
-        polygon_type =
-            std::min(polygon_type, pa_su_sc_mode_cntl.polymode_front_ptype);
+      MTL::TriangleFillMode fill_mode = MTL::TriangleFillModeFill;
+      if (primitive_polygonal &&
+          pa_su_sc_mode_cntl.poly_mode == xenos::PolygonModeEnable::kDualMode) {
+        xenos::PolygonType polygon_type = xenos::PolygonType::kTriangles;
+        if (!pa_su_sc_mode_cntl.cull_front) {
+          polygon_type =
+              std::min(polygon_type, pa_su_sc_mode_cntl.polymode_front_ptype);
+        }
+        if (!pa_su_sc_mode_cntl.cull_back) {
+          polygon_type =
+              std::min(polygon_type, pa_su_sc_mode_cntl.polymode_back_ptype);
+        }
+        if (polygon_type != xenos::PolygonType::kTriangles) {
+          fill_mode = MTL::TriangleFillModeLines;
+        }
       }
-      if (!pa_su_sc_mode_cntl.cull_back) {
-        polygon_type =
-            std::min(polygon_type, pa_su_sc_mode_cntl.polymode_back_ptype);
+
+      float polygon_offset_scale = 0.0f;
+      float polygon_offset = 0.0f;
+      draw_util::GetPreferredFacePolygonOffset(
+          regs, primitive_polygonal, polygon_offset_scale, polygon_offset);
+      float depth_bias_constant =
+          static_cast<float>(draw_util::GetD3D10IntegerPolygonOffset(
+              regs.Get<reg::RB_DEPTH_INFO>().depth_format, polygon_offset));
+      float depth_bias_slope =
+          polygon_offset_scale * xenos::kPolygonOffsetScaleSubpixelUnit *
+          float(std::max(render_target_cache_->draw_resolution_scale_x(),
+                         render_target_cache_->draw_resolution_scale_y()));
+      if (NeedsExactFloatDepthBias(regs)) {
+        depth_bias_constant = depth_bias_slope = 0.0f;
       }
-      if (polygon_type != xenos::PolygonType::kTriangles) {
-        fill_mode = MTL::TriangleFillModeLines;
+
+      MTL::DepthClipMode depth_clip_mode =
+          draw_util::IsDepthClampedAtZPlanes(regs) ? MTL::DepthClipModeClamp
+                                                   : MTL::DepthClipModeClip;
+
+      // Encoder state persists until changed, so only what differs from the
+      // last draw in this encoder is set.
+      bool all = !msl_rasterizer_state_valid_;
+      if (all || cull_mode != msl_cull_mode_) {
+        current_render_encoder_->setCullMode(cull_mode);
       }
+      if (all || winding != msl_winding_) {
+        current_render_encoder_->setFrontFacingWinding(winding);
+      }
+      if (all || fill_mode != msl_fill_mode_) {
+        current_render_encoder_->setTriangleFillMode(fill_mode);
+      }
+      if (all || depth_bias_constant != msl_depth_bias_constant_ ||
+          depth_bias_slope != msl_depth_bias_slope_) {
+        current_render_encoder_->setDepthBias(depth_bias_constant,
+                                              depth_bias_slope, 0.0f);
+      }
+      if (all || depth_clip_mode != msl_depth_clip_mode_) {
+        current_render_encoder_->setDepthClipMode(depth_clip_mode);
+      }
+      msl_rasterizer_state_valid_ = true;
+      msl_cull_mode_ = cull_mode;
+      msl_winding_ = winding;
+      msl_fill_mode_ = fill_mode;
+      msl_depth_bias_constant_ = depth_bias_constant;
+      msl_depth_bias_slope_ = depth_bias_slope;
+      msl_depth_clip_mode_ = depth_clip_mode;
     }
 
-    float polygon_offset_scale = 0.0f;
-    float polygon_offset = 0.0f;
-    draw_util::GetPreferredFacePolygonOffset(
-        regs, primitive_polygonal, polygon_offset_scale, polygon_offset);
-    float depth_bias_constant =
-        static_cast<float>(draw_util::GetD3D10IntegerPolygonOffset(
-            regs.Get<reg::RB_DEPTH_INFO>().depth_format, polygon_offset));
-    float depth_bias_slope =
-        polygon_offset_scale * xenos::kPolygonOffsetScaleSubpixelUnit *
-        float(std::max(render_target_cache_->draw_resolution_scale_x(),
-                       render_target_cache_->draw_resolution_scale_y()));
-    if (NeedsExactFloatDepthBias(regs)) {
-      depth_bias_constant = depth_bias_slope = 0.0f;
+    MTL::RenderPassDescriptor*
+    MetalCommandProcessor::GetCurrentRenderPassDescriptor() {
+      return render_pass_descriptor_;
     }
-
-    MTL::DepthClipMode depth_clip_mode =
-        draw_util::IsDepthClampedAtZPlanes(regs) ? MTL::DepthClipModeClamp
-                                                 : MTL::DepthClipModeClip;
-
-    // Encoder state persists until changed, so only what differs from the last
-    // draw in this encoder is set.
-    bool all = !msl_rasterizer_state_valid_;
-    if (all || cull_mode != msl_cull_mode_) {
-      current_render_encoder_->setCullMode(cull_mode);
-    }
-    if (all || winding != msl_winding_) {
-      current_render_encoder_->setFrontFacingWinding(winding);
-    }
-    if (all || fill_mode != msl_fill_mode_) {
-      current_render_encoder_->setTriangleFillMode(fill_mode);
-    }
-    if (all || depth_bias_constant != msl_depth_bias_constant_ ||
-        depth_bias_slope != msl_depth_bias_slope_) {
-      current_render_encoder_->setDepthBias(depth_bias_constant,
-                                            depth_bias_slope, 0.0f);
-    }
-    if (all || depth_clip_mode != msl_depth_clip_mode_) {
-      current_render_encoder_->setDepthClipMode(depth_clip_mode);
-    }
-    msl_rasterizer_state_valid_ = true;
-    msl_cull_mode_ = cull_mode;
-    msl_winding_ = winding;
-    msl_fill_mode_ = fill_mode;
-    msl_depth_bias_constant_ = depth_bias_constant;
-    msl_depth_bias_slope_ = depth_bias_slope;
-    msl_depth_clip_mode_ = depth_clip_mode;
-  }
-
-  MTL::RenderPassDescriptor*
-  MetalCommandProcessor::GetCurrentRenderPassDescriptor() {
-    return render_pass_descriptor_;
-  }
 
 // ==========================================================================
 // SPIRV-Cross tessellation support.
@@ -9460,1076 +9593,1101 @@ void MetalCommandProcessor::ResolveReadCallbackThunk(
 // Tessellation factor compute kernels are defined in msl_tess_factor_kernels.h.
 #include "xenia/gpu/metal/msl_tess_factor_kernels.h"
 
-  bool MetalCommandProcessor::InitializeMslTessellation() {
-    if (!device_) {
-      return false;
-    }
+    bool MetalCommandProcessor::InitializeMslTessellation() {
+      if (!device_) {
+        return false;
+      }
 
-    auto compile_kernel =
-        [&](const char* source,
-            const char* function_name) -> MTL::ComputePipelineState* {
-      NS::Error* error = nullptr;
-      auto* src = NS::String::string(source, NS::UTF8StringEncoding);
-      auto* opts = MTL::CompileOptions::alloc()->init();
-      opts->setFastMathEnabled(true);
-      MTL::Library* lib = device_->newLibrary(src, opts, &error);
-      opts->release();
-      if (!lib) {
-        if (error) {
-          XELOGE("Tessellation kernel compile error: {}",
+      auto compile_kernel =
+          [&](const char* source,
+              const char* function_name) -> MTL::ComputePipelineState* {
+        NS::Error* error = nullptr;
+        auto* src = NS::String::string(source, NS::UTF8StringEncoding);
+        auto* opts = MTL::CompileOptions::alloc()->init();
+        opts->setFastMathEnabled(true);
+        MTL::Library* lib = device_->newLibrary(src, opts, &error);
+        opts->release();
+        if (!lib) {
+          if (error) {
+            XELOGE("Tessellation kernel compile error: {}",
+                   error->localizedDescription()->utf8String());
+          }
+          return nullptr;
+        }
+        auto* fn_name =
+            NS::String::string(function_name, NS::UTF8StringEncoding);
+        MTL::Function* fn = lib->newFunction(fn_name);
+        lib->release();
+        if (!fn) {
+          XELOGE("Tessellation kernel: function '{}' not found", function_name);
+          return nullptr;
+        }
+        MTL::ComputePipelineState* pso =
+            device_->newComputePipelineState(fn, &error);
+        fn->release();
+        if (!pso && error) {
+          XELOGE("Tessellation kernel PSO error: {}",
                  error->localizedDescription()->utf8String());
         }
-        return nullptr;
+        return pso;
+      };
+
+      // Uniform factor kernels (discrete / continuous modes).
+      tess_factor_pipeline_tri_ =
+          compile_kernel(kMslTessFactorUniformTriangle, "tess_factor_triangle");
+      tess_factor_pipeline_quad_ =
+          compile_kernel(kMslTessFactorUniformQuad, "tess_factor_quad");
+
+      if (!tess_factor_pipeline_tri_ || !tess_factor_pipeline_quad_) {
+        XELOGW(
+            "SPIRV-Cross: Failed to create uniform tessellation factor "
+            "pipelines");
+        return false;
       }
-      auto* fn_name = NS::String::string(function_name, NS::UTF8StringEncoding);
-      MTL::Function* fn = lib->newFunction(fn_name);
-      lib->release();
-      if (!fn) {
-        XELOGE("Tessellation kernel: function '{}' not found", function_name);
-        return nullptr;
+
+      // Adaptive factor kernels (per-edge factors from shared memory).
+      tess_factor_pipeline_adaptive_tri_ = compile_kernel(
+          kMslTessFactorAdaptiveTriangle, "tess_factor_adaptive_triangle");
+      tess_factor_pipeline_adaptive_quad_ = compile_kernel(
+          kMslTessFactorAdaptiveQuad, "tess_factor_adaptive_quad");
+
+      if (!tess_factor_pipeline_adaptive_tri_ ||
+          !tess_factor_pipeline_adaptive_quad_) {
+        XELOGW(
+            "SPIRV-Cross: Failed to create adaptive tessellation factor "
+            "pipelines (adaptive tessellation will fall back to uniform)");
+        // Non-fatal — adaptive tessellation will degrade to uniform factors.
       }
-      MTL::ComputePipelineState* pso =
-          device_->newComputePipelineState(fn, &error);
-      fn->release();
-      if (!pso && error) {
-        XELOGE("Tessellation kernel PSO error: {}",
-               error->localizedDescription()->utf8String());
-      }
-      return pso;
-    };
 
-    // Uniform factor kernels (discrete / continuous modes).
-    tess_factor_pipeline_tri_ =
-        compile_kernel(kMslTessFactorUniformTriangle, "tess_factor_triangle");
-    tess_factor_pipeline_quad_ =
-        compile_kernel(kMslTessFactorUniformQuad, "tess_factor_quad");
-
-    if (!tess_factor_pipeline_tri_ || !tess_factor_pipeline_quad_) {
-      XELOGW(
-          "SPIRV-Cross: Failed to create uniform tessellation factor "
-          "pipelines");
-      return false;
-    }
-
-    // Adaptive factor kernels (per-edge factors from shared memory).
-    tess_factor_pipeline_adaptive_tri_ = compile_kernel(
-        kMslTessFactorAdaptiveTriangle, "tess_factor_adaptive_triangle");
-    tess_factor_pipeline_adaptive_quad_ =
-        compile_kernel(kMslTessFactorAdaptiveQuad, "tess_factor_adaptive_quad");
-
-    if (!tess_factor_pipeline_adaptive_tri_ ||
-        !tess_factor_pipeline_adaptive_quad_) {
-      XELOGW(
-          "SPIRV-Cross: Failed to create adaptive tessellation factor "
-          "pipelines (adaptive tessellation will fall back to uniform)");
-      // Non-fatal — adaptive tessellation will degrade to uniform factors.
-    }
-
-    XELOGI("SPIRV-Cross: Tessellation factor pipelines initialized");
-    return true;
-  }
-
-  void MetalCommandProcessor::ShutdownMslTessellation() {
-    if (tess_factor_buffer_) {
-      tess_factor_buffer_->release();
-      tess_factor_buffer_ = nullptr;
-      tess_factor_buffer_patch_capacity_ = 0;
-    }
-    if (tess_factor_pipeline_tri_) {
-      tess_factor_pipeline_tri_->release();
-      tess_factor_pipeline_tri_ = nullptr;
-    }
-    if (tess_factor_pipeline_quad_) {
-      tess_factor_pipeline_quad_->release();
-      tess_factor_pipeline_quad_ = nullptr;
-    }
-    if (tess_factor_pipeline_adaptive_tri_) {
-      tess_factor_pipeline_adaptive_tri_->release();
-      tess_factor_pipeline_adaptive_tri_ = nullptr;
-    }
-    if (tess_factor_pipeline_adaptive_quad_) {
-      tess_factor_pipeline_adaptive_quad_->release();
-      tess_factor_pipeline_adaptive_quad_ = nullptr;
-    }
-  }
-
-  bool MetalCommandProcessor::EnsureTessFactorBuffer(uint32_t patch_count) {
-    // MTLQuadTessellationFactorsHalf is the larger of the two (12 bytes vs 8).
-    constexpr size_t kMaxFactorSize = 12;
-    size_t needed = size_t(patch_count) * kMaxFactorSize;
-    if (tess_factor_buffer_ && tess_factor_buffer_->length() >= needed) {
-      // Buffer already large enough; don't reduce the tracked capacity.
+      XELOGI("SPIRV-Cross: Tessellation factor pipelines initialized");
       return true;
     }
-    if (tess_factor_buffer_) {
-      tess_factor_buffer_->release();
-    }
-    // Round up and over-allocate for future growth.
-    size_t alloc_size = std::max(needed, size_t(4096));
-    alloc_size = (alloc_size + 4095) & ~size_t(4095);
-    // Use Shared storage so the CPU can fill tessellation factors directly
-    // (avoids needing a separate compute encoder for uniform factors).
-    tess_factor_buffer_ =
-        device_->newBuffer(alloc_size, MTL::ResourceStorageModeShared);
-    if (!tess_factor_buffer_) {
-      XELOGE("Failed to allocate tessellation factor buffer ({} bytes)",
-             alloc_size);
-      return false;
-    }
-    tess_factor_buffer_->setLabel(
-        NS::String::string("Xenia Tess Factor Buffer", NS::UTF8StringEncoding));
-    tess_factor_buffer_patch_capacity_ = uint32_t(alloc_size / kMaxFactorSize);
-    return true;
-  }
 
-  MTL::RenderPipelineState*
-  MetalCommandProcessor::GetOrCreateMslTessPipelineState(
-      MslShader::MslTranslation * domain_translation,
-      MslShader::MslTranslation * pixel_translation,
-      Shader::HostVertexShaderType host_vertex_shader_type,
-      const RegisterFile& regs, PipelineCompileStatus* compile_status_out) {
-    if (compile_status_out) {
-      *compile_status_out = PipelineCompileStatus::kFailed;
-    }
-    MTL::Function* domain_function = GetHostShaderFunction(domain_translation);
-    if (!domain_function) {
-      XELOGE("SPIRV-Cross tess: no domain shader function");
-      return nullptr;
+    void MetalCommandProcessor::ShutdownMslTessellation() {
+      if (tess_factor_buffer_) {
+        tess_factor_buffer_->release();
+        tess_factor_buffer_ = nullptr;
+        tess_factor_buffer_patch_capacity_ = 0;
+      }
+      if (tess_factor_pipeline_tri_) {
+        tess_factor_pipeline_tri_->release();
+        tess_factor_pipeline_tri_ = nullptr;
+      }
+      if (tess_factor_pipeline_quad_) {
+        tess_factor_pipeline_quad_->release();
+        tess_factor_pipeline_quad_ = nullptr;
+      }
+      if (tess_factor_pipeline_adaptive_tri_) {
+        tess_factor_pipeline_adaptive_tri_->release();
+        tess_factor_pipeline_adaptive_tri_ = nullptr;
+      }
+      if (tess_factor_pipeline_adaptive_quad_) {
+        tess_factor_pipeline_adaptive_quad_->release();
+        tess_factor_pipeline_adaptive_quad_ = nullptr;
+      }
     }
 
-    PipelineCompileRequest request = {};
-    PopulatePipelineCompileRequest(regs, domain_translation, pixel_translation,
-                                   request);
-    request.description.kind = PipelineKind::kMslTessellation;
-    request.description.tessellation_mode =
-        regs.Get<reg::VGT_HOS_CNTL>().tess_mode;
-    request.description.host_vertex_shader_type = host_vertex_shader_type;
-    request.vertex_function = domain_function;
-    request.fragment_function = GetHostShaderFunction(pixel_translation);
-    // The depth-only fragment fallback writes depth, so a pass without a depth
-    // target still needs a pipeline depth format.
-    bool fragment_writes_depth =
-        (pixel_translation && pixel_translation->shader().writes_depth()) ||
-        (!pixel_translation && depth_only_pixel_library_ &&
-         !depth_only_pixel_function_name_.empty());
-    MTL::PixelFormat depth_format =
-        MTL::PixelFormat(request.description.depth_format);
-    EnsureDepthFormatForDepthWritingFragment(
-        "SPIRV-Cross tess pipeline", fragment_writes_depth, &depth_format);
-    request.description.depth_format = uint32_t(depth_format);
-    request.pipeline_key = request.description.GetHash();
-    return AcquirePipelineState(request, /*allow_async=*/true,
-                                compile_status_out);
-  }
+    bool MetalCommandProcessor::EnsureTessFactorBuffer(uint32_t patch_count) {
+      // MTLQuadTessellationFactorsHalf is the larger of the two (12 bytes vs
+      // 8).
+      constexpr size_t kMaxFactorSize = 12;
+      size_t needed = size_t(patch_count) * kMaxFactorSize;
+      if (tess_factor_buffer_ && tess_factor_buffer_->length() >= needed) {
+        // Buffer already large enough; don't reduce the tracked capacity.
+        return true;
+      }
+      if (tess_factor_buffer_) {
+        tess_factor_buffer_->release();
+      }
+      // Round up and over-allocate for future growth.
+      size_t alloc_size = std::max(needed, size_t(4096));
+      alloc_size = (alloc_size + 4095) & ~size_t(4095);
+      // Use Shared storage so the CPU can fill tessellation factors directly
+      // (avoids needing a separate compute encoder for uniform factors).
+      tess_factor_buffer_ =
+          device_->newBuffer(alloc_size, MTL::ResourceStorageModeShared);
+      if (!tess_factor_buffer_) {
+        XELOGE("Failed to allocate tessellation factor buffer ({} bytes)",
+               alloc_size);
+        return false;
+      }
+      tess_factor_buffer_->setLabel(NS::String::string(
+          "Xenia Tess Factor Buffer", NS::UTF8StringEncoding));
+      tess_factor_buffer_patch_capacity_ =
+          uint32_t(alloc_size / kMaxFactorSize);
+      return true;
+    }
 
-  SpirvShaderTranslator::Modification
-  MetalCommandProcessor::GetCurrentSpirvVertexShaderModification(
-      const Shader& shader,
-      Shader::HostVertexShaderType host_vertex_shader_type,
-      uint32_t interpolator_mask, bool ps_param_gen_used) const {
-    const auto& regs = *register_file_;
+    MTL::RenderPipelineState*
+    MetalCommandProcessor::GetOrCreateMslTessPipelineState(
+        MslShader::MslTranslation * domain_translation,
+        MslShader::MslTranslation * pixel_translation,
+        Shader::HostVertexShaderType host_vertex_shader_type,
+        const RegisterFile& regs, PipelineCompileStatus* compile_status_out) {
+      if (compile_status_out) {
+        *compile_status_out = PipelineCompileStatus::kFailed;
+      }
+      MTL::Function* domain_function =
+          GetHostShaderFunction(domain_translation);
+      if (!domain_function) {
+        XELOGE("SPIRV-Cross tess: no domain shader function");
+        return nullptr;
+      }
 
-    SpirvShaderTranslator::Modification modification(
-        spirv_shader_translator_->GetDefaultVertexShaderModification(
-            shader.GetDynamicAddressableRegisterCount(
-                regs.Get<reg::SQ_PROGRAM_CNTL>().vs_num_reg),
-            host_vertex_shader_type));
-
-    modification.vertex.interpolator_mask = interpolator_mask;
-
-    if (Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type)) {
-      modification.vertex.tessellation_mode =
+      PipelineCompileRequest request = {};
+      PopulatePipelineCompileRequest(regs, domain_translation,
+                                     pixel_translation, request);
+      request.description.kind = PipelineKind::kMslTessellation;
+      request.description.tessellation_mode =
           regs.Get<reg::VGT_HOS_CNTL>().tess_mode;
-    }
-
-    auto pa_cl_clip_cntl = regs.Get<reg::PA_CL_CLIP_CNTL>();
-    uint32_t user_clip_planes =
-        pa_cl_clip_cntl.clip_disable ? 0 : pa_cl_clip_cntl.ucp_ena;
-    modification.vertex.user_clip_plane_count = xe::bit_count(user_clip_planes);
-    modification.vertex.user_clip_plane_cull =
-        uint32_t(user_clip_planes && pa_cl_clip_cntl.ucp_cull_only_ena);
-    modification.vertex.vertex_kill_and =
-        uint32_t((shader.writes_point_size_edge_flag_kill_vertex() & 0b100) &&
-                 !pa_cl_clip_cntl.vtx_kill_or);
-
-    if (host_vertex_shader_type ==
-        Shader::HostVertexShaderType::kPointListAsTriangleStrip) {
-      modification.vertex.output_point_parameters = uint32_t(ps_param_gen_used);
-    } else {
-      modification.vertex.output_point_parameters =
-          uint32_t((shader.writes_point_size_edge_flag_kill_vertex() & 0b001) &&
-                   regs.Get<reg::VGT_DRAW_INITIATOR>().prim_type ==
-                       xenos::PrimitiveType::kPointList);
-    }
-
-    return modification;
-  }
-
-  SpirvShaderTranslator::Modification
-  MetalCommandProcessor::GetCurrentSpirvPixelShaderModification(
-      const Shader& shader, uint32_t interpolator_mask, uint32_t param_gen_pos,
-      reg::RB_DEPTHCONTROL normalized_depth_control,
-      uint32_t normalized_color_mask) const {
-    const auto& regs = *register_file_;
-
-    SpirvShaderTranslator::Modification modification(
-        spirv_shader_translator_->GetDefaultPixelShaderModification(
-            shader.GetDynamicAddressableRegisterCount(
-                regs.Get<reg::SQ_PROGRAM_CNTL>().ps_num_reg)));
-
-    modification.pixel.interpolator_mask = interpolator_mask;
-    modification.pixel.interpolators_centroid =
-        interpolator_mask &
-        ~xenos::GetInterpolatorSamplingPattern(
-            regs.Get<reg::RB_SURFACE_INFO>().msaa_samples,
-            regs.Get<reg::SQ_CONTEXT_MISC>().sc_sample_cntl,
-            regs.Get<reg::SQ_INTERPOLATOR_CNTL>().sampling_pattern);
-
-    if (param_gen_pos < xenos::kMaxInterpolators) {
-      modification.pixel.param_gen_enable = 1;
-      modification.pixel.param_gen_interpolator = param_gen_pos;
-      modification.pixel.param_gen_point =
-          uint32_t(regs.Get<reg::VGT_DRAW_INITIATOR>().prim_type ==
-                   xenos::PrimitiveType::kPointList);
-    } else {
-      modification.pixel.param_gen_enable = 0;
-      modification.pixel.param_gen_interpolator = 0;
-      modification.pixel.param_gen_point = 0;
-    }
-
-    using DepthStencilMode =
-        SpirvShaderTranslator::Modification::DepthStencilMode;
-    if (NeedsExactFloatDepthBias(regs) && !shader.writes_depth()) {
-      modification.pixel.depth_stencil_mode = DepthStencilMode::kPolygonOffset;
-    } else if (::cvars::depth_float24_convert_in_pixel_shader &&
-               normalized_depth_control.z_enable &&
-               regs.Get<reg::RB_DEPTH_INFO>().depth_format ==
-                   xenos::DepthRenderTargetFormat::kD24FS8) {
-      modification.pixel.depth_stencil_mode =
-          ::cvars::depth_float24_round ? DepthStencilMode::kFloat24Rounding
-                                       : DepthStencilMode::kFloat24Truncating;
-    } else if (shader.implicit_early_z_write_allowed() &&
-               (!shader.writes_color_target(0) ||
-                !draw_util::DoesCoverageDependOnAlpha(
-                    regs.Get<reg::RB_COLORCONTROL>()))) {
-      modification.pixel.depth_stencil_mode = DepthStencilMode::kEarlyHint;
-    } else {
-      modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
-    }
-
-    // Initialize MIN/MAX blend pre-multiply factors to kOne (no pre-multiply).
-    modification.pixel.rt0_blend_rgb_factor_for_premult =
-        xenos::BlendFactor::kOne;
-    modification.pixel.rt0_blend_a_factor_for_premult =
-        xenos::BlendFactor::kOne;
-
-    bool rt0_minmax_premult_rgb_expected = false;
-    bool rt0_minmax_premult_a_expected = false;
-    // A gamma or 16-bit fixed point target is encoded by the shader, and if it
-    // blends, blended there with the factors applied before MIN and MAX.
-    xenos::ColorRenderTargetFormat rt0_format =
-        regs.Get<reg::RB_COLOR_INFO>().color_format;
-    if (shader.writes_color_target(0) &&
-        !(render_target_cache_->gamma_fetch_blend() &&
-          rt0_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) &&
-        !(render_target_cache_->fixed16_fetch_blend() &&
-          (rt0_format == xenos::ColorRenderTargetFormat::k_16_16 ||
-           rt0_format == xenos::ColorRenderTargetFormat::k_16_16_16_16))) {
-      auto blend_control = regs.Get<reg::RB_BLENDCONTROL>(
-          reg::RB_BLENDCONTROL::rt_register_indices[0]);
-      rt0_minmax_premult_rgb_expected =
-          (blend_control.color_comb_fcn == xenos::BlendOp::kMin ||
-           blend_control.color_comb_fcn == xenos::BlendOp::kMax) &&
-          blend_control.color_srcblend == xenos::BlendFactor::kSrcAlpha &&
-          blend_control.color_destblend == xenos::BlendFactor::kOne;
-      rt0_minmax_premult_a_expected =
-          (blend_control.alpha_comb_fcn == xenos::BlendOp::kMin ||
-           blend_control.alpha_comb_fcn == xenos::BlendOp::kMax) &&
-          blend_control.alpha_srcblend == xenos::BlendFactor::kSrcAlpha &&
-          blend_control.alpha_destblend == xenos::BlendFactor::kOne;
-      if (rt0_minmax_premult_rgb_expected) {
-        modification.pixel.rt0_blend_rgb_factor_for_premult =
-            xenos::BlendFactor::kSrcAlpha;
-      }
-      if (rt0_minmax_premult_a_expected) {
-        modification.pixel.rt0_blend_a_factor_for_premult =
-            xenos::BlendFactor::kSrcAlpha;
-      }
-    }
-    if (rt0_minmax_premult_rgb_expected || rt0_minmax_premult_a_expected) {
-      XELOGD(
-          "SPIRV-Cross PS mod diagnostic: shader={:016X} "
-          "expected_premult(rgb={},"
-          "a={}) selected(rgb={},a={})",
-          shader.ucode_data_hash(), rt0_minmax_premult_rgb_expected ? 1 : 0,
-          rt0_minmax_premult_a_expected ? 1 : 0,
-          uint32_t(modification.pixel.rt0_blend_rgb_factor_for_premult),
-          uint32_t(modification.pixel.rt0_blend_a_factor_for_premult));
-    }
-
-    // Extract 1 bit per RT from the 4-bits-per-RT normalized_color_mask.
-    // Without this, color_targets_used defaults to 0 and the SPIR-V translator
-    // declares NO fragment color outputs, producing black/transparent
-    // rendering.
-    modification.pixel.color_targets_used =
-        GetColorTargetsWritten(normalized_color_mask);
-
-    // Only shaders writing a bound 16_16 or 16_16_16_16 target carry the
-    // console's fixed point encode, so the others compile as without it.
-    // Only draws blending into a gamma or 16-bit fixed point target read their
-    // targets back: a pixel shader that reads a target can't have its fragments
-    // removed as hidden. The shader reads back only the targets it blends,
-    // which color_targets_used then holds. Metal rejects a pipeline reading an
-    // attachment the pass doesn't have, so those must be bound. A target that
-    // fixed-function blending writes must not be declared for reading either:
-    // with RT0 read and RT1 blended at 4x MSAA, some samples of RT1 lost their
-    // blend or were blended over zero, varying run to run.
-    if (spirv_translator_features_.host_render_target_feedback) {
-      uint32_t bound_color_targets =
-          (render_target_cache_->GetLastUpdateBoundRenderTargets() >> 1) &
-          ((UINT32_C(1) << xenos::kMaxColorRenderTargets) - 1);
-      uint32_t rts = shader.writes_color_targets() &
-                     modification.pixel.color_targets_used &
-                     bound_color_targets;
-      uint32_t shader_blended_rts = 0;
-      uint32_t rt;
-      while (xe::bit_scan_forward(rts, &rt)) {
-        rts &= ~(UINT32_C(1) << rt);
-        if (render_target_cache_->fixed16_fetch_blend() &&
-            IsFixed16Format(regs.Get<reg::RB_COLOR_INFO>(
-                                    reg::RB_COLOR_INFO::rt_register_indices[rt])
-                                .color_format)) {
-          modification.pixel.host_render_target_fixed16 = 1;
-        }
-        if (GetShaderBlendControl(
-                regs, rt, normalized_color_mask,
-                render_target_cache_->gamma_fetch_blend(),
-                render_target_cache_->fixed16_fetch_blend()) !=
-            kBlendControlNoBlending) {
-          shader_blended_rts |= UINT32_C(1) << rt;
-        }
-      }
-      if (shader_blended_rts) {
-        modification.pixel.host_render_target_feedback = 1;
-        modification.pixel.color_targets_used = shader_blended_rts;
-      }
-    }
-
-    return modification;
-  }
-
-  uint64_t MetalCommandProcessor::PopulatePipelineCompileRequest(
-      const RegisterFile& regs, const Shader::Translation* vertex_translation,
-      const Shader::Translation* pixel_translation,
-      PipelineCompileRequest& request) {
-    // Match the active render pass attachments exactly to avoid
-    // setRenderPipelineState validation failures when the pass descriptor
-    // differs from the cache snapshot (for instance, after attachment
-    // reconfiguration). Without a pass, determine attachment formats from
-    // render target cache.
-    uint32_t sample_count = 1;
-    MTL::PixelFormat color_formats[4] = {
-        MTL::PixelFormatInvalid, MTL::PixelFormatInvalid,
-        MTL::PixelFormatInvalid, MTL::PixelFormatInvalid};
-    MTL::PixelFormat depth_format = MTL::PixelFormatInvalid;
-    MTL::PixelFormat stencil_format = MTL::PixelFormatInvalid;
-    if (current_render_pass_descriptor_) {
-      const RenderPassPipelineFormats& formats =
-          current_render_pass_pipeline_formats_;
-      std::copy(std::begin(formats.color), std::end(formats.color),
-                color_formats);
-      depth_format = formats.depth;
-      stencil_format = formats.stencil;
-      sample_count = formats.sample_count;
-    } else if (!render_target_cache_) {
-      PopulatePipelineFormatsFromRenderPassDescriptor(
-          render_pass_descriptor_, color_formats, 4, &depth_format,
-          &stencil_format, &sample_count);
-    } else {
-      for (uint32_t i = 0; i < 4; ++i) {
-        if (MTL::Texture* rt = render_target_cache_->GetColorTargetForDraw(i)) {
-          color_formats[i] = rt->pixelFormat();
-          if (rt->sampleCount() > 0) {
-            sample_count = std::max<uint32_t>(
-                sample_count, static_cast<uint32_t>(rt->sampleCount()));
-          }
-        }
-      }
-      if (color_formats[0] == MTL::PixelFormatInvalid) {
-        if (MTL::Texture* dummy =
-                render_target_cache_->GetDummyColorTargetForDraw()) {
-          color_formats[0] = dummy->pixelFormat();
-          if (dummy->sampleCount() > 0) {
-            sample_count = std::max<uint32_t>(
-                sample_count, static_cast<uint32_t>(dummy->sampleCount()));
-          }
-        }
-      }
-      if (MTL::Texture* depth_tex =
-              render_target_cache_->GetDepthTargetForDraw()) {
-        depth_format = depth_tex->pixelFormat();
-        stencil_format =
-            MetalRenderTargetCache::GetStencilAttachmentPixelFormat(
-                depth_format);
-        if (depth_tex->sampleCount() > 0) {
-          sample_count = std::max<uint32_t>(
-              sample_count, static_cast<uint32_t>(depth_tex->sampleCount()));
-        }
-      }
-    }
-    bool pixel_shader_writes_depth =
-        pixel_translation && pixel_translation->shader().writes_depth();
-    EnsureDepthFormatForDepthWritingFragment(
-        "Metal pipeline", pixel_shader_writes_depth, &depth_format);
-
-    // Record the guest ucode alongside the pipeline that uses it, so the next
-    // run has something to rebuild from.
-    if (storage_writer_.is_active()) {
-      for (const Shader::Translation* translation :
-           {vertex_translation, pixel_translation}) {
-        if (!translation) {
-          continue;
-        }
-        Shader& shader = translation->shader();
-        if (shader.try_set_ucode_storage_index(
-                storage_writer_.storage_index())) {
-          storage_writer_.QueueShaderWrite(&shader);
-          shader_storage_flush_needed_ = true;
-        }
-      }
-    }
-
-    PipelineDescription& description = request.description;
-    if (vertex_translation) {
-      description.vertex_shader_hash =
-          vertex_translation->shader().ucode_data_hash();
-      description.vertex_shader_modification =
-          vertex_translation->modification();
-    }
-    if (pixel_translation) {
-      description.pixel_shader_hash =
-          pixel_translation->shader().ucode_data_hash();
-      description.pixel_shader_modification = pixel_translation->modification();
-    }
-    description.sample_count = sample_count;
-    description.depth_format = uint32_t(depth_format);
-    description.stencil_format = uint32_t(stencil_format);
-    for (uint32_t i = 0; i < 4; ++i) {
-      description.color_formats[i] = uint32_t(color_formats[i]);
-    }
-    uint32_t pixel_shader_writes_color_targets =
-        pixel_translation ? pixel_translation->shader().writes_color_targets()
-                          : 0;
-    description.normalized_color_mask =
-        pixel_shader_writes_color_targets
-            ? draw_util::GetNormalizedColorMask(
-                  regs, pixel_shader_writes_color_targets)
-            : 0;
-    for (uint32_t i = 0; i < 4; ++i) {
-      // ApplyColorAttachmentState only reads the blend register for a bound RT
-      // with a non-zero write mask; zeroing it elsewhere lets those draws share
-      // one pipeline.
-      uint32_t rt_write_mask =
-          (description.normalized_color_mask >> (i * 4)) & 0xF;
-      description.blendcontrol[i] =
-          (rt_write_mask && color_formats[i] != MTL::PixelFormatInvalid)
-              ? regs.Get<reg::RB_BLENDCONTROL>(
-                        reg::RB_BLENDCONTROL::rt_register_indices[i])
-                    .value
-              : 0u;
-      // Gamma and 16-bit fixed point targets the pixel shader reads back and
-      // blends itself.
-      if (pixel_translation && rt_write_mask &&
-          color_formats[i] != MTL::PixelFormatInvalid) {
-        SpirvShaderTranslator::Modification pixel_modification(
-            pixel_translation->modification());
-        if (pixel_modification.pixel.host_render_target_feedback &&
-            (pixel_modification.pixel.color_targets_used & (1u << i))) {
-          description.shader_blend_mask |= 1u << i;
-        }
-      }
-    }
-    SetPipelineFunctionConstants(request, vertex_translation,
-                                 pixel_translation);
-    description.vertex_fetch_states_specialized =
-        request.vertex_fetch_states_specialized;
-    description.fragment_fetch_states_specialized =
-        request.fragment_fetch_states_specialized;
-    description.finite_multiply_enabled =
-        spirv_translator_features_.optimize_finite_multiplication;
-    auto get_bool_loop_constants = [&regs](
-                                       const Shader::Translation* translation,
-                                       uint32_t* bool_constants,
-                                       uint32_t* loop_constants) {
-      const auto& constants = translation->shader().constant_register_map();
-      for (uint32_t i = 0; i < 256 / 32; ++i) {
-        bool_constants[i] =
-            regs.values[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 + i] &
-            constants.bool_bitmap[i];
-      }
-      uint32_t loops = constants.loop_bitmap;
-      uint32_t i;
-      while (xe::bit_scan_forward(loops, &i)) {
-        loops &= ~(UINT32_C(1) << i);
-        loop_constants[i] = regs.values[XE_GPU_REG_SHADER_CONSTANT_LOOP_00 + i];
-      }
-    };
-    if (request.vertex_fetch_states_specialized) {
-      const uint32_t* fetch =
-          &regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0];
-      for (const Shader::VertexBinding& binding :
-           vertex_translation->shader().vertex_bindings()) {
-        uint32_t i = binding.fetch_constant;
-        description.vertex_fetch_endians[i >> 4] |= (fetch[2 * i + 1] & 3)
-                                                    << (2 * (i & 15));
-      }
-      get_bool_loop_constants(vertex_translation,
-                              description.vertex_bool_constants,
-                              description.vertex_loop_constants);
-      for (const Shader::TextureBinding& binding :
-           vertex_translation->shader().texture_bindings()) {
-        description.vertex_texture_scale_bits[binding.fetch_constant] =
-            texture_cache_->GetFetchIntegerScaleBits(binding.fetch_constant);
-        description.vertex_texture_decode_bits[binding.fetch_constant] =
-            texture_cache_->GetFetchDecodeBits(binding.fetch_constant);
-      }
-      if (spirv_translator_features_.optimize_finite_multiplication) {
-        GetFiniteMultiplyState(vertex_translation, regs,
-                               description.vertex_finite_multiply_state);
-      }
-    }
-    if (request.fragment_fetch_states_specialized) {
-      get_bool_loop_constants(pixel_translation,
-                              description.pixel_bool_constants,
-                              description.pixel_loop_constants);
-      for (const Shader::TextureBinding& binding :
-           pixel_translation->shader().texture_bindings()) {
-        description.pixel_texture_scale_bits[binding.fetch_constant] =
-            texture_cache_->GetFetchIntegerScaleBits(binding.fetch_constant);
-        description.pixel_texture_decode_bits[binding.fetch_constant] =
-            texture_cache_->GetFetchDecodeBits(binding.fetch_constant);
-      }
-      if (spirv_translator_features_.optimize_finite_multiplication) {
-        GetFiniteMultiplyState(pixel_translation, regs,
-                               description.pixel_finite_multiply_state);
-      }
-    }
-    request.priority = pixel_translation ? kPipelinePriorityDraw
-                                         : kPipelinePriorityDrawDepthOnly;
-    request.pipeline_key = description.GetHash();
-    return request.pipeline_key;
-  }
-
-  MTL::RenderPipelineState* MetalCommandProcessor::GetOrCreatePipelineState(
-      const Shader::Translation* vertex_translation,
-      const Shader::Translation* pixel_translation, const RegisterFile& regs,
-      PipelineCompileStatus* compile_status_out) {
-    if (compile_status_out) {
-      *compile_status_out = PipelineCompileStatus::kFailed;
-    }
-    MTL::Function* vertex_function = GetHostShaderFunction(vertex_translation);
-    if (!vertex_function) {
-      XELOGE("Metal: no valid vertex shader function");
-      return nullptr;
-    }
-
-    PipelineCompileRequest request = {};
-    PopulatePipelineCompileRequest(regs, vertex_translation, pixel_translation,
-                                   request);
-    request.vertex_function = vertex_function;
-    request.fragment_function = GetHostShaderFunction(pixel_translation);
-    MTL::Function* exact_depth_function = nullptr;
-    if (UseDxilPath() && !pixel_translation && NeedsExactFloatDepthBias(regs)) {
-      if (!exact_float_depth_bias_library_) {
-        auto translator = CreateSpirvShaderTranslator();
-        auto spirv = translator->CreateDepthOnlyFragmentShader(
-            SpirvShaderTranslator::Modification::DepthStencilMode::
-                kPolygonOffset);
-        spirv2air::Options options;
-        options.halfPackingRounding =
-            spirv2air::HalfPackingRounding::TowardZero;
-        options.graphics.functionConstantSet =
-            SpirvShaderTranslator::kDescriptorSetFetchState;
-        auto converted = spirv2air::translate(
-            reinterpret_cast<const uint32_t*>(spirv.data()),
-            spirv.size() / sizeof(uint32_t), options);
-        if (!converted.ok()) {
-          XELOGE("Depth-only bias conversion: {}", converted.error);
-          return nullptr;
-        }
-        NS::Error* error = nullptr;
-        auto data = dispatch_data_create(converted.metallib.data(),
-                                         converted.metallib.size(), nullptr,
-                                         DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-        exact_float_depth_bias_library_ = device_->newLibrary(data, &error);
-        dispatch_release(data);
-        if (!exact_float_depth_bias_library_) {
-          XELOGE("Depth-only bias library failed");
-          return nullptr;
-        }
-      }
-      exact_depth_function = exact_float_depth_bias_library_->newFunction(
-          NS::String::string("main", NS::UTF8StringEncoding));
-      if (!exact_depth_function) {
-        return nullptr;
-      }
-      request.fragment_function = exact_depth_function;
-      SpirvShaderTranslator::Modification depth_modification;
-      depth_modification.pixel.depth_stencil_mode =
-          SpirvShaderTranslator::Modification::DepthStencilMode::kPolygonOffset;
-      request.description.pixel_shader_modification = depth_modification.value;
+      request.description.host_vertex_shader_type = host_vertex_shader_type;
+      request.vertex_function = domain_function;
+      request.fragment_function = GetHostShaderFunction(pixel_translation);
+      // The depth-only fragment fallback writes depth, so a pass without a
+      // depth target still needs a pipeline depth format.
+      bool fragment_writes_depth =
+          (pixel_translation && pixel_translation->shader().writes_depth()) ||
+          (!pixel_translation && depth_only_pixel_library_ &&
+           !depth_only_pixel_function_name_.empty());
+      MTL::PixelFormat depth_format =
+          MTL::PixelFormat(request.description.depth_format);
+      EnsureDepthFormatForDepthWritingFragment(
+          "SPIRV-Cross tess pipeline", fragment_writes_depth, &depth_format);
+      request.description.depth_format = uint32_t(depth_format);
       request.pipeline_key = request.description.GetHash();
+      return AcquirePipelineState(request, /*allow_async=*/true,
+                                  compile_status_out);
     }
-    // A pipeline with no pixel shader is quick to link and is what a
-    // placeholder draw waits on, so it is built here rather than queued.
-    auto* result = AcquirePipelineState(request, pixel_translation != nullptr,
-                                        compile_status_out);
-    if (exact_depth_function) {
-      exact_depth_function->release();
-    }
-    return result;
-  }
 
-  MTL::RenderPipelineState* MetalCommandProcessor::AcquirePipelineState(
-      const PipelineCompileRequest& request, bool allow_async,
-      PipelineCompileStatus* compile_status_out) {
-    SCOPE_profile_cpu_f("gpu");
-    if (compile_status_out) {
-      *compile_status_out = PipelineCompileStatus::kFailed;
-    }
-    const uint64_t key = request.pipeline_key;
+    SpirvShaderTranslator::Modification
+    MetalCommandProcessor::GetCurrentSpirvVertexShaderModification(
+        const Shader& shader,
+        Shader::HostVertexShaderType host_vertex_shader_type,
+        uint32_t interpolator_mask, bool ps_param_gen_used) const {
+      const auto& regs = *register_file_;
 
-    {
-      std::lock_guard<std::mutex> lock(async_compile_mutex_);
-      auto it = async_pipeline_cache_.find(key);
-      if (it == async_pipeline_cache_.end() && !replaying_stored_pipelines_ &&
-          async_pipeline_pending_.find(key) == async_pipeline_pending_.end() &&
-          async_pipeline_failed_.find(key) == async_pipeline_failed_.end() &&
-          storage_writer_.is_active() &&
-          // This synthetic fragment has no guest microcode to reconstruct at
-          // cache warm-up. Keep its PSO in memory and rebuild it on demand.
-          (request.description.pixel_shader_hash ||
-           !request.description.pixel_shader_modification) &&
-          // A memexport format profile slot is a bounded, session-scoped pool
-          // index. Persisting it would let the next launch replay this
-          // modification with no guard that the slot still denotes the same
-          // format words, and translations are never evicted once created.
-          // Guest microcode is still stored, so these pipelines rebuild
-          // normally.
-          !SpirvShaderTranslator::Modification(
-               request.description.vertex_shader_modification)
-               .vertex.memexport_format_specialized) {
-        // Recorded before creation, so one that fails on this driver is still
-        // described for another. Replay would re-record what it just read.
-        PipelineStoredDescription stored;
-        stored.description = request.description;
-        stored.description_hash = key;
-        storage_writer_.QueuePipelineWrite(stored);
-        pipeline_storage_flush_needed_ = true;
+      SpirvShaderTranslator::Modification modification(
+          spirv_shader_translator_->GetDefaultVertexShaderModification(
+              shader.GetDynamicAddressableRegisterCount(
+                  regs.Get<reg::SQ_PROGRAM_CNTL>().vs_num_reg),
+              host_vertex_shader_type));
+
+      modification.vertex.interpolator_mask = interpolator_mask;
+
+      if (Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type)) {
+        modification.vertex.tessellation_mode =
+            regs.Get<reg::VGT_HOS_CNTL>().tess_mode;
       }
-      if (it != async_pipeline_cache_.end()) {
-        if (compile_status_out) {
-          *compile_status_out = PipelineCompileStatus::kReady;
-        }
-        return it->second;
+
+      auto pa_cl_clip_cntl = regs.Get<reg::PA_CL_CLIP_CNTL>();
+      uint32_t user_clip_planes =
+          pa_cl_clip_cntl.clip_disable ? 0 : pa_cl_clip_cntl.ucp_ena;
+      modification.vertex.user_clip_plane_count =
+          xe::bit_count(user_clip_planes);
+      modification.vertex.user_clip_plane_cull =
+          uint32_t(user_clip_planes && pa_cl_clip_cntl.ucp_cull_only_ena);
+      modification.vertex.vertex_kill_and =
+          uint32_t((shader.writes_point_size_edge_flag_kill_vertex() & 0b100) &&
+                   !pa_cl_clip_cntl.vtx_kill_or);
+
+      if (host_vertex_shader_type ==
+          Shader::HostVertexShaderType::kPointListAsTriangleStrip) {
+        modification.vertex.output_point_parameters =
+            uint32_t(ps_param_gen_used);
+      } else {
+        modification.vertex.output_point_parameters = uint32_t(
+            (shader.writes_point_size_edge_flag_kill_vertex() & 0b001) &&
+            regs.Get<reg::VGT_DRAW_INITIATOR>().prim_type ==
+                xenos::PrimitiveType::kPointList);
       }
-      // Most likely queued by the storage load, behind the rest of the rebuild.
-      // A caller that builds its pipelines here takes it back, as it would have
-      // without the storage. One that queues moves it up to its own priority.
-      if (async_pipeline_pending_.find(key) != async_pipeline_pending_.end() &&
-          (allow_async || !TakeQueuedPipelineLocked(key))) {
-        PromoteQueuedPipelineLocked(key, request.priority);
-        last_pending_pipeline_key_ = key;
-        if (compile_status_out) {
-          *compile_status_out = PipelineCompileStatus::kPending;
+
+      return modification;
+    }
+
+    SpirvShaderTranslator::Modification
+    MetalCommandProcessor::GetCurrentSpirvPixelShaderModification(
+        const Shader& shader, uint32_t interpolator_mask,
+        uint32_t param_gen_pos, reg::RB_DEPTHCONTROL normalized_depth_control,
+        uint32_t normalized_color_mask) const {
+      const auto& regs = *register_file_;
+
+      SpirvShaderTranslator::Modification modification(
+          spirv_shader_translator_->GetDefaultPixelShaderModification(
+              shader.GetDynamicAddressableRegisterCount(
+                  regs.Get<reg::SQ_PROGRAM_CNTL>().ps_num_reg)));
+
+      modification.pixel.interpolator_mask = interpolator_mask;
+      modification.pixel.interpolators_centroid =
+          interpolator_mask &
+          ~xenos::GetInterpolatorSamplingPattern(
+              regs.Get<reg::RB_SURFACE_INFO>().msaa_samples,
+              regs.Get<reg::SQ_CONTEXT_MISC>().sc_sample_cntl,
+              regs.Get<reg::SQ_INTERPOLATOR_CNTL>().sampling_pattern);
+
+      if (param_gen_pos < xenos::kMaxInterpolators) {
+        modification.pixel.param_gen_enable = 1;
+        modification.pixel.param_gen_interpolator = param_gen_pos;
+        modification.pixel.param_gen_point =
+            uint32_t(regs.Get<reg::VGT_DRAW_INITIATOR>().prim_type ==
+                     xenos::PrimitiveType::kPointList);
+      } else {
+        modification.pixel.param_gen_enable = 0;
+        modification.pixel.param_gen_interpolator = 0;
+        modification.pixel.param_gen_point = 0;
+      }
+
+      using DepthStencilMode =
+          SpirvShaderTranslator::Modification::DepthStencilMode;
+      if (NeedsExactFloatDepthBias(regs) && !shader.writes_depth()) {
+        modification.pixel.depth_stencil_mode =
+            DepthStencilMode::kPolygonOffset;
+      } else if (::cvars::depth_float24_convert_in_pixel_shader &&
+                 normalized_depth_control.z_enable &&
+                 regs.Get<reg::RB_DEPTH_INFO>().depth_format ==
+                     xenos::DepthRenderTargetFormat::kD24FS8) {
+        modification.pixel.depth_stencil_mode =
+            ::cvars::depth_float24_round ? DepthStencilMode::kFloat24Rounding
+                                         : DepthStencilMode::kFloat24Truncating;
+      } else if (shader.implicit_early_z_write_allowed() &&
+                 (!shader.writes_color_target(0) ||
+                  !draw_util::DoesCoverageDependOnAlpha(
+                      regs.Get<reg::RB_COLORCONTROL>()))) {
+        modification.pixel.depth_stencil_mode = DepthStencilMode::kEarlyHint;
+      } else {
+        modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
+      }
+
+      // Initialize MIN/MAX blend pre-multiply factors to kOne (no
+      // pre-multiply).
+      modification.pixel.rt0_blend_rgb_factor_for_premult =
+          xenos::BlendFactor::kOne;
+      modification.pixel.rt0_blend_a_factor_for_premult =
+          xenos::BlendFactor::kOne;
+
+      bool rt0_minmax_premult_rgb_expected = false;
+      bool rt0_minmax_premult_a_expected = false;
+      // A gamma or 16-bit fixed point target is encoded by the shader, and if
+      // it blends, blended there with the factors applied before MIN and MAX.
+      xenos::ColorRenderTargetFormat rt0_format =
+          regs.Get<reg::RB_COLOR_INFO>().color_format;
+      if (shader.writes_color_target(0) &&
+          !(render_target_cache_->gamma_fetch_blend() &&
+            rt0_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) &&
+          !(render_target_cache_->fixed16_fetch_blend() &&
+            (rt0_format == xenos::ColorRenderTargetFormat::k_16_16 ||
+             rt0_format == xenos::ColorRenderTargetFormat::k_16_16_16_16))) {
+        auto blend_control = regs.Get<reg::RB_BLENDCONTROL>(
+            reg::RB_BLENDCONTROL::rt_register_indices[0]);
+        rt0_minmax_premult_rgb_expected =
+            (blend_control.color_comb_fcn == xenos::BlendOp::kMin ||
+             blend_control.color_comb_fcn == xenos::BlendOp::kMax) &&
+            blend_control.color_srcblend == xenos::BlendFactor::kSrcAlpha &&
+            blend_control.color_destblend == xenos::BlendFactor::kOne;
+        rt0_minmax_premult_a_expected =
+            (blend_control.alpha_comb_fcn == xenos::BlendOp::kMin ||
+             blend_control.alpha_comb_fcn == xenos::BlendOp::kMax) &&
+            blend_control.alpha_srcblend == xenos::BlendFactor::kSrcAlpha &&
+            blend_control.alpha_destblend == xenos::BlendFactor::kOne;
+        if (rt0_minmax_premult_rgb_expected) {
+          modification.pixel.rt0_blend_rgb_factor_for_premult =
+              xenos::BlendFactor::kSrcAlpha;
         }
+        if (rt0_minmax_premult_a_expected) {
+          modification.pixel.rt0_blend_a_factor_for_premult =
+              xenos::BlendFactor::kSrcAlpha;
+        }
+      }
+      if (rt0_minmax_premult_rgb_expected || rt0_minmax_premult_a_expected) {
+        XELOGD(
+            "SPIRV-Cross PS mod diagnostic: shader={:016X} "
+            "expected_premult(rgb={},"
+            "a={}) selected(rgb={},a={})",
+            shader.ucode_data_hash(), rt0_minmax_premult_rgb_expected ? 1 : 0,
+            rt0_minmax_premult_a_expected ? 1 : 0,
+            uint32_t(modification.pixel.rt0_blend_rgb_factor_for_premult),
+            uint32_t(modification.pixel.rt0_blend_a_factor_for_premult));
+      }
+
+      // Extract 1 bit per RT from the 4-bits-per-RT normalized_color_mask.
+      // Without this, color_targets_used defaults to 0 and the SPIR-V
+      // translator declares NO fragment color outputs, producing
+      // black/transparent rendering.
+      modification.pixel.color_targets_used =
+          GetColorTargetsWritten(normalized_color_mask);
+
+      // Only shaders writing a bound 16_16 or 16_16_16_16 target carry the
+      // console's fixed point encode, so the others compile as without it.
+      // Only draws blending into a gamma or 16-bit fixed point target read
+      // their targets back: a pixel shader that reads a target can't have its
+      // fragments removed as hidden. The shader reads back only the targets it
+      // blends, which color_targets_used then holds. Metal rejects a pipeline
+      // reading an attachment the pass doesn't have, so those must be bound. A
+      // target that fixed-function blending writes must not be declared for
+      // reading either: with RT0 read and RT1 blended at 4x MSAA, some samples
+      // of RT1 lost their blend or were blended over zero, varying run to run.
+      if (spirv_translator_features_.host_render_target_feedback) {
+        uint32_t bound_color_targets =
+            (render_target_cache_->GetLastUpdateBoundRenderTargets() >> 1) &
+            ((UINT32_C(1) << xenos::kMaxColorRenderTargets) - 1);
+        uint32_t rts = shader.writes_color_targets() &
+                       modification.pixel.color_targets_used &
+                       bound_color_targets;
+        uint32_t shader_blended_rts = 0;
+        uint32_t rt;
+        while (xe::bit_scan_forward(rts, &rt)) {
+          rts &= ~(UINT32_C(1) << rt);
+          if (render_target_cache_->fixed16_fetch_blend() &&
+              IsFixed16Format(
+                  regs.Get<reg::RB_COLOR_INFO>(
+                          reg::RB_COLOR_INFO::rt_register_indices[rt])
+                      .color_format)) {
+            modification.pixel.host_render_target_fixed16 = 1;
+          }
+          if (GetShaderBlendControl(
+                  regs, rt, normalized_color_mask,
+                  render_target_cache_->gamma_fetch_blend(),
+                  render_target_cache_->fixed16_fetch_blend()) !=
+              kBlendControlNoBlending) {
+            shader_blended_rts |= UINT32_C(1) << rt;
+          }
+        }
+        if (shader_blended_rts) {
+          modification.pixel.host_render_target_feedback = 1;
+          modification.pixel.color_targets_used = shader_blended_rts;
+        }
+      }
+
+      return modification;
+    }
+
+    uint64_t MetalCommandProcessor::PopulatePipelineCompileRequest(
+        const RegisterFile& regs, const Shader::Translation* vertex_translation,
+        const Shader::Translation* pixel_translation,
+        PipelineCompileRequest& request) {
+      // Match the active render pass attachments exactly to avoid
+      // setRenderPipelineState validation failures when the pass descriptor
+      // differs from the cache snapshot (for instance, after attachment
+      // reconfiguration). Without a pass, determine attachment formats from
+      // render target cache.
+      uint32_t sample_count = 1;
+      MTL::PixelFormat color_formats[4] = {
+          MTL::PixelFormatInvalid, MTL::PixelFormatInvalid,
+          MTL::PixelFormatInvalid, MTL::PixelFormatInvalid};
+      MTL::PixelFormat depth_format = MTL::PixelFormatInvalid;
+      MTL::PixelFormat stencil_format = MTL::PixelFormatInvalid;
+      if (current_render_pass_descriptor_) {
+        const RenderPassPipelineFormats& formats =
+            current_render_pass_pipeline_formats_;
+        std::copy(std::begin(formats.color), std::end(formats.color),
+                  color_formats);
+        depth_format = formats.depth;
+        stencil_format = formats.stencil;
+        sample_count = formats.sample_count;
+      } else if (!render_target_cache_) {
+        PopulatePipelineFormatsFromRenderPassDescriptor(
+            render_pass_descriptor_, color_formats, 4, &depth_format,
+            &stencil_format, &sample_count);
+      } else {
+        for (uint32_t i = 0; i < 4; ++i) {
+          if (MTL::Texture* rt =
+                  render_target_cache_->GetColorTargetForDraw(i)) {
+            color_formats[i] = rt->pixelFormat();
+            if (rt->sampleCount() > 0) {
+              sample_count = std::max<uint32_t>(
+                  sample_count, static_cast<uint32_t>(rt->sampleCount()));
+            }
+          }
+        }
+        if (color_formats[0] == MTL::PixelFormatInvalid) {
+          if (MTL::Texture* dummy =
+                  render_target_cache_->GetDummyColorTargetForDraw()) {
+            color_formats[0] = dummy->pixelFormat();
+            if (dummy->sampleCount() > 0) {
+              sample_count = std::max<uint32_t>(
+                  sample_count, static_cast<uint32_t>(dummy->sampleCount()));
+            }
+          }
+        }
+        if (MTL::Texture* depth_tex =
+                render_target_cache_->GetDepthTargetForDraw()) {
+          depth_format = depth_tex->pixelFormat();
+          stencil_format =
+              MetalRenderTargetCache::GetStencilAttachmentPixelFormat(
+                  depth_format);
+          if (depth_tex->sampleCount() > 0) {
+            sample_count = std::max<uint32_t>(
+                sample_count, static_cast<uint32_t>(depth_tex->sampleCount()));
+          }
+        }
+      }
+      bool pixel_shader_writes_depth =
+          pixel_translation && pixel_translation->shader().writes_depth();
+      EnsureDepthFormatForDepthWritingFragment(
+          "Metal pipeline", pixel_shader_writes_depth, &depth_format);
+
+      // Record the guest ucode alongside the pipeline that uses it, so the next
+      // run has something to rebuild from.
+      if (storage_writer_.is_active()) {
+        for (const Shader::Translation* translation :
+             {vertex_translation, pixel_translation}) {
+          if (!translation) {
+            continue;
+          }
+          Shader& shader = translation->shader();
+          if (shader.try_set_ucode_storage_index(
+                  storage_writer_.storage_index())) {
+            storage_writer_.QueueShaderWrite(&shader);
+            shader_storage_flush_needed_ = true;
+          }
+        }
+      }
+
+      PipelineDescription& description = request.description;
+      if (vertex_translation) {
+        description.vertex_shader_hash =
+            vertex_translation->shader().ucode_data_hash();
+        description.vertex_shader_modification =
+            vertex_translation->modification();
+      }
+      if (pixel_translation) {
+        description.pixel_shader_hash =
+            pixel_translation->shader().ucode_data_hash();
+        description.pixel_shader_modification =
+            pixel_translation->modification();
+      }
+      description.sample_count = sample_count;
+      description.depth_format = uint32_t(depth_format);
+      description.stencil_format = uint32_t(stencil_format);
+      for (uint32_t i = 0; i < 4; ++i) {
+        description.color_formats[i] = uint32_t(color_formats[i]);
+      }
+      uint32_t pixel_shader_writes_color_targets =
+          pixel_translation ? pixel_translation->shader().writes_color_targets()
+                            : 0;
+      description.normalized_color_mask =
+          pixel_shader_writes_color_targets
+              ? draw_util::GetNormalizedColorMask(
+                    regs, pixel_shader_writes_color_targets)
+              : 0;
+      for (uint32_t i = 0; i < 4; ++i) {
+        // ApplyColorAttachmentState only reads the blend register for a bound
+        // RT with a non-zero write mask; zeroing it elsewhere lets those draws
+        // share one pipeline.
+        uint32_t rt_write_mask =
+            (description.normalized_color_mask >> (i * 4)) & 0xF;
+        description.blendcontrol[i] =
+            (rt_write_mask && color_formats[i] != MTL::PixelFormatInvalid)
+                ? regs.Get<reg::RB_BLENDCONTROL>(
+                          reg::RB_BLENDCONTROL::rt_register_indices[i])
+                      .value
+                : 0u;
+        // Gamma and 16-bit fixed point targets the pixel shader reads back and
+        // blends itself.
+        if (pixel_translation && rt_write_mask &&
+            color_formats[i] != MTL::PixelFormatInvalid) {
+          SpirvShaderTranslator::Modification pixel_modification(
+              pixel_translation->modification());
+          if (pixel_modification.pixel.host_render_target_feedback &&
+              (pixel_modification.pixel.color_targets_used & (1u << i))) {
+            description.shader_blend_mask |= 1u << i;
+          }
+        }
+      }
+      SetPipelineFunctionConstants(request, vertex_translation,
+                                   pixel_translation);
+      description.vertex_fetch_states_specialized =
+          request.vertex_fetch_states_specialized;
+      description.fragment_fetch_states_specialized =
+          request.fragment_fetch_states_specialized;
+      description.finite_multiply_enabled =
+          spirv_translator_features_.optimize_finite_multiplication;
+      auto get_bool_loop_constants = [&regs](
+                                         const Shader::Translation* translation,
+                                         uint32_t* bool_constants,
+                                         uint32_t* loop_constants) {
+        const auto& constants = translation->shader().constant_register_map();
+        for (uint32_t i = 0; i < 256 / 32; ++i) {
+          bool_constants[i] =
+              regs.values[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 + i] &
+              constants.bool_bitmap[i];
+        }
+        uint32_t loops = constants.loop_bitmap;
+        uint32_t i;
+        while (xe::bit_scan_forward(loops, &i)) {
+          loops &= ~(UINT32_C(1) << i);
+          loop_constants[i] =
+              regs.values[XE_GPU_REG_SHADER_CONSTANT_LOOP_00 + i];
+        }
+      };
+      if (request.vertex_fetch_states_specialized) {
+        const uint32_t* fetch =
+            &regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0];
+        for (const Shader::VertexBinding& binding :
+             vertex_translation->shader().vertex_bindings()) {
+          uint32_t i = binding.fetch_constant;
+          description.vertex_fetch_endians[i >> 4] |= (fetch[2 * i + 1] & 3)
+                                                      << (2 * (i & 15));
+        }
+        get_bool_loop_constants(vertex_translation,
+                                description.vertex_bool_constants,
+                                description.vertex_loop_constants);
+        for (const Shader::TextureBinding& binding :
+             vertex_translation->shader().texture_bindings()) {
+          description.vertex_texture_scale_bits[binding.fetch_constant] =
+              texture_cache_->GetFetchIntegerScaleBits(binding.fetch_constant);
+          description.vertex_texture_decode_bits[binding.fetch_constant] =
+              texture_cache_->GetFetchDecodeBits(binding.fetch_constant);
+        }
+        if (spirv_translator_features_.optimize_finite_multiplication) {
+          GetFiniteMultiplyState(vertex_translation, regs,
+                                 description.vertex_finite_multiply_state);
+        }
+      }
+      if (request.fragment_fetch_states_specialized) {
+        get_bool_loop_constants(pixel_translation,
+                                description.pixel_bool_constants,
+                                description.pixel_loop_constants);
+        for (const Shader::TextureBinding& binding :
+             pixel_translation->shader().texture_bindings()) {
+          description.pixel_texture_scale_bits[binding.fetch_constant] =
+              texture_cache_->GetFetchIntegerScaleBits(binding.fetch_constant);
+          description.pixel_texture_decode_bits[binding.fetch_constant] =
+              texture_cache_->GetFetchDecodeBits(binding.fetch_constant);
+        }
+        if (spirv_translator_features_.optimize_finite_multiplication) {
+          GetFiniteMultiplyState(pixel_translation, regs,
+                                 description.pixel_finite_multiply_state);
+        }
+      }
+      request.priority = pixel_translation ? kPipelinePriorityDraw
+                                           : kPipelinePriorityDrawDepthOnly;
+      request.pipeline_key = description.GetHash();
+      return request.pipeline_key;
+    }
+
+    MTL::RenderPipelineState* MetalCommandProcessor::GetOrCreatePipelineState(
+        const Shader::Translation* vertex_translation,
+        const Shader::Translation* pixel_translation, const RegisterFile& regs,
+        PipelineCompileStatus* compile_status_out) {
+      if (compile_status_out) {
+        *compile_status_out = PipelineCompileStatus::kFailed;
+      }
+      MTL::Function* vertex_function =
+          GetHostShaderFunction(vertex_translation);
+      if (!vertex_function) {
+        XELOGE("Metal: no valid vertex shader function");
         return nullptr;
       }
-      if (async_pipeline_failed_.find(key) != async_pipeline_failed_.end()) {
-        return nullptr;
+
+      PipelineCompileRequest request = {};
+      PopulatePipelineCompileRequest(regs, vertex_translation,
+                                     pixel_translation, request);
+      request.vertex_function = vertex_function;
+      request.fragment_function = GetHostShaderFunction(pixel_translation);
+      MTL::Function* exact_depth_function = nullptr;
+      if (UseDxilPath() && !pixel_translation &&
+          NeedsExactFloatDepthBias(regs)) {
+        if (!exact_float_depth_bias_library_) {
+          auto translator = CreateSpirvShaderTranslator();
+          auto spirv = translator->CreateDepthOnlyFragmentShader(
+              SpirvShaderTranslator::Modification::DepthStencilMode::
+                  kPolygonOffset);
+          spirv2air::Options options;
+          options.halfPackingRounding =
+              spirv2air::HalfPackingRounding::TowardZero;
+          options.graphics.functionConstantSet =
+              SpirvShaderTranslator::kDescriptorSetFetchState;
+          auto converted = spirv2air::translate(
+              reinterpret_cast<const uint32_t*>(spirv.data()),
+              spirv.size() / sizeof(uint32_t), options);
+          if (!converted.ok()) {
+            XELOGE("Depth-only bias conversion: {}", converted.error);
+            return nullptr;
+          }
+          NS::Error* error = nullptr;
+          auto data = dispatch_data_create(converted.metallib.data(),
+                                           converted.metallib.size(), nullptr,
+                                           DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+          exact_float_depth_bias_library_ = device_->newLibrary(data, &error);
+          dispatch_release(data);
+          if (!exact_float_depth_bias_library_) {
+            XELOGE("Depth-only bias library failed");
+            return nullptr;
+          }
+        }
+        exact_depth_function = exact_float_depth_bias_library_->newFunction(
+            NS::String::string("main", NS::UTF8StringEncoding));
+        if (!exact_depth_function) {
+          return nullptr;
+        }
+        request.fragment_function = exact_depth_function;
+        SpirvShaderTranslator::Modification depth_modification;
+        depth_modification.pixel.depth_stencil_mode = SpirvShaderTranslator::
+            Modification::DepthStencilMode::kPolygonOffset;
+        request.description.pixel_shader_modification =
+            depth_modification.value;
+        request.pipeline_key = request.description.GetHash();
       }
+      // A pipeline with no pixel shader is quick to link and is what a
+      // placeholder draw waits on, so it is built here rather than queued.
+      auto* result = AcquirePipelineState(request, pixel_translation != nullptr,
+                                          compile_status_out);
+      if (exact_depth_function) {
+        exact_depth_function->release();
+      }
+      return result;
     }
 
-    if (allow_async) {
-      if (EnqueuePipelineCompilation(request)) {
+    MTL::RenderPipelineState* MetalCommandProcessor::AcquirePipelineState(
+        const PipelineCompileRequest& request, bool allow_async,
+        PipelineCompileStatus* compile_status_out) {
+      SCOPE_profile_cpu_f("gpu");
+      if (compile_status_out) {
+        *compile_status_out = PipelineCompileStatus::kFailed;
+      }
+      const uint64_t key = request.pipeline_key;
+
+      {
         std::lock_guard<std::mutex> lock(async_compile_mutex_);
         auto it = async_pipeline_cache_.find(key);
+        if (it == async_pipeline_cache_.end() && !replaying_stored_pipelines_ &&
+            async_pipeline_pending_.find(key) ==
+                async_pipeline_pending_.end() &&
+            async_pipeline_failed_.find(key) == async_pipeline_failed_.end() &&
+            storage_writer_.is_active() &&
+            // This synthetic fragment has no guest microcode to reconstruct at
+            // cache warm-up. Keep its PSO in memory and rebuild it on demand.
+            (request.description.pixel_shader_hash ||
+             !request.description.pixel_shader_modification) &&
+            // A memexport format profile slot is a bounded, session-scoped pool
+            // index. Persisting it would let the next launch replay this
+            // modification with no guard that the slot still denotes the same
+            // format words, and translations are never evicted once created.
+            // Guest microcode is still stored, so these pipelines rebuild
+            // normally.
+            !SpirvShaderTranslator::Modification(
+                 request.description.vertex_shader_modification)
+                 .vertex.memexport_format_specialized) {
+          // Recorded before creation, so one that fails on this driver is still
+          // described for another. Replay would re-record what it just read.
+          PipelineStoredDescription stored;
+          stored.description = request.description;
+          stored.description_hash = key;
+          storage_writer_.QueuePipelineWrite(stored);
+          pipeline_storage_flush_needed_ = true;
+        }
         if (it != async_pipeline_cache_.end()) {
           if (compile_status_out) {
             *compile_status_out = PipelineCompileStatus::kReady;
           }
           return it->second;
         }
+        // Most likely queued by the storage load, behind the rest of the
+        // rebuild. A caller that builds its pipelines here takes it back, as it
+        // would have without the storage. One that queues moves it up to its
+        // own priority.
+        if (async_pipeline_pending_.find(key) !=
+                async_pipeline_pending_.end() &&
+            (allow_async || !TakeQueuedPipelineLocked(key))) {
+          PromoteQueuedPipelineLocked(key, request.priority);
+          last_pending_pipeline_key_ = key;
+          if (compile_status_out) {
+            *compile_status_out = PipelineCompileStatus::kPending;
+          }
+          return nullptr;
+        }
         if (async_pipeline_failed_.find(key) != async_pipeline_failed_.end()) {
           return nullptr;
         }
-        last_pending_pipeline_key_ = key;
-        if (compile_status_out) {
-          *compile_status_out = PipelineCompileStatus::kPending;
+      }
+
+      if (allow_async) {
+        if (EnqueuePipelineCompilation(request)) {
+          std::lock_guard<std::mutex> lock(async_compile_mutex_);
+          auto it = async_pipeline_cache_.find(key);
+          if (it != async_pipeline_cache_.end()) {
+            if (compile_status_out) {
+              *compile_status_out = PipelineCompileStatus::kReady;
+            }
+            return it->second;
+          }
+          if (async_pipeline_failed_.find(key) !=
+              async_pipeline_failed_.end()) {
+            return nullptr;
+          }
+          last_pending_pipeline_key_ = key;
+          if (compile_status_out) {
+            *compile_status_out = PipelineCompileStatus::kPending;
+          }
+          return nullptr;
         }
-        return nullptr;
-      }
-      std::lock_guard<std::mutex> lock(async_compile_mutex_);
-      if (async_pipeline_failed_.find(key) != async_pipeline_failed_.end()) {
-        return nullptr;
-      }
-    }
-
-    std::string error_message;
-    MTL::RenderPipelineState* pipeline =
-        CreatePipelineState(request, &error_message);
-    if (!pipeline) {
-      if (!error_message.empty()) {
-        XELOGE("Metal: failed to create pipeline: {}", error_message);
-      } else {
-        XELOGE("Metal: failed to create pipeline (unknown error)");
-      }
-      std::lock_guard<std::mutex> lock(async_compile_mutex_);
-      async_pipeline_failed_.insert(key);
-      return nullptr;
-    }
-
-    {
-      std::lock_guard<std::mutex> lock(async_compile_mutex_);
-      auto [it, inserted] = async_pipeline_cache_.emplace(key, pipeline);
-      if (!inserted) {
-        pipeline->release();
-        pipeline = it->second;
-      }
-      async_pipeline_failed_.erase(key);
-    }
-    if (compile_status_out) {
-      *compile_status_out = PipelineCompileStatus::kReady;
-    }
-    return pipeline;
-  }
-
-  MTL::RenderPipelineState*
-  MetalCommandProcessor::GetOrCreatePlaceholderPipelineState(
-      const Shader::Translation* vertex_translation, const RegisterFile& regs) {
-    // A null pixel translation yields no fragment function and a zero color
-    // mask, which is both the placeholder and what a depth-only draw builds.
-    return GetOrCreatePipelineState(vertex_translation, nullptr, regs);
-  }
-
-  void MetalCommandProcessor::UpdateSpirvSystemConstantValues(
-      const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
-      bool primitive_polygonal, uint32_t line_loop_closing_index,
-      xenos::Endian index_endian, const draw_util::ViewportInfo& viewport_info,
-      uint32_t used_texture_mask, reg::RB_DEPTHCONTROL normalized_depth_control,
-      uint32_t normalized_color_mask) {
-    SCOPE_profile_cpu_f("gpu");
-    const SpirvShaderTranslator::SystemConstants previous_system_constants =
-        spirv_system_constants_;
-
-    const RegisterFile& regs = *register_file_;
-    auto pa_cl_vte_cntl = regs.Get<reg::PA_CL_VTE_CNTL>();
-    auto rb_alpha_ref = regs.Get<float>(XE_GPU_REG_RB_ALPHA_REF);
-    auto rb_colorcontrol = regs.Get<reg::RB_COLORCONTROL>();
-    auto rb_depth_info = regs.Get<reg::RB_DEPTH_INFO>();
-    auto rb_surface_info = regs.Get<reg::RB_SURFACE_INFO>();
-    auto vgt_draw_initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
-
-    auto& consts = spirv_system_constants_;
-    std::memset(&consts, 0, sizeof(consts));
-
-    if (NeedsExactFloatDepthBias(regs)) {
-      auto mode = regs.Get<reg::PA_SU_SC_MODE_CNTL>();
-      float scale =
-          xenos::kPolygonOffsetScaleSubpixelUnit *
-          float(std::max(render_target_cache_->draw_resolution_scale_x(),
-                         render_target_cache_->draw_resolution_scale_y()));
-      if (mode.poly_offset_front_enable) {
-        consts.edram_poly_offset_front_scale =
-            regs.Get<float>(XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_SCALE) * scale;
-        consts.edram_poly_offset_front_offset =
-            regs.Get<float>(XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_OFFSET) * 0.5f;
-      }
-      if (mode.poly_offset_back_enable) {
-        consts.edram_poly_offset_back_scale =
-            regs.Get<float>(XE_GPU_REG_PA_SU_POLY_OFFSET_BACK_SCALE) * scale;
-        consts.edram_poly_offset_back_offset =
-            regs.Get<float>(XE_GPU_REG_PA_SU_POLY_OFFSET_BACK_OFFSET) * 0.5f;
-      }
-    }
-
-    // Build flags (matching Vulkan backend's SpirvShaderTranslator kSysFlag_*).
-    uint32_t flags = 0;
-
-    // Coordinate format.
-    if (pa_cl_vte_cntl.vtx_xy_fmt) {
-      flags |= SpirvShaderTranslator::kSysFlag_XYDividedByW;
-    }
-    if (pa_cl_vte_cntl.vtx_z_fmt) {
-      flags |= SpirvShaderTranslator::kSysFlag_ZDividedByW;
-    }
-    if (pa_cl_vte_cntl.vtx_w0_fmt) {
-      flags |= SpirvShaderTranslator::kSysFlag_WNotReciprocal;
-    }
-
-    // Primitive type.
-    if (primitive_polygonal) {
-      flags |= SpirvShaderTranslator::kSysFlag_PrimitivePolygonal;
-    }
-    if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kLineList ||
-        vgt_draw_initiator.prim_type == xenos::PrimitiveType::kLineStrip ||
-        vgt_draw_initiator.prim_type == xenos::PrimitiveType::kLineLoop ||
-        vgt_draw_initiator.prim_type == xenos::PrimitiveType::k2DLineStrip) {
-      flags |= SpirvShaderTranslator::kSysFlag_PrimitiveLine;
-    }
-
-    // MSAA sample count.
-    flags |= uint32_t(rb_surface_info.msaa_samples)
-             << SpirvShaderTranslator::kSysFlag_MsaaSamples_Shift;
-
-    // Depth format.
-    if (rb_depth_info.depth_format == xenos::DepthRenderTargetFormat::kD24FS8) {
-      flags |= SpirvShaderTranslator::kSysFlag_DepthFloat24;
-    }
-
-    // Alpha test — pack the CompareFunction value directly into the flag bits
-    // (matching Vulkan backend behavior).
-    xenos::CompareFunction alpha_test_function =
-        rb_colorcontrol.alpha_test_enable ? rb_colorcontrol.alpha_func
-                                          : xenos::CompareFunction::kAlways;
-    flags |= uint32_t(alpha_test_function)
-             << SpirvShaderTranslator::kSysFlag_AlphaPassIfLess_Shift;
-
-    // Gamma correction for render targets. RGBA16Unorm gamma targets contain
-    // linear values; their linear-to-gamma conversion happens on the EDRAM
-    // store, so the pixel shader must not pre-encode them.
-    reg::RB_COLOR_INFO color_infos[xenos::kMaxColorRenderTargets];
-    for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-      color_infos[i] = regs.Get<reg::RB_COLOR_INFO>(
-          reg::RB_COLOR_INFO::rt_register_indices[i]);
-    }
-    if (!render_target_cache_->gamma_render_target_as_unorm16()) {
-      for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-        if (color_infos[i].color_format ==
-            xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
-          flags |= SpirvShaderTranslator::kSysFlag_ConvertColor0ToGamma << i;
+        std::lock_guard<std::mutex> lock(async_compile_mutex_);
+        if (async_pipeline_failed_.find(key) != async_pipeline_failed_.end()) {
+          return nullptr;
         }
       }
-    }
 
-    // Vertex index loading for VS-based primitive expansion (point sprites,
-    // rectangle lists).  When the primitive processor builds a host-side
-    // index buffer for DMA-based VS expansion the shader must load the
-    // original guest vertex index from shared memory.
-    if (primitive_processing_result.index_buffer_type ==
-        PrimitiveProcessor::ProcessedIndexBufferType::kHostBuiltinForDMA) {
-      flags |=
-          SpirvShaderTranslator::kSysFlag_ComputeOrPrimitiveVertexIndexLoad;
-      if (vgt_draw_initiator.index_size == xenos::IndexFormat::kInt32) {
-        flags |= SpirvShaderTranslator::
-            kSysFlag_ComputeOrPrimitiveVertexIndexLoad32Bit;
-      }
-    }
-
-    consts.flags = flags;
-
-    // Vertex index.
-    consts.vertex_index_endian = index_endian;
-    consts.vertex_base_index = regs.Get<reg::VGT_INDX_OFFSET>().indx_offset;
-    const bool is_vs_expansion_draw =
-        primitive_processing_result.host_vertex_shader_type ==
-            Shader::HostVertexShaderType::kPointListAsTriangleStrip ||
-        primitive_processing_result.host_vertex_shader_type ==
-            Shader::HostVertexShaderType::kRectangleListAsTriangleStrip;
-    consts.vertex_index_count =
-        is_vs_expansion_draw
-            ? primitive_processing_result.guest_draw_vertex_count
-            : primitive_processing_result.host_draw_vertex_count;
-
-    // Vertex index load address (for VS-based primitive expansion).
-    if (flags &
-        (SpirvShaderTranslator::kSysFlag_VertexIndexLoad |
-         SpirvShaderTranslator::kSysFlag_ComputeOrPrimitiveVertexIndexLoad)) {
-      consts.vertex_index_load_address =
-          primitive_processing_result.guest_index_base;
-    }
-
-    // NDC scale/offset.
-    for (uint32_t i = 0; i < 3; ++i) {
-      consts.ndc_scale[i] = viewport_info.ndc_scale[i];
-      consts.ndc_offset[i] = viewport_info.ndc_offset[i];
-    }
-
-    // Point rendering (matching Vulkan backend).
-    auto pa_su_point_size = regs.Get<reg::PA_SU_POINT_SIZE>();
-    auto pa_su_point_minmax = regs.Get<reg::PA_SU_POINT_MINMAX>();
-    consts.point_vertex_diameter_min =
-        float(pa_su_point_minmax.min_size) * (2.0f / 16.0f);
-    consts.point_vertex_diameter_max =
-        float(pa_su_point_minmax.max_size) * (2.0f / 16.0f);
-    consts.point_constant_diameter[0] =
-        float(pa_su_point_size.width) * (2.0f / 16.0f);
-    consts.point_constant_diameter[1] =
-        float(pa_su_point_size.height) * (2.0f / 16.0f);
-    // 2 because 1 in the NDC is half of the viewport's axis, 0.5 for diameter
-    // to radius conversion — matching the Vulkan backend formula.
-    uint32_t draw_resolution_scale_x =
-        texture_cache_ ? texture_cache_->draw_resolution_scale_x() : 1;
-    uint32_t draw_resolution_scale_y =
-        texture_cache_ ? texture_cache_->draw_resolution_scale_y() : 1;
-    consts.point_screen_diameter_to_ndc_radius[0] =
-        float(draw_resolution_scale_x) /
-        float(std::max(viewport_info.xy_extent[0], uint32_t(1)));
-    // Metal NDC Y increases upward; point T increases downward.
-    consts.point_screen_diameter_to_ndc_radius[1] =
-        -float(draw_resolution_scale_y) /
-        float(std::max(viewport_info.xy_extent[1], uint32_t(1)));
-
-    // Texture swizzled signs and swizzles — retrieved from the texture cache
-    // (matching Vulkan backend behavior).
-    if (texture_cache_) {
-      for (uint32_t i = 0; i < 32; ++i) {
-        if (!(used_texture_mask & (uint32_t(1) << i))) {
-          continue;
-        }
-        // Swizzled signs: 8 bits per texture, 4 textures per uint32.
-        uint8_t texture_signs =
-            texture_cache_->GetActiveTextureSwizzledSigns(i);
-        uint32_t signs_shift = 8 * (i & 3);
-        consts.texture_swizzled_signs[i >> 2] |= uint32_t(texture_signs)
-                                                 << signs_shift;
-
-        consts.texture_integer_scale_bits[i] =
-            texture_cache_->GetActiveIntegerScaleBits(i);
-
-        // Host swizzles: 12 bits per texture, 2 textures per uint32.
-        uint32_t texture_swizzle =
-            texture_cache_->GetActiveTextureHostSwizzle(i);
-        uint32_t swizzle_shift = 12 * (i & 1);
-        consts.texture_swizzles[i >> 1] |= (texture_swizzle & 0xFFF)
-                                           << swizzle_shift;
-
-        // Integer num_format scale, plus bit 24 for normalized rounding.
-        consts.texture_integer_scale_bits[i] =
-            texture_cache_->GetActiveIntegerScaleBits(i);
-      }
-    }
-
-    // Textures resolved — which textures are from scaled resolve operations
-    // (matching Vulkan backend).
-    if (texture_cache_) {
-      uint32_t textures_resolved = 0;
-      uint32_t textures_remaining = used_texture_mask;
-      uint32_t texture_index;
-      while (xe::bit_scan_forward(textures_remaining, &texture_index)) {
-        textures_remaining &= ~(UINT32_C(1) << texture_index);
-        textures_resolved |=
-            uint32_t(
-                texture_cache_->IsActiveTextureResolutionScaled(texture_index))
-            << texture_index;
-      }
-      consts.textures_resolved = textures_resolved;
-    }
-
-    // Alpha test reference.
-    consts.alpha_test_reference = rb_alpha_ref;
-
-    // Alpha to mask — if enabled, bits 0:7 are sample offsets, bit 8 = 1.
-    // (matching Vulkan backend / MSC path).
-    if (rb_colorcontrol.alpha_to_mask_enable) {
-      consts.alpha_to_mask = (rb_colorcontrol.value >> 24) | (1 << 8);
-    }
-
-    // Color exponent bias (matching Vulkan backend).
-    for (uint32_t i = 0; i < 4; ++i) {
-      int32_t color_exp_bias = color_infos[i].color_exp_bias;
-      float color_exp_bias_scale;
-      *reinterpret_cast<int32_t*>(&color_exp_bias_scale) =
-          UINT32_C(0x3F800000) + (color_exp_bias << 23);
-      if (render_target_cache_->GetPath() ==
-              RenderTargetCache::Path::kHostRenderTargets &&
-          ((color_infos[i].color_format ==
-                xenos::ColorRenderTargetFormat::k_16_16 &&
-            !render_target_cache_->IsFixedRG16TruncatedToMinus1To1()) ||
-           (color_infos[i].color_format ==
-                xenos::ColorRenderTargetFormat::k_16_16_16_16 &&
-            !render_target_cache_->IsFixedRGBA16TruncatedToMinus1To1()))) {
-        if (render_target_cache_->fixed16_fetch_blend()) {
-          // The shader encodes the EDRAM's bits itself: a negative scale marks
-          // the target (SpirvShaderTranslator::Features::
-          // host_render_target_fixed16).
-          color_exp_bias_scale = -color_exp_bias_scale;
+      std::string error_message;
+      MTL::RenderPipelineState* pipeline =
+          CreatePipelineState(request, &error_message);
+      if (!pipeline) {
+        if (!error_message.empty()) {
+          XELOGE("Metal: failed to create pipeline: {}", error_message);
         } else {
-          // Remap to -1...1 by scaling the output values by 1024/32767, so the
-          // SNORM bits are the EDRAM ones apart from -32.
-          color_exp_bias_scale *= 1024.0f / 32767.0f;
+          XELOGE("Metal: failed to create pipeline (unknown error)");
+        }
+        std::lock_guard<std::mutex> lock(async_compile_mutex_);
+        async_pipeline_failed_.insert(key);
+        return nullptr;
+      }
+
+      {
+        std::lock_guard<std::mutex> lock(async_compile_mutex_);
+        auto [it, inserted] = async_pipeline_cache_.emplace(key, pipeline);
+        if (!inserted) {
+          pipeline->release();
+          pipeline = it->second;
+        }
+        async_pipeline_failed_.erase(key);
+      }
+      if (compile_status_out) {
+        *compile_status_out = PipelineCompileStatus::kReady;
+      }
+      return pipeline;
+    }
+
+    MTL::RenderPipelineState*
+    MetalCommandProcessor::GetOrCreatePlaceholderPipelineState(
+        const Shader::Translation* vertex_translation,
+        const RegisterFile& regs) {
+      // A null pixel translation yields no fragment function and a zero color
+      // mask, which is both the placeholder and what a depth-only draw builds.
+      return GetOrCreatePipelineState(vertex_translation, nullptr, regs);
+    }
+
+    void MetalCommandProcessor::UpdateSpirvSystemConstantValues(
+        const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+        bool primitive_polygonal, uint32_t line_loop_closing_index,
+        xenos::Endian index_endian,
+        const draw_util::ViewportInfo& viewport_info,
+        uint32_t used_texture_mask,
+        reg::RB_DEPTHCONTROL normalized_depth_control,
+        uint32_t normalized_color_mask) {
+      SCOPE_profile_cpu_f("gpu");
+      const SpirvShaderTranslator::SystemConstants previous_system_constants =
+          spirv_system_constants_;
+
+      const RegisterFile& regs = *register_file_;
+      auto pa_cl_vte_cntl = regs.Get<reg::PA_CL_VTE_CNTL>();
+      auto rb_alpha_ref = regs.Get<float>(XE_GPU_REG_RB_ALPHA_REF);
+      auto rb_colorcontrol = regs.Get<reg::RB_COLORCONTROL>();
+      auto rb_depth_info = regs.Get<reg::RB_DEPTH_INFO>();
+      auto rb_surface_info = regs.Get<reg::RB_SURFACE_INFO>();
+      auto vgt_draw_initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
+
+      auto& consts = spirv_system_constants_;
+      std::memset(&consts, 0, sizeof(consts));
+
+      if (NeedsExactFloatDepthBias(regs)) {
+        auto mode = regs.Get<reg::PA_SU_SC_MODE_CNTL>();
+        float scale =
+            xenos::kPolygonOffsetScaleSubpixelUnit *
+            float(std::max(render_target_cache_->draw_resolution_scale_x(),
+                           render_target_cache_->draw_resolution_scale_y()));
+        if (mode.poly_offset_front_enable) {
+          consts.edram_poly_offset_front_scale =
+              regs.Get<float>(XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_SCALE) * scale;
+          consts.edram_poly_offset_front_offset =
+              regs.Get<float>(XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_OFFSET) * 0.5f;
+        }
+        if (mode.poly_offset_back_enable) {
+          consts.edram_poly_offset_back_scale =
+              regs.Get<float>(XE_GPU_REG_PA_SU_POLY_OFFSET_BACK_SCALE) * scale;
+          consts.edram_poly_offset_back_offset =
+              regs.Get<float>(XE_GPU_REG_PA_SU_POLY_OFFSET_BACK_OFFSET) * 0.5f;
         }
       }
-      consts.color_exp_bias[i] = color_exp_bias_scale;
-    }
 
-    // The blend constant of targets blended in the pixel shader. The pipeline
-    // specializes their blend controls.
-    if (spirv_translator_features_.host_render_target_feedback) {
-      bool shader_blends = false;
+      // Build flags (matching Vulkan backend's SpirvShaderTranslator
+      // kSysFlag_*).
+      uint32_t flags = 0;
+
+      // Coordinate format.
+      if (pa_cl_vte_cntl.vtx_xy_fmt) {
+        flags |= SpirvShaderTranslator::kSysFlag_XYDividedByW;
+      }
+      if (pa_cl_vte_cntl.vtx_z_fmt) {
+        flags |= SpirvShaderTranslator::kSysFlag_ZDividedByW;
+      }
+      if (pa_cl_vte_cntl.vtx_w0_fmt) {
+        flags |= SpirvShaderTranslator::kSysFlag_WNotReciprocal;
+      }
+
+      // Primitive type.
+      if (primitive_polygonal) {
+        flags |= SpirvShaderTranslator::kSysFlag_PrimitivePolygonal;
+      }
+      if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kLineList ||
+          vgt_draw_initiator.prim_type == xenos::PrimitiveType::kLineStrip ||
+          vgt_draw_initiator.prim_type == xenos::PrimitiveType::kLineLoop ||
+          vgt_draw_initiator.prim_type == xenos::PrimitiveType::k2DLineStrip) {
+        flags |= SpirvShaderTranslator::kSysFlag_PrimitiveLine;
+      }
+
+      // MSAA sample count.
+      flags |= uint32_t(rb_surface_info.msaa_samples)
+               << SpirvShaderTranslator::kSysFlag_MsaaSamples_Shift;
+
+      // Depth format.
+      if (rb_depth_info.depth_format ==
+          xenos::DepthRenderTargetFormat::kD24FS8) {
+        flags |= SpirvShaderTranslator::kSysFlag_DepthFloat24;
+      }
+
+      // Alpha test — pack the CompareFunction value directly into the flag bits
+      // (matching Vulkan backend behavior).
+      xenos::CompareFunction alpha_test_function =
+          rb_colorcontrol.alpha_test_enable ? rb_colorcontrol.alpha_func
+                                            : xenos::CompareFunction::kAlways;
+      flags |= uint32_t(alpha_test_function)
+               << SpirvShaderTranslator::kSysFlag_AlphaPassIfLess_Shift;
+
+      // Gamma correction for render targets. RGBA16Unorm gamma targets contain
+      // linear values; their linear-to-gamma conversion happens on the EDRAM
+      // store, so the pixel shader must not pre-encode them.
+      reg::RB_COLOR_INFO color_infos[xenos::kMaxColorRenderTargets];
+      for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+        color_infos[i] = regs.Get<reg::RB_COLOR_INFO>(
+            reg::RB_COLOR_INFO::rt_register_indices[i]);
+      }
+      if (!render_target_cache_->gamma_render_target_as_unorm16()) {
+        for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+          if (color_infos[i].color_format ==
+              xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
+            flags |= SpirvShaderTranslator::kSysFlag_ConvertColor0ToGamma << i;
+          }
+        }
+      }
+
+      // Vertex index loading for VS-based primitive expansion (point sprites,
+      // rectangle lists).  When the primitive processor builds a host-side
+      // index buffer for DMA-based VS expansion the shader must load the
+      // original guest vertex index from shared memory.
+      if (primitive_processing_result.index_buffer_type ==
+          PrimitiveProcessor::ProcessedIndexBufferType::kHostBuiltinForDMA) {
+        flags |=
+            SpirvShaderTranslator::kSysFlag_ComputeOrPrimitiveVertexIndexLoad;
+        if (vgt_draw_initiator.index_size == xenos::IndexFormat::kInt32) {
+          flags |= SpirvShaderTranslator::
+              kSysFlag_ComputeOrPrimitiveVertexIndexLoad32Bit;
+        }
+      }
+
+      consts.flags = flags;
+
+      // Vertex index.
+      consts.vertex_index_endian = index_endian;
+      consts.vertex_base_index = regs.Get<reg::VGT_INDX_OFFSET>().indx_offset;
+      const bool is_vs_expansion_draw =
+          primitive_processing_result.host_vertex_shader_type ==
+              Shader::HostVertexShaderType::kPointListAsTriangleStrip ||
+          primitive_processing_result.host_vertex_shader_type ==
+              Shader::HostVertexShaderType::kRectangleListAsTriangleStrip;
+      consts.vertex_index_count =
+          is_vs_expansion_draw
+              ? primitive_processing_result.guest_draw_vertex_count
+              : primitive_processing_result.host_draw_vertex_count;
+
+      // Vertex index load address (for VS-based primitive expansion).
+      if (flags &
+          (SpirvShaderTranslator::kSysFlag_VertexIndexLoad |
+           SpirvShaderTranslator::kSysFlag_ComputeOrPrimitiveVertexIndexLoad)) {
+        consts.vertex_index_load_address =
+            primitive_processing_result.guest_index_base;
+      }
+
+      // NDC scale/offset.
+      for (uint32_t i = 0; i < 3; ++i) {
+        consts.ndc_scale[i] = viewport_info.ndc_scale[i];
+        consts.ndc_offset[i] = viewport_info.ndc_offset[i];
+      }
+
+      // Point rendering (matching Vulkan backend).
+      auto pa_su_point_size = regs.Get<reg::PA_SU_POINT_SIZE>();
+      auto pa_su_point_minmax = regs.Get<reg::PA_SU_POINT_MINMAX>();
+      consts.point_vertex_diameter_min =
+          float(pa_su_point_minmax.min_size) * (2.0f / 16.0f);
+      consts.point_vertex_diameter_max =
+          float(pa_su_point_minmax.max_size) * (2.0f / 16.0f);
+      consts.point_constant_diameter[0] =
+          float(pa_su_point_size.width) * (2.0f / 16.0f);
+      consts.point_constant_diameter[1] =
+          float(pa_su_point_size.height) * (2.0f / 16.0f);
+      // 2 because 1 in the NDC is half of the viewport's axis, 0.5 for diameter
+      // to radius conversion — matching the Vulkan backend formula.
+      uint32_t draw_resolution_scale_x =
+          texture_cache_ ? texture_cache_->draw_resolution_scale_x() : 1;
+      uint32_t draw_resolution_scale_y =
+          texture_cache_ ? texture_cache_->draw_resolution_scale_y() : 1;
+      consts.point_screen_diameter_to_ndc_radius[0] =
+          float(draw_resolution_scale_x) /
+          float(std::max(viewport_info.xy_extent[0], uint32_t(1)));
+      // Metal NDC Y increases upward; point T increases downward.
+      consts.point_screen_diameter_to_ndc_radius[1] =
+          -float(draw_resolution_scale_y) /
+          float(std::max(viewport_info.xy_extent[1], uint32_t(1)));
+
+      // Texture swizzled signs and swizzles — retrieved from the texture cache
+      // (matching Vulkan backend behavior).
+      if (texture_cache_) {
+        for (uint32_t i = 0; i < 32; ++i) {
+          if (!(used_texture_mask & (uint32_t(1) << i))) {
+            continue;
+          }
+          // Swizzled signs: 8 bits per texture, 4 textures per uint32.
+          uint8_t texture_signs =
+              texture_cache_->GetActiveTextureSwizzledSigns(i);
+          uint32_t signs_shift = 8 * (i & 3);
+          consts.texture_swizzled_signs[i >> 2] |= uint32_t(texture_signs)
+                                                   << signs_shift;
+
+          consts.texture_integer_scale_bits[i] =
+              texture_cache_->GetActiveIntegerScaleBits(i);
+
+          // Host swizzles: 12 bits per texture, 2 textures per uint32.
+          uint32_t texture_swizzle =
+              texture_cache_->GetActiveTextureHostSwizzle(i);
+          uint32_t swizzle_shift = 12 * (i & 1);
+          consts.texture_swizzles[i >> 1] |= (texture_swizzle & 0xFFF)
+                                             << swizzle_shift;
+
+          // Integer num_format scale, plus bit 24 for normalized rounding.
+          consts.texture_integer_scale_bits[i] =
+              texture_cache_->GetActiveIntegerScaleBits(i);
+        }
+      }
+
+      // Textures resolved — which textures are from scaled resolve operations
+      // (matching Vulkan backend).
+      if (texture_cache_) {
+        uint32_t textures_resolved = 0;
+        uint32_t textures_remaining = used_texture_mask;
+        uint32_t texture_index;
+        while (xe::bit_scan_forward(textures_remaining, &texture_index)) {
+          textures_remaining &= ~(UINT32_C(1) << texture_index);
+          textures_resolved |=
+              uint32_t(texture_cache_->IsActiveTextureResolutionScaled(
+                  texture_index))
+              << texture_index;
+        }
+        consts.textures_resolved = textures_resolved;
+      }
+
+      // Alpha test reference.
+      consts.alpha_test_reference = rb_alpha_ref;
+
+      // Alpha to mask — if enabled, bits 0:7 are sample offsets, bit 8 = 1.
+      // (matching Vulkan backend / MSC path).
+      if (rb_colorcontrol.alpha_to_mask_enable) {
+        consts.alpha_to_mask = (rb_colorcontrol.value >> 24) | (1 << 8);
+      }
+
+      // Color exponent bias (matching Vulkan backend).
       for (uint32_t i = 0; i < 4; ++i) {
-        shader_blends |= GetShaderBlendControl(
-                             regs, i, normalized_color_mask,
-                             render_target_cache_->gamma_fetch_blend(),
-                             render_target_cache_->fixed16_fetch_blend()) !=
-                         kBlendControlNoBlending;
+        int32_t color_exp_bias = color_infos[i].color_exp_bias;
+        float color_exp_bias_scale;
+        *reinterpret_cast<int32_t*>(&color_exp_bias_scale) =
+            UINT32_C(0x3F800000) + (color_exp_bias << 23);
+        if (render_target_cache_->GetPath() ==
+                RenderTargetCache::Path::kHostRenderTargets &&
+            ((color_infos[i].color_format ==
+                  xenos::ColorRenderTargetFormat::k_16_16 &&
+              !render_target_cache_->IsFixedRG16TruncatedToMinus1To1()) ||
+             (color_infos[i].color_format ==
+                  xenos::ColorRenderTargetFormat::k_16_16_16_16 &&
+              !render_target_cache_->IsFixedRGBA16TruncatedToMinus1To1()))) {
+          if (render_target_cache_->fixed16_fetch_blend()) {
+            // The shader encodes the EDRAM's bits itself: a negative scale
+            // marks the target (SpirvShaderTranslator::Features::
+            // host_render_target_fixed16).
+            color_exp_bias_scale = -color_exp_bias_scale;
+          } else {
+            // Remap to -1...1 by scaling the output values by 1024/32767, so
+            // the SNORM bits are the EDRAM ones apart from -32.
+            color_exp_bias_scale *= 1024.0f / 32767.0f;
+          }
+        }
+        consts.color_exp_bias[i] = color_exp_bias_scale;
       }
-      if (shader_blends) {
-        consts.edram_blend_constant[0] =
-            regs.Get<float>(XE_GPU_REG_RB_BLEND_RED);
-        consts.edram_blend_constant[1] =
-            regs.Get<float>(XE_GPU_REG_RB_BLEND_GREEN);
-        consts.edram_blend_constant[2] =
-            regs.Get<float>(XE_GPU_REG_RB_BLEND_BLUE);
-        consts.edram_blend_constant[3] =
-            regs.Get<float>(XE_GPU_REG_RB_BLEND_ALPHA);
-      }
-    }
 
-    // User clip planes and tessellation constants in the system constants.
-    auto pa_cl_clip_cntl = regs.Get<reg::PA_CL_CLIP_CNTL>();
-    std::memset(spirv_system_constants_.user_clip_planes, 0,
-                sizeof(spirv_system_constants_.user_clip_planes));
-    if (!pa_cl_clip_cntl.clip_disable && pa_cl_clip_cntl.ucp_ena) {
-      float* clip_plane_write_ptr = spirv_system_constants_.user_clip_planes[0];
-      uint32_t clip_planes_remaining = pa_cl_clip_cntl.ucp_ena;
-      uint32_t clip_plane_index;
-      while (xe::bit_scan_forward(clip_planes_remaining, &clip_plane_index)) {
-        clip_planes_remaining &= ~(UINT32_C(1) << clip_plane_index);
-        const float* clip_plane_regs = reinterpret_cast<const float*>(
-            &regs.values[XE_GPU_REG_PA_CL_UCP_0_X + clip_plane_index * 4]);
-        std::memcpy(clip_plane_write_ptr, clip_plane_regs, 4 * sizeof(float));
-        clip_plane_write_ptr += 4;
+      // The blend constant of targets blended in the pixel shader. The pipeline
+      // specializes their blend controls.
+      if (spirv_translator_features_.host_render_target_feedback) {
+        bool shader_blends = false;
+        for (uint32_t i = 0; i < 4; ++i) {
+          shader_blends |= GetShaderBlendControl(
+                               regs, i, normalized_color_mask,
+                               render_target_cache_->gamma_fetch_blend(),
+                               render_target_cache_->fixed16_fetch_blend()) !=
+                           kBlendControlNoBlending;
+        }
+        if (shader_blends) {
+          consts.edram_blend_constant[0] =
+              regs.Get<float>(XE_GPU_REG_RB_BLEND_RED);
+          consts.edram_blend_constant[1] =
+              regs.Get<float>(XE_GPU_REG_RB_BLEND_GREEN);
+          consts.edram_blend_constant[2] =
+              regs.Get<float>(XE_GPU_REG_RB_BLEND_BLUE);
+          consts.edram_blend_constant[3] =
+              regs.Get<float>(XE_GPU_REG_RB_BLEND_ALPHA);
+        }
       }
-    }
-    spirv_system_constants_.tessellation_factor_range[0] =
-        regs.Get<float>(XE_GPU_REG_VGT_HOS_MIN_TESS_LEVEL) + 1.0f;
-    spirv_system_constants_.tessellation_factor_range[1] =
-        regs.Get<float>(XE_GPU_REG_VGT_HOS_MAX_TESS_LEVEL) + 1.0f;
-    spirv_system_constants_.tessellation_vertex_index_endian =
-        static_cast<uint32_t>(index_endian);
-    spirv_system_constants_.tessellation_vertex_index_offset =
-        regs[XE_GPU_REG_VGT_INDX_OFFSET];
-    spirv_system_constants_.tessellation_vertex_index_min_max[0] =
-        regs[XE_GPU_REG_VGT_MIN_VTX_INDX];
-    spirv_system_constants_.tessellation_vertex_index_min_max[1] =
-        regs[XE_GPU_REG_VGT_MAX_VTX_INDX];
 
-    // The system constants version bump covers clip planes and tessellation,
-    // which live in the same struct.
-    if (std::memcmp(&previous_system_constants, &spirv_system_constants_,
-                    sizeof(spirv_system_constants_)) != 0) {
-      ++msl_system_constants_version_;
-      if (msl_system_constants_version_ == 0) {
-        msl_system_constants_version_ = 1;
+      // User clip planes and tessellation constants in the system constants.
+      auto pa_cl_clip_cntl = regs.Get<reg::PA_CL_CLIP_CNTL>();
+      std::memset(spirv_system_constants_.user_clip_planes, 0,
+                  sizeof(spirv_system_constants_.user_clip_planes));
+      if (!pa_cl_clip_cntl.clip_disable && pa_cl_clip_cntl.ucp_ena) {
+        float* clip_plane_write_ptr =
+            spirv_system_constants_.user_clip_planes[0];
+        uint32_t clip_planes_remaining = pa_cl_clip_cntl.ucp_ena;
+        uint32_t clip_plane_index;
+        while (xe::bit_scan_forward(clip_planes_remaining, &clip_plane_index)) {
+          clip_planes_remaining &= ~(UINT32_C(1) << clip_plane_index);
+          const float* clip_plane_regs = reinterpret_cast<const float*>(
+              &regs.values[XE_GPU_REG_PA_CL_UCP_0_X + clip_plane_index * 4]);
+          std::memcpy(clip_plane_write_ptr, clip_plane_regs, 4 * sizeof(float));
+          clip_plane_write_ptr += 4;
+        }
+      }
+      spirv_system_constants_.tessellation_factor_range[0] =
+          regs.Get<float>(XE_GPU_REG_VGT_HOS_MIN_TESS_LEVEL) + 1.0f;
+      spirv_system_constants_.tessellation_factor_range[1] =
+          regs.Get<float>(XE_GPU_REG_VGT_HOS_MAX_TESS_LEVEL) + 1.0f;
+      spirv_system_constants_.tessellation_vertex_index_endian =
+          static_cast<uint32_t>(index_endian);
+      spirv_system_constants_.tessellation_vertex_index_offset =
+          regs[XE_GPU_REG_VGT_INDX_OFFSET];
+      spirv_system_constants_.tessellation_vertex_index_min_max[0] =
+          regs[XE_GPU_REG_VGT_MIN_VTX_INDX];
+      spirv_system_constants_.tessellation_vertex_index_min_max[1] =
+          regs[XE_GPU_REG_VGT_MAX_VTX_INDX];
+
+      // The system constants version bump covers clip planes and tessellation,
+      // which live in the same struct.
+      if (std::memcmp(&previous_system_constants, &spirv_system_constants_,
+                      sizeof(spirv_system_constants_)) != 0) {
+        ++msl_system_constants_version_;
+        if (msl_system_constants_version_ == 0) {
+          msl_system_constants_version_ = 1;
+        }
       }
     }
-  }
 
 #define COMMAND_PROCESSOR MetalCommandProcessor
 #include "../pm4_command_processor_implement.h"
 #undef COMMAND_PROCESSOR
 
-}  // namespace metal
+  }  // namespace metal
 }  // namespace gpu
 }  // namespace xe
