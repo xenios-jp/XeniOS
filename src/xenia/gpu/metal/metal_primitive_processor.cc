@@ -38,12 +38,13 @@ bool MetalPrimitiveProcessor::Initialize() {
   // are no geometry shaders available.  The SpirvShaderTranslator has
   // built-in support for kPointListAsTriangleStrip and
   // kRectangleListAsTriangleStrip host vertex shader types.
-  if (!InitializeCommon(true,   // full_32bit_vertex_indices_supported
-                        false,  // triangle_fans_supported (will convert)
-                        false,  // line_loops_supported (will convert)
-                        false,  // quad_lists_supported (will convert)
-                        false,  // point_sprites_without_expansion
-                        false)) {
+  if (!InitializeCommon(true,     // full_32bit_vertex_indices_supported
+                        false,    // triangle_fans_supported (will convert)
+                        false,    // line_loops_supported (will convert)
+                        false,    // quad_lists_supported (will convert)
+                        false,    // point_sprites_without_expansion
+                        false,    // rectangle_lists_without_expansion
+                        true)) {  // primitive_reset_always_enabled
     Shutdown();
     return false;
   }
