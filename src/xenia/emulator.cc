@@ -202,6 +202,7 @@ DEFINE_int32(priority_class, 0,
              "General");
 
 DECLARE_int32(console_type);
+DECLARE_bool(xam_dialogs_auto_answer);
 
 namespace xe {
 using namespace xe::literals;
@@ -2120,6 +2121,26 @@ const std::filesystem::path Emulator::GetNewDiscPath(std::string window_message,
 
   // Check if we need to show the disc selection dialog
   bool show_error = window_message.find("ERROR:") != std::string::npos;
+
+  // Unattended runs insert the requested disc when the library has exactly
+  // one copy of it, unless it was just tried and failed.
+  if (cvars::xam_dialogs_auto_answer && disc_number && !show_error) {
+    const TitleDisc* requested = nullptr;
+    size_t requested_count = 0;
+    for (const auto& disc : saved_discs) {
+      if (disc.disc_number == disc_number) {
+        requested = &disc;
+        ++requested_count;
+      }
+    }
+    if (requested_count == 1) {
+      XELOGI(
+          "GetNewDiscPath: auto-answered, inserting disc {} from the "
+          "library",
+          disc_number);
+      return requested->path;
+    }
+  }
   bool use_file_picker = false;
 
   if (display_window_ && imgui_drawer_ &&

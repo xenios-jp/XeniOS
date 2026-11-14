@@ -53,11 +53,22 @@ DEFINE_bool(storage_selection_dialog, false,
             "Show storage device selection dialog when the game requests it.",
             "UI");
 
+DEFINE_bool(xam_dialogs_auto_answer, false,
+            "Answer the system's message boxes (with their first button, "
+            "usually Yes or OK) and "
+            "keyboard prompts (with their default text) at once, without "
+            "showing them. For unattended test runs.",
+            "UI");
+
 DECLARE_int32(license_mask);
 
 // From a request's completion to XN_SYS_UI false. The UI counts as active
 // until then and refuses a new request.
 constexpr std::chrono::milliseconds kUIDelayMillis(300);
+
+// What xam_dialogs_auto_answer types into a keyboard prompt with no default
+// text and no signed-in profile.
+constexpr char kAutoAnswerKeyboardText[] = "Player";
 
 namespace xe {
 namespace kernel {
@@ -472,6 +483,31 @@ static dword_result_t XamShowMessageBoxUi(
     buttons.push_back("OK");
   }
 
+  if (cvars::xam_dialogs_auto_answer && result_ptr &&
+      !(flags & (XMBox_PASSCODEMODE | XMBox_VERIFYPASSCODEMODE))) {
+    // The first button, then the next one each time the same box comes
+    // back, so a box the title asks again until it gets another answer
+    // (Sonic Unleashed's storage prompt) doesn't loop forever.
+    static std::mutex repeat_mutex;
+    static std::string last_box;
+    static uint32_t repeats = 0;
+    uint32_t button;
+    {
+      std::lock_guard<std::mutex> lock(repeat_mutex);
+      std::string box = title + '\n' + text;
+      repeats = box == last_box ? repeats + 1 : 0;
+      last_box = std::move(box);
+      button = repeats % uint32_t(buttons.size());
+    }
+    XELOGI("XamShowMessageBoxUI: auto-answered \"{}\" with \"{}\"", title,
+           buttons[button]);
+    result_ptr->ButtonPressed = button;
+    // With the system UI notifications a shown box sends: some titles wait
+    // for them before going on (Sonic Unleashed's storage prompt).
+    return xeXamDispatchWithoutDialog([]() { return X_ERROR_SUCCESS; },
+                                      overlapped.guest_address());
+  }
+
 #if XE_PLATFORM_IOS
   if (!kernel_state()->emulator()->imgui_drawer()) {
     if (!result_ptr) {
@@ -719,6 +755,21 @@ dword_result_t XamShowKeyboardUI_entry(
         def_text_str = profile->name();
       }
     }
+  }
+
+  if (cvars::xam_dialogs_auto_answer) {
+    if (def_text_str.empty()) {
+      def_text_str = kAutoAnswerKeyboardText;
+    }
+    XELOGI("XamShowKeyboardUI: auto-answered \"{}\" with \"{}\"", title_str,
+           def_text_str);
+    string_util::copy_and_swap_truncating(buffer, xe::to_utf16(def_text_str),
+                                          buffer_length);
+    // No dialog shows: the UI isn't left active, which would hold back the
+    // controller (xam_input) and every later dialog.
+    kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
+    return xeXamDispatchWithoutDialog([]() { return X_ERROR_SUCCESS; },
+                                      overlapped.guest_address());
   }
 
   return xeXamDispatchDialogEx<KeyboardInputDialog>(
@@ -1357,9 +1408,15 @@ X_RESULT xeXamShowSigninUI(uint32_t user_index, uint32_t users_needed,
   // XamUserLogonEx, then asks for the sign-in to be completed for that slot.
   // There's no profile to pick then, so complete it without the picker, and
   // announce the sign-in again as the console's sign-in UI does when it ends.
-  if ((flags & static_cast<uint32_t>(SigninUiFlags::CompleteSignIn)) &&
-      user_index < XUserMaxUserCount &&
-      kernel_state()->xam_state()->IsUserSignedIn(user_index)) {
+  // xam_dialogs_auto_answer keeps the profiles signed in now the same way.
+  if (((flags & static_cast<uint32_t>(SigninUiFlags::CompleteSignIn)) &&
+       user_index < XUserMaxUserCount &&
+       kernel_state()->xam_state()->IsUserSignedIn(user_index)) ||
+      (cvars::xam_dialogs_auto_answer &&
+       kernel_state()->xam_state()->IsUserSignedIn(uint32_t(0)))) {
+    if (cvars::xam_dialogs_auto_answer) {
+      XELOGI("XamShowSigninUI: auto-answered with the signed-in profiles");
+    }
     // The dashboard waits for the UI to show and then close.
     kernel_state()->xam_state()->is_xam_dialog_present_.store(true);
     kernel_state()->BroadcastNotification(kXNotificationSystemUI, true);
