@@ -109,7 +109,18 @@ namespace {
 constexpr char kGeometryKeyX[] = "/window/x";
 constexpr char kGeometryKeyY[] = "/window/y";
 constexpr char kGeometryKeyMaximized[] = "/window/maximized";
+constexpr char kGeometryKeyWidth[] = "/window/width";
+constexpr char kGeometryKeyHeight[] = "/window/height";
 }  // namespace
+
+// The saved position belongs to the frame size it was saved with.
+static bool SavedFrameSizeMatches(const wxSize& size) {
+  auto* config = wxConfigBase::Get();
+  long width = 0, height = 0;
+  return config && config->Read(kGeometryKeyWidth, &width) &&
+         config->Read(kGeometryKeyHeight, &height) && width == size.x &&
+         height == size.y;
+}
 
 static wxPoint ReadInitialFramePositionFromConfig() {
   auto* config = wxConfigBase::Get();
@@ -139,6 +150,9 @@ void WxWindow::SaveGeometryToConfig() {
     wxPoint pos = frame_->GetPosition();
     config->Write(kGeometryKeyX, pos.x);
     config->Write(kGeometryKeyY, pos.y);
+    const wxSize size = frame_->GetSize();
+    config->Write(kGeometryKeyWidth, size.x);
+    config->Write(kGeometryKeyHeight, size.y);
   }
   config->Flush();
 }
@@ -302,6 +316,24 @@ bool WxWindow::OpenImpl() {
 
   frame_->SetClientSize(wxSize(physical_width, physical_height));
 
+  // A saved position is kept only while the whole window fits on its display
+  // and the window opens at its saved size; otherwise, and on first launch,
+  // the window is centred on that display.
+  {
+    const wxRect frame_rect = frame_->GetRect();
+    int display_index = wxDisplay::GetFromPoint(frame_rect.GetTopLeft());
+    if (display_index == wxNOT_FOUND) {
+      display_index = 0;
+    }
+    const wxRect area = wxDisplay(unsigned(display_index)).GetClientArea();
+    centre_on_open_ = initial_pos == wxDefaultPosition ||
+                      !area.Contains(frame_rect) ||
+                      !SavedFrameSizeMatches(frame_rect.GetSize());
+    if (centre_on_open_) {
+      CentreOnDisplay();
+    }
+  }
+
   startup_cover_ = new wxWindow(render_panel_, wxID_ANY, wxDefaultPosition,
                                 render_panel_->GetClientSize(), wxBORDER_NONE);
   startup_cover_->SetBackgroundColour(*wxBLACK);
@@ -443,6 +475,25 @@ void WxWindow::SetContentVisibilityCallback(std::function<void()> cb) {
   content_visibility_callback_ = std::move(cb);
 }
 
+void WxWindow::RecentreIfUnmoved() {
+  if (frame_ && centre_on_open_ && !frame_->IsMaximized() &&
+      !frame_->IsFullScreen() && frame_->GetPosition() == centred_pos_) {
+    CentreOnDisplay();
+  }
+}
+
+void WxWindow::CentreOnDisplay() {
+  const wxRect frame_rect = frame_->GetRect();
+  int display_index = wxDisplay::GetFromWindow(frame_);
+  if (display_index == wxNOT_FOUND) {
+    display_index = 0;
+  }
+  const wxRect area = wxDisplay(unsigned(display_index)).GetClientArea();
+  frame_->Move(area.x + std::max(0, (area.width - frame_rect.width) / 2),
+               area.y + std::max(0, (area.height - frame_rect.height) / 2));
+  centred_pos_ = frame_->GetPosition();
+}
+
 void WxWindow::EnsureInitialRenderSurfaceSize() {
   if (!frame_ || !render_panel_) {
     return;
@@ -460,6 +511,7 @@ void WxWindow::EnsureInitialRenderSurfaceSize() {
   if (new_client_w != client_size.x || new_client_h != client_size.y) {
     frame_->SetClientSize(new_client_w, new_client_h);
   }
+  RecentreIfUnmoved();
 }
 
 void WxWindow::ApplyNewTitle() {

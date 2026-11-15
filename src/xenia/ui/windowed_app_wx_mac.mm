@@ -34,6 +34,14 @@ void ActivateMacApp() {
   [NSApp activateIgnoringOtherApps:YES];
 }
 
+void DisableMacWindowRestoration() {
+  // After a crash AppKit would ask whether to reopen the app's windows, and the
+  // launch waits for the answer. The app opens its own.
+  NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
+  [defaults setBool:YES forKey:@"ApplePersistenceIgnoreState"];
+  [defaults setBool:NO forKey:@"NSQuitAlwaysKeepsWindows"];
+}
+
 void DisableMacAppNap() {
   // A window that is covered or in the background, with no audio playing,
   // makes the process eligible for App Nap, which defers its timers: the

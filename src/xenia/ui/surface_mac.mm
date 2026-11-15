@@ -81,6 +81,10 @@ CAMetalLayer* MacNSViewSurface::GetOrCreateMetalLayer() const {
   CAMetalLayer* metalLayer = [CAMetalLayer layer];
   metalLayer.framebufferOnly = YES;
   metalLayer.opaque = YES;
+  // Until the next picture is drawn after the window has changed its size, the
+  // last one is shown in its own shape, not stretched to the window's.
+  metalLayer.contentsGravity = kCAGravityResizeAspect;
+  metalLayer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
   metalLayer.frame = mainLayer.bounds;
   metalLayer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
   [mainLayer addSublayer:metalLayer];

@@ -52,6 +52,16 @@ class WxWindow : public Window {
   // AUI panes (toolbar) are laid out. No-op if the user has saved geometry,
   // or the frame is maximized/fullscreen.
   void EnsureInitialRenderSurfaceSize();
+  // After an automatic resize: centres the frame again if it opened centred
+  // and the user has not moved it since.
+  void RecentreIfUnmoved();
+  // Moves the frame to the middle of the display it is on.
+  void CentreOnDisplay();
+  // Set when the window opens without a usable saved position: the frame is
+  // centred again after each automatic resize while it is still where it was
+  // last centred (that is, until the user moves it).
+  bool centre_on_open_ = false;
+  wxPoint centred_pos_;
 
 #if XE_PLATFORM_WIN32
   // Top-level HWND for the presenter's monitor detection.

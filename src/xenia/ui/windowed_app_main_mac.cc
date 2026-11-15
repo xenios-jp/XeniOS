@@ -18,9 +18,17 @@
 // supply its positional options.
 wxIMPLEMENT_APP_NO_MAIN(xe::ui::XeniaWxApp);
 
+namespace xe {
+namespace ui {
+void DisableMacWindowRestoration();
+}  // namespace ui
+}  // namespace xe
+
 int main(int argc, char** argv) {
   xe::ui::g_argc = argc;
   xe::ui::g_argv = argv;
+
+  xe::ui::DisableMacWindowRestoration();
 
   return wxEntry(argc, argv);
 }

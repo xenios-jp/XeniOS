@@ -35,8 +35,6 @@
 #include <thread>
 #include <unordered_map>
 
-#include <wx/timer.h>
-
 #include "third_party/imgui/imgui.h"
 #include "third_party/stb/stb_image_write.h"
 #include "third_party/tomlplusplus/toml.hpp"
@@ -1092,7 +1090,7 @@ void EmulatorWindow::OnEmulatorInitialized() {
           if (p.disc_number) {
             label = fmt::format("Disc {}", p.disc_number);
           }
-          discs.push_back({std::move(label), p.path});
+          discs.push_back({std::move(label), p.path, p.disc_number});
         }
       }
     }
@@ -2754,6 +2752,9 @@ void EmulatorWindow::SetToolbarVisible(bool visible) {
         preserved_render_size.y + (client_size.y - render_size_now.y);
     if (target_w != client_size.x || target_h != client_size.y) {
       frame->SetClientSize(target_w, target_h);
+      if (auto* wx = dynamic_cast<ui::WxWindow*>(window_.get())) {
+        wx->RecentreIfUnmoved();
+      }
     }
   }
 }
