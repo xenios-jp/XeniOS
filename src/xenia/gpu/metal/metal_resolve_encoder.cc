@@ -27,6 +27,7 @@
 #include "xenia/gpu/metal/metal_shared_memory.h"
 #include "xenia/gpu/metal/metal_texture_cache.h"
 #include "xenia/gpu/metal/metal_transfer_spirv_cross.h"
+#include "xenia/gpu/metal/metal_util.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_fast_32bpp_1x2xmsaa_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_fast_32bpp_1x2xmsaa_scaled_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_fast_32bpp_4xmsaa_cs.h"
@@ -71,21 +72,6 @@ namespace gpu {
 namespace metal {
 
 namespace {
-
-class ScopedAutoreleasePool {
- public:
-  ScopedAutoreleasePool() : pool_(NS::AutoreleasePool::alloc()->init()) {}
-  ~ScopedAutoreleasePool() {
-    if (pool_) {
-      pool_->release();
-    }
-  }
-  ScopedAutoreleasePool(const ScopedAutoreleasePool&) = delete;
-  ScopedAutoreleasePool& operator=(const ScopedAutoreleasePool&) = delete;
-
- private:
-  NS::AutoreleasePool* pool_;
-};
 
 constexpr uint32_t kInternalComputeSliceAlignment = 256;
 
@@ -274,49 +260,6 @@ bool IsFull64RGBA16OneSample(
   // 16_16_16_16, 64bpp, one sample per pixel.
   return key.edram == 0x15000000u && (key.dest & 0x1F80u) == (26u << 7) &&
          key.sample == 0;
-}
-
-MTL::ComputePipelineState* CreateComputePipelineFromEmbeddedLibrary(
-    MTL::Device* device, const void* metallib_data, size_t metallib_size,
-    const char* debug_name, const char* entry_point_name = "entry_xe") {
-  if (!device || !metallib_data || !metallib_size) {
-    return nullptr;
-  }
-
-  NS::Error* error = nullptr;
-
-  dispatch_data_t data = dispatch_data_create(
-      metallib_data, metallib_size, nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-  MTL::Library* lib = device->newLibrary(data, &error);
-  dispatch_release(data);
-  if (!lib) {
-    XELOGE("Metal: failed to create {} library: {}", debug_name,
-           error ? error->localizedDescription()->utf8String() : "unknown");
-    return nullptr;
-  }
-
-  // XeSL compute entrypoint name used in the embedded metallibs.
-  NS::String* fn_name =
-      NS::String::string(entry_point_name, NS::UTF8StringEncoding);
-  MTL::Function* fn = lib->newFunction(fn_name);
-  if (!fn) {
-    XELOGE("Metal: {} has no function named {}", debug_name, entry_point_name);
-    lib->release();
-    return nullptr;
-  }
-
-  MTL::ComputePipelineState* pipeline =
-      device->newComputePipelineState(fn, &error);
-  fn->release();
-  lib->release();
-
-  if (!pipeline) {
-    XELOGE("Metal: failed to create {} pipeline: {}", debug_name,
-           error ? error->localizedDescription()->utf8String() : "unknown");
-    return nullptr;
-  }
-
-  return pipeline;
 }
 
 }  // namespace
