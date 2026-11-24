@@ -51,7 +51,7 @@ class MetalShaderLibraryCache {
     // Empty in a bindings record (StoreBindings).
     std::vector<uint8_t> metallib;
     std::string entry_point_name;
-    // DxilShader::DxilTranslation::used_buffer_mask of the translation.
+    // MetalShader::MetalTranslation::used_buffer_mask of the translation.
     uint32_t used_buffer_mask = ~uint32_t(0);
     std::vector<SpirvShader::TextureBinding> texture_bindings;
     std::vector<SpirvShader::SamplerBinding> sampler_bindings;

@@ -94,14 +94,13 @@ namespace {
 // A draw that only exports memory from the vertex shader: non-rasterizing,
 // auto-indexed (a host builtin index buffer may be used for the expansion, but
 // no guest indices are read from the shared buffer being exported), with no
-// pixel shader, and not tessellated - DXIL tessellation lowers the guest vertex
+// pixel shader, and not tessellated - tessellation lowers the guest vertex
 // shader to object/mesh work, which a barrier naming only
 // MTL::RenderStageVertex does not order. Matches PrimitiveProcessor::Process
 // before it can read or convert indices.
-bool IsPureDxilMemexportDraw(const RegisterFile& regs, bool rasterization_done,
-                             bool vertex_memexport, bool has_export_range,
-                             bool has_pixel_shader,
-                             bool has_guest_index_buffer) {
+bool IsPureMemexportDraw(const RegisterFile& regs, bool rasterization_done,
+                         bool vertex_memexport, bool has_export_range,
+                         bool has_pixel_shader, bool has_guest_index_buffer) {
   const auto initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
   return !rasterization_done && vertex_memexport && has_export_range &&
          !has_pixel_shader && !has_guest_index_buffer &&
@@ -287,7 +286,7 @@ MetalCommandProcessor::MetalCommandProcessor(
     MetalGraphicsSystem* graphics_system, kernel::KernelState* kernel_state)
     : CommandProcessor(graphics_system, kernel_state),
       pipeline_cache_(std::make_unique<MetalPipelineCache>(*this)),
-      dxil_binder_(*this) {}
+      argument_binder_(*this) {}
 
 bool MetalCommandProcessor::primitive_fragment_helpers_enabled() const {
   return pipeline_cache_->spirv_translator_features()
@@ -1683,7 +1682,7 @@ void MetalCommandProcessor::ShutdownContext() {
   render_encoder_memexport_draws_are_pure_ = true;
   render_encoder_narrowed_reads_.clear();
   render_encoder_pixel_stage_fetches_ = false;
-  dxil_binder_.ResetUploadCaches();
+  argument_binder_.ResetUploadCaches();
   // End any active render encoder before shutdown
   if (current_render_encoder_) {
     if (render_target_cache_) {
@@ -2618,10 +2617,10 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   }
   memexport_ranges_awaited_ =
       IsMemexportAwaited(memexport_used_vertex, memexport_used_pixel);
-  const bool pure_memexport_draw = IsPureDxilMemexportDraw(
-      regs, is_rasterization_done, memexport_used_vertex,
-      !memexport_ranges_.empty(), pixel_shader != nullptr,
-      index_buffer_info != nullptr);
+  const bool pure_memexport_draw =
+      IsPureMemexportDraw(regs, is_rasterization_done, memexport_used_vertex,
+                          !memexport_ranges_.empty(), pixel_shader != nullptr,
+                          index_buffer_info != nullptr);
   // A pure memexport draw is ordered only against what its vertex indices can
   // reach. Auto-indexed guest vertex indices are VGT_INDX_OFFSET plus 0 to
   // below the index count.
@@ -2919,10 +2918,9 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     return true;
   }
 
-  bool ok =
-      IssueDrawDxil(vertex_shader, pixel_shader, primitive_processing_result,
-                    primitive_polygonal, memexport_used, pure_memexport_draw,
-                    normalized_color_mask, regs);
+  bool ok = IssueDraw(vertex_shader, pixel_shader, primitive_processing_result,
+                      primitive_polygonal, memexport_used, pure_memexport_draw,
+                      normalized_color_mask, regs);
   // A pending shader or failed upload may abandon the draw. Preserve the
   // eager path's clear and ownership writes before the next packet changes
   // registers or observes EDRAM. Successful draws already opened the pass.
@@ -3298,14 +3296,14 @@ void MetalCommandProcessor::UpdateGuestConstantCaches(
     rebuild_packed_float_constants(msl_cached_float_constants_vertex_,
                                    vertex_shader,
                                    XE_GPU_REG_SHADER_CONSTANT_000_X);
-    ++dxil_guest_constant_versions_[0];
+    ++guest_constant_versions_[0];
     msl_float_constants_dirty_vertex_ = false;
   }
   if (msl_float_constants_dirty_pixel_) {
     rebuild_packed_float_constants(msl_cached_float_constants_pixel_,
                                    pixel_shader,
                                    XE_GPU_REG_SHADER_CONSTANT_256_X);
-    ++dxil_guest_constant_versions_[1];
+    ++guest_constant_versions_[1];
     msl_float_constants_dirty_pixel_ = false;
   }
 
@@ -3313,7 +3311,7 @@ void MetalCommandProcessor::UpdateGuestConstantCaches(
     std::memcpy(msl_cached_bool_loop_constants_.data(),
                 &regs.values[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031],
                 kBoolLoopConstantsSize);
-    ++dxil_guest_constant_versions_[2];
+    ++guest_constant_versions_[2];
     msl_bool_loop_constants_dirty_ = false;
   }
   if (msl_fetch_constants_dirty_) {
@@ -3325,7 +3323,7 @@ void MetalCommandProcessor::UpdateGuestConstantCaches(
                     kFetchConstantsSize)) {
       std::memcpy(msl_cached_fetch_constants_.data(), fetch_constants,
                   kFetchConstantsSize);
-      ++dxil_guest_constant_versions_[3];
+      ++guest_constant_versions_[3];
     }
     msl_fetch_constants_dirty_ = false;
   }
@@ -3464,7 +3462,7 @@ bool MetalCommandProcessor::ResolveDrawIndexBuffer(
 }
 
 // ==========================================================================
-// SPIR-V -> DXIL -> AIR draw path
+// SPIR-V -> AIR draw path
 // ==========================================================================
 
 bool MetalCommandProcessor::EnsureTessellationPrepPipeline() {
@@ -3716,24 +3714,24 @@ bool MetalCommandProcessor::PrepareNativeTessellationDraw(
   return true;
 }
 
-bool MetalCommandProcessor::IssueDrawDxil(
+bool MetalCommandProcessor::IssueDraw(
     Shader* vertex_shader, Shader* pixel_shader,
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
     bool primitive_polygonal, bool memexport_used, bool pure_memexport_draw,
     uint32_t normalized_color_mask, const RegisterFile& regs) {
   SCOPE_profile_cpu_f("gpu");
   assert_not_null(vertex_shader);
-  auto* dxil_vertex_shader = static_cast<DxilShader*>(vertex_shader);
-  auto* dxil_pixel_shader = static_cast<DxilShader*>(pixel_shader);
+  auto* metal_vertex_shader = static_cast<MetalShader*>(vertex_shader);
+  auto* metal_pixel_shader = static_cast<MetalShader*>(pixel_shader);
 
   Shader::HostVertexShaderType host_vertex_shader_type =
       primitive_processing_result.host_vertex_shader_type;
 
   uint32_t ps_param_gen_pos = UINT32_MAX;
   uint32_t interpolator_mask = 0;
-  if (dxil_pixel_shader) {
-    interpolator_mask = dxil_vertex_shader->writes_interpolators() &
-                        dxil_pixel_shader->GetInterpolatorInputMask(
+  if (metal_pixel_shader) {
+    interpolator_mask = metal_vertex_shader->writes_interpolators() &
+                        metal_pixel_shader->GetInterpolatorInputMask(
                             regs.Get<reg::SQ_PROGRAM_CNTL>(),
                             regs.Get<reg::SQ_CONTEXT_MISC>(), ps_param_gen_pos);
   }
@@ -3742,7 +3740,7 @@ bool MetalCommandProcessor::IssueDrawDxil(
 
   SpirvShaderTranslator::Modification vertex_shader_modification =
       pipeline_cache_->GetCurrentSpirvVertexShaderModification(
-          *dxil_vertex_shader, host_vertex_shader_type, interpolator_mask,
+          *metal_vertex_shader, host_vertex_shader_type, interpolator_mask,
           ps_param_gen_pos != UINT32_MAX);
   std::shared_ptr<const Shader::Specialization> vertex_specialization;
   const bool is_tessellated = primitive_processing_result.IsTessellated();
@@ -3750,17 +3748,17 @@ bool MetalCommandProcessor::IssueDrawDxil(
   // Tessellation uses a separate compilation path without profile retry.
   // Excluding pixel shaders also guarantees the synchronous pipeline fallback
   // has no pending pixel translation to consume.
-  if (!dxil_pixel_shader && !is_tessellated) {
+  if (!metal_pixel_shader && !is_tessellated) {
     const uint32_t slot = memexport_format_profile::SelectSlot(
-        pipeline_cache_->memexport_format_profiles(), dxil_vertex_shader, regs,
+        pipeline_cache_->memexport_format_profiles(), metal_vertex_shader, regs,
         vertex_specialization);
     vertex_shader_modification.vertex.memexport_format_specialized = slot != 0;
     vertex_shader_modification.vertex.memexport_format_slot = slot;
   }
   SpirvShaderTranslator::Modification pixel_shader_modification =
-      dxil_pixel_shader
+      metal_pixel_shader
           ? pipeline_cache_->GetCurrentSpirvPixelShaderModification(
-                *dxil_pixel_shader, interpolator_mask, ps_param_gen_pos,
+                *metal_pixel_shader, interpolator_mask, ps_param_gen_pos,
                 normalized_depth_control, normalized_color_mask)
           : SpirvShaderTranslator::Modification(0);
 
@@ -3780,11 +3778,11 @@ bool MetalCommandProcessor::IssueDrawDxil(
       MetalPipelineCache::ShaderCompileStatus::kReady;
   MetalPipelineCache::ShaderCompileStatus pixel_status =
       MetalPipelineCache::ShaderCompileStatus::kReady;
-  DxilShader::DxilTranslation* pixel_translation = nullptr;
-  if (dxil_pixel_shader) {
-    pixel_translation = static_cast<DxilShader::DxilTranslation*>(
+  MetalShader::MetalTranslation* pixel_translation = nullptr;
+  if (metal_pixel_shader) {
+    pixel_translation = static_cast<MetalShader::MetalTranslation*>(
         pipeline_cache_->GetOrCreateHostTranslation(
-            *dxil_pixel_shader, pixel_shader_modification.value,
+            *metal_pixel_shader, pixel_shader_modification.value,
             !exact_shaders_required, &pixel_status));
     // Only spirv2air reads render targets. If it can't translate the shader,
     // blend the targets with fixed-function blending (gamma in gamma space)
@@ -3794,9 +3792,9 @@ bool MetalCommandProcessor::IssueDrawDxil(
       pixel_shader_modification.pixel.host_render_target_feedback = 0;
       pixel_shader_modification.pixel.color_targets_used =
           MetalPipelineCache::GetColorTargetsWritten(normalized_color_mask);
-      pixel_translation = static_cast<DxilShader::DxilTranslation*>(
+      pixel_translation = static_cast<MetalShader::MetalTranslation*>(
           pipeline_cache_->GetOrCreateHostTranslation(
-              *dxil_pixel_shader, pixel_shader_modification.value,
+              *metal_pixel_shader, pixel_shader_modification.value,
               !exact_shaders_required, &pixel_status));
     }
     if (pixel_status == MetalPipelineCache::ShaderCompileStatus::kFailed) {
@@ -3806,9 +3804,9 @@ bool MetalCommandProcessor::IssueDrawDxil(
 
   MTL::RenderPipelineState* pipeline = nullptr;
   bool bound_placeholder = false;
-  auto* vertex_translation = static_cast<DxilShader::DxilTranslation*>(
+  auto* vertex_translation = static_cast<MetalShader::MetalTranslation*>(
       pipeline_cache_->GetOrCreateHostTranslation(
-          *dxil_vertex_shader, vertex_shader_modification.value,
+          *metal_vertex_shader, vertex_shader_modification.value,
           !exact_shaders_required && cvars::async_shader_skip_draws,
           &compile_status, vertex_specialization));
   // Nothing can stand in for the vertex/domain shader, so its draws wait.
@@ -3825,9 +3823,9 @@ bool MetalCommandProcessor::IssueDrawDxil(
   auto use_generic_vertex_translation = [&]() {
     vertex_shader_modification.vertex.memexport_format_specialized = 0;
     vertex_shader_modification.vertex.memexport_format_slot = 0;
-    vertex_translation = static_cast<DxilShader::DxilTranslation*>(
+    vertex_translation = static_cast<MetalShader::MetalTranslation*>(
         pipeline_cache_->GetOrCreateHostTranslation(
-            *dxil_vertex_shader, vertex_shader_modification.value,
+            *metal_vertex_shader, vertex_shader_modification.value,
             /*allow_async=*/false, &compile_status));
     return compile_status == MetalPipelineCache::ShaderCompileStatus::kReady;
   };
@@ -3899,7 +3897,7 @@ bool MetalCommandProcessor::IssueDrawDxil(
   const uint32_t pixel_buffer_mask =
       pixel_translation && !bound_placeholder
           ? pixel_translation->used_buffer_mask()
-          : uint32_t(1) << MetalDxilBinder::kArgumentBufferIndex;
+          : uint32_t(1) << MetalArgumentBinder::kArgumentBufferIndex;
   if (stand_in_wait_start_ticks) {
     double wait_ms =
         double(xe::Clock::QueryHostTickCount() - stand_in_wait_start_ticks) *
@@ -3909,20 +3907,20 @@ bool MetalCommandProcessor::IssueDrawDxil(
           "Awaited real pipeline for a draw into {} ({}): VS {:016X}, PS "
           "{:016X}, {:.2f} ms",
           render_target_cache_->GetLastUpdateDrawTargetName(),
-          draw_stand_in_wait_reason_, dxil_vertex_shader->ucode_data_hash(),
-          dxil_pixel_shader ? dxil_pixel_shader->ucode_data_hash() : 0,
+          draw_stand_in_wait_reason_, metal_vertex_shader->ucode_data_hash(),
+          metal_pixel_shader ? metal_pixel_shader->ucode_data_hash() : 0,
           wait_ms);
     }
   }
   // The placeholder has no fragment function, so the pixel stage's resources
   // must not be bound to it.
-  DxilShader* bind_pixel_shader =
-      bound_placeholder ? nullptr : dxil_pixel_shader;
+  MetalShader* bind_pixel_shader =
+      bound_placeholder ? nullptr : metal_pixel_shader;
 
   // A placeholder samples none of the pixel shader's textures, and their
   // binding list may still be being filled.
   uint32_t used_texture_mask =
-      dxil_vertex_shader->GetUsedTextureMaskAfterTranslation();
+      metal_vertex_shader->GetUsedTextureMaskAfterTranslation();
   if (bind_pixel_shader) {
     used_texture_mask |=
         bind_pixel_shader->GetUsedTextureMaskAfterTranslation();
@@ -3934,10 +3932,10 @@ bool MetalCommandProcessor::IssueDrawDxil(
     return true;
   }
   if (texture_cache_) {
-    texture_cache_->Load3DAs2DViews(*dxil_vertex_shader, bind_pixel_shader);
+    texture_cache_->Load3DAs2DViews(*metal_vertex_shader, bind_pixel_shader);
   }
 
-  if (!RequestDrawSharedMemoryRanges(*dxil_vertex_shader, regs)) {
+  if (!RequestDrawSharedMemoryRanges(*metal_vertex_shader, regs)) {
     return false;
   }
   DrawIndexBuffer draw_index_buffer;
@@ -3968,12 +3966,12 @@ bool MetalCommandProcessor::IssueDrawDxil(
     render_target_cache_->SetClearQuadPassBegin(false);
   }
   if (!current_render_encoder_) {
-    XELOGE("DXIL: failed to resume render encoder after uploads");
+    XELOGE("Metal: failed to resume render encoder after uploads");
     return false;
   }
 
   draw_util::ViewportInfo viewport_info;
-  ComputeDrawViewportInfo(regs, dxil_pixel_shader, normalized_depth_control,
+  ComputeDrawViewportInfo(regs, metal_pixel_shader, normalized_depth_control,
                           viewport_info);
   ApplyViewportAndScissor(regs, viewport_info);
 
@@ -4005,8 +4003,8 @@ bool MetalCommandProcessor::IssueDrawDxil(
         blend_constants[3]);
   }
 
-  UpdateGuestConstantCaches(dxil_vertex_shader, dxil_pixel_shader, regs);
-  MetalDxilBinder::Constants constants;
+  UpdateGuestConstantCaches(metal_vertex_shader, metal_pixel_shader, regs);
+  MetalArgumentBinder::Constants constants;
   constants.system = {&spirv_system_constants_,
                       uint32_t(sizeof(spirv_system_constants_)),
                       msl_system_constants_version_};
@@ -4020,21 +4018,21 @@ bool MetalCommandProcessor::IssueDrawDxil(
                     uint32_t(kCbvSizeBytes));
   };
   constants.float_vertex = {msl_cached_float_constants_vertex_.data(),
-                            declared_float_bytes(dxil_vertex_shader),
-                            dxil_guest_constant_versions_[0]};
+                            declared_float_bytes(metal_vertex_shader),
+                            guest_constant_versions_[0]};
   // The placeholder binds no pixel stage, so it declares no float constants.
   constants.float_pixel = {msl_cached_float_constants_pixel_.data(),
                            declared_float_bytes(bind_pixel_shader),
-                           dxil_guest_constant_versions_[1]};
+                           guest_constant_versions_[1]};
   constants.bool_loop = {msl_cached_bool_loop_constants_.data(),
                          uint32_t(kBoolLoopConstantsSize),
-                         dxil_guest_constant_versions_[2]};
+                         guest_constant_versions_[2]};
   constants.fetch = {msl_cached_fetch_constants_.data(),
                      uint32_t(kFetchConstantsSize),
-                     dxil_guest_constant_versions_[3]};
-  if (!dxil_binder_.Bind(current_render_encoder_, dxil_vertex_shader,
-                         bind_pixel_shader, constants, memexport_used,
-                         vertex_buffer_mask, pixel_buffer_mask)) {
+                     guest_constant_versions_[3]};
+  if (!argument_binder_.Bind(current_render_encoder_, metal_vertex_shader,
+                             bind_pixel_shader, constants, memexport_used,
+                             vertex_buffer_mask, pixel_buffer_mask)) {
     return false;
   }
 
@@ -5284,7 +5282,7 @@ bool MetalCommandProcessor::AcquireSpirvArgumentBufferSlice(
 void MetalCommandProcessor::ScheduleSpirvArgumentBufferRelease(
     MTL::CommandBuffer* command_buffer) {
   // Cached addresses become invalid when these pages enter the recycling pool.
-  dxil_binder_.ResetUploadCaches();
+  argument_binder_.ResetUploadCaches();
   if (!command_buffer || command_buffer_spirv_argbuf_pages_.empty()) {
     return;
   }
