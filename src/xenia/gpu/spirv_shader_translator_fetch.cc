@@ -664,7 +664,36 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
   if (BisectSkipsInstruction()) {
     return;
   }
-  UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
+  // With subgroup votes, a predicated fetch taking gradients from the
+  // coordinates runs for the whole subgroup if any lane passes, so the
+  // gradients come from the whole quad, and only the passing lanes store the
+  // result.
+  bool whole_quad_fetch =
+      instr.is_predicated && is_pixel_shader() && UsesSubgroupVotes() &&
+      (instr.opcode == ucode::FetchOpcode::kGetTextureGradients ||
+       ((instr.opcode == ucode::FetchOpcode::kTextureFetch ||
+         instr.opcode == ucode::FetchOpcode::kGetTextureComputedLod ||
+         instr.opcode == ucode::FetchOpcode::kGetTextureBorderColorFrac) &&
+        TextureFetchUsesComputedLod(instr)));
+  UpdateInstructionPredication(
+      instr.is_predicated, instr.predicate_condition,
+      whole_quad_fetch ? PredicateVote::kAny : PredicateVote::kPerLane);
+  auto store_result = [&](spv::Id value) {
+    if (!whole_quad_fetch) {
+      StoreResult(instr.result, value);
+      return;
+    }
+    spv::Id predicate =
+        builder_->createLoad(var_main_predicate_, spv::NoPrecision);
+    if (!instr.predicate_condition) {
+      predicate =
+          builder_->createUnaryOp(spv::OpLogicalNot, type_bool_, predicate);
+    }
+    SpirvBuilder::IfBuilder predicate_if(
+        predicate, spv::SelectionControlMaskNone, *builder_);
+    StoreResult(instr.result, value);
+    predicate_if.makeEndIf();
+  };
 
   EnsureBuildPointAvailable();
 
@@ -733,8 +762,7 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
     // Nothing to fetch, only constant 0/1 writes - simplify the rest of the
     // function so it doesn't have to handle this case.
     if (used_result_components) {
-      StoreResult(instr.result,
-                  const_float_vectors_0_[used_result_component_count - 1]);
+      store_result(const_float_vectors_0_[used_result_component_count - 1]);
     }
     return;
   }
@@ -799,8 +827,7 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
           "getCompTexLOD used with explicit LOD or gradients - contradicts "
           "MSDN",
           false);
-      StoreResult(instr.result,
-                  const_float_vectors_0_[used_result_component_count - 1]);
+      store_result(const_float_vectors_0_[used_result_component_count - 1]);
       return;
     }
 
@@ -877,8 +904,7 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
       }
       if (!bindings_set_up) {
         // Too many image or sampler bindings used.
-        StoreResult(instr.result,
-                    const_float_vectors_0_[used_result_component_count - 1]);
+        store_result(const_float_vectors_0_[used_result_component_count - 1]);
         return;
       }
       sampler = builder_->createLoad(sampler_bindings_[sampler_index].variable,
@@ -3252,7 +3278,7 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
     xe::bit_scan_forward(used_result_components, &result_component_index);
     result_vector = result[result_component_index];
   }
-  StoreResult(instr.result, result_vector);
+  store_result(result_vector);
   BisectSnapshotAfterInstruction();
 }
 
