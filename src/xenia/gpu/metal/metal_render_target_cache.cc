@@ -106,7 +106,8 @@ MetalRenderTargetCache::MetalRenderTargetCache(
     TraceWriter* trace_writer, uint32_t draw_resolution_scale_x,
     uint32_t draw_resolution_scale_y, MetalCommandProcessor& command_processor)
     : RenderTargetCache(register_file, memory, trace_writer,
-                        draw_resolution_scale_x, draw_resolution_scale_y),
+                        draw_resolution_scale_x, draw_resolution_scale_y,
+                        /*extended_edram_supported=*/true),
       command_processor_(command_processor),
       trace_writer_(trace_writer),
       resolve_encoder_(*this, command_processor),
@@ -164,16 +165,16 @@ bool MetalRenderTargetCache::Initialize() {
   // therefore must be scaled by the same factor to avoid out-of-bounds writes.
   const uint32_t scale_x = std::max<uint32_t>(1u, draw_resolution_scale_x());
   const uint32_t scale_y = std::max<uint32_t>(1u, draw_resolution_scale_y());
-  const size_t edram_dwords = size_t(xenos::kEdramTileCount) *
+  const size_t edram_dwords = size_t(edram_tile_count()) *
                               size_t(xenos::kEdramTileWidthSamples) *
                               size_t(xenos::kEdramTileHeightSamples) *
                               size_t(scale_x) * size_t(scale_y);
-  const size_t edram_size_bytes = edram_dwords * sizeof(uint32_t);
+  const size_t edram_buffer_bytes = edram_dwords * sizeof(uint32_t);
   const bool edram_cpu_visible = false;
   const MTL::ResourceOptions edram_storage_mode =
       edram_cpu_visible ? MTL::ResourceStorageModeShared
                         : MTL::ResourceStorageModePrivate;
-  edram_buffer_ = device_->newBuffer(edram_size_bytes, edram_storage_mode);
+  edram_buffer_ = device_->newBuffer(edram_buffer_bytes, edram_storage_mode);
   if (!edram_buffer_) {
     XELOGE("MetalRenderTargetCache: Failed to create EDRAM buffer");
     return false;
@@ -183,7 +184,7 @@ bool MetalRenderTargetCache::Initialize() {
   if (edram_cpu_visible) {
     void* edram_contents = edram_buffer_->contents();
     if (edram_contents) {
-      std::memset(edram_contents, 0, edram_size_bytes);
+      std::memset(edram_contents, 0, edram_buffer_bytes);
     }
   } else {
     ScopedAutoreleasePool autorelease_pool;
@@ -195,7 +196,8 @@ bool MetalRenderTargetCache::Initialize() {
       if (blit) {
         blit->fillBuffer(
             edram_buffer_,
-            NS::Range::Make(0, static_cast<NS::UInteger>(edram_size_bytes)), 0);
+            NS::Range::Make(0, static_cast<NS::UInteger>(edram_buffer_bytes)),
+            0);
         blit->endEncoding();
         cmd->commit();
       } else {
@@ -486,11 +488,21 @@ bool MetalRenderTargetCache::IsHostDepthEncodingDifferent(
          format == xenos::DepthRenderTargetFormat::kD24FS8;
 }
 
-void MetalRenderTargetCache::RestoreEdramSnapshot(const void* snapshot) {
+void MetalRenderTargetCache::RestoreEdramSnapshot(const void* snapshot,
+                                                  size_t size_bytes) {
   // Every backing is rewritten from the snapshot.
-  tile_transfer_records_.fill({});
-  if (!snapshot) {
+  std::fill(tile_transfer_records_.begin(), tile_transfer_records_.end(),
+            TileTransferRecord());
+  constexpr size_t kRestoredBytes =
+      size_t(xenos::kEdramTileCount) * xenos::kEdramTileSizeBytes;
+  if (!snapshot || size_bytes < kRestoredBytes) {
     return;
+  }
+  // TODO(xenios-jp): Restore the rest of the extended EDRAM as well. See
+  // PrepareFullEdram1280xRenderTargetForSnapshotRestoration.
+  if (size_bytes > kRestoredBytes) {
+    XELOGW("Only the first {} of {} bytes of the EDRAM snapshot are restored",
+           kRestoredBytes, size_bytes);
   }
 
   if (IsDrawResolutionScaled()) {
@@ -1299,7 +1311,7 @@ MTL::ComputePipelineState* MetalRenderTargetCache::GetOrCreateDumpPipeline(
 }
 
 void MetalRenderTargetCache::DumpAllRenderTargetsToEdram() {
-  DumpRenderTargets(0, xenos::kEdramTileCount, 1, xenos::kEdramTileCount);
+  DumpRenderTargets(0, edram_tile_count(), 1, edram_tile_count());
 }
 
 bool MetalRenderTargetCache::BeginEdramSnapshotReadback() {
@@ -1307,8 +1319,8 @@ bool MetalRenderTargetCache::BeginEdramSnapshotReadback() {
     return false;
   }
   if (!edram_snapshot_download_buffer_) {
-    edram_snapshot_download_buffer_ = device_->newBuffer(
-        xenos::kEdramSizeBytes, MTL::ResourceStorageModeShared);
+    edram_snapshot_download_buffer_ =
+        device_->newBuffer(edram_size_bytes(), MTL::ResourceStorageModeShared);
     if (!edram_snapshot_download_buffer_) {
       XELOGE(
           "MetalRenderTargetCache: Failed to create the EDRAM snapshot "
@@ -1331,7 +1343,7 @@ bool MetalRenderTargetCache::BeginEdramSnapshotReadback() {
     return false;
   }
   blit->copyFromBuffer(edram_buffer_, 0, edram_snapshot_download_buffer_, 0,
-                       xenos::kEdramSizeBytes);
+                       edram_size_bytes());
   blit->endEncoding();
   command_processor_.CommitAndAwait(
       cmd, MetalCommandProcessor::GpuWaitReason::kSnapshot);

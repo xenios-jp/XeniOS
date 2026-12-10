@@ -366,7 +366,7 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
 
   // Restore EDRAM contents from snapshot (for trace playback), matching
   // D3D12RenderTargetCache::RestoreEdramSnapshot.
-  void RestoreEdramSnapshot(const void* snapshot);
+  void RestoreEdramSnapshot(const void* snapshot, size_t size_bytes);
 
   MTL::Buffer* GetEdramBuffer() const { return edram_buffer_; }
 
@@ -557,8 +557,8 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     uint64_t source_generation = 0;
     uint64_t dest_generation = 0;
   };
-  std::array<TileTransferRecord, xenos::kEdramTileCount>
-      tile_transfer_records_ = {};
+  std::vector<TileTransferRecord> tile_transfer_records_ =
+      std::vector<TileTransferRecord>(edram_tile_count());
   uint64_t next_content_generation_ = 1;
   // What the draw of the last Update may write, for NoteDrawWrites.
   bool draw_may_write_depth_ = false;
@@ -852,7 +852,7 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     // The whole resolve, rather than only its clear.
     bool copy = false;
     // The EDRAM tiles the clear writes, depth then color, from a start that
-    // may be past kEdramTileCount (the range wraps).
+    // may be past the tile count (the range wraps).
     uint32_t clear_start_tiles[2] = {};
     uint32_t clear_length_tiles[2] = {};
     // The guest memory the copy writes.

@@ -31,6 +31,7 @@
 #include "xenia/gpu/xenos.h"
 
 DECLARE_bool(debug_msaa_2x_as_4x);
+DECLARE_string(edram_tile_count);
 DECLARE_bool(depth_transfer_not_equal_test);
 DECLARE_bool(direct_host_resolve);
 DECLARE_bool(depth_float24_round);
@@ -196,6 +197,19 @@ class RenderTargetCache {
   // to be discarded.
   uint32_t draw_resolution_scale_x() const { return draw_resolution_scale_x_; }
   uint32_t draw_resolution_scale_y() const { return draw_resolution_scale_y_; }
+
+  // 2048 on real hardware.
+  // kEdramTileCountMax with the extended edram_tile_count.
+  uint32_t edram_tile_count() const { return edram_tile_count_; }
+  uint32_t edram_size_bytes() const {
+    return edram_tile_count_ * xenos::kEdramTileSizeBytes;
+  }
+  // Register bases wrap at the tile count.
+  // Real hardware only reads 11 bits.
+  uint32_t WrapEdramBase(uint32_t base_tiles) const {
+    return base_tiles & (edram_tile_count_ - 1);
+  }
+
   bool IsDrawResolutionScaled() const {
     return draw_resolution_scale_x() > 1 || draw_resolution_scale_y() > 1;
   }
@@ -314,7 +328,12 @@ class RenderTargetCache {
   // these. Begin: render targets at the strip surface become strip-merged
   // ones, band_count bands of band_tile_rows tile rows. The band shape is
   // fixed by the first merged session. Null if merging, else why not.
-  void SetStripMerge(StripMerge* strip_merge) { strip_merge_ = strip_merge; }
+  void SetStripMerge(StripMerge* strip_merge) {
+    strip_merge_ = strip_merge;
+    if (strip_merge) {
+      strip_merge->set_edram_tile_count(edram_tile_count_);
+    }
+  }
   const char* BeginStripMerge(uint32_t band_count, uint32_t band_tile_rows);
   // Every strip-merged render target referenced in the EDRAM ownership stays
   // there, its band `band` being the EDRAM that strip leaves: transfers out of
@@ -357,11 +376,16 @@ class RenderTargetCache {
  protected:
   RenderTargetCache(const RegisterFile& register_file, const Memory& memory,
                     TraceWriter* trace_writer, uint32_t draw_resolution_scale_x,
-                    uint32_t draw_resolution_scale_y)
+                    uint32_t draw_resolution_scale_y,
+                    bool extended_edram_supported = false)
       : register_file_(register_file),
         trace_writer_(trace_writer),
         draw_resolution_scale_x_(draw_resolution_scale_x),
         draw_resolution_scale_y_(draw_resolution_scale_y),
+        edram_tile_count_(extended_edram_supported &&
+                                  cvars::edram_tile_count == "extended"
+                              ? xenos::kEdramTileCountMax
+                              : xenos::kEdramTileCount),
         draw_extent_estimator_(register_file, memory, trace_writer) {
     assert_not_zero(draw_resolution_scale_x);
     assert_not_zero(draw_resolution_scale_y);
@@ -406,33 +430,33 @@ class RenderTargetCache {
   union RenderTargetKey {
     uint32_t key;
     struct {
-      uint32_t base_tiles : xenos::kEdramBaseTilesBits;  // 11
+      uint32_t base_tiles : xenos::kEdramBaseTilesBits;  // 13
       // At 4x MSAA (2 horizontal samples), max. align(8192 * 2, 80) / 80 = 205.
       // For pitch at 64bpp, multiply by 2 (or use GetPitchTiles).
-      uint32_t pitch_tiles_at_32bpp : 8;                          // 19
-      xenos::MsaaSamples msaa_samples : xenos::kMsaaSamplesBits;  // 21
-      uint32_t is_depth : 1;                                      // 22
+      uint32_t pitch_tiles_at_32bpp : 8;                          // 21
+      xenos::MsaaSamples msaa_samples : xenos::kMsaaSamplesBits;  // 23
+      uint32_t is_depth : 1;                                      // 24
       // Ignoring the blending precision.
-      uint32_t resource_format : xenos::kRenderTargetFormatBits;  // 26
+      uint32_t resource_format : xenos::kRenderTargetFormatBits;  // 28
       // 1 if this render target is kept at native guest resolution because of
       // draw_resolution_scale_threshold. Native and scaled targets at the same
       // base are distinct objects and ownership can be transferred. One bit is
       // enough. The only classes are the global scale and 1x1. Keys never
       // carry arbitrary scales.
-      uint32_t scale_native : 1;  // 27
+      uint32_t scale_native : 1;  // 29
       // The render target's rows are in the next EDRAM addressing period past
       // its base, 64bpp color rows span two. The rows in the first period at
       // the same base are another render target.
-      uint32_t next_period : 1;  // 28
+      uint32_t next_period : 1;  // 30
       // Strip merge (strip_merge.h): the render target holds every strip of
       // a merged predicated tiling session, a band of rows per strip, in the
       // EDRAM ownership of the first strip's tiles. Only while merging.
-      uint32_t strip_merged : 1;  // 29
+      uint32_t strip_merged : 1;  // 31
       // With strip_merged: the second of the key's two strip-merged render
       // targets. A key whose bands the next session's later strips start
       // from alternates between the two, so the previous session's stays
       // unwritten until read (RenderTargetCache::EndStripMerge).
-      uint32_t strip_merge_alt : 1;  // 30
+      uint32_t strip_merge_alt : 1;  // 32
     };
 
     RenderTargetKey() : key(0) { static_assert_size(*this, sizeof(key)); }
@@ -474,16 +498,17 @@ class RenderTargetCache {
                       : xenos::GetColorRenderTargetFormatName(GetColorFormat());
     }
 
+    static constexpr uint32_t kPitchTilesBits = 9;
     uint32_t GetPitchTiles() const {
       return pitch_tiles_at_32bpp << uint32_t(Is64bpp());
     }
     // The tile index, past the tile count for the tail wrapped around the end
     // of EDRAM and again for the next period, minus the base it's the offset
     // into the render target's rows.
-    uint32_t GetNonWrappedTileIndex(uint32_t tile_index) const {
-      return tile_index +
-             (tile_index < base_tiles ? xenos::kEdramTileCount : 0) +
-             (uint32_t(next_period) << xenos::kEdramBaseTilesBits);
+    uint32_t GetNonWrappedTileIndex(uint32_t tile_index,
+                                    uint32_t edram_tile_count) const {
+      return tile_index + (tile_index < base_tiles ? edram_tile_count : 0) +
+             uint32_t(next_period) * edram_tile_count;
     }
     static constexpr uint32_t GetWidth(uint32_t pitch_tiles_at_32bpp,
                                        xenos::MsaaSamples msaa_samples) {
@@ -571,26 +596,29 @@ class RenderTargetCache {
     // will be cleared to a single value anyway.
     static uint32_t GetRangeRectangles(uint32_t start_tiles, uint32_t end_tiles,
                                        RenderTargetKey key,
+                                       uint32_t edram_tile_count,
                                        Rectangle* rectangles_out,
                                        const Rectangle* cutout = nullptr) {
       return GetRangeRectangles(start_tiles, end_tiles, key, key.Is64bpp(),
-                                rectangles_out, cutout);
+                                edram_tile_count, rectangles_out, cutout);
     }
     // is_64bpp is the host layout, which Metal widens for k_8_8_8_8_GAMMA.
     static uint32_t GetRangeRectangles(uint32_t start_tiles, uint32_t end_tiles,
                                        RenderTargetKey key, bool is_64bpp,
+                                       uint32_t edram_tile_count,
                                        Rectangle* rectangles_out,
                                        const Rectangle* cutout = nullptr);
-    uint32_t GetRectangles(RenderTargetKey key, Rectangle* rectangles_out,
-                           const Rectangle* cutout = nullptr) const {
-      return GetRangeRectangles(start_tiles, end_tiles, key, rectangles_out,
-                                cutout);
-    }
-    uint32_t GetRectangles(RenderTargetKey key, bool is_64bpp,
+    uint32_t GetRectangles(RenderTargetKey key, uint32_t edram_tile_count,
                            Rectangle* rectangles_out,
                            const Rectangle* cutout = nullptr) const {
-      return GetRangeRectangles(start_tiles, end_tiles, key, is_64bpp,
+      return GetRangeRectangles(start_tiles, end_tiles, key, edram_tile_count,
                                 rectangles_out, cutout);
+    }
+    uint32_t GetRectangles(RenderTargetKey key, bool is_64bpp,
+                           uint32_t edram_tile_count, Rectangle* rectangles_out,
+                           const Rectangle* cutout = nullptr) const {
+      return GetRangeRectangles(start_tiles, end_tiles, key, is_64bpp,
+                                edram_tile_count, rectangles_out, cutout);
     }
     bool AreSourcesSame(const Transfer& other_transfer) const {
       return source == other_transfer.source &&
@@ -750,14 +778,14 @@ class RenderTargetCache {
   virtual uint32_t GetMaxRenderTargetWidth() const = 0;
   virtual uint32_t GetMaxRenderTargetHeight() const = 0;
 
-  // Returns the height of a render target that's needed and can be created,
+  // Returns the maximum height of a render target that can be created,
   // taking guest and host limits into account. EDRAM base and 32bpp/64bpp are
-  // not taken into account, the same height is used for all render targets even
-  // if the implementation supports mixed-size render targets, so the
-  // implementation can freely disable individual render targets and let the
+  // not taken into account, the same height limit is used for all render
+  // targets even if the implementation supports mixed size render targets, so
+  // the implementation can freely disable individual render targets and let the
   // other ones use the newly available space without restarting the whole
-  // render pass (on Vulkan, the actually used height is specified in
-  // VkFramebuffer).
+  // render pass, as long as the bound render targets are tall enough for the
+  // draw (on Vulkan, the actually used height is specified in VkFramebuffer).
   uint32_t GetRenderTargetHeight(uint32_t pitch_tiles_at_32bpp,
                                  xenos::MsaaSamples msaa_samples) const;
 
@@ -1012,7 +1040,7 @@ class RenderTargetCache {
   // Allocates the host-visible destination if needed and records a copy of the
   // whole EDRAM buffer into it. Returns whether the copy was recorded.
   virtual bool BeginEdramSnapshotReadback() { return false; }
-  // kEdramSizeBytes of readback data, or nullptr if it can't be mapped. Only
+  // edram_size_bytes() of readback data, or nullptr if it can't be mapped. Only
   // valid once the submission holding the copy has completed.
   virtual const void* MapEdramSnapshotReadback() { return nullptr; }
   // Unmaps and releases what BeginEdramSnapshotReadback allocated.
@@ -1060,6 +1088,7 @@ class RenderTargetCache {
   TraceWriter* trace_writer_;
   uint32_t draw_resolution_scale_x_;
   uint32_t draw_resolution_scale_y_;
+  uint32_t edram_tile_count_;
 
   DrawExtentEstimator draw_extent_estimator_;
 

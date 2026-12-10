@@ -58,7 +58,8 @@ void WriteFragmentShaderInterlockSystemConstants(
                                normalized_depth_control.z_enable;
   if (depth_stencil_enabled) {
     for (uint32_t i = 0; i < 4; ++i) {
-      if (rb_depth_info.depth_base == color_infos[i].color_base &&
+      if (!((rb_depth_info.depth_base ^ color_infos[i].color_base) &
+            (xenos::kEdramTileCount - 1)) &&
           RenderTargetCache::ColorOverlapsDepthStencil(
               color_infos[i].color_format, rt_keep_masks[i][0],
               rt_keep_masks[i][1], normalized_depth_control)) {
@@ -128,7 +129,8 @@ void WriteFragmentShaderInterlockSystemConstants(
       uint32_t rt_base_dwords_scaled =
           draw_util::AddWindowOffsetToEdramBase(
               color_info.color_base, window_offset_tiles,
-              xenos::IsColorRenderTargetFormat64bpp(color_info.color_format)) *
+              xenos::IsColorRenderTargetFormat64bpp(color_info.color_format),
+              xenos::kEdramTileCount) *
           edram_tile_dwords_scaled;
       dirty |= system_constants.edram_rt_base_dwords_scaled[i] !=
                rt_base_dwords_scaled;
@@ -149,7 +151,8 @@ void WriteFragmentShaderInterlockSystemConstants(
 
   uint32_t depth_base_dwords_scaled =
       draw_util::AddWindowOffsetToEdramBase(rb_depth_info.depth_base,
-                                            window_offset_tiles, false) *
+                                            window_offset_tiles, false,
+                                            xenos::kEdramTileCount) *
       edram_tile_dwords_scaled;
   dirty |= system_constants.edram_depth_base_dwords_scaled !=
            depth_base_dwords_scaled;

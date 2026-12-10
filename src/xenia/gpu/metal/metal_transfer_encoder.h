@@ -166,8 +166,8 @@ class MetalTransferEncoder {
   int32_t GetStripMergeTransferOffset(RenderTargetKey source_key,
                                       RenderTargetKey dest_key,
                                       const Transfer& transfer) const;
-  static bool IsStripMergeTransferFar(int32_t offset) {
-    return offset >= int32_t(xenos::kEdramTileCount);
+  bool IsStripMergeTransferFar(int32_t offset) const {
+    return offset >= int32_t(render_target_cache_.edram_tile_count());
   }
   bool IsStripMergeAddressingSame(const Transfer& transfer,
                                   const Transfer& other_transfer,

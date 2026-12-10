@@ -78,6 +78,9 @@ union EdramDumpShaderKey {
     // Of a depth refresh's aliases, how many last ones are R32Uint images
     // taking the packed texels as raw dwords rather than the converted depth.
     uint32_t direct_resolve_texture_raw_aliases : 2;
+    // Addresses wrap at kEdramTileCountMax rather than kEdramTileCount. Only
+    // the dump to the EDRAM buffer wraps, not a direct resolve.
+    uint32_t extended_edram : 1;
   };
 
   EdramDumpShaderKey() : key(0) { static_assert_size(*this, sizeof(key)); }

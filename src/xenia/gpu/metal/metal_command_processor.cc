@@ -540,7 +540,8 @@ bool MetalCommandProcessor::DumpEdramSnapshotToFile(
   return render_target_cache_->WriteEdramSnapshotToFile(path);
 }
 
-void MetalCommandProcessor::RestoreEdramSnapshot(const void* snapshot) {
+void MetalCommandProcessor::RestoreEdramSnapshot(const void* snapshot,
+                                                 size_t size_bytes) {
   // Restore the guest EDRAM snapshot captured in the trace into the Metal
   // render-target cache so that subsequent host render targets created from
   // EDRAM (via LoadTiledData) see the same initial contents as other
@@ -564,7 +565,7 @@ void MetalCommandProcessor::RestoreEdramSnapshot(const void* snapshot) {
     XELOGE("Metal: unable to begin submission for EDRAM snapshot restore");
     return;
   }
-  render_target_cache_->RestoreEdramSnapshot(snapshot);
+  render_target_cache_->RestoreEdramSnapshot(snapshot, size_bytes);
 }
 
 void MetalCommandProcessor::ClearCaches() {
@@ -4163,7 +4164,7 @@ const char* MetalCommandProcessor::StripMergeBegin(
   // targets are 32bpp.
   if (uint64_t(layout.strip_count - 1) * layout.band_tile_rows() *
           layout.pitch_tiles_at_32bpp >=
-      2 * xenos::kEdramTileCount) {
+      2 * render_target_cache_->edram_tile_count()) {
     return "the last band is farther from the first than transfers address";
   }
   // The merged render targets start in a pass of their own, with nothing

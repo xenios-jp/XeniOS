@@ -103,7 +103,7 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
                reg::RB_COPY_DEST_INFO* copy_dest_info_out = nullptr,
                bool* written_scaled_out = nullptr);
 
-  void RestoreEdramSnapshot(const void* snapshot);
+  void RestoreEdramSnapshot(const void* snapshot, size_t size_bytes);
 
   // For host render targets.
 

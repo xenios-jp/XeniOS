@@ -35,14 +35,14 @@ constexpr uint32_t kResolveEdramInfoBaseTilesShift =
     xenos::kEdramPitchTilesBits + xenos::kMsaaSamplesBits + 1;
 constexpr uint32_t kResolveEdramInfoFormatShift =
     kResolveEdramInfoBaseTilesShift + xenos::kEdramBaseTilesBits;
-constexpr uint32_t kResolveEdramInfoFillHalfPixelOffsetShift =
-    kResolveEdramInfoFormatShift + xenos::kRenderTargetFormatBits + 1;
 
 constexpr uint32_t kResolveCoordinateInfoOffsetXShift = 0;
 constexpr uint32_t kResolveCoordinateInfoOffsetYShift = 4;
 constexpr uint32_t kResolveCoordinateInfoWidthShift = 5;
 constexpr uint32_t kResolveCoordinateInfoWidthBits =
     xenos::kResolveSizeBits - xenos::kResolveAlignmentPixelsLog2;
+constexpr uint32_t kResolveCoordinateInfoFillHalfPixelOffsetShift =
+    kResolveCoordinateInfoWidthShift + kResolveCoordinateInfoWidthBits + 6;
 
 constexpr uint32_t kResolveDestInfoEndianBits = 3;
 constexpr uint32_t kResolveDestInfoIsArrayShift = 3;
@@ -649,7 +649,10 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
               builder.makeUintConstant(tile_width * tile_height),
               builder.createBinOp(
                   spv::OpBitwiseAnd, type_uint, edram_tile_index_non_wrapped,
-                  builder.makeUintConstant(xenos::kEdramTileCount - 1))),
+                  builder.makeUintConstant((key.extended_edram
+                                                ? xenos::kEdramTileCountMax
+                                                : xenos::kEdramTileCount) -
+                                           1))),
           builder.createBinOp(
               spv::OpIAdd, type_uint,
               builder.createBinOp(spv::OpIMul, type_uint, const_tile_width,
@@ -950,8 +953,9 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
     if (fill_extent_x || fill_extent_y) {
       spv::Id fill_enabled = builder.createBinOp(
           spv::OpINotEqual, type_bool,
-          bitwise_and(resolve_edram_info,
-                      uint32_t(1) << kResolveEdramInfoFillHalfPixelOffsetShift),
+          bitwise_and(resolve_coordinate_info,
+                      uint32_t(1)
+                          << kResolveCoordinateInfoFillHalfPixelOffsetShift),
           const_uint_0);
       // How far past a destination coordinate the fill source sits, 0 outside
       // the band. Unwritten pixels wrap around to huge values, which take the

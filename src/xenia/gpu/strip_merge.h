@@ -210,6 +210,10 @@ class StripMerge {
 
   StripMerge(RegisterFile& register_file, const Memory* memory)
       : register_file_(register_file), memory_(memory) {}
+  // Set by the render target cache the merging is for.
+  void set_edram_tile_count(uint32_t edram_tile_count) {
+    edram_tile_count_ = edram_tile_count;
+  }
 
   void SetBackend(Backend* backend) { backend_ = backend; }
 
@@ -459,6 +463,7 @@ class StripMerge {
   void RestoreWindowScissor();
 
   RegisterFile& register_file_;
+  uint32_t edram_tile_count_ = xenos::kEdramTileCount;
   const Memory* memory_;
   std::vector<uint32_t> draw_own_scratch_;
   Backend* backend_ = nullptr;

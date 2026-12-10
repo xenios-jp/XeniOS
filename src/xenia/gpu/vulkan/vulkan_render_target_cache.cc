@@ -323,7 +323,7 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
   // maxStorageBufferRange.
   if (!ui::vulkan::util::CreateDedicatedAllocationBuffer(
           vulkan_device,
-          VkDeviceSize(xenos::kEdramSizeBytes *
+          VkDeviceSize(edram_size_bytes() *
                        (draw_resolution_scale_x() * draw_resolution_scale_y())),
           VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -1102,7 +1102,8 @@ bool VulkanRenderTargetCache::Resolve(
   draw_util::ResolveInfo resolve_info;
   if (!draw_util::GetResolveInfo(
           register_file(), memory, trace_writer_, draw_resolution_scale_x(),
-          draw_resolution_scale_y(), IsFixedRG16TruncatedToMinus1To1(),
+          draw_resolution_scale_y(), edram_tile_count(),
+          IsFixedRG16TruncatedToMinus1To1(),
           IsFixedRGBA16TruncatedToMinus1To1(), resolve_info)) {
     XELOGE("Resolve: GetResolveInfo failed");
     return false;
@@ -1134,10 +1135,10 @@ bool VulkanRenderTargetCache::Resolve(
                                             dump_rows, dump_pitch);
     if (copy_native) {
       // Redo the resolve info at 1x1 for the unscaled copy shader.
-      if (!draw_util::GetResolveInfo(register_file(), memory, trace_writer_, 1,
-                                     1, IsFixedRG16TruncatedToMinus1To1(),
-                                     IsFixedRGBA16TruncatedToMinus1To1(),
-                                     resolve_info)) {
+      if (!draw_util::GetResolveInfo(
+              register_file(), memory, trace_writer_, 1, 1, edram_tile_count(),
+              IsFixedRG16TruncatedToMinus1To1(),
+              IsFixedRGBA16TruncatedToMinus1To1(), resolve_info)) {
         return false;
       }
     }
@@ -2973,8 +2974,9 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
       }
       Transfer::Rectangle
           transfer_rectangles[Transfer::kMaxRectanglesWithCutout];
-      uint32_t transfer_rectangle_count = transfer.GetRectangles(
-          dest_rt_key, transfer_rectangles, resolve_clear_rectangle);
+      uint32_t transfer_rectangle_count =
+          transfer.GetRectangles(dest_rt_key, edram_tile_count(),
+                                 transfer_rectangles, resolve_clear_rectangle);
       assert_not_zero(transfer_rectangle_count);
       HostDepthStoreRectangleConstant host_depth_store_rectangle_constant;
       for (uint32_t j = 0; j < transfer_rectangle_count; ++j) {
@@ -3233,8 +3235,9 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
             new_transfer_shader_key.mode =
                 source_rt_key.is_depth ? EdramTransferMode::kDepthToStencilBit
                                        : EdramTransferMode::kColorToStencilBit;
-            stencil_clear_rectangle_count += transfer.GetRectangles(
-                dest_rt_key, nullptr, resolve_clear_rectangle);
+            stencil_clear_rectangle_count +=
+                transfer.GetRectangles(dest_rt_key, edram_tile_count(), nullptr,
+                                       resolve_clear_rectangle);
           } else {
             if (dest_rt_key.is_depth) {
               if (host_depth_source_vulkan_rt) {
@@ -3317,7 +3320,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           Transfer::Rectangle transfer_stencil_clear_rectangles
               [Transfer::kMaxRectanglesWithCutout];
           uint32_t transfer_stencil_clear_rectangle_count =
-              transfer.GetRectangles(dest_rt_key,
+              transfer.GetRectangles(dest_rt_key, edram_tile_count(),
                                      transfer_stencil_clear_rectangles,
                                      resolve_clear_rectangle);
           for (uint32_t j = 0; j < transfer_stencil_clear_rectangle_count;
@@ -3374,14 +3377,16 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
         auto it_merged_first = it, it_merged_last = it;
         uint32_t transfer_rectangle_count =
             transfer_invocation_first.transfer.GetRectangles(
-                dest_rt_key, nullptr, resolve_clear_rectangle);
+                dest_rt_key, edram_tile_count(), nullptr,
+                resolve_clear_rectangle);
         for (auto it_merge = std::next(it_merged_first);
              it_merge != current_transfer_invocations_.cend(); ++it_merge) {
           if (!transfer_invocation_first.CanBeMergedIntoOneDraw(*it_merge)) {
             break;
           }
           transfer_rectangle_count += it_merge->transfer.GetRectangles(
-              dest_rt_key, nullptr, resolve_clear_rectangle);
+              dest_rt_key, edram_tile_count(), nullptr,
+              resolve_clear_rectangle);
           it_merged_last = it_merge;
         }
         assert_not_zero(transfer_rectangle_count);
@@ -3425,7 +3430,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           Transfer::Rectangle transfer_invocation_rectangles
               [Transfer::kMaxRectanglesWithCutout];
           uint32_t transfer_invocation_rectangle_count =
-              it_merged->transfer.GetRectangles(dest_rt_key,
+              it_merged->transfer.GetRectangles(dest_rt_key, edram_tile_count(),
                                                 transfer_invocation_rectangles,
                                                 resolve_clear_rectangle);
           assert_not_zero(transfer_invocation_rectangle_count);
@@ -4081,8 +4086,8 @@ bool VulkanRenderTargetCache::DirectResolveRenderTargets(
     for (uint32_t i = 0; i < dispatch_count; ++i) {
       const ResolveCopyDumpRectangle::Dispatch& dispatch = dispatches[i];
       uint32_t dispatch_first_tile = dump_base + dispatch.offset;
-      offsets.dispatch_first_tile =
-          rt_key.GetNonWrappedTileIndex(dispatch_first_tile);
+      offsets.dispatch_first_tile = rt_key.GetNonWrappedTileIndex(
+          dispatch_first_tile, edram_tile_count());
       if (last_offsets != offsets) {
         last_offsets = offsets;
         offsets_bound = false;
@@ -4126,7 +4131,11 @@ bool VulkanRenderTargetCache::DirectResolveRenderTargets(
   return true;
 }
 
-void VulkanRenderTargetCache::RestoreEdramSnapshot(const void* snapshot) {
+void VulkanRenderTargetCache::RestoreEdramSnapshot(const void* snapshot,
+                                                   size_t size_bytes) {
+  if (size_bytes < edram_size_bytes()) {
+    return;
+  }
   if (IsDrawResolutionScaled()) {
     // Scaled EDRAM has no 1:1 mapping to a guest snapshot.
     return;
@@ -4139,8 +4148,7 @@ void VulkanRenderTargetCache::RestoreEdramSnapshot(const void* snapshot) {
 
   if (edram_snapshot_restore_buffer_ == VK_NULL_HANDLE) {
     if (!ui::vulkan::util::CreateDedicatedAllocationBuffer(
-            vulkan_device, xenos::kEdramSizeBytes,
-            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            vulkan_device, edram_size_bytes(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             ui::vulkan::util::MemoryPurpose::kUpload,
             edram_snapshot_restore_buffer_,
             edram_snapshot_restore_buffer_memory_)) {
@@ -4236,14 +4244,14 @@ void VulkanRenderTargetCache::RestoreEdramSnapshot(const void* snapshot) {
     } break;
 
     case Path::kPixelShaderInterlock: {
-      std::memcpy(upload_mapping, snapshot, xenos::kEdramSizeBytes);
+      std::memcpy(upload_mapping, snapshot, edram_size_bytes());
       dfn.vkUnmapMemory(device, edram_snapshot_restore_buffer_memory_);
       UseEdramBuffer(EdramBufferUsage::kTransferWrite);
       command_processor_.SubmitBarriers(true);
       VkBufferCopy copy_region;
       copy_region.srcOffset = 0;
       copy_region.dstOffset = 0;
-      copy_region.size = xenos::kEdramSizeBytes;
+      copy_region.size = edram_size_bytes();
       command_processor_.deferred_command_buffer().CmdVkCopyBuffer(
           edram_snapshot_restore_buffer_, edram_buffer_, 1, &copy_region);
     } break;
@@ -4262,7 +4270,7 @@ void VulkanRenderTargetCache::DumpAllRenderTargetsToEdram() {
 bool VulkanRenderTargetCache::BeginEdramSnapshotReadback() {
   if (edram_snapshot_download_buffer_ == VK_NULL_HANDLE) {
     if (!ui::vulkan::util::CreateDedicatedAllocationBuffer(
-            command_processor_.GetVulkanDevice(), xenos::kEdramSizeBytes,
+            command_processor_.GetVulkanDevice(), edram_size_bytes(),
             VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             ui::vulkan::util::MemoryPurpose::kReadback,
             edram_snapshot_download_buffer_,
@@ -4280,7 +4288,7 @@ bool VulkanRenderTargetCache::BeginEdramSnapshotReadback() {
   VkBufferCopy copy_region;
   copy_region.srcOffset = 0;
   copy_region.dstOffset = 0;
-  copy_region.size = xenos::kEdramSizeBytes;
+  copy_region.size = edram_size_bytes();
   command_processor_.deferred_command_buffer().CmdVkCopyBuffer(
       edram_buffer_, edram_snapshot_download_buffer_, 1, &copy_region);
 
@@ -4449,8 +4457,8 @@ void VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base,
         rectangle.GetDispatches(dump_pitch, dump_row_length_used, dispatches);
     for (uint32_t i = 0; i < dispatch_count; ++i) {
       const ResolveCopyDumpRectangle::Dispatch& dispatch = dispatches[i];
-      offsets.dispatch_first_tile =
-          rt_key.GetNonWrappedTileIndex(dump_base + dispatch.offset);
+      offsets.dispatch_first_tile = rt_key.GetNonWrappedTileIndex(
+          dump_base + dispatch.offset, edram_tile_count());
       if (last_offsets != offsets) {
         last_offsets = offsets;
         offsets_bound = false;

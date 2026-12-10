@@ -789,7 +789,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
                         // No defaults - a missing argument would shift the
                         // ones after it and silently take a wrong scale.
                         uint32_t draw_resolution_scale_x,
-                        uint32_t draw_resolution_scale_y)
+                        uint32_t draw_resolution_scale_y,
+                        uint32_t edram_tile_count = xenos::kEdramTileCount)
       : features_(features),
         native_2x_msaa_with_attachments_(native_2x_msaa_with_attachments),
         native_2x_msaa_no_attachments_(native_2x_msaa_no_attachments),
@@ -797,7 +798,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
         precise_interpolation_(precise_interpolation),
         zpd_full_counters_(cvars::occlusion_query_full_counters),
         draw_resolution_scale_x_(draw_resolution_scale_x),
-        draw_resolution_scale_y_(draw_resolution_scale_y) {}
+        draw_resolution_scale_y_(draw_resolution_scale_y),
+        edram_tile_count_(edram_tile_count) {}
 
   uint64_t GetDefaultVertexShaderModification(
       uint32_t dynamic_addressable_register_count,
@@ -1521,6 +1523,7 @@ class SpirvShaderTranslator : public ShaderTranslator {
   bool native_2x_msaa_no_attachments_;
   uint32_t draw_resolution_scale_x_;
   uint32_t draw_resolution_scale_y_;
+  uint32_t edram_tile_count_;
 
   // Scale of the draw being translated. All position-dependent paths use
   // these. Only fetch offset scaling uses draw_resolution_scale_x_/y_ directly.

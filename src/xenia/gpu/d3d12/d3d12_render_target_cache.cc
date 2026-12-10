@@ -159,9 +159,8 @@ bool D3D12RenderTargetCache::Initialize() {
   }
 
   // Create the buffer for reinterpreting EDRAM contents.
-  uint32_t edram_buffer_size =
-      xenos::kEdramSizeBytes *
-      (draw_resolution_scale_x() * draw_resolution_scale_y());
+  uint32_t edram_buffer_size = edram_size_bytes() * (draw_resolution_scale_x() *
+                                                     draw_resolution_scale_y());
   D3D12_RESOURCE_DESC edram_buffer_desc;
   ui::d3d12::util::FillBufferResourceDesc(
       edram_buffer_desc, edram_buffer_size,
@@ -1229,7 +1228,8 @@ bool D3D12RenderTargetCache::Resolve(const Memory& memory,
   bool fixed_16_truncated_to_minus_1_to_1 = IsFixed16TruncatedToMinus1To1();
   if (!draw_util::GetResolveInfo(
           register_file(), memory, trace_writer_, draw_resolution_scale_x(),
-          draw_resolution_scale_y(), fixed_16_truncated_to_minus_1_to_1,
+          draw_resolution_scale_y(), edram_tile_count(),
+          fixed_16_truncated_to_minus_1_to_1,
           fixed_16_truncated_to_minus_1_to_1, resolve_info)) {
     return false;
   }
@@ -1256,10 +1256,10 @@ bool D3D12RenderTargetCache::Resolve(const Memory& memory,
                                             dump_rows, dump_pitch);
     if (copy_native) {
       // Redo the resolve info at 1x1 for the unscaled copy shader.
-      if (!draw_util::GetResolveInfo(register_file(), memory, trace_writer_, 1,
-                                     1, fixed_16_truncated_to_minus_1_to_1,
-                                     fixed_16_truncated_to_minus_1_to_1,
-                                     resolve_info)) {
+      if (!draw_util::GetResolveInfo(
+              register_file(), memory, trace_writer_, 1, 1, edram_tile_count(),
+              fixed_16_truncated_to_minus_1_to_1,
+              fixed_16_truncated_to_minus_1_to_1, resolve_info)) {
         return false;
       }
     }
@@ -1528,7 +1528,7 @@ bool D3D12RenderTargetCache::BeginEdramSnapshotReadback() {
   if (!edram_snapshot_download_buffer_) {
     D3D12_RESOURCE_DESC edram_snapshot_download_buffer_desc;
     ui::d3d12::util::FillBufferResourceDesc(edram_snapshot_download_buffer_desc,
-                                            xenos::kEdramSizeBytes,
+                                            edram_size_bytes(),
                                             D3D12_RESOURCE_FLAG_NONE);
     const ui::d3d12::D3D12Provider& provider =
         command_processor_.GetD3D12Provider();
@@ -1548,8 +1548,7 @@ bool D3D12RenderTargetCache::BeginEdramSnapshotReadback() {
   TransitionEdramBuffer(D3D12_RESOURCE_STATE_COPY_SOURCE);
   command_processor_.SubmitBarriers();
   command_processor_.GetDeferredCommandList().D3DCopyBufferRegion(
-      edram_snapshot_download_buffer_, 0, edram_buffer_, 0,
-      xenos::kEdramSizeBytes);
+      edram_snapshot_download_buffer_, 0, edram_buffer_, 0, edram_size_bytes());
   return true;
 }
 
@@ -1579,7 +1578,11 @@ void D3D12RenderTargetCache::EndEdramSnapshotReadback() {
   edram_snapshot_download_buffer_ = nullptr;
 }
 
-void D3D12RenderTargetCache::RestoreEdramSnapshot(const void* snapshot) {
+void D3D12RenderTargetCache::RestoreEdramSnapshot(const void* snapshot,
+                                                  size_t size_bytes) {
+  if (size_bytes < edram_size_bytes()) {
+    return;
+  }
   if (IsDrawResolutionScaled()) {
     // No 1:1 mapping.
     return;
@@ -1591,13 +1594,13 @@ void D3D12RenderTargetCache::RestoreEdramSnapshot(const void* snapshot) {
       command_processor_.GetD3D12Provider();
   if (!edram_snapshot_restore_pool_) {
     edram_snapshot_restore_pool_ =
-        std::make_unique<ui::d3d12::D3D12UploadBufferPool>(
-            provider, xenos::kEdramSizeBytes);
+        std::make_unique<ui::d3d12::D3D12UploadBufferPool>(provider,
+                                                           edram_size_bytes());
   }
   ID3D12Resource* upload_buffer;
   size_t upload_buffer_offset;
   void* upload_buffer_mapping = edram_snapshot_restore_pool_->Request(
-      command_processor_.GetCurrentSubmission(), xenos::kEdramSizeBytes, 1,
+      command_processor_.GetCurrentSubmission(), edram_size_bytes(), 1,
       &upload_buffer, &upload_buffer_offset, nullptr);
   if (!upload_buffer_mapping) {
     XELOGE(
@@ -1632,7 +1635,7 @@ void D3D12RenderTargetCache::RestoreEdramSnapshot(const void* snapshot) {
           &copy_total_bytes);
       // 1280 width * sizeof(uint32_t) is aligned to
       // D3D12_TEXTURE_DATA_PITCH_ALIGNMENT (256).
-      assert_true(copy_total_bytes <= xenos::kEdramSizeBytes);
+      assert_true(copy_total_bytes <= edram_size_bytes());
       assert_false(full_edram_render_target->key().Is64bpp());
       uint32_t pitch_tiles =
           full_edram_render_target->key().pitch_tiles_at_32bpp;
@@ -1676,12 +1679,12 @@ void D3D12RenderTargetCache::RestoreEdramSnapshot(const void* snapshot) {
     } break;
 
     case Path::kPixelShaderInterlock: {
-      std::memcpy(upload_buffer_mapping, snapshot, xenos::kEdramSizeBytes);
+      std::memcpy(upload_buffer_mapping, snapshot, edram_size_bytes());
       TransitionEdramBuffer(D3D12_RESOURCE_STATE_COPY_DEST);
       command_processor_.SubmitBarriers();
       command_list.D3DCopyBufferRegion(edram_buffer_, 0, upload_buffer,
                                        UINT64(upload_buffer_offset),
-                                       xenos::kEdramSizeBytes);
+                                       edram_size_bytes());
     } break;
 
     default:
@@ -2498,8 +2501,9 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
       }
       Transfer::Rectangle
           transfer_rectangles[Transfer::kMaxRectanglesWithCutout];
-      uint32_t transfer_rectangle_count = transfer.GetRectangles(
-          dest_rt_key, transfer_rectangles, resolve_clear_rectangle);
+      uint32_t transfer_rectangle_count =
+          transfer.GetRectangles(dest_rt_key, edram_tile_count(),
+                                 transfer_rectangles, resolve_clear_rectangle);
       assert_not_zero(transfer_rectangle_count);
       HostDepthStoreRectangleConstant host_depth_store_rectangle_constant;
       for (uint32_t j = 0; j < transfer_rectangle_count; ++j) {
@@ -2800,8 +2804,9 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
             new_transfer_shader_key.mode =
                 source_rt_key.is_depth ? EdramTransferMode::kDepthToStencilBit
                                        : EdramTransferMode::kColorToStencilBit;
-            stencil_clear_rectangle_count += transfer.GetRectangles(
-                dest_rt_key, nullptr, resolve_clear_rectangle);
+            stencil_clear_rectangle_count +=
+                transfer.GetRectangles(dest_rt_key, edram_tile_count(), nullptr,
+                                       resolve_clear_rectangle);
           } else {
             if (dest_rt_key.is_depth) {
               if (host_depth_source_d3d12_rt) {
@@ -2858,7 +2863,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
           Transfer::Rectangle transfer_stencil_clear_rectangles
               [Transfer::kMaxRectanglesWithCutout];
           uint32_t transfer_stencil_clear_rectangle_count =
-              transfer.GetRectangles(dest_rt_key,
+              transfer.GetRectangles(dest_rt_key, edram_tile_count(),
                                      transfer_stencil_clear_rectangles,
                                      resolve_clear_rectangle);
           for (uint32_t j = 0; j < transfer_stencil_clear_rectangle_count;
@@ -2914,14 +2919,16 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         auto it_merged_first = it, it_merged_last = it;
         uint32_t transfer_rectangle_count =
             transfer_invocation_first.transfer.GetRectangles(
-                dest_rt_key, nullptr, resolve_clear_rectangle);
+                dest_rt_key, edram_tile_count(), nullptr,
+                resolve_clear_rectangle);
         for (auto it_merge = std::next(it_merged_first);
              it_merge != current_transfer_invocations_.cend(); ++it_merge) {
           if (!transfer_invocation_first.CanBeMergedIntoOneDraw(*it_merge)) {
             break;
           }
           transfer_rectangle_count += it_merge->transfer.GetRectangles(
-              dest_rt_key, nullptr, resolve_clear_rectangle);
+              dest_rt_key, edram_tile_count(), nullptr,
+              resolve_clear_rectangle);
           it_merged_last = it_merge;
         }
         assert_not_zero(transfer_rectangle_count);
@@ -2992,7 +2999,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
           Transfer::Rectangle transfer_invocation_rectangles
               [Transfer::kMaxRectanglesWithCutout];
           uint32_t transfer_invocation_rectangle_count =
-              it_merged->transfer.GetRectangles(dest_rt_key,
+              it_merged->transfer.GetRectangles(dest_rt_key, edram_tile_count(),
                                                 transfer_invocation_rectangles,
                                                 resolve_clear_rectangle);
           assert_not_zero(transfer_invocation_rectangle_count);
@@ -3805,8 +3812,8 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
     for (uint32_t i = 0; i < dispatch_count; ++i) {
       const ResolveCopyDumpRectangle::Dispatch& dispatch = dispatches[i];
       uint32_t dispatch_first_tile = dump_base + dispatch.offset;
-      offsets.dispatch_first_tile =
-          rt_key.GetNonWrappedTileIndex(dispatch_first_tile);
+      offsets.dispatch_first_tile = rt_key.GetNonWrappedTileIndex(
+          dispatch_first_tile, edram_tile_count());
       command_list.D3DSetComputeRoot32BitConstants(
           kDumpRootParameterPushConstants, sizeof(offsets) / sizeof(uint32_t),
           &offsets, kEdramDumpShaderPushConstantOffsets);
@@ -3993,8 +4000,8 @@ void D3D12RenderTargetCache::DumpRenderTargets(uint32_t dump_base,
         rectangle.GetDispatches(dump_pitch, dump_row_length_used, dispatches);
     for (uint32_t i = 0; i < dispatch_count; ++i) {
       const ResolveCopyDumpRectangle::Dispatch& dispatch = dispatches[i];
-      offsets.dispatch_first_tile =
-          rt_key.GetNonWrappedTileIndex(dump_base + dispatch.offset);
+      offsets.dispatch_first_tile = rt_key.GetNonWrappedTileIndex(
+          dump_base + dispatch.offset, edram_tile_count());
       if (last_offsets != offsets) {
         last_offsets = offsets;
         offsets_set = false;

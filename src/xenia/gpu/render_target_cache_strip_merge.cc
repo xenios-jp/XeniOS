@@ -31,7 +31,7 @@ bool RenderTargetCache::GetStripMergedResolveRectangle(
   // The owner of the first tile has to be a strip-merged render target owning
   // every tile of the resolve area in its first band, which is the one in the
   // EDRAM model; its other bands are past the EDRAM size.
-  base &= xenos::kEdramTileCount - 1;
+  base &= edram_tile_count_ - 1;
   auto it = ownership_ranges_.upper_bound(base);
   if (it == ownership_ranges_.cbegin()) {
     return false;
@@ -46,7 +46,7 @@ bool RenderTargetCache::GetStripMergedResolveRectangle(
   }
   uint32_t band_tile_rows = strip_merge_bands_.tile_rows;
   uint32_t row_first =
-      ((base - key.base_tiles) & (xenos::kEdramTileCount - 1)) / pitch;
+      ((base - key.base_tiles) & (edram_tile_count_ - 1)) / pitch;
   if (row_first >= band_tile_rows ||
       row_first + rows > strip_merge_bands_.count * band_tile_rows) {
     return false;
@@ -67,9 +67,9 @@ bool RenderTargetCache::GetStripMergedResolveRectangle(
                }) &&
            position >= extent_end;
   };
-  if (!owned(base, std::min(check_end, xenos::kEdramTileCount)) ||
-      (check_end > xenos::kEdramTileCount &&
-       !owned(0, check_end - xenos::kEdramTileCount))) {
+  if (!owned(base, std::min(check_end, edram_tile_count_)) ||
+      (check_end > edram_tile_count_ &&
+       !owned(0, check_end - edram_tile_count_))) {
     return false;
   }
   auto rt_it = render_targets_.find(key);
@@ -501,16 +501,16 @@ uint32_t RenderTargetCache::GetStripMergePendingPieces(
   uint32_t pitch_tiles = pending.key.GetPitchTiles();
   uint32_t below_start =
       (pending.key.base_tiles + pending.band_tile_rows * pitch_tiles) &
-      (xenos::kEdramTileCount - 1);
+      (edram_tile_count_ - 1);
   uint32_t below_length = std::min(
       (strip_merge_bands_.tile_rows - pending.band_tile_rows) * pitch_tiles,
-      xenos::kEdramTileCount);
+      edram_tile_count_);
   uint32_t below_end = below_start + below_length;
   std::pair<uint32_t, uint32_t> below[2];
   uint32_t below_count = 0;
-  if (below_end > xenos::kEdramTileCount) {
-    below[below_count++] = {0, below_end - xenos::kEdramTileCount};
-    below[below_count++] = {below_start, xenos::kEdramTileCount};
+  if (below_end > edram_tile_count_) {
+    below[below_count++] = {0, below_end - edram_tile_count_};
+    below[below_count++] = {below_start, edram_tile_count_};
   } else {
     below[below_count++] = {below_start, below_end};
   }
@@ -542,11 +542,11 @@ bool RenderTargetCache::AreStripMergePendingBandsSame(
   if (a_split != b_split) {
     return false;
   }
-  auto below = [](const StripMergePending& pending) {
+  auto below = [this](const StripMergePending& pending) {
     uint32_t pitch_tiles = pending.key.GetPitchTiles();
     return std::make_pair(
         (pending.key.base_tiles + pending.band_tile_rows * pitch_tiles) &
-            (xenos::kEdramTileCount - 1),
+            (edram_tile_count_ - 1),
         pitch_tiles);
   };
   return a.band_tile_rows == b.band_tile_rows && below(a) == below(b);
@@ -660,13 +660,15 @@ uint32_t RenderTargetCache::GetRangeRectangles(
     uint32_t band_count) const {
   if (!key.strip_merged || strip_merge_bands_.count < 2) {
     return Transfer::GetRangeRectangles(start_tiles, end_tiles, key, is_64bpp,
-                                        rectangles_out, cutout);
+                                        edram_tile_count_, rectangles_out,
+                                        cutout);
   }
   // A strip-merged render target owns the first band's tiles, the same tiles
   // in each band, the cutout being in the whole render target.
   Transfer::Rectangle band_rectangles[Transfer::kMaxRectanglesWithoutCutout];
-  uint32_t band_rectangle_count = Transfer::GetRangeRectangles(
-      start_tiles, end_tiles, key, is_64bpp, band_rectangles);
+  uint32_t band_rectangle_count =
+      Transfer::GetRangeRectangles(start_tiles, end_tiles, key, is_64bpp,
+                                   edram_tile_count_, band_rectangles);
   uint32_t band_end =
       band_count ? std::min(band_first + band_count, strip_merge_bands_.count)
                  : strip_merge_bands_.count;
@@ -705,7 +707,7 @@ bool RenderTargetCache::IsStripMergeTwinPendingInResolve(uint32_t base,
   if (strip_merge_pending_.empty() || !row_length || !rows) {
     return false;
   }
-  base &= xenos::kEdramTileCount - 1;
+  base &= edram_tile_count_ - 1;
   uint32_t end = base + (rows - 1) * pitch + std::min(row_length, pitch);
   auto pending_in = [&](uint32_t extent_start, uint32_t extent_end) {
     return !ForEachOwnershipRangeInExtent(
@@ -713,9 +715,9 @@ bool RenderTargetCache::IsStripMergeTwinPendingInResolve(uint32_t base,
           return GetStripMergePendingBand(range.render_target) < 0;
         });
   };
-  return pending_in(base, std::min(end, xenos::kEdramTileCount)) ||
-         (end > xenos::kEdramTileCount &&
-          pending_in(0, std::min(end - xenos::kEdramTileCount, base)));
+  return pending_in(base, std::min(end, edram_tile_count_)) ||
+         (end > edram_tile_count_ &&
+          pending_in(0, std::min(end - edram_tile_count_, base)));
 }
 
 void RenderTargetCache::MaterializeStripMergeTwinsInResolve(uint32_t base,
@@ -725,7 +727,7 @@ void RenderTargetCache::MaterializeStripMergeTwinsInResolve(uint32_t base,
   if (strip_merge_pending_.empty() || !row_length || !rows) {
     return;
   }
-  base &= xenos::kEdramTileCount - 1;
+  base &= edram_tile_count_ - 1;
   uint32_t end = base + (rows - 1) * pitch + std::min(row_length, pitch);
   std::vector<RenderTargetKey> keys;
   auto collect = [&](uint32_t extent_start, uint32_t extent_end) {
@@ -739,9 +741,9 @@ void RenderTargetCache::MaterializeStripMergeTwinsInResolve(uint32_t base,
           return true;
         });
   };
-  collect(base, std::min(end, xenos::kEdramTileCount));
-  if (end > xenos::kEdramTileCount) {
-    collect(0, std::min(end - xenos::kEdramTileCount, base));
+  collect(base, std::min(end, edram_tile_count_));
+  if (end > edram_tile_count_) {
+    collect(0, std::min(end - edram_tile_count_, base));
   }
   for (RenderTargetKey key : keys) {
     MaterializeStripMergeTwin(key, "a resolve");

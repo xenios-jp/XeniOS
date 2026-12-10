@@ -2053,8 +2053,8 @@ bool MetalRenderTargetCache::Resolve(Memory& memory, uint32_t& written_address,
       trace_writer_ &&
       draw_util::GetResolveInfo(
           regs, memory, *trace_writer_, draw_resolution_scale_x(),
-          draw_resolution_scale_y(), fixed_rg16_trunc, fixed_rgba16_trunc,
-          resolve_info, strip_merge_resolve_bottom(),
+          draw_resolution_scale_y(), edram_tile_count(), fixed_rg16_trunc,
+          fixed_rgba16_trunc, resolve_info, strip_merge_resolve_bottom(),
           strip_merge_resolve_clear_bottom());
   return ResolveWithInfo(resolve_info, resolve_info_valid, written_address,
                          written_length, command_buffer);
@@ -2501,7 +2501,7 @@ bool MetalRenderTargetCache::ResolveWithInfo(
       draw_resolution_scale_x(), draw_resolution_scale_y(), copy_constants,
       group_count_x, group_count_y);
   if (!is_depth) {
-    copy_constants.dest_relative.edram_info.exact_unorm8_average = 1;
+    copy_constants.dest_relative.coordinate_info.exact_unorm8_average = 1;
   }
 
   // A depth resolve can't read the pass's tiles, so defer it to pass end when
@@ -3053,9 +3053,9 @@ void MetalRenderTargetCache::PlanResolveStoreActions(
     Transfer::Rectangle outside[kMaxBandedRectanglesWithCutout];
     const uint32_t start_tiles =
         cleared_key.base_tiles + cleared_start_tiles_base_relative;
-    const uint32_t first_start_tiles = start_tiles % xenos::kEdramTileCount;
-    const uint32_t first_end_tiles = std::min(
-        first_start_tiles + cleared_length_tiles, xenos::kEdramTileCount);
+    const uint32_t first_start_tiles = start_tiles % edram_tile_count();
+    const uint32_t first_end_tiles =
+        std::min(first_start_tiles + cleared_length_tiles, edram_tile_count());
     const uint32_t wrapped_length_tiles =
         cleared_length_tiles - (first_end_tiles - first_start_tiles);
     if (GetRangeRectangles(first_start_tiles, first_end_tiles, cleared_key,
@@ -3115,21 +3115,20 @@ bool MetalRenderTargetCache::PerformResolveClear(
 namespace {
 
 // Whether two ranges of EDRAM tiles overlap, either of them wrapping at
-// kEdramTileCount.
+// edram_tile_count, a power of two.
 bool EdramTileRangesOverlap(uint32_t a_start, uint32_t a_length,
-                            uint32_t b_start, uint32_t b_length) {
-  static_assert(!(xenos::kEdramTileCount & (xenos::kEdramTileCount - 1)));
+                            uint32_t b_start, uint32_t b_length,
+                            uint32_t edram_tile_count) {
   if (!a_length || !b_length) {
     return false;
   }
-  if (a_length >= xenos::kEdramTileCount ||
-      b_length >= xenos::kEdramTileCount) {
+  if (a_length >= edram_tile_count || b_length >= edram_tile_count) {
     return true;
   }
   // Two arcs of a circle overlap where either starts inside the other.
-  constexpr uint32_t kTileMask = xenos::kEdramTileCount - 1;
-  return ((b_start - a_start) & kTileMask) < a_length ||
-         ((a_start - b_start) & kTileMask) < b_length;
+  const uint32_t tile_mask = edram_tile_count - 1;
+  return ((b_start - a_start) & tile_mask) < a_length ||
+         ((a_start - b_start) & tile_mask) < b_length;
 }
 
 }  // namespace
@@ -3185,9 +3184,9 @@ const char* MetalRenderTargetCache::GetPostPassResolveConflict(
   }
   for (const PostPassResolve& queued : post_pass_resolves_) {
     for (uint32_t i = 0; i < 2; ++i) {
-      if (EdramTileRangesOverlap(read_start, read_length,
-                                 queued.clear_start_tiles[i],
-                                 queued.clear_length_tiles[i])) {
+      if (EdramTileRangesOverlap(
+              read_start, read_length, queued.clear_start_tiles[i],
+              queued.clear_length_tiles[i], edram_tile_count())) {
         return "queued_clear";
       }
     }

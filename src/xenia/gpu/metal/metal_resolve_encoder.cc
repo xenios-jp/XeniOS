@@ -86,10 +86,33 @@ struct ResolveCopyKey {
   uint32_t sample;
 };
 
+// The value of ResolveCopyKey::edram for a color source.
+constexpr uint32_t kResolveKeyMsaaShift = xenos::kEdramPitchTilesBits;
+constexpr uint32_t kResolveKeyIsDepthShift =
+    kResolveKeyMsaaShift + xenos::kMsaaSamplesBits;
+constexpr uint32_t kResolveKeyFormatShift =
+    kResolveKeyIsDepthShift + 1 + xenos::kEdramBaseTilesBits;
+constexpr uint32_t kResolveKeyIs64bppShift =
+    kResolveKeyFormatShift + xenos::kRenderTargetFormatBits;
+using Format = xenos::ColorRenderTargetFormat;
+using Samples = xenos::MsaaSamples;
+constexpr uint32_t EdramKey(Format format, Samples samples = Samples::k1X) {
+  return (uint32_t(samples) << kResolveKeyMsaaShift) |
+         (uint32_t(format) << kResolveKeyFormatShift) |
+         (uint32_t(xenos::IsColorRenderTargetFormat64bpp(format))
+          << kResolveKeyIs64bppShift);
+}
+constexpr uint32_t kResolveKeyEdramMask =
+    (((uint32_t(1) << xenos::kMsaaSamplesBits) - 1) << kResolveKeyMsaaShift) |
+    (uint32_t(1) << kResolveKeyIsDepthShift) |
+    (((uint32_t(1) << xenos::kRenderTargetFormatBits) - 1)
+     << kResolveKeyFormatShift) |
+    (uint32_t(1) << kResolveKeyIs64bppShift);
+
 ResolveCopyKey GetResolveCopyKey(
     const draw_util::ResolveCopyShaderConstants& constants) {
   const auto& dest_relative = constants.dest_relative;
-  return {dest_relative.edram_info.packed & 0x1F001C00u,
+  return {dest_relative.edram_info.packed & kResolveKeyEdramMask,
           dest_relative.dest_info.value & 0x0000FF80u,
           (dest_relative.dest_coordinate_info.packed >> 28) & 7u};
 }
@@ -106,43 +129,43 @@ const struct ResolveSpecialization {
 } kResolveSpecializations[] = {
     // 8_8_8_8, averaging four samples, to 8_8_8_8.
     {draw_util::ResolveCopyShaderIndex::kFull32bpp,
-     {0x00000800u, 6u << 7, 6},
+     {EdramKey(Format::k_8_8_8_8, Samples::k4X), 6u << 7, 6},
      resolve_full_32bpp_rgba8_4x_cs_metallib,
      sizeof(resolve_full_32bpp_rgba8_4x_cs_metallib),
      "resolve_full_32bpp_rgba8_4x"},
     // 8_8_8_8, averaging two samples, to 8_8_8_8.
     {draw_util::ResolveCopyShaderIndex::kFull32bpp,
-     {0x00000400u, 6u << 7, 4},
+     {EdramKey(Format::k_8_8_8_8, Samples::k2X), 6u << 7, 4},
      resolve_full_32bpp_rgba8_2x_cs_metallib,
      sizeof(resolve_full_32bpp_rgba8_2x_cs_metallib),
      "resolve_full_32bpp_rgba8_2x"},
     // 2_10_10_10_FLOAT, averaging two samples, to 8_8_8_8.
     {draw_util::ResolveCopyShaderIndex::kFull32bpp,
-     {0x03000400u, 6u << 7, 4},
+     {EdramKey(Format::k_2_10_10_10_FLOAT, Samples::k2X), 6u << 7, 4},
      resolve_full_32bpp_rgb10f_rgba8_2x_cs_metallib,
      sizeof(resolve_full_32bpp_rgb10f_rgba8_2x_cs_metallib),
      "resolve_full_32bpp_rgb10f_rgba8_2x"},
     // 2_10_10_10_FLOAT_AS_16_16_16_16, one sample, to 2_10_10_10.
     {draw_util::ResolveCopyShaderIndex::kFull32bpp,
-     {0x0C000000u, 7u << 7, 0},
+     {EdramKey(Format::k_2_10_10_10_FLOAT_AS_16_16_16_16), 7u << 7, 0},
      resolve_full_32bpp_rgb10f_1x_cs_metallib,
      sizeof(resolve_full_32bpp_rgb10f_1x_cs_metallib),
      "resolve_full_32bpp_rgb10f_1x"},
     // 2_10_10_10_FLOAT, one sample, to 16_16_16_16_FLOAT.
     {draw_util::ResolveCopyShaderIndex::kFull64bpp,
-     {0x03000000u, 0x0000F000u, 0},
+     {EdramKey(Format::k_2_10_10_10_FLOAT), 0x0000F000u, 0},
      resolve_full_64bpp_rgb10f_rgba16f_1x_cs_metallib,
      sizeof(resolve_full_64bpp_rgb10f_rgba16f_1x_cs_metallib),
      "resolve_full_64bpp_rgb10f_rgba16f_1x"},
     // 2_10_10_10_FLOAT, one sample, to 16_16_16_16.
     {draw_util::ResolveCopyShaderIndex::kFull64bpp,
-     {0x03000000u, 0x00000D00u, 0},
+     {EdramKey(Format::k_2_10_10_10_FLOAT), 0x00000D00u, 0},
      resolve_full_64bpp_rgb10f_rgba16_1x_cs_metallib,
      sizeof(resolve_full_64bpp_rgb10f_rgba16_1x_cs_metallib),
      "resolve_full_64bpp_rgb10f_rgba16_1x"},
     // 2_10_10_10_FLOAT_AS_16_16_16_16, one sample, to 16_16_16_16_FLOAT.
     {draw_util::ResolveCopyShaderIndex::kFull64bpp,
-     {0x0C000000u, 0x0000F000u, 0},
+     {EdramKey(Format::k_2_10_10_10_FLOAT_AS_16_16_16_16), 0x0000F000u, 0},
      resolve_full_64bpp_rgb10f_as_rgba16_rgba16f_1x_cs_metallib,
      sizeof(resolve_full_64bpp_rgb10f_as_rgba16_rgba16f_1x_cs_metallib),
      "resolve_full_64bpp_rgb10f_as_rgba16_rgba16f_1x"},
@@ -157,7 +180,8 @@ bool IsFull32RGBA8FourSampleAverage(
     return false;
   }
   const ResolveCopyKey key = GetResolveCopyKey(constants);
-  return key.edram == 0x00000800u && key.dest == (6u << 7) && key.sample == 6;
+  return key.edram == EdramKey(Format::k_8_8_8_8, Samples::k4X) &&
+         key.dest == (6u << 7) && key.sample == 6;
 }
 
 // An 8_8_8_8 two-sample average into 8_8_8_8, which the direct resolve does
@@ -169,7 +193,8 @@ bool IsFull32RGBA8TwoSampleAverage(
     return false;
   }
   const ResolveCopyKey key = GetResolveCopyKey(constants);
-  return key.edram == 0x00000400u && key.dest == (6u << 7) && key.sample == 4;
+  return key.edram == EdramKey(Format::k_8_8_8_8, Samples::k2X) &&
+         key.dest == (6u << 7) && key.sample == 4;
 }
 
 // A 2_10_10_10 (or 2_10_10_10_AS_10_10_10_10) four-sample average into
@@ -181,7 +206,9 @@ bool IsFull32RGB10FourSampleAverage(
     return false;
   }
   const ResolveCopyKey key = GetResolveCopyKey(constants);
-  return (key.edram == 0x02000800u || key.edram == 0x0A000800u) &&
+  return (key.edram == EdramKey(Format::k_2_10_10_10, Samples::k4X) ||
+          key.edram ==
+              EdramKey(Format::k_2_10_10_10_AS_10_10_10_10, Samples::k4X)) &&
          key.dest == (7u << 7) && key.sample == 6;
 }
 
@@ -194,7 +221,8 @@ bool IsFull32RGB10FloatOneSample(
     return false;
   }
   const ResolveCopyKey key = GetResolveCopyKey(constants);
-  return (key.edram == 0x03000000u || key.edram == 0x0C000000u) &&
+  return (key.edram == EdramKey(Format::k_2_10_10_10_FLOAT) ||
+          key.edram == EdramKey(Format::k_2_10_10_10_FLOAT_AS_16_16_16_16)) &&
          key.dest == (7u << 7) && key.sample == 0;
 }
 
@@ -207,7 +235,8 @@ bool IsFull64RGB10FloatToRGBA16OneSample(
     return false;
   }
   const ResolveCopyKey key = GetResolveCopyKey(constants);
-  return (key.edram == 0x03000000u || key.edram == 0x0C000000u) &&
+  return (key.edram == EdramKey(Format::k_2_10_10_10_FLOAT) ||
+          key.edram == EdramKey(Format::k_2_10_10_10_FLOAT_AS_16_16_16_16)) &&
          ((key.dest & 0x1F80u) == (26u << 7) ||
           (key.dest & 0x1F80u) == (32u << 7)) &&
          key.sample == 0;
@@ -225,9 +254,11 @@ bool IsFull32OneSampleConversion(
     return false;
   }
   const ResolveCopyKey key = GetResolveCopyKey(constants);
-  return (key.edram == 0x00000000u || key.edram == 0x02000000u ||
-          key.edram == 0x0A000000u || key.edram == 0x03000000u ||
-          key.edram == 0x0C000000u) &&
+  return (key.edram == EdramKey(Format::k_8_8_8_8) ||
+          key.edram == EdramKey(Format::k_2_10_10_10) ||
+          key.edram == EdramKey(Format::k_2_10_10_10_AS_10_10_10_10) ||
+          key.edram == EdramKey(Format::k_2_10_10_10_FLOAT) ||
+          key.edram == EdramKey(Format::k_2_10_10_10_FLOAT_AS_16_16_16_16)) &&
          key.sample == 0;
 }
 
@@ -241,9 +272,13 @@ bool IsFull64RGB10FloatToRGBA16Average(
     return false;
   }
   const ResolveCopyKey key = GetResolveCopyKey(constants);
-  return (((key.edram == 0x03000400u || key.edram == 0x0C000400u) &&
+  return (((key.edram == EdramKey(Format::k_2_10_10_10_FLOAT, Samples::k2X) ||
+            key.edram == EdramKey(Format::k_2_10_10_10_FLOAT_AS_16_16_16_16,
+                                  Samples::k2X)) &&
            key.sample == 4) ||
-          ((key.edram == 0x03000800u || key.edram == 0x0C000800u) &&
+          ((key.edram == EdramKey(Format::k_2_10_10_10_FLOAT, Samples::k4X) ||
+            key.edram == EdramKey(Format::k_2_10_10_10_FLOAT_AS_16_16_16_16,
+                                  Samples::k4X)) &&
            key.sample == 6)) &&
          ((key.dest & 0x1F80u) == (26u << 7) ||
           (key.dest & 0x1F80u) == (32u << 7));
@@ -259,8 +294,8 @@ bool IsFull64RGBA16OneSample(
   }
   const ResolveCopyKey key = GetResolveCopyKey(constants);
   // 16_16_16_16, 64bpp, one sample per pixel.
-  return key.edram == 0x15000000u && (key.dest & 0x1F80u) == (26u << 7) &&
-         key.sample == 0;
+  return key.edram == EdramKey(Format::k_16_16_16_16, Samples::k1X) &&
+         (key.dest & 0x1F80u) == (26u << 7) && key.sample == 0;
 }
 
 struct ResolvePipelineEntry {
@@ -485,7 +520,9 @@ bool MetalResolveEncoder::IsFull32RGB10FourSampleAverage(
     return false;
   }
   const ResolveCopyKey key = GetResolveCopyKey(copy_constants);
-  return (key.edram == 0x02000800u || key.edram == 0x0A000800u) &&
+  return (key.edram == EdramKey(Format::k_2_10_10_10, Samples::k4X) ||
+          key.edram ==
+              EdramKey(Format::k_2_10_10_10_AS_10_10_10_10, Samples::k4X)) &&
          key.dest == (7u << 7) && key.sample == 6;
 }
 
@@ -966,8 +1003,8 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
       const ResolveCopyDumpRectangle::Dispatch& dispatch = dispatches[i];
       uint32_t dispatch_first_tile = dump_base + dispatch.offset;
       EdramDumpShaderOffsets offsets;
-      offsets.dispatch_first_tile =
-          rt_key.GetNonWrappedTileIndex(dispatch_first_tile);
+      offsets.dispatch_first_tile = rt_key.GetNonWrappedTileIndex(
+          dispatch_first_tile, render_target_cache_.edram_tile_count());
       offsets.source_base_tiles = rt_key.base_tiles;
       push_constants[kEdramDumpShaderPushConstantOffsets] = offsets.offsets;
 
@@ -1191,7 +1228,8 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   }
   // Only set under resolution scaling, which takes the EDRAM path, but the
   // tile kernels don't fill.
-  if (copy_shader_constants.dest_relative.edram_info.fill_half_pixel_offset) {
+  if (copy_shader_constants.dest_relative.coordinate_info
+          .fill_half_pixel_offset) {
     return "half_pixel_fill";
   }
   // The dump shader's bit copies and 8_8_8_8 four-sample average, the

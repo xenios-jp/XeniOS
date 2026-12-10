@@ -499,7 +499,7 @@ void MetalTransferEncoder::DumpRenderTargets(
       dump_base, dump_row_length_used, dump_rows, dump_pitch, rectangles);
   if (render_target_cache_.strip_merge_resolve_bottom() && dump_pitch &&
       uint64_t(dump_rows - 1) * dump_pitch + dump_row_length_used >
-          xenos::kEdramTileCount) {
+          render_target_cache_.edram_tile_count()) {
     // A resolve of every strip of a merged session, past the EDRAM size: the
     // EDRAM buffer can hold only the first strip's rows. The later strips
     // run normally after the failure and resolve their own rows.
@@ -510,7 +510,7 @@ void MetalTransferEncoder::DumpRenderTargets(
         continue;
       }
       uint32_t rt_row_first = ((dump_base - rectangle_key.base_tiles) &
-                               (xenos::kEdramTileCount - 1)) /
+                               (render_target_cache_.edram_tile_count() - 1)) /
                                   dump_pitch +
                               rectangle.row_first;
       uint32_t band_tile_rows =
@@ -535,10 +535,10 @@ void MetalTransferEncoder::DumpRenderTargets(
   // Restrict the proof to one physical EDRAM period, so combining dispatches
   // cannot turn ordered writes to the same physical tile into concurrent ones.
   if (!render_target_cache_.IsDrawResolutionScaled() &&
-      dump_base < xenos::kEdramTileCount && dump_rows && dump_pitch &&
-      dump_row_length_used <= dump_pitch &&
+      dump_base < render_target_cache_.edram_tile_count() && dump_rows &&
+      dump_pitch && dump_row_length_used <= dump_pitch &&
       uint64_t(dump_rows - 1) * dump_pitch + dump_row_length_used <=
-          xenos::kEdramTileCount &&
+          render_target_cache_.edram_tile_count() &&
       rectangles.size() > 1) {
     // The rectangles come from the planner in address order, each a valid
     // non-empty span within the checked period. Equality of the render target
@@ -655,6 +655,8 @@ void MetalTransferEncoder::DumpRenderTargets(
     shader_key.is_depth = rt_key.is_depth;
     shader_key.resource_format = rt_key.resource_format;
     shader_key.msaa_samples = rt_key.msaa_samples;
+    shader_key.extended_edram =
+        render_target_cache_.edram_tile_count() > xenos::kEdramTileCount;
     MTL::ComputePipelineState* dump_pipeline =
         GetOrCreateDumpPipeline(shader_key);
     if (!dump_pipeline) {
@@ -709,8 +711,8 @@ void MetalTransferEncoder::DumpRenderTargets(
       const MetalRenderTargetCache::ResolveCopyDumpRectangle::Dispatch&
           dispatch = dispatches[i];
       EdramDumpShaderOffsets offsets;
-      offsets.dispatch_first_tile =
-          rt_key.GetNonWrappedTileIndex(dump_base + dispatch.offset);
+      offsets.dispatch_first_tile = rt_key.GetNonWrappedTileIndex(
+          dump_base + dispatch.offset, render_target_cache_.edram_tile_count());
       offsets.source_base_tiles = rt_key.base_tiles;
 
       uint32_t push_constants[kEdramDumpShaderPushConstantCount] = {};
@@ -747,24 +749,25 @@ bool MetalTransferEncoder::MakeTransferAddressConstant(
     RenderTargetKey source_key, RenderTargetKey dest_key,
     const Transfer& transfer,
     EdramTransferAddressConstant& constant_out) const {
-  constexpr uint32_t kTileMask = xenos::kEdramTileCount - 1;
+  const uint32_t edram_tile_count = render_target_cache_.edram_tile_count();
   constant_out = EdramTransferAddressConstant();
   constant_out.dest_pitch = dest_key.GetPitchTiles();
   constant_out.source_pitch = source_key.GetPitchTiles();
   if (source_key.strip_merged) {
     // Strip merge, a source with rows past the EDRAM: the source tile index is
     // the destination one plus the offset, not wrapped, biased by
-    // kEdramTileCount, or, far (the shader key bits), not biased.
+    // the tile count, or, far (the shader key bits), not biased.
     int32_t offset =
         GetStripMergeTransferOffset(source_key, dest_key, transfer);
     int32_t biased =
         offset +
-        (IsStripMergeTransferFar(offset) ? 0 : int32_t(xenos::kEdramTileCount));
-    if (biased < 0 || biased >= int32_t(2 * xenos::kEdramTileCount)) {
+        (IsStripMergeTransferFar(offset) ? 0 : int32_t(edram_tile_count));
+    if (biased < 0 || biased >= int32_t(2 * edram_tile_count)) {
       XELOGE("Strip merge: transfer offset {} out of range", offset);
       return false;
     }
-    constant_out.source_to_dest = uint32_t(biased) & kTileMask;
+    constant_out.source_to_dest =
+        uint32_t(biased) & (xenos::kEdramTileCountMax - 1);
     constant_out.source_next_period =
         uint32_t(biased) >> xenos::kEdramBaseTilesBits;
     return true;
@@ -785,7 +788,7 @@ bool MetalTransferEncoder::MakeTransferAddressConstant(
   constant_out.source_to_dest =
       (uint32_t(dest_key.base_tiles) - uint32_t(source_key.base_tiles) -
        band_offset_tiles) &
-      kTileMask;
+      (edram_tile_count - 1);
   constant_out.source_next_period = source_key.next_period;
   return true;
 }
@@ -795,9 +798,13 @@ int32_t MetalTransferEncoder::GetStripMergeTransferOffset(
     const Transfer& transfer) const {
   // The offset between the range's tile in each, plus the band shift. The
   // destination's tile index already includes the band it writes.
-  return int32_t(source_key.GetNonWrappedTileIndex(transfer.start_tiles) -
+  return int32_t(source_key.GetNonWrappedTileIndex(
+                     transfer.start_tiles,
+                     render_target_cache_.edram_tile_count()) -
                  source_key.base_tiles) -
-         int32_t(dest_key.GetNonWrappedTileIndex(transfer.start_tiles) -
+         int32_t(dest_key.GetNonWrappedTileIndex(
+                     transfer.start_tiles,
+                     render_target_cache_.edram_tile_count()) -
                  dest_key.base_tiles) +
          int32_t(transfer.source_band_shift) *
              int32_t(render_target_cache_.GetStripMergeBandTiles(source_key));
@@ -827,6 +834,8 @@ EdramTransferShaderKey MetalTransferEncoder::GetTransferShaderKey(
     bool host_depth_source_is_copy, bool stencil_bit,
     uint32_t dest_color_rt_index, const Transfer& transfer) const {
   EdramTransferShaderKey shader_key;
+  shader_key.extended_edram =
+      render_target_cache_.edram_tile_count() > xenos::kEdramTileCount;
   shader_key.source_msaa_samples = source_key.msaa_samples;
   shader_key.dest_msaa_samples = dest_key.msaa_samples;
   shader_key.source_resource_format = source_key.resource_format;
@@ -881,7 +890,7 @@ EdramTransferShaderKey MetalTransferEncoder::GetTransferShaderKey(
   // ranges, so a transfer range never crosses the end of EDRAM. Targets in
   // the next period use the generic addressing path.
   const uint32_t relative_start = (transfer.start_tiles - dest_key.base_tiles) &
-                                  (xenos::kEdramTileCount - 1);
+                                  (render_target_cache_.edram_tile_count() - 1);
   // Strip-merged render targets have rows past the EDRAM, and band copies
   // move rows (see MakeTransferAddressConstant).
   const bool same_layout_no_wrap =
@@ -891,7 +900,7 @@ EdramTransferShaderKey MetalTransferEncoder::GetTransferShaderKey(
       source_key.base_tiles == dest_key.base_tiles &&
       source_key.GetPitchTiles() == dest_key.GetPitchTiles() &&
       relative_start + transfer.end_tiles - transfer.start_tiles <=
-          xenos::kEdramTileCount;
+          render_target_cache_.edram_tile_count();
   shader_key.depth_identity_layout =
       same_layout_no_wrap &&
       shader_key.mode == EdramTransferMode::kDepthToDepth &&

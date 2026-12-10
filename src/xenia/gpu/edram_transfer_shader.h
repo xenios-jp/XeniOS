@@ -218,6 +218,9 @@ union EdramTransferShaderKey {
     // past the first).
     uint32_t source_unwrapped_far : 1;
     uint32_t host_depth_source_unwrapped_far : 1;
+
+    // Addresses wrap at kEdramTileCountMax rather than kEdramTileCount.
+    uint32_t extended_edram : 1;
   };
 
   EdramTransferShaderKey() : key(0) { static_assert_size(*this, sizeof(key)); }
@@ -241,12 +244,15 @@ union EdramTransferShaderKey {
 // What a kEdramTransferUsedPushConstantDwordAddress or
 // kEdramTransferUsedPushConstantDwordHostDepthAddress dword holds. The used
 // dwords are packed densely, in the order the enum declares them.
+// Enough for the largest render target pitch, 2 * 255 tiles at 64bpp.
+constexpr uint32_t kEdramTransferPitchTilesBits = 9;
+
 union EdramTransferAddressConstant {
   uint32_t constant;
   struct {
     // All in tiles.
-    uint32_t dest_pitch : xenos::kEdramPitchTilesBits;
-    uint32_t source_pitch : xenos::kEdramPitchTilesBits;
+    uint32_t dest_pitch : kEdramTransferPitchTilesBits;
+    uint32_t source_pitch : kEdramTransferPitchTilesBits;
     // Destination base in tiles minus source base in tiles (not vice versa
     // because this is a transform of the coordinate system, not addresses
     // themselves), wrapped, the shader wraps the sum anyway.
@@ -256,7 +262,7 @@ union EdramTransferAddressConstant {
     // The source render target is in the next period (64bpp color only).
     uint32_t source_next_period : 1;
     // With source_unwrapped or host_depth_source_unwrapped in the shader key,
-    // source_to_dest | (source_next_period << 11) is instead the source tile
+    // source_to_dest | (source_next_period << 13) is instead the source tile
     // index minus the destination tile index plus kEdramTileCount (not plus
     // it with the matching _far bit).
   };

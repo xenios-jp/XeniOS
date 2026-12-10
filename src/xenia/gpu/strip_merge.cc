@@ -2064,7 +2064,7 @@ void StripMerge::NoteDrawTiles(uint32_t base_tiles, uint32_t length_tiles,
   if (!checking_draw_tiles()) {
     return;
   }
-  base_tiles &= xenos::kEdramTileCount - 1;
+  base_tiles &= edram_tile_count_ - 1;
   if (strip_index_ + 1 < candidate_.strip_count) {
     if (banded && std::find(banded_bases_.cbegin(), banded_bases_.cend(),
                             base_tiles) == banded_bases_.cend()) {
@@ -2084,11 +2084,11 @@ void StripMerge::NoteDrawTiles(uint32_t base_tiles, uint32_t length_tiles,
       candidate_.last_band_rows() / candidate_.tile_height() * pitch_tiles;
   uint32_t past_length = candidate_.band_tile_rows() * pitch_tiles - past_start;
   for (uint32_t banded_base : banded_bases_) {
-    uint32_t start = (banded_base + past_start) & (xenos::kEdramTileCount - 1);
+    uint32_t start = (banded_base + past_start) & (edram_tile_count_ - 1);
     // Circular ranges overlap where either starts inside the other.
-    if (length_tiles >= xenos::kEdramTileCount ||
-        ((start - base_tiles) & (xenos::kEdramTileCount - 1)) < length_tiles ||
-        ((base_tiles - start) & (xenos::kEdramTileCount - 1)) < past_length) {
+    if (length_tiles >= edram_tile_count_ ||
+        ((start - base_tiles) & (edram_tile_count_ - 1)) < length_tiles ||
+        ((base_tiles - start) & (edram_tile_count_ - 1)) < past_length) {
       Fail("a draw of the last strip past the frame");
       return;
     }
@@ -2141,7 +2141,8 @@ uint32_t StripMerge::NoteResolve(TraceWriter& trace_writer,
   // written while recording, so this logs no memory reads.
   draw_util::ResolveInfo resolve_info;
   if (!draw_util::GetResolveInfo(register_file_, *memory_, trace_writer, 1, 1,
-                                 false, false, resolve_info)) {
+                                 edram_tile_count_, false, false,
+                                 resolve_info)) {
     Fail("a strip-own resolve that can't be decoded");
     return 0;
   }

@@ -908,6 +908,8 @@ std::vector<uint32_t> BuildEdramTransferShaderSpirv(
                                 id_vector_temp),
       spv::NoPrecision);
 
+  const uint32_t edram_tile_count =
+      key.extended_edram ? xenos::kEdramTileCountMax : xenos::kEdramTileCount;
   // Calculate the 32bpp tile index from its X and Y parts.
   spv::Id dest_tile_index = builder.createBinOp(
       spv::OpIAdd, type_uint,
@@ -916,7 +918,7 @@ std::vector<uint32_t> BuildEdramTransferShaderSpirv(
           builder.createTriOp(
               spv::OpBitFieldUExtract, type_uint, address_constant,
               builder.makeUintConstant(0),
-              builder.makeUintConstant(xenos::kEdramPitchTilesBits)),
+              builder.makeUintConstant(kEdramTransferPitchTilesBits)),
           dest_tile_index_y),
       dest_tile_index_x);
   // The destination tile index plus the base difference in an address
@@ -931,9 +933,9 @@ std::vector<uint32_t> BuildEdramTransferShaderSpirv(
               spv::OpIAdd, type_uint, dest_tile_index,
               builder.createTriOp(
                   spv::OpBitFieldUExtract, type_uint, source_address_constant,
-                  builder.makeUintConstant(xenos::kEdramPitchTilesBits * 2),
+                  builder.makeUintConstant(kEdramTransferPitchTilesBits * 2),
                   builder.makeUintConstant(xenos::kEdramBaseTilesBits + 1))),
-          builder.makeUintConstant(far ? 0 : xenos::kEdramTileCount));
+          builder.makeUintConstant(far ? 0 : edram_tile_count));
     }
     return builder.createBinOp(
         spv::OpBitwiseAnd, type_uint,
@@ -941,9 +943,9 @@ std::vector<uint32_t> BuildEdramTransferShaderSpirv(
             spv::OpIAdd, type_uint, dest_tile_index,
             builder.createTriOp(
                 spv::OpBitFieldUExtract, type_uint, source_address_constant,
-                builder.makeUintConstant(xenos::kEdramPitchTilesBits * 2),
+                builder.makeUintConstant(kEdramTransferPitchTilesBits * 2),
                 builder.makeUintConstant(xenos::kEdramBaseTilesBits))),
-        builder.makeUintConstant(xenos::kEdramTileCount - 1));
+        builder.makeUintConstant(edram_tile_count - 1));
   };
 
   // Load the destination sample index.
@@ -1144,17 +1146,17 @@ std::vector<uint32_t> BuildEdramTransferShaderSpirv(
               spv::OpIMul, type_uint,
               builder.createTriOp(
                   spv::OpBitFieldUExtract, type_uint, address_constant,
-                  builder.makeUintConstant(xenos::kEdramPitchTilesBits * 2 +
+                  builder.makeUintConstant(kEdramTransferPitchTilesBits * 2 +
                                            xenos::kEdramBaseTilesBits),
                   builder.makeUintConstant(1)),
-              builder.makeUintConstant(xenos::kEdramTileCount)));
+              builder.makeUintConstant(edram_tile_count)));
     }
     // Split the source 32bpp tile index into X and Y tile index within the
     // source image.
     spv::Id source_pitch_tiles = builder.createTriOp(
         spv::OpBitFieldUExtract, type_uint, address_constant,
-        builder.makeUintConstant(xenos::kEdramPitchTilesBits),
-        builder.makeUintConstant(xenos::kEdramPitchTilesBits));
+        builder.makeUintConstant(kEdramTransferPitchTilesBits),
+        builder.makeUintConstant(kEdramTransferPitchTilesBits));
     spv::Id source_tile_index_y = spv::NoResult;
     spv::Id source_tile_index_x = spv::NoResult;
     if (key.source_pitch_16) {
@@ -2088,8 +2090,8 @@ std::vector<uint32_t> BuildEdramTransferShaderSpirv(
             // within the source image.
             spv::Id host_depth_source_pitch_tiles = builder.createTriOp(
                 spv::OpBitFieldUExtract, type_uint, host_depth_address_constant,
-                builder.makeUintConstant(xenos::kEdramPitchTilesBits),
-                builder.makeUintConstant(xenos::kEdramPitchTilesBits));
+                builder.makeUintConstant(kEdramTransferPitchTilesBits),
+                builder.makeUintConstant(kEdramTransferPitchTilesBits));
             spv::Id host_depth_source_tile_index_y = spv::NoResult;
             spv::Id host_depth_source_tile_index_x = spv::NoResult;
             if (options.fast_pitch_divmod) {
