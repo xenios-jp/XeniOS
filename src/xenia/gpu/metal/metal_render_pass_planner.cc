@@ -467,7 +467,7 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
   // The pixels every sample of which lies in the closed box (sample positions
   // are inside the pixel), clipped to the scissor.
   float offset_x = 0.0f, offset_y = 0.0f;
-  if (sc_mode.vtx_window_offset_enable) {
+  if (sc_mode.vtx_window_offset_enable && !draw.window_offset_in_edram) {
     auto window_offset = regs.Get<reg::PA_SC_WINDOW_OFFSET>();
     offset_x += float(window_offset.window_x_offset);
     offset_y += float(window_offset.window_y_offset);
@@ -479,7 +479,7 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
     offset_y += 0.5f;
   }
   draw_util::Scissor scissor;
-  draw_util::GetScissor(regs, scissor, true, false);
+  draw_util::GetScissor(regs, scissor, true, draw.window_offset_in_edram);
   // Through the viewport, the corners carry its float rounding. Every sample
   // is at least 1/8 of a pixel inside it, so a pixel whose edges are within
   // 1/16 of the box still has all of its samples in it.

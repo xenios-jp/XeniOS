@@ -82,8 +82,9 @@ class TraceWriter;
 //   strips) may leave that frame wrong, and pauses merging.
 class StripMerge {
  public:
-  // Also the most bands a strip-merged render target has.
-  static constexpr uint32_t kMaxStrips = 4;
+  // Also the most bands a strip-merged render target has. A larger frame takes
+  // more strips: each has to fit the console's EDRAM size.
+  static constexpr uint32_t kMaxStrips = 8;
   static constexpr uint64_t kFirstTileBit = uint64_t(1) << 31;
   // The bin bits that name strips. Bits 32-63 are selected or not as a
   // whole for every strip (4D530919 selects bit 32 partway through the first
@@ -243,6 +244,12 @@ class StripMerge {
   }
   // A learning session is running.
   bool learning() const { return recording() && mode_ == Mode::kLearn; }
+  // The strips have to be drawn where their bands are, the window offset in the
+  // viewport: the open session is merged, recovered from that, or leaves the
+  // carry.
+  bool NeedsStripBands() const {
+    return session_open_ && (mode_ != Mode::kLearn || seed_planned_);
+  }
   // A check failed in this session (a merged first strip keeps rendering
   // merged until it ends, then recovers).
   bool failed() const { return failed_; }

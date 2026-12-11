@@ -1008,6 +1008,17 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     return true;
   }
 
+  // The rows strip merge (strip_merge.h) learns from are those of the strip's
+  // band, the ones the draw has with the window offset in the viewport. Before
+  // the draw's own estimate, the estimator keeps the last one's vertices.
+  uint32_t strip_height_used = 0;
+  if (strip_merge_ && !interlock_barrier_only && window_offset_tiles &&
+      strip_merge_->learning()) {
+    strip_height_used = std::min(
+        draw_extent_estimator_.EstimateMaxY(true, vertex_shader, false),
+        GetRenderTargetHeight(pitch_tiles_at_32bpp, msaa_samples));
+  }
+
   // Estimate height used by render targets (for color for writes, for depth /
   // stencil for both reads and writes) from various sources.
   uint32_t height_used = draw_extent_estimator_.EstimateMaxY(
@@ -1023,15 +1034,19 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     height_used = std::min(
         height_used, GetRenderTargetHeight(pitch_tiles_at_32bpp, msaa_samples));
   }
+  if (!window_offset_tiles) {
+    strip_height_used = height_used;
+  }
 
   // Strip merge (strip_merge.h): render targets at the strip surface own the
   // first strip's rows, holding each strip in a band of their own.
   bool strip_merged = false;
-  if (strip_merge_ && !interlock_barrier_only && !window_offset_tiles &&
+  if (strip_merge_ && !interlock_barrier_only &&
       (strip_merge_active_ || strip_merge_->learning()) &&
       strip_merge_->IsBanded(pitch_tiles_at_32bpp, msaa_samples)) {
     uint32_t band_rows = strip_merge_->layout().band_rows;
     if (strip_merge_active_) {
+      assert_zero(window_offset_tiles);
       // Also for a render target that can't be strip-merged, so the frame
       // rows it gets drawn don't take the EDRAM of other surfaces.
       height_used = std::min(height_used, band_rows);
@@ -1040,7 +1055,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
       } else {
         strip_merged = true;
       }
-    } else if (height_used > band_rows) {
+    } else if (strip_height_used > band_rows) {
       strip_merge_->Fail("a draw reaching past the strip's rows");
     }
   }
@@ -1048,9 +1063,8 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
       strip_merge_->checking_draw_tiles()) {
     // The tiles each render target claims for the draw's rows (the strip
     // surface's rows past the frame are the last strip's to leave alone).
-    bool banded = !window_offset_tiles &&
-                  strip_merge_->IsBanded(pitch_tiles_at_32bpp, msaa_samples);
-    uint32_t tile_rows = (height_used +
+    bool banded = strip_merge_->IsBanded(pitch_tiles_at_32bpp, msaa_samples);
+    uint32_t tile_rows = (strip_height_used +
                           (xenos::kEdramTileHeightSamples >>
                            uint32_t(msaa_samples >= xenos::MsaaSamples::k2X)) -
                           1) /
@@ -1062,7 +1076,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
       rts_remaining_tiles &= ~(uint32_t(1) << rt_index_tiles);
       uint32_t rt_pitch_tiles = pitch_tiles_at_32bpp << uint32_t(
                                     (rts_are_64bpp >> rt_index_tiles) & 1);
-      strip_merge_->NoteDrawTiles(edram_bases[rt_index_tiles],
+      strip_merge_->NoteDrawTiles(guest_bases[rt_index_tiles],
                                   tile_rows * rt_pitch_tiles, banded);
     }
   }
@@ -1884,9 +1898,10 @@ uint32_t RenderTargetCache::GetRenderTargetHeight(
     return 0;
   }
   // Down to the beginning of the render target in the next EDRAM addressing
-  // period. With the extended edram_tile_count, one render target still is no
-  // larger than the whole EDRAM of the console, only the bases go further.
-  uint32_t tile_rows = (xenos::kEdramTileCount + (pitch_tiles_at_32bpp - 1)) /
+  // period, or less with the extended edram_tile_count.
+  uint32_t tile_rows = (draw_util::GetHostRenderTargetTileCount(
+                            edram_tile_count_, msaa_samples) +
+                        (pitch_tiles_at_32bpp - 1)) /
                        pitch_tiles_at_32bpp;
   // Clamp to the guest limit (tile padding should exceed it) and to the host
   // limit (tile padding mustn't exceed it).

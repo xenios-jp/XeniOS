@@ -433,6 +433,9 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     // (MetalCommandProcessor::DrawStripMergeBands); 0 otherwise.
     uint32_t band_count = 0;
     uint32_t band_rows = 0;
+    // The window offset is in the EDRAM bases rather than the viewport and
+    // scissor.
+    bool window_offset_in_edram = false;
   };
   // For the next Update only.
   void SetClearQuadDraw(const ClearQuadDraw& draw) { clear_quad_draw_ = draw; }

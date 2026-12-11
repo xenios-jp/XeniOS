@@ -10,6 +10,7 @@
 #ifndef XENIA_GPU_DRAW_UTIL_H_
 #define XENIA_GPU_DRAW_UTIL_H_
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -529,6 +530,16 @@ void GetScissor(const RegisterFile& XE_RESTRICT regs,
                 Scissor& XE_RESTRICT scissor_out,
                 bool clamp_to_surface_pitch = true,
                 bool window_offset_in_edram = false);
+
+// How many 32bpp tiles of rows a host render target holds. Games using the
+// extended EDRAM draw pictures of the sizes the console does without MSAA with
+// it too, so a render target holds as many pixels as the console's EDRAM does
+// without MSAA. Without MSAA it stays the console's whole EDRAM.
+constexpr uint32_t GetHostRenderTargetTileCount(
+    uint32_t edram_tile_count, xenos::MsaaSamples msaa_samples) {
+  return std::min(edram_tile_count,
+                  xenos::kEdramTileCount << uint32_t(msaa_samples));
+}
 
 // Returns the window offset in 32bpp tiles, doubled for 64bpp color, when it
 // can be moved into the render target bases. The vertices and scissor can then

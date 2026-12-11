@@ -50,19 +50,6 @@ DEFINE_bool(
     "be minimal if only a small portion of the scene is affected.",
     "GPU");
 
-DEFINE_bool(
-    window_offset_in_edram, true,
-    "Renders every tile of a predicated tiling frame at the same position as "
-    "the depth prepass by applying the window offset in EDRAM rather than "
-    "the viewport.\n"
-    "Fixes depth artifacts in the bottom tile of the screen. Disable this if "
-    "tiles start shifting or banding.\n"
-    "Works on every render target path. ROV and FSI apply it to every tile "
-    "since their pixel shaders directly address EDRAM and can offset sideways "
-    "or past the end of EDRAM, RTV and FBO keep sideways offsets, and tiles "
-    "that would run past the target, in the viewport.",
-    "GPU");
-
 namespace xe {
 namespace gpu {
 namespace draw_util {
@@ -943,9 +930,6 @@ int32_t GetWindowOffsetTiles(const RegisterFile& XE_RESTRICT regs,
                              uint32_t edram_tile_count,
                              bool& kept_in_viewport_out) {
   kept_in_viewport_out = false;
-  if (!cvars::window_offset_in_edram) {
-    return 0;
-  }
 
   auto pa_sc_window_offset = regs.Get<reg::PA_SC_WINDOW_OFFSET>();
   int32_t window_x_offset = pa_sc_window_offset.window_x_offset;
@@ -1006,8 +990,7 @@ int32_t GetWindowOffsetTiles(const RegisterFile& XE_RESTRICT regs,
       window_x_offset / tile_width_pixels;
   if (host_render_targets_used) {
     // Keep the offset in the viewport when the rows at offset 0 reach past the
-    // host render target, it holds one EDRAM addressing period of rows past
-    // its base and a wrapped base can put them there.
+    // host render target, a wrapped base can put them there.
     int32_t scissor_bottom =
         std::min(int32_t(regs.Get<reg::PA_SC_WINDOW_SCISSOR_BR>().br_y),
                  int32_t(regs.Get<reg::PA_SC_SCREEN_SCISSOR_BR>().br_y) -
@@ -1016,7 +999,9 @@ int32_t GetWindowOffsetTiles(const RegisterFile& XE_RESTRICT regs,
         uint32_t((scissor_bottom + tile_height_pixels - 1) /
                  tile_height_pixels) *
         pitch_tiles_at_32bpp;
-    if (rows_end_tiles_at_32bpp > edram_tile_count) {
+    if (rows_end_tiles_at_32bpp >
+        GetHostRenderTargetTileCount(edram_tile_count,
+                                     rb_surface_info.msaa_samples)) {
       return 0;
     }
 

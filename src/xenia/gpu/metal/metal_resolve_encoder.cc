@@ -725,8 +725,7 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
         (rgba16_1x && rt_key.GetColorFormat() !=
                           xenos::ColorRenderTargetFormat::k_16_16_16_16) ||
         !edram_info.pitch_tiles ||
-        rt_key.GetPitchTiles() != edram_info.pitch_tiles ||
-        edram_info.base_tiles < rt_key.base_tiles) {
+        rt_key.GetPitchTiles() != edram_info.pitch_tiles) {
       return false;
     }
     // 64bpp tiles are half as wide in pixels, and so are 4x ones, which are
@@ -737,7 +736,12 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
     const uint32_t tile_height =
         xenos::kEdramTileHeightSamples >>
         uint32_t(source_msaa_samples >= xenos::MsaaSamples::k2X);
-    const uint32_t base_delta = edram_info.base_tiles - rt_key.base_tiles;
+    // The resolve's base is below the render target's when the window offset
+    // of a strip is in the render target's base.
+    const uint32_t base_delta =
+        rt_key.GetNonWrappedTileIndex(edram_info.base_tiles,
+                                      render_target_cache_.edram_tile_count()) -
+        rt_key.base_tiles;
     rgb10_origin[0] = base_delta % edram_info.pitch_tiles * tile_width +
                       resolve_info.coordinate_info.edram_offset_x_div_8 * 8;
     rgb10_origin[1] = base_delta / edram_info.pitch_tiles * tile_height +
@@ -1366,15 +1370,19 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   const draw_util::ResolveCoordinateInfo& coordinate_info =
       copy_shader_constants.dest_relative.coordinate_info;
   if (!edram_info.pitch_tiles || dump_pitch != edram_info.pitch_tiles ||
-      rt_key.GetPitchTiles() != edram_info.pitch_tiles ||
-      edram_info.base_tiles < rt_key.base_tiles) {
+      rt_key.GetPitchTiles() != edram_info.pitch_tiles) {
     return "layout";
   }
   if (xenos::IsColorRenderTargetFormat64bpp(
           xenos::ColorRenderTargetFormat(edram_info.format)) != is_64bpp) {
     return "format";
   }
-  const uint32_t base_delta = edram_info.base_tiles - rt_key.base_tiles;
+  // The resolve's base is below the render target's when the window offset
+  // of a strip is in the render target's base.
+  const uint32_t base_delta =
+      rt_key.GetNonWrappedTileIndex(edram_info.base_tiles,
+                                    render_target_cache_.edram_tile_count()) -
+      rt_key.base_tiles;
   // 64bpp tiles are half as wide in pixels, and 4x ones half as wide and half
   // as tall.
   const uint32_t edram_tile_width =

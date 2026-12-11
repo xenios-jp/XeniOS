@@ -2787,6 +2787,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
 
   // Configure render targets via MetalRenderTargetCache, similar to D3D12.
   draw_stand_in_wait_reason_ = nullptr;
+  draw_window_offset_tiles_ = 0;
   if (render_target_cache_) {
     auto normalized_depth_control = draw_util::GetNormalizedDepthControl(regs);
     normalized_color_mask =
@@ -2823,8 +2824,17 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
             (!strip_merge_draw.frame_space || strip_merge_first_band_only_);
       }
     }
+    // Put the window offset into the EDRAM bases when possible. The strips of
+    // a merged session, and of the one leaving it its carry, are drawn in
+    // their bands of one render target.
+    if (!strip_merge_.NeedsStripBands()) {
+      draw_window_offset_tiles_ = render_target_cache_->GetWindowOffsetTiles(
+          regs, normalized_depth_control, normalized_color_mask,
+          frame_current_);
+    }
     {
       MetalRenderTargetCache::ClearQuadDraw clear_quad_draw;
+      clear_quad_draw.window_offset_in_edram = draw_window_offset_tiles_ != 0;
       clear_quad_draw.candidate =
           is_rasterization_done && !memexport_used &&
           primitive_type == xenos::PrimitiveType::kRectangleList &&
@@ -2871,11 +2881,10 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       render_target_cache_->SetDepthClearRetargetCandidate(false);
       return true;
     }
-    // The window offset stays in the viewport on Metal.
     render_target_cache_->SetStripMergeKeepCarries(strip_merge_keep_carries);
     if (!render_target_cache_->Update(
             is_rasterization_done, normalized_depth_control,
-            normalized_color_mask, *vertex_shader, 0)) {
+            normalized_color_mask, *vertex_shader, draw_window_offset_tiles_)) {
       XELOGE(
           "MetalCommandProcessor::IssueDraw - RenderTargetCache::Update "
           "failed");
@@ -3146,7 +3155,7 @@ void MetalCommandProcessor::ComputeDrawViewportInfo(
       normalized_depth_control, convert_z_to_float24, true,
       pixel_shader && pixel_shader->writes_depth(),
       render_target_cache_->xenos_sample_positions_used());
-  gviargs.SetupRegisterValues(regs, false);
+  gviargs.SetupRegisterValues(regs, draw_window_offset_tiles_ != 0);
   if (gviargs == previous_viewport_info_args_) {
     viewport_info_out = previous_viewport_info_;
   } else {
@@ -3166,7 +3175,7 @@ uint32_t MetalCommandProcessor::GetDrawScissorBottom() const {
     return 0;
   }
   draw_util::Scissor scissor;
-  draw_util::GetScissor(regs, scissor);
+  draw_util::GetScissor(regs, scissor, true, draw_window_offset_tiles_ != 0);
   uint32_t draw_resolution_scale_y =
       texture_cache_ ? texture_cache_->draw_resolution_scale_y() : 1;
   return (scissor.offset[1] + scissor.extent[1]) * draw_resolution_scale_y;
@@ -3181,7 +3190,7 @@ void MetalCommandProcessor::ApplyViewportAndScissor(
       texture_cache_ ? texture_cache_->draw_resolution_scale_y() : 1;
 
   draw_util::Scissor scissor;
-  draw_util::GetScissor(regs, scissor);
+  draw_util::GetScissor(regs, scissor, true, draw_window_offset_tiles_ != 0);
   scissor.offset[0] *= draw_resolution_scale_x;
   scissor.offset[1] *= draw_resolution_scale_y;
   scissor.extent[0] *= draw_resolution_scale_x;
@@ -5815,6 +5824,15 @@ void MetalCommandProcessor::UpdateSpirvSystemConstantValues(
   }
 
   consts.flags = flags;
+
+  // Window offset carried in the EDRAM bases.
+  if (draw_window_offset_tiles_) {
+    auto pa_sc_window_offset = regs.Get<reg::PA_SC_WINDOW_OFFSET>();
+    consts.param_gen_window_offset[0] =
+        float(pa_sc_window_offset.window_x_offset);
+    consts.param_gen_window_offset[1] =
+        float(pa_sc_window_offset.window_y_offset);
+  }
 
   // Vertex index.
   consts.vertex_index_endian = index_endian;
