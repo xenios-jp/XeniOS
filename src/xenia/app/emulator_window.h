@@ -128,8 +128,12 @@ class EmulatorWindow {
   void SetInitializingShaderStorage(bool initializing);
   void SetCompilingShaders(bool compiling);
 
-  void TakeScreenshot();
-  void ExportScreenshot(const xe::ui::RawImage& image);
+  void TakeScreenshot(bool subsecond_name = false);
+  // input_script BURST N: saves the frames around the next change of screen
+  // ratio, three before and N after.
+  void CaptureScriptBurst(uint32_t count);
+  void ExportScreenshot(const xe::ui::RawImage& image,
+                        bool subsecond_name = false);
   void SaveImage(const std::filesystem::path& path,
                  const xe::ui::RawImage& image);
 

@@ -18,6 +18,7 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <utility>
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
@@ -34,17 +35,21 @@
 #include "keyboard_binding_table.inc"
 #undef XE_HID_KEYBOARD_BINDING
 
-DEFINE_path(input_script, "",
-            "File of controller commands, one per line, read as lines are "
-            "added: A B X Y START BACK UP DOWN LEFT RIGHT LB RB, WAIT MS, or "
-            "SCREENSHOT (saves the guest output as with F12). "
-            "Each button is pressed for 150 ms, whether or not the window "
-            "has focus. HOLD BUTTON MS presses one for longer. LS X Y MS and "
-            "RS X Y MS hold a stick at X, Y (-100 to 100, up and right "
-            "positive) and LT MS, RT MS hold a trigger, for MS milliseconds, "
-            "while the following commands go on. For driving several "
-            "instances in tests.",
-            "HID");
+DEFINE_path(
+    input_script, "",
+    "File of controller commands, one per line, read as lines are "
+    "added: A B X Y START BACK UP DOWN LEFT RIGHT LB RB, WAIT MS, or "
+    "SCREENSHOT (saves the guest output as with F12), WINDOW W H (sets the "
+    "window's picture area to W x H points, for resize tests), PICTURE high, "
+    "medium or original (screen_fill_detail), TRACE (a GPU trace of one "
+    "frame, in trace_gpu_prefix). "
+    "Each button is pressed for 150 ms, whether or not the window "
+    "has focus. HOLD BUTTON MS presses one for longer. LS X Y MS and "
+    "RS X Y MS hold a stick at X, Y (-100 to 100, up and right "
+    "positive) and LT MS, RT MS hold a trigger, for MS milliseconds, "
+    "while the following commands go on. For driving several "
+    "instances in tests.",
+    "HID");
 
 DEFINE_int64(input_script_offset, 0,
              "Where in input_script to start reading, in bytes. A title "
@@ -309,6 +314,15 @@ bool PopScriptedKeystroke(X_INPUT_KEYSTROKE* out_keystroke) {
 }
 
 std::atomic<bool> script_screenshot_requested{false};
+// WINDOW W H: width << 32 | height, 0 when none is pending.
+std::atomic<uint64_t> script_window_size_requested{0};
+// PICTURE SIZE: high, medium or original, empty when none is pending.
+std::mutex script_picture_size_mutex;
+std::string script_picture_size_requested;
+// BURST N: the frames around the next change of screen ratio are to be saved
+// (three before, N after), 0 when none is pending.
+std::atomic<uint32_t> script_burst_requested{0};
+std::atomic<bool> script_trace_requested{false};
 
 // Sticks and triggers the input_script file holds right now. They don't hold
 // up the commands after them.
@@ -415,6 +429,31 @@ uint16_t ScriptedButtons() {
     XELOGI("input_script: SCREENSHOT");
     return 0;
   }
+  if (command == "TRACE") {
+    script_trace_requested = true;
+    XELOGI("input_script: TRACE");
+    return 0;
+  }
+  if (command.rfind("BURST ", 0) == 0) {
+    script_burst_requested = uint32_t(std::atoi(command.c_str() + 6));
+    XELOGI("input_script: {}", command);
+    return 0;
+  }
+  if (command.rfind("WINDOW ", 0) == 0) {
+    unsigned width = 0, height = 0;
+    if (std::sscanf(command.c_str() + 7, "%u %u", &width, &height) == 2 &&
+        width && height) {
+      script_window_size_requested = uint64_t(width) << 32 | height;
+      XELOGI("input_script: WINDOW {} {}", width, height);
+    }
+    return 0;
+  }
+  if (command.rfind("PICTURE ", 0) == 0) {
+    std::lock_guard picture_lock(script_picture_size_mutex);
+    script_picture_size_requested = command.substr(8);
+    XELOGI("input_script: {}", command);
+    return 0;
+  }
   if (command.rfind("WAIT ", 0) == 0) {
     until = now + std::chrono::milliseconds(std::atoi(command.c_str() + 5));
     return 0;
@@ -482,6 +521,25 @@ int64_t ScriptReadOffset() { return std::max<int64_t>(script_read.load(), 0); }
 
 bool TakeScriptScreenshotRequest() {
   return script_screenshot_requested.exchange(false);
+}
+
+uint32_t TakeScriptBurstRequest() { return script_burst_requested.exchange(0); }
+
+bool TakeScriptTraceRequest() { return script_trace_requested.exchange(false); }
+
+bool TakeScriptWindowSizeRequest(uint32_t* width, uint32_t* height) {
+  const uint64_t size = script_window_size_requested.exchange(0);
+  if (!size) {
+    return false;
+  }
+  *width = uint32_t(size >> 32);
+  *height = uint32_t(size);
+  return true;
+}
+
+std::string TakeScriptPictureSizeRequest() {
+  std::lock_guard lock(script_picture_size_mutex);
+  return std::exchange(script_picture_size_requested, {});
 }
 
 X_RESULT KeyboardInputDriver::GetState(uint32_t user_index,

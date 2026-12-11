@@ -148,6 +148,7 @@
 #include "xenia/kernel/xam/xam_live_invites.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_state.h"
+#include "xenia/patcher/patcher.h"
 #include "xenia/ui/file_picker.h"
 #include "xenia/ui/graphics_provider.h"
 #include "xenia/ui/imgui_dialog.h"
@@ -196,6 +197,7 @@ DECLARE_bool(discord);
 DECLARE_bool(fps_overlay);
 
 DECLARE_string(hid);
+DECLARE_string(screen_fill_detail);
 DECLARE_path(input_script);
 DECLARE_string(gpu);
 DECLARE_string(apu);
@@ -2134,27 +2136,117 @@ void EmulatorWindow::OnMouseUp(const ui::MouseEvent& e) {
   last_mouse_up = steady_clock::now();
 }
 
-void EmulatorWindow::TakeScreenshot() {
+void EmulatorWindow::TakeScreenshot(bool subsecond_name) {
+  // Null until the graphics system is set up: a scripted screenshot, or F12,
+  // can come before that.
+  ui::Presenter* presenter = GetGraphicsSystemPresenter();
+  if (!presenter) {
+    XELOGW("No screenshot: the graphics system isn't set up yet");
+    return;
+  }
+
   xe::ui::RawImage image;
-
   imgui_drawer_->EnableNotifications(false);
-
-  if (!GetGraphicsSystemPresenter()->CaptureGuestOutput(image) ||
-      GetGraphicsSystemPresenter() == nullptr) {
+  const bool captured = presenter->CaptureGuestOutput(image);
+  imgui_drawer_->EnableNotifications(true);
+  if (!captured) {
     XELOGE("Failed to capture guest output for screenshot");
     return;
   }
 
-  imgui_drawer_->EnableNotifications(true);
-  ExportScreenshot(image);
+  ExportScreenshot(image, subsecond_name);
 }
 
-void EmulatorWindow::ExportScreenshot(const xe::ui::RawImage& image) {
-  auto t = std::time(nullptr);
+void EmulatorWindow::CaptureScriptBurst(uint32_t count) {
+  // What a change of screen shape looks like frame by frame: the three frames
+  // shown before the screen-fill ratio next changes and the |count| after it,
+  // each once. Gives up after four seconds. Saved afterwards so that encoding
+  // doesn't cost frames.
+  using clock = std::chrono::steady_clock;
+  const auto start = clock::now();
+  auto* graphics_system = emulator()->graphics_system();
+  const auto fill = [graphics_system]() {
+    return graphics_system ? graphics_system->GetScaledAspectRatio()
+                           : std::pair<uint32_t, uint32_t>();
+  };
+  const auto fill_before = fill();
+  constexpr size_t kBefore = 3;
+  bool changed = false;
+  size_t before = 0;
+  std::vector<std::pair<uint32_t, xe::ui::RawImage>> frames;
+  while ((!changed || frames.size() < before + count) &&
+         clock::now() - start < std::chrono::seconds(4)) {
+    if (!changed && fill() != fill_before) {
+      changed = true;
+      before = frames.size();
+    }
+    xe::ui::RawImage image;
+    auto* presenter = GetGraphicsSystemPresenter();
+    if (presenter && presenter->CaptureGuestOutput(image) &&
+        (frames.empty() || image.width != frames.back().second.width ||
+         image.data != frames.back().second.data)) {
+      const uint32_t ms =
+          uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                       clock::now() - start)
+                       .count());
+      if (!changed && frames.size() == kBefore) {
+        frames.erase(frames.begin());
+      }
+      // Another picture size (PICTURE) counts as a change too.
+      if (!changed && !frames.empty() &&
+          (image.width != frames.back().second.width ||
+           image.height != frames.back().second.height)) {
+        changed = true;
+        before = frames.size();
+      }
+      frames.emplace_back(ms, std::move(image));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  XELOGI("input_script: burst change at frame {}", changed ? int(before) : -1);
+  for (size_t i = 0; i < frames.size(); ++i) {
+    XELOGI("input_script: burst frame {} at {} ms, {}x{}", i, frames[i].first,
+           frames[i].second.width, frames[i].second.height);
+  }
+  if (!emulator()->title_id()) {
+    return;
+  }
+  const auto t = std::time(nullptr);
+  const std::string title_id = fmt::format("{:08X}", emulator()->title_id());
+  const auto folder =
+      xe::filesystem::GetExecutableFolder() / "screenshots" / title_id;
+  std::filesystem::create_directories(folder);
+  const std::string prefix = fmt::format("{} - {:%Y-%m-%dT%H-%M-%S}-burst",
+                                         title_id, *std::localtime(&t));
+  // Each file appears complete, under its final name, or not at all.
+  for (size_t i = 0; i < frames.size(); ++i) {
+    const auto path = folder / fmt::format("{}-{:03}-{:04}ms.png", prefix, i,
+                                           frames[i].first);
+    auto part = path;
+    part += ".part";
+    SaveImage(part, frames[i].second);
+    std::error_code ec;
+    std::filesystem::rename(part, path, ec);
+  }
+  XELOGI("input_script: burst saved, {} frames", frames.size());
+}
+
+void EmulatorWindow::ExportScreenshot(const xe::ui::RawImage& image,
+                                      bool subsecond_name) {
+  const auto now = std::chrono::system_clock::now();
+  auto t = std::chrono::system_clock::to_time_t(now);
 
   // The format is: Year-Month-DayTHours-Minutes-Seconds based off ISO 8601
   std::string datetime =
       fmt::format("{:%Y-%m-%dT%H-%M-%S}", *std::localtime(&t));
+  if (subsecond_name) {
+    // Scripted bursts take several frames a second.
+    datetime += fmt::format(
+        "-{:03}", std::chrono::duration_cast<std::chrono::milliseconds>(
+                      now.time_since_epoch())
+                          .count() %
+                      1000);
+  }
 
   // Get the title id of the game because some titles contain characters that
   // cannot be used as a directory
@@ -4254,7 +4346,21 @@ void EmulatorWindow::PollGamepads() {
       }  // Lock is released here when input_lock goes out of scope
 
       if (hid::keyboard::TakeScriptScreenshotRequest()) {
-        app_context_.CallInUIThread([this]() { TakeScreenshot(); });
+        app_context_.CallInUIThread([this]() { TakeScreenshot(true); });
+      }
+      if (hid::keyboard::TakeScriptTraceRequest()) {
+        emulator_->graphics_system()->RequestFrameTrace();
+      }
+      if (uint32_t count = hid::keyboard::TakeScriptBurstRequest()) {
+        std::thread([this, count]() { CaptureScriptBurst(count); }).detach();
+      }
+      if (uint32_t width, height;
+          hid::keyboard::TakeScriptWindowSizeRequest(&width, &height)) {
+        app_context_.CallInUIThread([this, width, height]() {
+          if (auto* wx_window = dynamic_cast<ui::WxWindow*>(window_.get())) {
+            wx_window->frame()->SetClientSize(wxSize(int(width), int(height)));
+          }
+        });
       }
 
       // Process input without holding the lock

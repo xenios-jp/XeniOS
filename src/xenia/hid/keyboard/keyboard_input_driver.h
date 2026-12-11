@@ -24,6 +24,14 @@ namespace keyboard {
 
 // Whether the input_script asked for a screenshot since the last call.
 bool TakeScriptScreenshotRequest();
+// A BURST N command from input_script: how many shown frames to save, else 0.
+uint32_t TakeScriptBurstRequest();
+// Whether the script has asked for a GPU trace.
+bool TakeScriptTraceRequest();
+// A WINDOW W H command from input_script, if one is pending.
+bool TakeScriptWindowSizeRequest(uint32_t* width, uint32_t* height);
+// A PICTURE command from input_script, if one is pending, else empty.
+std::string TakeScriptPictureSizeRequest();
 
 // How far the input_script file has been read, in bytes.
 int64_t ScriptReadOffset();
