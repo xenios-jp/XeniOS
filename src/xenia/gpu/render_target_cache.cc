@@ -761,6 +761,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   const RenderTargetKey depth_clear_retarget_draw_target_before =
       last_update_draw_target_;
   last_update_draw_target_ = RenderTargetKey();
+  last_update_height_used_ = UINT32_MAX;
 
   auto rb_surface_info = regs.Get<reg::RB_SURFACE_INFO>();
   xenos::MsaaSamples msaa_samples = rb_surface_info.msaa_samples;
@@ -1036,6 +1037,9 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   }
   if (!window_offset_tiles) {
     strip_height_used = height_used;
+  }
+  if (!strip_merge_active_) {
+    last_update_height_used_ = height_used;
   }
 
   // Strip merge (strip_merge.h): render targets at the strip surface own the

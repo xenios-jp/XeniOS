@@ -285,6 +285,10 @@ class RenderTargetCache {
   void SetDepthClearRetargetCandidate(bool candidate) {
     depth_clear_retarget_candidate_ = candidate;
   }
+  // The rows the last update's draw can reach, UINT32_MAX if not known: no more
+  // than its scissor has, but far fewer for a clear that leaves that open.
+  uint32_t last_update_height_used() const { return last_update_height_used_; }
+
   // Whether the last Update wrote the draw's depth into the 1x render target
   // owning the tiles instead of binding the 4x view the guest set up: the
   // update changed nothing else and the draw must not be drawn.
@@ -1320,6 +1324,8 @@ class RenderTargetCache {
   // Only valid for non-pixel-shader-interlock paths.
   RenderTarget* last_update_accumulated_render_targets_
       [1 + xenos::kMaxColorRenderTargets] = {};
+  // See last_update_height_used().
+  uint32_t last_update_height_used_ = UINT32_MAX;
   // If false, the next update must copy last_update_used_render_targets_ to
   // last_update_accumulated_render_targets_ - it's not beneficial or even
   // incorrect to keep the previously bound render targets.

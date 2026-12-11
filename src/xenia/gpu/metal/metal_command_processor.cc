@@ -3178,7 +3178,19 @@ uint32_t MetalCommandProcessor::GetDrawScissorBottom() const {
   draw_util::GetScissor(regs, scissor, true, draw_window_offset_tiles_ != 0);
   uint32_t draw_resolution_scale_y =
       texture_cache_ ? texture_cache_->draw_resolution_scale_y() : 1;
-  return (scissor.offset[1] + scissor.extent[1]) * draw_resolution_scale_y;
+  uint32_t bottom = scissor.offset[1] + scissor.extent[1];
+  if (render_target_cache_) {
+    // Clears often leave the scissor open to 8192 rows, and the render area
+    // would be the whole render target, as tall as the EDRAM.
+    const uint32_t height_used =
+        render_target_cache_->last_update_height_used();
+    if (height_used < bottom) {
+      bottom = std::min(
+          bottom,
+          xe::round_up(height_used, uint32_t(xenos::kEdramTileHeightSamples)));
+    }
+  }
+  return bottom * draw_resolution_scale_y;
 }
 
 void MetalCommandProcessor::ApplyViewportAndScissor(
