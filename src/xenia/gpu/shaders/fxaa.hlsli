@@ -14,7 +14,12 @@ cbuffer XeApplyGammaRampConstants : register(b0) {
   float2 xe_fxaa_size_inv;
 };
 
+#if XE_SLANG_MSL
+// Metal has no read_write access to the 10-bit format.
+WTexture2D<unorm float4> xe_fxaa_dest : register(u0);
+#else
 RWTexture2D<unorm float4> xe_fxaa_dest : register(u0);
+#endif
 Texture2D<float4> xe_fxaa_source : register(t0);
 SamplerState xe_sampler_linear_clamp : register(s0);
 
@@ -31,7 +36,7 @@ void main(uint3 xe_thread_id : SV_DispatchThreadID) {
   fxaa_texture.smpl = xe_sampler_linear_clamp;
   fxaa_texture.tex = xe_fxaa_source;
   // Force alpha to 1 to simplify calculations, won't need it anymore anyway.
-  xe_fxaa_dest[xe_thread_id.xy] =
+  float4 fxaa_output =
       float4(
           FxaaPixelShader(
               (float2(xe_thread_id.xy) + 0.5f) * xe_fxaa_size_inv,
@@ -45,4 +50,9 @@ void main(uint3 xe_thread_id : SV_DispatchThreadID) {
               FXAA_QUALITY__EDGE_THRESHOLD_MIN, 8.0f, 0.125f, 0.05f,
               float4(1.0f, -1.0f, 0.25f, -0.25f)).rgb,
           1.0f);
+#if XE_SLANG_MSL
+  xe_fxaa_dest.Store(xe_thread_id.xy, fxaa_output);
+#else
+  xe_fxaa_dest[xe_thread_id.xy] = fxaa_output;
+#endif
 }

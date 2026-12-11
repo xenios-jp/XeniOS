@@ -437,8 +437,10 @@ function(xe_shader_rules_slang target shader_dir)
     # the same output header. Once the .slang version is proven for those
     # backends and the twin is deleted, this skip stops kicking in.
     if(ARG_TARGET STREQUAL "spirv" OR ARG_TARGET STREQUAL "msl")
-      if(EXISTS "${shader_dir}/${_basename}.glsl"
-         OR EXISTS "${shader_dir}/${_basename}.xesl")
+      # The metal rules don't take .glsl, so for msl only a .xesl is a twin.
+      if(EXISTS "${shader_dir}/${_basename}.xesl"
+         OR (ARG_TARGET STREQUAL "spirv"
+             AND EXISTS "${shader_dir}/${_basename}.glsl"))
         continue()
       endif()
       # Source-level opt-outs:
