@@ -129,6 +129,15 @@ bool MetalRenderTargetCache::Initialize() {
   // 2x msaa and unorm16 support virtually guarunteed as minimum OS target /
   // Metal version currently is MacOS 15 / Metal 3
   msaa_2x_supported_ = device_->supportsTextureSampleCount(2);
+  // Without native 2x, four host samples would stand for both 2x and 4x.
+  // Every Apple GPU has programmable positions, some other Mac GPUs may not.
+  xenos_sample_positions_used_ =
+      msaa_2x_supported_ && device_->areProgrammableSamplePositionsSupported();
+  if (!xenos_sample_positions_used_) {
+    XELOGW(
+        "MetalRenderTargetCache: no programmable sample positions or no 2x "
+        "MSAA, rasterizing at the host's sample positions");
+  }
 
   gamma_fetch_blend_ = ::cvars::metal_gamma_fetch_blend &&
                        command_processor_.SupportsHostRenderTargetFeedback();
@@ -1053,8 +1062,31 @@ MTL::RenderPassDescriptor* MetalRenderTargetCache::GetRenderPassDescriptor(
     dummy_color_target_ = nullptr;
   }
 
+  SetRenderPassSamplePositions(cached_render_pass_descriptor_,
+                               coverage_samples);
+
   render_pass_descriptor_dirty_ = false;
   return cached_render_pass_descriptor_;
+}
+
+void MetalRenderTargetCache::SetRenderPassSamplePositions(
+    MTL::RenderPassDescriptor* pass_descriptor, uint32_t sample_count) const {
+  if (!xenos_sample_positions_used_ || sample_count <= 1) {
+    return;
+  }
+  int8_t xenos_positions[4][2];
+  uint32_t position_count = draw_util::GetHostSampleXenosPositions(
+      sample_count >= 4 ? xenos::MsaaSamples::k4X : xenos::MsaaSamples::k2X,
+      true, false, xenos_positions);
+  // Metal positions are from the pixel's top-left corner, the Xenos ones in
+  // 1/16 of a pixel from its center.
+  MTL::SamplePosition positions[4];
+  for (uint32_t i = 0; i < position_count; ++i) {
+    positions[i] =
+        MTL::SamplePosition::Make(0.5f + float(xenos_positions[i][0]) / 16.0f,
+                                  0.5f + float(xenos_positions[i][1]) / 16.0f);
+  }
+  pass_descriptor->setSamplePositions(positions, position_count);
 }
 
 void MetalRenderTargetCache::ConsumeRenderPassDescriptorClears(

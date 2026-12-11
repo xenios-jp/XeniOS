@@ -2693,6 +2693,7 @@ MetalRenderTargetCache::TryPerformPairedResolveClear(
   }
 
   auto* rp = MTL::RenderPassDescriptor::renderPassDescriptor();
+  SetRenderPassSamplePositions(rp, sample_count);
   const MTL::LoadAction load =
       full_clear ? MTL::LoadActionClear : MTL::LoadActionLoad;
   auto* ca = rp->colorAttachments()->object(0);
@@ -2897,6 +2898,7 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
   }
   command_processor_.EndRenderEncoder();
   auto* rp = MTL::RenderPassDescriptor::renderPassDescriptor();
+  SetRenderPassSamplePositions(rp, sample_count);
   auto* da = rp->depthAttachment();
   da->setTexture(depth_texture);
   da->setLoadAction(MTL::LoadActionLoad);
@@ -2949,6 +2951,7 @@ void MetalRenderTargetCache::PerformDeferredClears(MTL::CommandBuffer* cmd) {
     }
     command_processor_.EndRenderEncoder();
     auto* rp = MTL::RenderPassDescriptor::renderPassDescriptor();
+    SetRenderPassSamplePositions(rp, uint32_t(texture->sampleCount()));
     if (key.is_depth) {
       auto* da = rp->depthAttachment();
       da->setTexture(texture);

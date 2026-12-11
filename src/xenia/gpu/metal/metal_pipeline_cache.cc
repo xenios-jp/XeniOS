@@ -1880,6 +1880,8 @@ bool MetalPipelineCache::InitializeShaderTranslation() {
   // pass, so it's computed from the rasterized coverage.
   spirv_features.centroid_from_raster_coverage =
       command_processor_.device_->supportsShaderBarycentricCoordinates();
+  spirv_features.xenos_sample_positions =
+      command_processor_.render_target_cache_->xenos_sample_positions_used();
   // Metal fast-math doesn't guarantee IEEE NaN/Inf preservation.
   spirv_features.signed_zero_inf_nan_preserve_float32 = false;
   // Metal fast-math flushes denorms.

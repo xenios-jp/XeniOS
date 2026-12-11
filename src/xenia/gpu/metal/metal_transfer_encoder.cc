@@ -1585,6 +1585,8 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
       }
       MTL::RenderPassDescriptor* rp =
           MTL::RenderPassDescriptor::renderPassDescriptor();
+      render_target_cache_.SetRenderPassSamplePositions(
+          rp, uint32_t(dest_texture->sampleCount()));
       if (dest_is_depth) {
         auto* da = rp->depthAttachment();
         da->setTexture(dest_texture);

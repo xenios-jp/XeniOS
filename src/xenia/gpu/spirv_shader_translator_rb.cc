@@ -552,20 +552,38 @@ void SpirvShaderTranslator::InterpolateCentroidsFromRasterCoverage(
             builder_->createBinOp(spv::OpFOrdGreaterThan, type_bool3_,
                                   barycentrics_dy,
                                   builder_->makeNullConstant(type_float3_))));
-    // Metal's default sample positions.
-    static const float kPositions2x[2][2] = {{0.75f, 0.75f}, {0.25f, 0.25f}};
-    static const float kPositions4x[4][2] = {
+    // Metal's default sample positions, or the Xenos ones the render passes
+    // program (always with native 2x).
+    float positions_2x[2][2] = {{0.75f, 0.75f}, {0.25f, 0.25f}};
+    float positions_4x[4][2] = {
         {0.375f, 0.125f}, {0.875f, 0.375f}, {0.125f, 0.625f}, {0.625f, 0.875f}};
+    if (features_.xenos_sample_positions) {
+      int8_t xenos_positions[4][2];
+      draw_util::GetHostSampleXenosPositions(xenos::MsaaSamples::k2X, true,
+                                             false, xenos_positions);
+      for (uint32_t i = 0; i < 2; ++i) {
+        for (uint32_t j = 0; j < 2; ++j) {
+          positions_2x[i][j] = 0.5f + float(xenos_positions[i][j]) / 16.0f;
+        }
+      }
+      draw_util::GetHostSampleXenosPositions(xenos::MsaaSamples::k4X, true,
+                                             false, xenos_positions);
+      for (uint32_t i = 0; i < 4; ++i) {
+        for (uint32_t j = 0; j < 2; ++j) {
+          positions_4x[i][j] = 0.5f + float(xenos_positions[i][j]) / 16.0f;
+        }
+      }
+    }
     spv::Id covered = input_mask;
     for (uint32_t i = 0; i < 4; ++i) {
       spv::Id offsets[2];
       for (uint32_t j = 0; j < 2; ++j) {
         spv::Id offset_4x =
-            builder_->makeFloatConstant(kPositions4x[i][j] - 0.5f);
+            builder_->makeFloatConstant(positions_4x[i][j] - 0.5f);
         offsets[j] =
             i < 2 ? builder_->createTriOp(
                         spv::OpSelect, type_float_, host_4x, offset_4x,
-                        builder_->makeFloatConstant(kPositions2x[i][j] - 0.5f))
+                        builder_->makeFloatConstant(positions_2x[i][j] - 0.5f))
                   : offset_4x;
       }
       spv::Id sample_barycentrics = builder_->createBinOp(

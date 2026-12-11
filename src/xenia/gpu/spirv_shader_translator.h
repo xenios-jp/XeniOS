@@ -763,6 +763,9 @@ class SpirvShaderTranslator : public ShaderTranslator {
     // so a later draw covering a sample would move an earlier fragment's
     // centroid.
     bool centroid_from_raster_coverage = false;
+    // The host rasterizes at the Xenos sample positions
+    // (draw_util::GetHostSampleXenosPositions) rather than its default ones.
+    bool xenos_sample_positions = false;
     // Host render targets can be read in the pixel shader in raster order
     // (Metal framebuffer fetch through spirv2air), so 8_8_8_8_GAMMA targets
     // are stored as the console's 8-bit piecewise linear gamma and blended in

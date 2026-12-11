@@ -252,6 +252,16 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
 
   // Whether 2x MSAA is supported on this device.
   bool msaa_2x_supported() const { return msaa_2x_supported_; }
+  // Whether multisampled passes rasterize at the Xenos sample positions.
+  bool xenos_sample_positions_used() const {
+    return xenos_sample_positions_used_;
+  }
+  // Programs the Xenos sample positions for a pass whose attachments have
+  // sample_count host samples. Every pass over a multisampled render target
+  // uses them, so its depth is always read with the positions it was written
+  // with.
+  void SetRenderPassSamplePositions(MTL::RenderPassDescriptor* pass_descriptor,
+                                    uint32_t sample_count) const;
 
   // Whether gamma render targets use UNORM16 storage (separate from sRGB).
   // When true, gamma correction is done in shaders rather than via sRGB format.
@@ -526,6 +536,7 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // stencil write (bit 8) and the mask.
   std::unordered_map<uint32_t, MTL::DepthStencilState*> retarget_clear_states_;
   bool msaa_2x_supported_ = true;
+  bool xenos_sample_positions_used_ = false;
 
   // Current render targets - updated by base class Update() call
 
