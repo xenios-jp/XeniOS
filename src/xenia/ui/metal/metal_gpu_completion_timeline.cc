@@ -68,6 +68,15 @@ bool MetalGPUCompletionTimeline::SignalAndAdvance(
   const uint64_t submission = GetUpcomingSubmission();
   if (shared_event_) {
     command_buffer->encodeSignalEvent(shared_event_, submission);
+    // One lost with a GPU hang never signals.
+    command_buffer->addCompletedHandler(
+        [event = NS::RetainPtr(shared_event_),
+         submission](MTL::CommandBuffer* completed) {
+          if (completed->status() != MTL::CommandBufferStatusCompleted &&
+              event->signaledValue() < submission) {
+            event->setSignaledValue(submission);
+          }
+        });
   } else {
     command_buffer->addCompletedHandler([this,
                                          submission](MTL::CommandBuffer*) {

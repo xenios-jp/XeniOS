@@ -644,6 +644,7 @@ bool MetalCommandProcessor::TryWriteShaderDoneFence(uint32_t address,
       // published without a submission of its own.
       copy_resolve_writes_pending_ = true;
       shader_done_fence_last_submission_ = submission_current_;
+      command_buffer_fences_.emplace_back(address, value);
       return true;
     }
   }
@@ -653,6 +654,33 @@ bool MetalCommandProcessor::TryWriteShaderDoneFence(uint32_t address,
   AwaitAllQueueOperationsCompletion();
   NoteGpuWait(GpuWaitReason::kShaderDoneFence, wait_start_ns);
   return false;
+}
+
+void MetalCommandProcessor::OnFencesCompleted(uint64_t id, bool succeeded) {
+  std::lock_guard<std::mutex> lock(submitted_fences_mutex_);
+  const auto submitted = std::find_if(
+      submitted_fences_.begin(), submitted_fences_.end(),
+      [id](const SubmittedFences& fences) { return fences.first == id; });
+  if (!succeeded) {
+    for (const auto& [address, value] : submitted->second) {
+      // Unless a later command buffer has written its own there already. Not
+      // all of them count up: titles also keep their place in a ring this way.
+      std::atomic_ref<uint32_t> destination(
+          *memory_->TranslatePhysical<uint32_t*>(address));
+      uint32_t current = destination.load();
+      const bool is_later = std::any_of(
+          submitted + 1, submitted_fences_.end(),
+          [&](const SubmittedFences& later) {
+            return std::find(later.second.begin(), later.second.end(),
+                             std::make_pair(address, current)) !=
+                   later.second.end();
+          });
+      if (!is_later) {
+        destination.compare_exchange_strong(current, value);
+      }
+    }
+  }
+  submitted_fences_.erase(submitted);
 }
 
 void MetalCommandProcessor::EncodeDeferredShaderDoneFences() {
@@ -1741,18 +1769,9 @@ void MetalCommandProcessor::ShutdownContext() {
     NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
     MTL::CommandBuffer* sync_cmd = command_queue_->commandBuffer();
     if (sync_cmd) {
-      uint64_t wait_value = 0;
-      if (wait_shared_event_) {
-        wait_value = ++wait_shared_event_value_;
-        sync_cmd->encodeSignalEvent(wait_shared_event_, wait_value);
-      }
       sync_cmd->commit();
-      if (wait_shared_event_) {
-        wait_shared_event_->waitUntilSignaledValue(
-            wait_value, std::numeric_limits<uint64_t>::max());
-      } else {
-        sync_cmd->waitUntilCompleted();
-      }
+      // Not for a signal, one lost with a GPU hang never gives it.
+      sync_cmd->waitUntilCompleted();
     }
     pool->release();
   }
@@ -5410,6 +5429,25 @@ void MetalCommandProcessor::EndCommandBuffer(CommandBufferKind next_kind) {
     ScheduleSpirvArgumentBufferRelease(current_command_buffer_);
     if (!adaptive_fence_tests_.empty()) {
       AdaptiveJudgeFenceTests();
+    }
+    if (!command_buffer_fences_.empty()) {
+      // The guest waits for these for good if the command buffer is lost with a
+      // GPU hang or timeout, of any app's.
+      pending_completion_handlers_.fetch_add(1, std::memory_order_relaxed);
+      uint64_t id;
+      {
+        std::lock_guard<std::mutex> lock(submitted_fences_mutex_);
+        id = ++last_submitted_fences_;
+        submitted_fences_.emplace_back(
+            id, std::exchange(command_buffer_fences_, {}));
+      }
+      current_command_buffer_->addCompletedHandler(
+          [this, id](MTL::CommandBuffer* completed) {
+            OnFencesCompleted(
+                id, completed->status() == MTL::CommandBufferStatusCompleted);
+            pending_completion_handlers_.fetch_sub(1,
+                                                   std::memory_order_release);
+          });
     }
     current_command_buffer_->commit();
     current_command_buffer_->release();

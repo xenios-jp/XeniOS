@@ -1333,7 +1333,17 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
       *submission_out = submission_id;
     }
     if (shared_event_) {
-      [copy_command_buffer encodeSignalEvent:(id<MTLSharedEvent>)shared_event_ value:submission_id];
+      id<MTLSharedEvent> shared_event = (id<MTLSharedEvent>)shared_event_;
+      [copy_command_buffer encodeSignalEvent:shared_event value:submission_id];
+      // One lost with a GPU hang, of any app's, never signals, and what waits
+      // for it on this same queue would hold up everything after it forever.
+      [copy_command_buffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+        if (completed.status != MTLCommandBufferStatusCompleted &&
+            shared_event.signaledValue < submission_id) {
+          XELOGW("MetalPresenter: a copy of the picture was lost");
+          shared_event.signaledValue = submission_id;
+        }
+      }];
     }
 
     [copy_command_buffer commit];

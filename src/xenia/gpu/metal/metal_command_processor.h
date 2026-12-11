@@ -889,6 +889,16 @@ class MetalCommandProcessor : public CommandProcessor,
   // wait clears it.
   bool commit_after_drain_armed_ = false;
   uint64_t shader_done_fence_last_submission_ = 0;
+  // The fences the current command buffer writes, as address and value, for the
+  // CPU to write if the GPU doesn't.
+  std::vector<std::pair<uint32_t, uint32_t>> command_buffer_fences_;
+  // Those of the command buffers that haven't completed, oldest first.
+  using SubmittedFences =
+      std::pair<uint64_t, std::vector<std::pair<uint32_t, uint32_t>>>;
+  void OnFencesCompleted(uint64_t id, bool succeeded);
+  std::mutex submitted_fences_mutex_;
+  std::deque<SubmittedFences> submitted_fences_;
+  uint64_t last_submitted_fences_ = 0;
   // Between render passes, at a draw about to begin a new one: performs the
   // commits left to a pass end.
   void CommitBetweenRenderPasses();
