@@ -10,11 +10,15 @@
 #include "xenia/gpu/metal/metal_pipeline_archive.h"
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -155,6 +159,82 @@ constexpr size_t kMaxParts = 64;
 // Holds the name of the part being opened, while Metal reads it.
 constexpr char kOpeningMarker[] = "opening";
 
+// Keeps other running copies of the app out of an archive's directory while its
+// parts are opened, dropped or added: Metal ends the app when a part it's
+// opening is deleted, and the opening marker says that a part ended the app
+// only if nobody can be opening one now. The system releases it when the app
+// ends, however it ends. The file is beside the directory, where what's inside
+// is discarded.
+class DirectoryLock {
+ public:
+  explicit DirectoryLock(const std::filesystem::path& dir) {
+    std::filesystem::path path = dir;
+    path += ".lock";
+    file_ = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (file_ < 0) {
+      return;
+    }
+    // Held for as long as it takes to open the parts. The limit is for a copy
+    // that's suspended, or that Metal never returns to.
+    constexpr int kWaitMs = 10000;
+    constexpr int kStepMs = 5;
+    for (int waited = 0; !held_ && waited <= kWaitMs; waited += kStepMs) {
+      held_ = !flock(file_, LOCK_EX | LOCK_NB);
+      if (!held_) {
+        if (errno != EWOULDBLOCK && errno != EINTR) {
+          break;
+        }
+        usleep(kStepMs * 1000);
+      }
+    }
+  }
+  ~DirectoryLock() {
+    if (file_ >= 0) {
+      close(file_);
+    }
+  }
+  DirectoryLock(const DirectoryLock&) = delete;
+  DirectoryLock& operator=(const DirectoryLock&) = delete;
+
+  bool held() const { return held_; }
+
+ private:
+  int file_ = -1;
+  bool held_ = false;
+};
+
+// The index in a part's file name, or false for other files.
+bool PartIndex(const std::filesystem::path& path, uint32_t& index_out) {
+  if (path.extension() != kPartExtension) {
+    return false;
+  }
+  char* end = nullptr;
+  const std::string stem = xe::path_to_utf8(path.stem());
+  index_out = uint32_t(std::strtoul(stem.c_str(), &end, 10));
+  return end && !*end && !stem.empty();
+}
+
+// Where a running copy of the app writes its parts, named <process>.tmp. Metal
+// keeps files of its own beside the one it's writing, and ends the app when
+// they're deleted.
+constexpr char kTempExtension[] = ".tmp";
+
+// Whether |path| is where another running copy of the app writes its parts.
+bool IsInUse(const std::filesystem::path& path) {
+#if XE_PLATFORM_IOS
+  return false;
+#else
+  if (path.extension() != kTempExtension) {
+    return false;
+  }
+  char* end = nullptr;
+  const std::string stem = xe::path_to_utf8(path.stem());
+  const pid_t pid = pid_t(std::strtol(stem.c_str(), &end, 10));
+  return !*end && pid > 0 && pid != getpid() &&
+         (!kill(pid, 0) || errno == EPERM);
+#endif  // XE_PLATFORM_IOS
+}
+
 }  // namespace
 
 MTL::BinaryArchive* MetalPipelineArchive::NewArchive(
@@ -214,6 +294,12 @@ void MetalPipelineArchive::Open(MTL::Device* device,
   std::lock_guard<std::mutex> lock(mutex_);
   std::error_code ec;
   std::filesystem::create_directories(dir, ec);
+  DirectoryLock directory_lock(dir);
+  if (!directory_lock.held()) {
+    XELOGW(
+        "Metal pipeline archive: can't lock its directory, going without it");
+    return;
+  }
   device_ = device;
   dir_ = dir;
   cancel_save_ = false;
@@ -235,18 +321,14 @@ void MetalPipelineArchive::Open(MTL::Device* device,
   }
   for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
     const std::filesystem::path& path = entry.path();
-    if (path.extension() == kPartExtension) {
-      char* end = nullptr;
-      const std::string stem = xe::path_to_utf8(path.stem());
-      const unsigned long index = std::strtoul(stem.c_str(), &end, 10);
-      if (end && !*end && !stem.empty()) {
-        files.emplace_back(uint32_t(index), path);
-        continue;
-      }
+    uint32_t index;
+    if (PartIndex(path, index)) {
+      files.emplace_back(index, path);
+      continue;
     }
-    if (path.filename() != "archive.id") {
+    if (path.filename() != "archive.id" && !IsInUse(path)) {
       // A part a save was writing when the app stopped.
-      std::filesystem::remove(path, ec);
+      std::filesystem::remove_all(path, ec);
     }
   }
   if (files.size() > kMaxParts) {
@@ -329,35 +411,53 @@ size_t MetalPipelineArchive::WriteParts(
     }
     added += additions[i](archive) ? 1 : 0;
   }
-  const std::filesystem::path path =
-      dir_ / fmt::format("{:05}{}", next_part_, kPartExtension);
-  // Written beside it and renamed: a part is never left half written.
-  const std::filesystem::path temp_path =
-      dir_ / fmt::format("{:05}.{}.tmp", next_part_, getpid());
+  // Written elsewhere and renamed: a part is never left half written.
+  const std::filesystem::path temp_dir =
+      dir_ / fmt::format("{}{}", getpid(), kTempExtension);
+  const std::filesystem::path temp_path = temp_dir / "part";
   std::error_code ec;
+  std::filesystem::create_directories(temp_dir, ec);
   error = nullptr;
-  bool written = added && archive->serializeToURL(FileUrl(temp_path), &error) &&
-                 (std::filesystem::rename(temp_path, path, ec), !ec);
+  bool written = added && archive->serializeToURL(FileUrl(temp_path), &error);
   // The collecting archive holds what it compiled in memory; the part reopened
   // from its file is mapped instead.
   archive->release();
-  if (written && !HasRoomToOpen(path)) {
-    // Saved for the next launch.
-    ++next_part_;
-    return (end - begin) - added;
-  }
-  if (written) {
-    MTL::BinaryArchive* part = OpenPart(path, &error);
-    if (part) {
+  {
+    DirectoryLock directory_lock(dir_);
+    if (!directory_lock.held()) {
+      std::filesystem::remove_all(temp_dir, ec);
+      return end - begin;
+    }
+    // Past what other copies of the app saved meanwhile.
+    for (const auto& entry : std::filesystem::directory_iterator(dir_, ec)) {
+      uint32_t index;
+      if (PartIndex(entry.path(), index)) {
+        next_part_ = std::max(next_part_, index + 1);
+      }
+    }
+    const std::filesystem::path path =
+        dir_ / fmt::format("{:05}{}", next_part_, kPartExtension);
+    if (written) {
+      std::filesystem::rename(temp_path, path, ec);
+      written = !ec;
+    }
+    std::filesystem::remove_all(temp_dir, ec);
+    if (written && !HasRoomToOpen(path)) {
+      // Saved for the next launch.
       ++next_part_;
-      std::lock_guard<std::mutex> lock(mutex_);
-      parts_.push_back(part);
-      UpdateArchivesArray();
       return (end - begin) - added;
     }
-    std::filesystem::remove(path, ec);
-  } else {
-    std::filesystem::remove(temp_path, ec);
+    if (written) {
+      MTL::BinaryArchive* part = OpenPart(path, &error);
+      if (part) {
+        ++next_part_;
+        std::lock_guard<std::mutex> lock(mutex_);
+        parts_.push_back(part);
+        UpdateArchivesArray();
+        return (end - begin) - added;
+      }
+      std::filesystem::remove(path, ec);
+    }
   }
   if (!added) {
     return end - begin;
