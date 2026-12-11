@@ -1038,7 +1038,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   if (!window_offset_tiles) {
     strip_height_used = height_used;
   }
-  if (!strip_merge_active_) {
+  if (!strip_merge_active_ && draw_extent_estimator_.is_last_max_y_certain()) {
     last_update_height_used_ = height_used;
   }
 

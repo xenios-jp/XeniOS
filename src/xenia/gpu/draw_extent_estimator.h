@@ -48,6 +48,10 @@ class DrawExtentEstimator {
   uint32_t EstimateMaxY(bool try_to_estimate_vertex_max_y,
                         const Shader& vertex_shader,
                         bool window_offset_in_edram);
+  // Whether nothing of the last EstimateMaxY's draw can be below what it
+  // returned: not so when that came from vertices that don't tell for sure.
+  // What's claimed of the EDRAM can be a guess, what's left undrawn can't.
+  bool is_last_max_y_certain() const { return is_last_max_y_certain_; }
 
   // For the clear quad rule: the exported positions of the last draw whose
   // vertex shader ran on the CPU, when it had at most kMaxLastVertices
@@ -107,6 +111,10 @@ class DrawExtentEstimator {
   ShaderInterpreter shader_interpreter_;
 
   LastVertexPositions last_vertex_positions_;
+
+  bool is_last_max_y_certain_ = true;
+  // Of the last EstimateVertexMaxY.
+  bool is_vertex_max_y_certain_ = true;
 };
 
 }  // namespace gpu

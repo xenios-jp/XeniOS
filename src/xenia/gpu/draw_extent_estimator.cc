@@ -10,6 +10,7 @@
 #include "xenia/gpu/draw_extent_estimator.h"
 
 #include <cfloat>
+#include <cmath>
 #include <limits>
 
 #include "xenia/base/assert.h"
@@ -83,6 +84,8 @@ uint32_t DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader,
   SCOPE_profile_cpu_f("gpu");
 
   const RegisterFile& regs = register_file_;
+
+  is_vertex_max_y_certain_ = true;
 
   auto vgt_draw_initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
   if (!vgt_draw_initiator.num_indices) {
@@ -193,6 +196,26 @@ uint32_t DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader,
 
   float max_y = -FLT_MAX;
 
+  // The vertices bound what has straight edges between them. Lines have a
+  // width, and the fourth corner of a rectangle isn't among its vertices: it's
+  // within their bounds only if the sides are along the axes.
+  const bool is_rectangle_list =
+      vgt_draw_initiator.prim_type == xenos::PrimitiveType::kRectangleList;
+  switch (vgt_draw_initiator.prim_type) {
+    case xenos::PrimitiveType::kPointList:
+    case xenos::PrimitiveType::kTriangleList:
+    case xenos::PrimitiveType::kTriangleFan:
+    case xenos::PrimitiveType::kTriangleStrip:
+    case xenos::PrimitiveType::kRectangleList:
+    case xenos::PrimitiveType::kQuadList:
+    case xenos::PrimitiveType::kQuadStrip:
+      break;
+    default:
+      is_vertex_max_y_certain_ = false;
+      break;
+  }
+  float rectangle_x[3], rectangle_y[3];
+
   shader_interpreter_.SetShader(vertex_shader);
 
   PositionYExportSink position_y_export_sink;
@@ -215,6 +238,8 @@ uint32_t DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader,
       }
       if (pa_su_sc_mode_cntl.multi_prim_ib_ena && vertex_index == reset_index) {
         positions.valid = false;
+        // Where the next rectangle starts isn't followed.
+        is_vertex_max_y_certain_ &= !is_rectangle_list;
         continue;
       }
     } else {
@@ -255,17 +280,48 @@ uint32_t DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader,
     }
     if (position_y_export_sink.vertex_kill().has_value() &&
         (position_y_export_sink.vertex_kill().value() & ~(UINT32_C(1) << 31))) {
+      // What it's a part of may still be drawn.
+      is_vertex_max_y_certain_ = false;
       continue;
     }
     if (!position_y_export_sink.position_y().has_value()) {
+      is_vertex_max_y_certain_ = false;
       continue;
     }
     float vertex_y = position_y_export_sink.position_y().value();
     if (!pa_cl_vte_cntl.vtx_xy_fmt) {
       if (!position_y_export_sink.position_w().has_value()) {
+        is_vertex_max_y_certain_ = false;
         continue;
       }
-      vertex_y /= position_y_export_sink.position_w().value();
+      const float vertex_w = position_y_export_sink.position_w().value();
+      // Behind the eye, what's between vertices goes past them.
+      is_vertex_max_y_certain_ &= vertex_w > 0.0f;
+      vertex_y /= vertex_w;
+    }
+    is_vertex_max_y_certain_ &= std::isfinite(vertex_y);
+    if (is_rectangle_list && is_vertex_max_y_certain_) {
+      if (!position_y_export_sink.position_x().has_value()) {
+        is_vertex_max_y_certain_ = false;
+      } else {
+        const uint32_t corner = i % 3;
+        rectangle_x[corner] = position_y_export_sink.position_x().value();
+        if (!pa_cl_vte_cntl.vtx_xy_fmt) {
+          rectangle_x[corner] /= position_y_export_sink.position_w().value();
+        }
+        rectangle_y[corner] = vertex_y;
+        if (corner == 2) {
+          bool is_along_axes = false;
+          for (uint32_t j = 0; j < 3; ++j) {
+            const uint32_t a = (j + 1) % 3, b = (j + 2) % 3;
+            is_along_axes |= (rectangle_x[j] == rectangle_x[a] &&
+                              rectangle_y[j] == rectangle_y[b]) ||
+                             (rectangle_x[j] == rectangle_x[b] &&
+                              rectangle_y[j] == rectangle_y[a]);
+          }
+          is_vertex_max_y_certain_ &= is_along_axes;
+        }
+      }
     }
 
     vertex_y = vertex_y * viewport_y_scale + viewport_y_offset;
@@ -327,6 +383,7 @@ uint32_t DrawExtentEstimator::EstimateMaxY(bool try_to_estimate_vertex_max_y,
   SCOPE_profile_cpu_f("gpu");
 
   ResetLastDraw();
+  is_last_max_y_certain_ = true;
   const RegisterFile& regs = register_file_;
 
   auto pa_sc_window_offset = regs.Get<reg::PA_SC_WINDOW_OFFSET>();
@@ -376,8 +433,12 @@ uint32_t DrawExtentEstimator::EstimateMaxY(bool try_to_estimate_vertex_max_y,
         }
       }
       if (estimate_vertex_max_y) {
-        max_y = std::min(
-            max_y, EstimateVertexMaxY(vertex_shader, window_offset_in_edram));
+        const uint32_t vertex_max_y =
+            EstimateVertexMaxY(vertex_shader, window_offset_in_edram);
+        if (vertex_max_y < max_y) {
+          max_y = vertex_max_y;
+          is_last_max_y_certain_ = is_vertex_max_y_certain_;
+        }
       }
     }
   } else {
