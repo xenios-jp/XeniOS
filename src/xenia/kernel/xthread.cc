@@ -46,6 +46,10 @@ DEFINE_int64(main_xthread_stack_size_multiplier_hack, 1,
 namespace xe {
 namespace kernel {
 
+// How long a thread created for another processor waits before it starts, as
+// that processor is interrupted on the console (XThread::Create).
+constexpr auto kCrossCpuStartDelay = std::chrono::microseconds(100);
+
 const uint32_t XAPC::kSize;
 const uint32_t XAPC::kDummyKernelRoutine;
 const uint32_t XAPC::kDummyRundownRoutine;
@@ -464,9 +468,20 @@ X_STATUS XThread::Create() {
     fiber_exit_event_ = xe::threading::Event::CreateManualResetEvent(false);
     xe::threading::Fiber::CreationParameters fiber_params;
     fiber_params.stack_size = 16_MiB;
-    fiber_ = xe::threading::Fiber::Create(fiber_params, [this]() {
+    // On the console a thread for another processor starts only once that
+    // processor has been interrupted, by when its creator is back in its own
+    // code. Games rely on it, e.g. 575207D7 stores what the thread reads
+    // first right after the call returns.
+    const XThread* creator = GetCurrentFiberThread();
+    const bool starts_late =
+        creator && creator->active_cpu() != cpu_index &&
+        !(creation_params_.creation_flags & X_CREATE_SUSPENDED);
+    fiber_ = xe::threading::Fiber::Create(fiber_params, [this, starts_late]() {
       // Terminated before the first dispatch.
       kernel_state()->guest_scheduler()->ExitIfTerminated();
+      if (starts_late) {
+        xe::threading::DeadlineSleep(kCrossCpuStartDelay);
+      }
       running_ = true;
       // Never returns: Execute() ends in Exit(), which hands us to the
       // scheduler and yields to the dispatcher forever.
@@ -540,15 +555,6 @@ X_STATUS XThread::Create() {
   // Notify processor of our creation.
   emulator()->processor()->OnThreadCreated(handle(), thread_state_, this);
 
-  if ((creation_params_.creation_flags & X_CREATE_SUSPENDED) == 0) {
-    // Start the thread now that we're all setup.
-    if (fiber_) {
-      kernel_state()->guest_scheduler()->MarkReady(this);
-    } else {
-      thread_->Resume();
-    }
-  }
-
   if (fiber_) {
     XELOGI(
         "GuestScheduler: created tid={:08X} '{}' prio={} cpu={} entry={:08X} "
@@ -557,6 +563,15 @@ X_STATUS XThread::Create() {
         static_cast<uint32_t>(guest_object<X_KTHREAD>()->current_cpu),
         creation_params_.start_address, creation_params_.start_context,
         (creation_params_.creation_flags & X_CREATE_SUSPENDED) ? 1 : 0);
+  }
+
+  if ((creation_params_.creation_flags & X_CREATE_SUSPENDED) == 0) {
+    // Start the thread now that we're all setup.
+    if (fiber_) {
+      kernel_state()->guest_scheduler()->MarkReady(this);
+    } else {
+      thread_->Resume();
+    }
   }
 
   return X_STATUS_SUCCESS;
