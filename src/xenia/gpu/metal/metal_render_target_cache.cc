@@ -327,7 +327,7 @@ void MetalRenderTargetCache::RenderTargetReused(RenderTarget& render_target,
   }
   render_target_map_[render_target.key().key] = &metal_render_target;
   // Cleared on the first use like a new one.
-  metal_render_target.SetNeedsInitialClear(true);
+  metal_render_target.SetContentsUndefined();
 }
 
 bool MetalRenderTargetCache::PerformStripMergeTransfers(
@@ -1131,6 +1131,17 @@ void MetalRenderTargetCache::SetRenderPassArea(
     return;
   }
   if (pass_descriptor != cached_render_pass_descriptor_) {
+    pass_descriptor->setRenderTargetWidth(0);
+    pass_descriptor->setRenderTargetHeight(0);
+    return;
+  }
+  // The first clear has to reach the whole backing.
+  bool contents_undefined =
+      current_depth_target_ && current_depth_target_->contents_undefined();
+  for (const MetalRenderTarget* color_target : current_color_targets_) {
+    contents_undefined |= color_target && color_target->contents_undefined();
+  }
+  if (contents_undefined) {
     pass_descriptor->setRenderTargetWidth(0);
     pass_descriptor->setRenderTargetHeight(0);
     return;

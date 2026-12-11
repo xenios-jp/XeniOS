@@ -1108,6 +1108,7 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
       dest_metal_rt->StartComponentTracking();
     }
     const bool dest_needed_initial_clear = dest_metal_rt->needs_initial_clear();
+    bool dest_contents_undefined = dest_metal_rt->contents_undefined();
     if (dest_needed_initial_clear) {
       dest_metal_rt->SetNeedsInitialClear(false);
       if (output) {
@@ -1276,6 +1277,38 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
     auto ensure_blit_encoder = [&]() -> MTL::BlitCommandEncoder* {
       if (!blit_encoder) {
         command_processor_.EndSharedComputeEncoder(cmd);
+        if (dest_contents_undefined) {
+          // The first clear of a new target goes ahead of the copies into it.
+          MTL::RenderPassDescriptor* rp =
+              MTL::RenderPassDescriptor::renderPassDescriptor();
+          if (dest_is_depth) {
+            auto* da = rp->depthAttachment();
+            da->setTexture(dest_texture);
+            da->setLoadAction(MTL::LoadActionClear);
+            da->setStoreAction(MTL::StoreActionStore);
+            da->setClearDepth(1.0);
+            if (MTL::Texture* stencil =
+                    dest_metal_rt->stencil_attachment_texture()) {
+              auto* sa = rp->stencilAttachment();
+              sa->setTexture(stencil);
+              sa->setLoadAction(MTL::LoadActionClear);
+              sa->setStoreAction(MTL::StoreActionStore);
+              sa->setClearStencil(0);
+            }
+          } else {
+            auto* ca = rp->colorAttachments()->object(0);
+            ca->setTexture(dest_texture);
+            ca->setLoadAction(MTL::LoadActionClear);
+            ca->setStoreAction(MTL::StoreActionStore);
+            ca->setClearColor(MTL::ClearColor(0.0, 0.0, 0.0, 0.0));
+          }
+          MTL::RenderCommandEncoder* clear = cmd->renderCommandEncoder(rp);
+          if (!clear) {
+            return nullptr;
+          }
+          clear->endEncoding();
+          dest_contents_undefined = false;
+        }
         blit_encoder = cmd->blitCommandEncoder();
       }
       return blit_encoder;
@@ -1540,6 +1573,12 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
       transfer_load_action = MTL::LoadActionClear;
     } else if (transfer_pass_load_dontcare) {
       transfer_load_action = MTL::LoadActionDontCare;
+    } else if (dest_contents_undefined) {
+      // The first clear of a new target, for what the transfers don't write.
+      transfer_load_action = MTL::LoadActionClear;
+      resolve_clear_depth = 1.0;
+      resolve_clear_stencil = 0;
+      resolve_clear_color = MTL::ClearColor(0.0, 0.0, 0.0, 0.0);
     }
 
     // A clear the load action performs, with nothing else to draw into the
@@ -1556,6 +1595,9 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
             float(resolve_clear_color.red), float(resolve_clear_color.green),
             float(resolve_clear_color.blue), float(resolve_clear_color.alpha)};
         dest_metal_rt->DeferColorClear(color);
+      }
+      if (dest_contents_undefined) {
+        dest_metal_rt->SetContentsUndefined();
       }
       dest_metal_rt->NoteDeferredClearRows(
           render_target_cache_.GetRenderTargetOwnedHeight(dest_key));
@@ -1624,13 +1666,15 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
         }
       }
       // The transfers and the clear are inside what the destination owns.
-      render_target_cache_.RestrictRenderArea(
-          rp, &dest_key, 1,
-          resolve_clear_needed
-              ? (resolve_clear_rectangle->y_pixels +
-                 resolve_clear_rectangle->height_pixels) *
-                    render_target_cache_.draw_resolution_scale_y()
-              : 0);
+      if (!dest_contents_undefined) {
+        render_target_cache_.RestrictRenderArea(
+            rp, &dest_key, 1,
+            resolve_clear_needed
+                ? (resolve_clear_rectangle->y_pixels +
+                   resolve_clear_rectangle->height_pixels) *
+                      render_target_cache_.draw_resolution_scale_y()
+                : 0);
+      }
       transfer_encoder_area_height = uint32_t(rp->renderTargetHeight());
       command_processor_.EndSharedComputeEncoder(cmd);
       transfer_encoder = cmd->renderCommandEncoder(rp);
@@ -1642,6 +1686,9 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
     // all.
     if (resolve_clear_via_load_action && !ensure_transfer_encoder()) {
       dest_metal_rt->SetNeedsInitialClear(dest_needed_initial_clear);
+      if (dest_contents_undefined) {
+        dest_metal_rt->SetContentsUndefined();
+      }
       if (output) {
         output->render_pass_descriptor_dirty = true;
       }

@@ -1294,14 +1294,15 @@ bool MetalRenderTargetCache::QueueOrPerformUpdateTransfers(
     if (queue_rotated) {
       pending_draw_pass_full_overwrite_mask_ |= uint32_t(1) << i;
     }
-    // The transfer draws supersede the clear the descriptor would have done,
-    // matching what the standalone path does with the flag. A deferred
-    // resolve clear still covers what they don't, so the pass keeps it as
-    // its load action and draws the transfers over it.
+    // Transfers that write the whole target supersede the clear the descriptor
+    // would have done. Otherwise the first clear of a new target, or a
+    // deferred resolve clear, still covers what they don't, so the pass keeps
+    // it as its load action and draws the transfers over it.
     auto* dest_metal_rt =
         static_cast<MetalRenderTarget*>(accumulated_targets[i]);
     if (dest_metal_rt->needs_initial_clear() &&
-        !dest_metal_rt->clear_deferred()) {
+        !dest_metal_rt->clear_deferred() &&
+        (pending_draw_pass_full_overwrite_mask_ & (uint32_t(1) << i))) {
       dest_metal_rt->SetNeedsInitialClear(false);
       render_pass_descriptor_dirty_ = true;
     }
@@ -3048,12 +3049,14 @@ void MetalRenderTargetCache::PerformDeferredClears(MTL::CommandBuffer* cmd) {
     // The clear covers the rows the target owned when the guest cleared it.
     // Rows it has lost since are about to be transferred out of it, so the
     // rows it owns now are not enough.
-    RestrictRenderArea(
-        rp, &key, 1,
-        uint32_t(std::min<uint64_t>(
-            uint64_t(rt->deferred_clear_rows()) *
-                std::max<uint32_t>(1u, draw_resolution_scale_y()),
-            UINT32_MAX)));
+    if (!rt->contents_undefined()) {
+      RestrictRenderArea(
+          rp, &key, 1,
+          uint32_t(std::min<uint64_t>(
+              uint64_t(rt->deferred_clear_rows()) *
+                  std::max<uint32_t>(1u, draw_resolution_scale_y()),
+              UINT32_MAX)));
+    }
     auto* encoder = cmd->renderCommandEncoder(rp);
     if (!encoder) {
       XELOGE(

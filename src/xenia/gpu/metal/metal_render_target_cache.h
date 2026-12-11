@@ -139,6 +139,7 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     void SetNeedsInitialClear(bool needs_initial_clear) {
       needs_initial_clear_ = needs_initial_clear;
       if (!needs_initial_clear) {
+        contents_undefined_ = false;
         clear_deferred_ = false;
         deferred_clear_rows_ = 0;
         clear_depth_ = 1.0f;
@@ -146,6 +147,16 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
         clear_color_[0] = clear_color_[1] = clear_color_[2] = clear_color_[3] =
             0.0f;
       }
+    }
+    // Nothing has written the whole backing since it was created, and Metal
+    // doesn't promise zeros: the pass that performs the first clear has to
+    // reach every row, not only the rows owned or drawn to. EDRAM tiles no
+    // target owned before are taken without a transfer, and half floats left
+    // as NaN survive any blending there.
+    bool contents_undefined() const { return contents_undefined_; }
+    void SetContentsUndefined() {
+      needs_initial_clear_ = true;
+      contents_undefined_ = true;
     }
     // A full resolve clear left for the next pass to perform as its clear load
     // action. Unlike a first-bind clear, the target owns EDRAM ranges, so
@@ -218,6 +229,7 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     uint64_t transfer_generation_ = 0;
     uint32_t components_written_since_transfer_ = 0b1111;
     bool needs_initial_clear_ = true;
+    bool contents_undefined_ = false;
     bool clear_deferred_ = false;
     uint32_t deferred_clear_rows_ = 0;
     float clear_depth_ = 1.0f;
