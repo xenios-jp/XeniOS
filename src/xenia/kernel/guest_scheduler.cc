@@ -2355,12 +2355,13 @@ void GuestScheduler::ReportNoProgress() {
       auto* kpcr = context->TranslateVirtualGPR<X_KPCR*>(context->r[13]);
       XELOGW(
           "  CPU {} running tid={:08X} '{}' prio={} last_safepoint={:08X} "
-          "lr={:08X} irql={} preempt_requested={} ready_summary={:#x}",
+          "lr={:08X} irql={} preempt_requested={} ready_summary={:#x} "
+          "callers={}",
           i, running->thread_id(), running->thread_name(),
           ClampPriority(running->priority()),
           uint32_t(context->last_safepoint_pc), uint32_t(context->lr),
           uint32_t(kpcr->current_irql), uint32_t(context->preempt_requested),
-          cpu.ready_summary.load());
+          cpu.ready_summary.load(), FormatGuestCallers(running));
     } else {
       XELOGW("  CPU {} idle, ready_summary={:#x}", i, cpu.ready_summary.load());
     }
