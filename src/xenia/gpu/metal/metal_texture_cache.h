@@ -61,6 +61,7 @@ class MetalTextureCache : public TextureCache {
   // before committing the current command buffer.
   void CommitLoadsAhead();
   void ClearCache() override;
+  void BeginFrame() override;
   void CompletedSubmissionUpdated(uint64_t completed_submission_index) override;
 
   // Pixel format conversion
@@ -514,6 +515,8 @@ class MetalTextureCache : public TextureCache {
   };
   mutable std::array<SamplerParametersMemo, xenos::kTextureFetchConstantCount>
       sampler_parameters_memo_ = {};
+  // The anisotropic_override setting, read once per frame.
+  int32_t anisotropic_override_ = -1;
 
   // Pre-created null textures for invalid bindings (following existing
   // patterns)

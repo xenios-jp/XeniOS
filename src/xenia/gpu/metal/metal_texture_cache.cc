@@ -2767,6 +2767,19 @@ void MetalTextureCache::ClearScaledResolveBuffers() {
   scaled_resolve_current_range_length_scaled_ = 0;
 }
 
+void MetalTextureCache::BeginFrame() {
+  TextureCache::BeginFrame();
+  // It can be changed while the game runs. What was made with the last value
+  // is made again.
+  if (anisotropic_override_ != cvars::anisotropic_override) {
+    anisotropic_override_ = cvars::anisotropic_override;
+    for (SamplerParametersMemo& memo : sampler_parameters_memo_) {
+      memo.valid = false;
+    }
+    OnGatherInputsChanged();
+  }
+}
+
 void MetalTextureCache::CompletedSubmissionUpdated(
     uint64_t completed_submission_index) {
   SCOPE_profile_cpu_f("gpu");
@@ -3319,7 +3332,8 @@ static xenos::ClampMode NormalizeClampModeStatic(xenos::ClampMode clamp_mode) {
 static MetalTextureCache::SamplerParameters BuildSamplerParametersFromFetch(
     const RegisterFile& regs, uint32_t fetch_constant,
     xenos::TextureFilter req_mag_filter, xenos::TextureFilter req_min_filter,
-    xenos::TextureFilter req_mip_filter, xenos::AnisoFilter req_aniso_filter) {
+    xenos::TextureFilter req_mip_filter, xenos::AnisoFilter req_aniso_filter,
+    int32_t anisotropic_override) {
   xenos::xe_gpu_texture_fetch_t fetch = regs.GetTextureFetch(fetch_constant);
 
   MetalTextureCache::SamplerParameters parameters;
@@ -3340,11 +3354,17 @@ static MetalTextureCache::SamplerParameters BuildSamplerParametersFromFetch(
     parameters.border_color = xenos::BorderColor::k_ABGR_Black;
   }
 
-  uint32_t base_page, mip_min_level;
-  texture_util::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr,
-                                                 nullptr, &base_page, nullptr,
-                                                 &mip_min_level, nullptr);
+  uint32_t base_page, mip_min_level, mip_max_level;
+  texture_util::GetSubresourcesFromFetchConstant(
+      fetch, nullptr, nullptr, nullptr, &base_page, nullptr, &mip_min_level,
+      &mip_max_level);
 
+  xenos::TextureFilter mag_filter =
+      req_mag_filter == xenos::TextureFilter::kUseFetchConst ? fetch.mag_filter
+                                                             : req_mag_filter;
+  xenos::TextureFilter min_filter =
+      req_min_filter == xenos::TextureFilter::kUseFetchConst ? fetch.min_filter
+                                                             : req_min_filter;
   xenos::TextureFilter mip_filter =
       req_mip_filter == xenos::TextureFilter::kUseFetchConst ? fetch.mip_filter
                                                              : req_mip_filter;
@@ -3362,6 +3382,16 @@ static MetalTextureCache::SamplerParameters BuildSamplerParametersFromFetch(
       req_aniso_filter == xenos::AnisoFilter::kUseFetchConst
           ? fetch.aniso_filter
           : req_aniso_filter;
+  // Apply anisotropic override, but only for mipmapped textures that are
+  // already using bilinear/trilinear filtering.
+  if (anisotropic_override > -1 && anisotropic_override < 6 &&
+      mip_max_level > mip_min_level &&
+      mag_filter == xenos::TextureFilter::kLinear &&
+      min_filter == xenos::TextureFilter::kLinear &&
+      (mip_filter == xenos::TextureFilter::kPoint ||
+       mip_filter == xenos::TextureFilter::kLinear)) {
+    aniso_filter = xenos::AnisoFilter(anisotropic_override);
+  }
   aniso_filter = std::min(aniso_filter, xenos::AnisoFilter::kMax_16_1);
   parameters.aniso_filter = aniso_filter;
 
@@ -3371,18 +3401,8 @@ static MetalTextureCache::SamplerParameters BuildSamplerParametersFromFetch(
     // Metal supports mip filtering independently of anisotropy.
     parameters.mip_linear = mip_filter == xenos::TextureFilter::kLinear;
   } else {
-    xenos::TextureFilter mag_filter =
-        req_mag_filter == xenos::TextureFilter::kUseFetchConst
-            ? fetch.mag_filter
-            : req_mag_filter;
     parameters.mag_linear = mag_filter == xenos::TextureFilter::kLinear;
-
-    xenos::TextureFilter min_filter =
-        req_min_filter == xenos::TextureFilter::kUseFetchConst
-            ? fetch.min_filter
-            : req_min_filter;
     parameters.min_linear = min_filter == xenos::TextureFilter::kLinear;
-
     parameters.mip_linear = mip_filter == xenos::TextureFilter::kLinear;
   }
 
@@ -3409,7 +3429,8 @@ MetalTextureCache::SamplerParameters MetalTextureCache::GetSamplerParameters(
   memo.filters = filters;
   memo.parameters = BuildSamplerParametersFromFetch(
       register_file(), binding.fetch_constant, binding.mag_filter,
-      binding.min_filter, binding.mip_filter, binding.aniso_filter);
+      binding.min_filter, binding.mip_filter, binding.aniso_filter,
+      anisotropic_override_);
   memo.valid = true;
   return memo.parameters;
 }
