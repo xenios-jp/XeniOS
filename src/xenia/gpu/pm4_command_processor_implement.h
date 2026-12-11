@@ -1170,6 +1170,11 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
     }
   } while (!matched);
 
+  // What the guest wrote before the value, such as the commands that follow,
+  // must not be what was there before.
+  if (is_memory) {
+    std::atomic_thread_fence(std::memory_order_acquire);
+  }
   return true;
 }
 XE_NOINLINE
