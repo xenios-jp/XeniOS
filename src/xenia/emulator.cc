@@ -25,6 +25,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/debugging.h"
 #include "xenia/base/exception_handler.h"
+#include "xenia/base/filesystem.h"
 #include "xenia/base/literals.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/mapped_memory.h"
@@ -772,10 +773,11 @@ Emulator::FileSignatureType Emulator::GetFileSignature(
     return FileSignatureType::Unknown;
   }
 
-  const uint64_t file_size = std::filesystem::file_size(path);
+  const auto file_info = xe::filesystem::GetInfo(path);
   constexpr int64_t header_size = 4;
 
-  if (file_size < header_size) {
+  if (!file_info || file_info->total_size < header_size) {
+    fclose(file);
     return FileSignatureType::Unknown;
   }
 
@@ -884,8 +886,7 @@ X_STATUS Emulator::LaunchPath(const std::filesystem::path& path,
   }
 
   // A folder is an indie game's extracted package.
-  std::error_code ec;
-  if (std::filesystem::is_directory(path, ec)) {
+  if (xe::filesystem::IsDirectory(path)) {
     return LaunchIndieGame(path);
   }
 
@@ -1201,7 +1202,9 @@ X_STATUS Emulator::LaunchXboxOriginal(const std::filesystem::path& path,
   // As on the console, xbox.xex picks the XeFu build for the game and launches
   // it with the game's path, unless a XeFu build is set to run every game.
   const std::filesystem::path launcher = xefu_path() / cvars::xefu_launcher;
-  if (!std::filesystem::is_regular_file(launcher)) {
+  const auto launcher_info = xe::filesystem::GetInfo(launcher);
+  if (!launcher_info ||
+      launcher_info->type != xe::filesystem::FileInfo::Type::kFile) {
     XELOGE("Original Xbox games run through XeFu, which needs {} in {}",
            cvars::xefu_launcher, xe::strip_pii(xe::path_to_utf8(xefu_path())));
     // Somewhere for the user to copy XeFu to.
@@ -2133,7 +2136,7 @@ const std::filesystem::path Emulator::GetNewDiscPath(std::string window_message,
         // Convert the stored host path to a filesystem path and get its parent
         // directory
         std::filesystem::path game_path = xe::to_path(host_path);
-        if (std::filesystem::exists(game_path)) {
+        if (xe::filesystem::PathExists(game_path)) {
           initial_dir = game_path.parent_path();
           XELOGI("Setting file picker initial directory to game directory: {}",
                  xe::strip_pii(xe::path_to_utf8(initial_dir)));
@@ -2193,7 +2196,7 @@ const std::filesystem::path Emulator::GetNewDiscPath(std::string window_message,
       // in its root, the mount takes the parent directory.
       path = saved_discs[choice].path;
       std::error_code ec;
-      if (!std::filesystem::exists(path, ec)) {
+      if (!xe::filesystem::PathExists(path)) {
         for (const auto& entry : std::filesystem::directory_iterator(
                  saved_discs[choice].path.parent_path(), ec)) {
           if (entry.path().extension() == ".xex") {
@@ -2942,7 +2945,7 @@ X_STATUS Emulator::PrepareLaunch(const std::filesystem::path& path,
         std::pair{"\\Device\\Harddisk0\\SystemExtPartition", "sysext"},
         std::pair{"\\Device\\Harddisk0\\SystemAuxPartition", "sysaux"}}) {
     const auto host_path = system_files_path() / folder;
-    if (!std::filesystem::is_directory(host_path)) {
+    if (!xe::filesystem::IsDirectory(host_path)) {
       continue;
     }
     auto device =

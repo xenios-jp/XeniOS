@@ -160,6 +160,10 @@ struct FileInfo {
 };
 
 std::optional<FileInfo> GetInfo(const std::filesystem::path& path);
+
+// These never throw.
+bool PathExists(const std::filesystem::path& path);
+bool IsDirectory(const std::filesystem::path& path);
 namespace internal {
 // Lists a directory in whatever order the host hands it back, which differs
 // between platforms. Callers want ListFiles.

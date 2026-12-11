@@ -26,6 +26,8 @@
 #if XE_PLATFORM_APPLE
 #include <limits.h>
 #include <mach-o/dyld.h>
+
+#include "xenia/base/filesystem_mac.h"
 #endif
 
 namespace xe {
@@ -45,6 +47,38 @@ std::filesystem::path to_path(const std::u16string_view source) {
 }
 
 namespace filesystem {
+
+namespace {
+
+// stat, or when it is refused, the other ways to the same facts.
+bool StatPath(const std::filesystem::path& path, struct stat* st,
+              bool follow_link = true) {
+  if ((follow_link ? stat(path.c_str(), st) : lstat(path.c_str(), st)) == 0) {
+    return true;
+  }
+  if (errno != EACCES && errno != EPERM) {
+    return false;
+  }
+  const int stat_errno = errno;
+#if XE_PLATFORM_APPLE
+  if (internal::StatByAttributes(path, st, follow_link)) {
+    return true;
+  }
+#endif
+  const int file = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC |
+                                          (follow_link ? 0 : O_NOFOLLOW));
+  if (file >= 0) {
+    const bool found_by_handle = fstat(file, st) == 0;
+    close(file);
+    if (found_by_handle) {
+      return true;
+    }
+  }
+  errno = stat_errno;
+  return false;
+}
+
+}  // namespace
 
 std::filesystem::path GetExecutablePath() {
 #if XE_PLATFORM_APPLE
@@ -170,10 +204,12 @@ bool CreateEmptyFile(const std::filesystem::path& path) {
 
 class PosixFileHandle : public FileHandle {
  public:
-  PosixFileHandle(std::filesystem::path path, int handle, bool append_only)
+  PosixFileHandle(std::filesystem::path path, int handle, bool append_only,
+                  bool read_only)
       : FileHandle(std::move(path)),
         handle_(handle),
-        append_only_(append_only) {}
+        append_only_(append_only),
+        read_only_(read_only) {}
   ~PosixFileHandle() override {
     close(handle_);
     handle_ = -1;
@@ -181,13 +217,23 @@ class PosixFileHandle : public FileHandle {
   bool Read(size_t file_offset, void* buffer, size_t buffer_length,
             size_t* out_bytes_read) override {
     ssize_t out = pread(handle_, buffer, buffer_length, file_offset);
+#if XE_PLATFORM_APPLE
+    if (size_t(out) != buffer_length && read_only_ &&
+        internal::HasLostFileHandler()) {
+      return internal::ReadLostFileRest(
+          path(), handle_, file_offset, static_cast<uint8_t*>(buffer),
+          buffer_length, out, errno, out_bytes_read);
+    }
+#endif
     if (out >= 0) {
       *out_bytes_read = out;
       return true;
-    } else {
-      *out_bytes_read = 0;
-      return false;
     }
+    XELOGE("Reading {} bytes at {} of {} failed: errno {} ({})", buffer_length,
+           file_offset, xe::strip_pii(xe::path_to_utf8(path())), errno,
+           strerror(errno));
+    *out_bytes_read = 0;
+    return false;
   }
   bool Write(size_t file_offset, const void* buffer, size_t buffer_length,
              size_t* out_bytes_written) override {
@@ -217,6 +263,7 @@ class PosixFileHandle : public FileHandle {
  private:
   int handle_ = -1;
   bool append_only_ = false;
+  bool read_only_ = false;
 };
 
 std::unique_ptr<FileHandle> FileHandle::OpenExisting(
@@ -247,6 +294,11 @@ std::unique_ptr<FileHandle> FileHandle::OpenExisting(
     open_access |= O_APPEND;
   }
   int handle = open(path.c_str(), open_access);
+#if XE_PLATFORM_APPLE
+  if (handle == -1 && open_access == O_RDONLY) {
+    handle = internal::ReopenLostFile(path, errno);
+  }
+#endif
   if (handle == -1 && errno == EISDIR) {
     // Win32 hands out a directory handle for any access through
     // FILE_FLAG_BACKUP_SEMANTICS, and neither platform can write file data
@@ -258,13 +310,14 @@ std::unique_ptr<FileHandle> FileHandle::OpenExisting(
     // TODO(benvanik): pick correct response.
     return nullptr;
   }
-  return std::make_unique<PosixFileHandle>(path, handle, append_only);
+  return std::make_unique<PosixFileHandle>(path, handle, append_only,
+                                           open_access == O_RDONLY);
 }
 
 std::optional<FileInfo> GetInfo(const std::filesystem::path& path) {
   FileInfo info{};
   struct stat st;
-  if (stat(path.c_str(), &st) == 0) {
+  if (StatPath(path, &st)) {
     if (S_ISDIR(st.st_mode)) {
       info.type = FileInfo::Type::kDirectory;
       // On Linux st.st_size can have non-zero size (generally 4096) so make 0
@@ -283,29 +336,80 @@ std::optional<FileInfo> GetInfo(const std::filesystem::path& path) {
   return {};
 }
 
+namespace {
+
+struct ListedFile {
+  std::string name;
+  struct stat st;
+  // Set when the listing itself told the type, times and size.
+  bool described;
+  bool link;
+};
+
+}  // namespace
+
 namespace internal {
 
 std::vector<FileInfo> ListFilesUnsorted(const std::filesystem::path& path) {
   std::vector<FileInfo> result;
+  std::vector<ListedFile> files;
+  bool listed = false;
+  int bulk_error = 0;
 
-  DIR* dir = opendir(path.c_str());
-  if (!dir) {
-    return result;
+#if XE_PLATFORM_APPLE
+  const int folder = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (folder >= 0) {
+    listed = internal::ListFolderInBulk(
+        folder, [&files](std::string name, const struct stat* st, bool link) {
+          ListedFile file = {};
+          file.name = std::move(name);
+          if (st) {
+            file.st = *st;
+            file.described = true;
+          }
+          file.link = link;
+          files.push_back(std::move(file));
+        });
+    if (!listed) {
+      bulk_error = errno;
+      files.clear();
+    }
+    close(folder);
+  }
+#endif
+
+  if (!listed) {
+    DIR* dir = opendir(path.c_str());
+    if (!dir) {
+      return result;
+    }
+    // The whole listing is read before anything is asked about the entries:
+    // doing that halfway makes a server send the listing again from the start.
+    while (auto ent = readdir(dir)) {
+      ListedFile file = {};
+      file.name = ent->d_name;
+      file.link = ent->d_type == DT_LNK;
+      files.push_back(std::move(file));
+    }
+    closedir(dir);
   }
 
-  while (auto ent = readdir(dir)) {
-    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+  size_t asked_singly = 0;
+  for (ListedFile& file : files) {
+    if (file.name == "." || file.name == "..") {
       continue;
     }
 
     FileInfo info;
 
-    info.name = ent->d_name;
-    const auto child_path = path / info.name;
-    struct stat st;
-    if (stat(child_path.c_str(), &st) != 0 &&
-        lstat(child_path.c_str(), &st) != 0) {
-      std::memset(&st, 0, sizeof(st));
+    info.name = file.name;
+    struct stat& st = file.st;
+    if (!file.described) {
+      asked_singly += !file.link;
+      const auto child_path = path / info.name;
+      if (!StatPath(child_path, &st) && lstat(child_path.c_str(), &st) != 0) {
+        std::memset(&st, 0, sizeof(st));
+      }
     }
     info.create_timestamp = convertUnixtimeToWinFiletime(st.st_ctime);
     info.access_timestamp = convertUnixtimeToWinFiletime(st.st_atime);
@@ -322,8 +426,18 @@ std::vector<FileInfo> ListFilesUnsorted(const std::filesystem::path& path) {
     }
     result.push_back(info);
   }
-  closedir(dir);
-  return std::move(result);
+#if XE_PLATFORM_APPLE
+  if (asked_singly) {
+    XELOGW(
+        "Listing a folder: {} of {} entries had to be asked one at a time "
+        "(bulk listing error {})",
+        asked_singly, result.size(), bulk_error);
+  }
+#else
+  (void)asked_singly;
+  (void)bulk_error;
+#endif
+  return result;
 }
 
 }  // namespace internal

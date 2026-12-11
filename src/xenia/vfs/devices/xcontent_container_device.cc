@@ -22,11 +22,10 @@ XContentContainerDevice::CreateContentDevice(
     const std::string_view mount_path, const std::filesystem::path& host_path) {
   // The package may be on slow storage, so it's opened and its header read
   // once for the whole mount.
-  std::error_code ec;
   auto file = xe::filesystem::FileHandle::OpenExisting(
       host_path, xe::filesystem::FileAccess::kFileReadData);
   if (!file) {
-    if (!std::filesystem::exists(host_path, ec)) {
+    if (!xe::filesystem::PathExists(host_path)) {
       XELOGE("Path to XContent container does not exist: {}",
              xe::strip_pii(xe::path_to_utf8(host_path)));
     }
@@ -42,10 +41,11 @@ XContentContainerDevice::CreateContentDevice(
       !header->content_header.is_magic_valid()) {
     return nullptr;
   }
-  const uintmax_t file_size = std::filesystem::file_size(host_path, ec);
-  if (ec) {
+  const auto file_info = xe::filesystem::GetInfo(host_path);
+  if (!file_info) {
     return nullptr;
   }
+  const uintmax_t file_size = file_info->total_size;
 
   switch (header->content_metadata.volume_type) {
     case XContentVolumeType::kStfs:
@@ -138,13 +138,8 @@ bool XContentContainerDevice::Initialize() {
 std::unique_ptr<XContentContainerHeader>
 XContentContainerDevice::ReadContainerHeader(
     const std::filesystem::path& file_path) {
-  std::error_code ec;
-  if (!std::filesystem::exists(file_path, ec)) {
-    return {};
-  }
-
-  const uint64_t file_size = std::filesystem::file_size(file_path, ec);
-  if (ec || file_size < sizeof(XContentContainerHeader)) {
+  const auto file_info = xe::filesystem::GetInfo(file_path);
+  if (!file_info || file_info->total_size < sizeof(XContentContainerHeader)) {
     return {};
   }
 

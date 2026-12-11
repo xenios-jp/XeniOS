@@ -10,6 +10,7 @@
 #include "xenia/vfs/devices/host_path_device.h"
 
 #include <algorithm>
+#include <chrono>
 #include <limits>
 #include <system_error>
 
@@ -35,7 +36,7 @@ HostPathDevice::HostPathDevice(const std::string_view mount_path,
 HostPathDevice::~HostPathDevice() = default;
 
 bool HostPathDevice::Initialize() {
-  if (!std::filesystem::exists(host_path_)) {
+  if (!xe::filesystem::PathExists(host_path_)) {
     if (!read_only_) {
       // Create the path.
       std::filesystem::create_directories(host_path_);
@@ -48,7 +49,13 @@ bool HostPathDevice::Initialize() {
   auto root_entry = new HostPathEntry(this, nullptr, "", host_path_);
   root_entry->attributes_ = kFileAttributeDirectory;
   root_entry_ = std::unique_ptr<Entry>(root_entry);
+  const auto start = std::chrono::steady_clock::now();
   PopulateEntry(root_entry);
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - start);
+  if (elapsed.count() >= 250) {
+    XELOGI("HostPathDevice: listed {} in {} ms", mount_path(), elapsed.count());
+  }
 
   return true;
 }

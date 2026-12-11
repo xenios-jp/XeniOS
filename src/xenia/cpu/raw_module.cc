@@ -26,8 +26,9 @@ RawModule::~RawModule() {}
 bool RawModule::LoadFile(uint32_t base_address,
                          const std::filesystem::path& path) {
   FILE* file = xe::filesystem::OpenFile(path, "rb");
+  const auto info = xe::filesystem::GetInfo(path);
   const uint32_t file_length =
-      static_cast<uint32_t>(std::filesystem::file_size(path));
+      info ? static_cast<uint32_t>(info->total_size) : 0;
 
   // Allocate memory.
   // Since we have no real heap just load it wherever.

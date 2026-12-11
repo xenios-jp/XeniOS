@@ -423,7 +423,7 @@ bool ReadConfig(const std::filesystem::path& file_path,
 }
 
 uint32_t LoadGameConfigForFile(const std::filesystem::path& game_path) {
-  if (game_path.empty() || !std::filesystem::exists(game_path)) {
+  if (game_path.empty() || !xe::filesystem::PathExists(game_path)) {
     return 0;
   }
 

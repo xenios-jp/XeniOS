@@ -108,6 +108,15 @@ static bool CollatesBefore(const FileInfo& left, const FileInfo& right) {
          xe::utf8::upper_ascii(xe::path_to_utf8(right.name));
 }
 
+bool PathExists(const std::filesystem::path& path) {
+  return GetInfo(path).has_value();
+}
+
+bool IsDirectory(const std::filesystem::path& path) {
+  const auto info = GetInfo(path);
+  return info && info->type == FileInfo::Type::kDirectory;
+}
+
 std::vector<FileInfo> ListFiles(const std::filesystem::path& path) {
   std::vector<FileInfo> files = internal::ListFilesUnsorted(path);
   std::ranges::sort(files, CollatesBefore);
@@ -140,11 +149,7 @@ std::vector<FileInfo> FilterByName(const std::vector<FileInfo>& files,
 
 std::vector<FileInfo> FindFileWithName(const std::filesystem::path& path,
                                        std::string_view name, bool recursive) {
-  if (!std::filesystem::exists(path)) {
-    return {};
-  }
-
-  if (!std::filesystem::is_directory(path)) {
+  if (!IsDirectory(path)) {
     return {};
   }
 
