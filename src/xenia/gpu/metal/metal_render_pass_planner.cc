@@ -703,6 +703,36 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
   }
 }
 
+namespace {
+// The pixels of a render target with `to` samples whose samples are all in
+// `rectangle` of one with `from` samples and the same base and pitch. Whole
+// EDRAM tile columns only, because depth and color swap a tile's halves.
+template <typename Rectangle>
+bool GetWholeTileColumnRectangle(Rectangle& rectangle, xenos::MsaaSamples from,
+                                 xenos::MsaaSamples to) {
+  const uint32_t from_x = uint32_t(from >= xenos::MsaaSamples::k4X);
+  const uint32_t from_y = uint32_t(from >= xenos::MsaaSamples::k2X);
+  const uint32_t to_x = uint32_t(to >= xenos::MsaaSamples::k4X);
+  const uint32_t to_y = uint32_t(to >= xenos::MsaaSamples::k2X);
+  const uint32_t left = xe::round_up(rectangle.x_pixels << from_x,
+                                     xenos::kEdramTileWidthSamples, false);
+  const uint32_t right =
+      ((rectangle.x_pixels + rectangle.width_pixels) << from_x) /
+      xenos::kEdramTileWidthSamples * xenos::kEdramTileWidthSamples;
+  const uint32_t top = ((rectangle.y_pixels << from_y) + to_y) >> to_y;
+  const uint32_t bottom =
+      ((rectangle.y_pixels + rectangle.height_pixels) << from_y) >> to_y;
+  if (right <= left || bottom <= top) {
+    return false;
+  }
+  rectangle.x_pixels = left >> to_x;
+  rectangle.y_pixels = top;
+  rectangle.width_pixels = (right - left) >> to_x;
+  rectangle.height_pixels = bottom - top;
+  return true;
+}
+}  // namespace
+
 void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
     RenderTarget* const* render_targets) {
   if (constant_contents_.empty() || draw_resolution_scale_x() != 1 ||
@@ -735,9 +765,11 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
     return;
   }
   // One constant behind every transfer, from sources laid out like the
-  // destination (so the constant's rectangle is the same pixels), over whole
-  // rows of the destination that are all it holds.
+  // destination but for the sample count (a 1x target is cleared as a 4x one of
+  // half the size, the same samples), over whole rows of the destination that
+  // are all it holds.
   const ConstantContent* constant = nullptr;
+  Transfer::Rectangle constant_rectangle = {};
   uint32_t start_tiles = UINT32_MAX, end_tiles = 0, tile_count = 0;
   for (const Transfer& transfer : transfers) {
     auto* source = static_cast<MetalRenderTarget*>(transfer.source);
@@ -749,8 +781,11 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
     const RenderTargetKey source_key = source->key();
     if (source_key.base_tiles != dest_key.base_tiles ||
         source_key.pitch_tiles_at_32bpp != dest_key.pitch_tiles_at_32bpp ||
-        source_key.msaa_samples != dest_key.msaa_samples ||
         (!source_key.is_depth && source_key.Is64bpp())) {
+      return;
+    }
+    const bool same_samples = source_key.msaa_samples == dest_key.msaa_samples;
+    if (!same_samples && (source_key.strip_merged || dest_key.strip_merged)) {
       return;
     }
     // Strip merge: the same pixels only between two strip-merged render
@@ -764,6 +799,17 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
         (constant->value != source_constant->value ||
          std::memcmp(&constant->rectangle, &source_constant->rectangle,
                      sizeof(Transfer::Rectangle)))) {
+      return;
+    }
+    if (!constant) {
+      constant_rectangle = source_constant->rectangle;
+      if (!same_samples && !GetWholeTileColumnRectangle(
+                               constant_rectangle, source_key.msaa_samples,
+                               dest_key.msaa_samples)) {
+        return;
+      }
+    } else if (constant->render_target->key().msaa_samples !=
+               source_key.msaa_samples) {
       return;
     }
     constant = source_constant;
@@ -817,8 +863,17 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
   dest->NoteDeferredClearRows(GetRenderTargetOwnedHeight(dest_key));
   deferred_clear_targets_.push_back(dest_key);
   render_pass_descriptor_dirty_ = true;
-  update_cutout_mask_ |= uint32_t(1) << slot;
-  update_cutouts_[slot] = constant->rectangle;
+  // Usually nothing is left, and the transfers need no pass of their own.
+  Transfer::Rectangle rectangles[kMaxBandedRectanglesWithCutout];
+  EraseTransfersIf(
+      last_update_transfers()[slot], [&](const Transfer& transfer) {
+        return !GetTransferRectangles(transfer, dest_key, dest_key.Is64bpp(),
+                                      rectangles, &constant_rectangle);
+      });
+  if (!last_update_transfers()[slot].empty()) {
+    update_cutout_mask_ |= uint32_t(1) << slot;
+    update_cutouts_[slot] = constant_rectangle;
+  }
 }
 
 void MetalRenderTargetCache::NoteDrawWrites() {
