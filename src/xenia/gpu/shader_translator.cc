@@ -751,6 +751,11 @@ void Shader::GatherExecInformation(
     ucode::VertexFetchInstruction& previous_vfetch_full,
     uint32_t& unique_texture_bindings, StringBuffer& ucode_disasm_buffer) {
   instr.Disassemble(&ucode_disasm_buffer);
+  // Without labels, there are no jumps, calls and loops.
+  const bool is_always_reached =
+      instr.type == ParsedExecInstruction::Type::kUnconditional &&
+      label_addresses_.empty() && !may_have_ended_;
+  may_have_ended_ |= instr.is_end;
   uint32_t sequence = instr.sequence;
   for (uint32_t instr_offset = instr.instruction_address;
        instr_offset < instr.instruction_address + instr.instruction_count;
@@ -773,7 +778,7 @@ void Shader::GatherExecInformation(
     } else {
       auto& op = *reinterpret_cast<const AluInstruction*>(op_ptr);
       GatherAluInstructionInformation(op, instr.dword_index, instr_offset,
-                                      ucode_disasm_buffer);
+                                      is_always_reached, ucode_disasm_buffer);
     }
   }
 }
@@ -892,7 +897,8 @@ void Shader::GatherTextureFetchInformation(const TextureFetchInstruction& op,
 
 void Shader::GatherAluInstructionInformation(
     const AluInstruction& op, uint32_t exec_cf_index,
-    uint32_t instruction_address, StringBuffer& ucode_disasm_buffer) {
+    uint32_t instruction_address, bool is_exec_always_reached,
+    StringBuffer& ucode_disasm_buffer) {
   ParsedAluInstruction instr;
   ParseAluInstruction(op, type(), instr);
   instr.Disassemble(&ucode_disasm_buffer);
@@ -906,6 +912,15 @@ void Shader::GatherAluInstructionInformation(
 
   GatherAluResultInformation(instr.vector_and_constant_result, exec_cf_index);
   GatherAluResultInformation(instr.scalar_result, exec_cf_index);
+  if (is_exec_always_reached && !instr.is_predicated) {
+    for (const InstructionResult* result :
+         {&instr.vector_and_constant_result, &instr.scalar_result}) {
+      if (result->storage_target == InstructionStorageTarget::kColor) {
+        always_written_color_components_ |= result->GetUsedWriteMask()
+                                            << (4 * result->storage_index);
+      }
+    }
+  }
   for (size_t i = 0; i < instr.vector_operand_count; ++i) {
     GatherOperandInformation(instr.vector_operands[i]);
   }
@@ -2113,6 +2128,8 @@ void ParseTextureFetchInstruction(const TextureFetchInstruction& op,
       break;
     default:
       assert_unhandled_case(fetch_opcode);
+      // The disassembly prints the name.
+      instr.opcode_name = "unknownFetch";
       return;
   }
 

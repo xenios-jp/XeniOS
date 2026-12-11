@@ -1165,6 +1165,11 @@ class Shader {
   bool writes_color_target(uint32_t i) const {
     return (writes_color_targets() & (uint32_t(1) << i)) != 0;
   }
+  // 4 bits for each color render target: the components written on every
+  // execution path, or at least those known to be.
+  uint32_t always_written_color_components() const {
+    return always_written_color_components_;
+  }
 
   // Host translations with the specified modification bits. Not thread-safe
   // with respect to translation creation/destruction.
@@ -1260,6 +1265,9 @@ class Shader {
   uint32_t writes_interpolators_ = 0;
   uint32_t writes_point_size_edge_flag_kill_vertex_ = 0;
   uint32_t writes_color_targets_ = 0b0000;
+  uint32_t always_written_color_components_ = 0;
+  // While analyzing: what follows may not be reached.
+  bool may_have_ended_ = false;
   bool uses_register_dynamic_addressing_ = false;
   bool kills_pixels_ = false;
   bool uses_texture_fetch_instruction_results_ = false;
@@ -1310,6 +1318,7 @@ class Shader {
   void GatherAluInstructionInformation(const ucode::AluInstruction& op,
                                        uint32_t exec_cf_index,
                                        uint32_t instruction_address,
+                                       bool is_exec_always_reached,
                                        StringBuffer& ucode_disasm_buffer);
   void GatherOperandInformation(const InstructionOperand& operand);
   void GatherFetchResultInformation(const InstructionResult& result,

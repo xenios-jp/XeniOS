@@ -2769,11 +2769,9 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   draw_stand_in_wait_reason_ = nullptr;
   if (render_target_cache_) {
     auto normalized_depth_control = draw_util::GetNormalizedDepthControl(regs);
-    uint32_t ps_writes_color_targets =
-        pixel_shader ? pixel_shader->writes_color_targets() : 0;
-    normalized_color_mask = pixel_shader ? draw_util::GetNormalizedColorMask(
-                                               regs, ps_writes_color_targets)
-                                         : 0;
+    normalized_color_mask =
+        pixel_shader ? draw_util::GetNormalizedColorMask(regs, *pixel_shader)
+                     : 0;
     // Strip merge (strip_merge.h): draws on the strip surface either address
     // the frame (the strip's window, extended to the frame when merging) or
     // the strip's band itself, which the merged first strip replicates into

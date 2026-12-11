@@ -2796,13 +2796,9 @@ uint64_t MetalPipelineCache::PopulatePipelineCompileRequest(
   for (uint32_t i = 0; i < 4; ++i) {
     description.color_formats[i] = uint32_t(color_formats[i]);
   }
-  uint32_t pixel_shader_writes_color_targets =
-      pixel_translation ? pixel_translation->shader().writes_color_targets()
-                        : 0;
   description.normalized_color_mask =
-      pixel_shader_writes_color_targets
-          ? draw_util::GetNormalizedColorMask(regs,
-                                              pixel_shader_writes_color_targets)
+      pixel_translation
+          ? draw_util::GetNormalizedColorMask(regs, pixel_translation->shader())
           : 0;
   for (uint32_t i = 0; i < 4; ++i) {
     // ApplyColorAttachmentState only reads the blend register for a bound RT

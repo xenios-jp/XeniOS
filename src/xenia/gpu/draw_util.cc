@@ -1051,7 +1051,9 @@ int32_t GetWindowOffsetTiles(const RegisterFile& XE_RESTRICT regs,
 }
 
 uint32_t GetNormalizedColorMask(const RegisterFile& regs,
-                                uint32_t pixel_shader_writes_color_targets) {
+                                const Shader& pixel_shader) {
+  const uint32_t pixel_shader_writes_color_targets =
+      pixel_shader.writes_color_targets();
   if (regs.Get<reg::RB_MODECONTROL>().edram_mode !=
           xenos::EdramMode::kColorDepth ||
       IsVIZSurveyDraw(regs)) {
@@ -1090,6 +1092,32 @@ uint32_t GetNormalizedColorMask(const RegisterFile& regs,
     rt_write_mask |= 0b1111 & ~format_component_mask;
     // Add to the normalized mask.
     normalized_color_mask |= rt_write_mask << (4 * i);
+  }
+  // The console writes the render targets in order. When two are at the same
+  // EDRAM base, one the shader always writes, opaque, stays on top: 434307D2
+  // writes black to the first and the picture to the second.
+  for (uint32_t i = 1; i < xenos::kMaxColorRenderTargets; ++i) {
+    const uint32_t rt_mask = uint32_t(0b1111) << (4 * i);
+    if ((normalized_color_mask & rt_mask) != rt_mask ||
+        (pixel_shader.always_written_color_components() & rt_mask) != rt_mask) {
+      continue;
+    }
+    // One, zero, add, for color and alpha.
+    if ((regs[reg::RB_BLENDCONTROL::rt_register_indices[i]] & 0x1FFF1FFF) !=
+        0x00010001) {
+      continue;
+    }
+    const auto color_info = regs.Get<reg::RB_COLOR_INFO>(
+        reg::RB_COLOR_INFO::rt_register_indices[i]);
+    for (uint32_t j = 0; j < i; ++j) {
+      const auto other_info = regs.Get<reg::RB_COLOR_INFO>(
+          reg::RB_COLOR_INFO::rt_register_indices[j]);
+      if (other_info.color_base == color_info.color_base &&
+          xenos::IsColorRenderTargetFormat64bpp(other_info.color_format) ==
+              xenos::IsColorRenderTargetFormat64bpp(color_info.color_format)) {
+        normalized_color_mask &= ~(uint32_t(0b1111) << (4 * j));
+      }
+    }
   }
   return normalized_color_mask;
 }

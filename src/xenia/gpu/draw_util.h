@@ -565,8 +565,10 @@ inline uint32_t AddWindowOffsetToEdramBase(uint32_t base_tiles,
 // the render target are actually used to make sure the host driver doesn't try
 // to take a slow path involving reading and mixing if there are any disabled
 // components even if they don't actually exist).
+// Of render targets at the same EDRAM base, leaves out those a later one
+// covers.
 uint32_t GetNormalizedColorMask(const RegisterFile& regs,
-                                uint32_t pixel_shader_writes_color_targets);
+                                const Shader& pixel_shader);
 
 // Never an identity conversion - can always write conditional move instructions
 // to shaders that will be no-ops for conversion from guest to host samples.

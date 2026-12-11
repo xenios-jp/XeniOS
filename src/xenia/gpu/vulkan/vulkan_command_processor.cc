@@ -3589,8 +3589,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
 
     // Compute which color render targets are used.
     normalized_color_mask =
-        pixel_shader ? draw_util::GetNormalizedColorMask(
-                           regs, pixel_shader->writes_color_targets())
+        pixel_shader ? draw_util::GetNormalizedColorMask(regs, *pixel_shader)
                      : 0;
     apply_host_depth_polygon_offset =
         pixel_shader && !pixel_shader->writes_depth() &&
