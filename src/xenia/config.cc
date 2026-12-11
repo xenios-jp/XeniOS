@@ -36,6 +36,12 @@
 #include "xenia/vfs/xex_metadata.h"
 #include "xenia/vfs/zar_metadata.h"
 
+#if XE_PLATFORM_WIN32
+#include "xenia/base/platform_win.h"
+#else
+#include <unistd.h>
+#endif
+
 toml::parse_result ParseFile(const std::filesystem::path& filename) {
   return toml::parse_file(xe::path_to_utf8(filename));
 }
@@ -699,6 +705,16 @@ void ReloadConfig() {
   }
 }
 
+// Where this process writes a file that replaces |path| when complete.
+static std::filesystem::path TempPath(std::filesystem::path path) {
+#if XE_PLATFORM_WIN32
+  path += fmt::format(".{}.tmp", GetCurrentProcessId());
+#else
+  path += fmt::format(".{}.tmp", getpid());
+#endif
+  return path;
+}
+
 // Writes every non-transient cvar to the config file, with the value
 // |value_of| gives for it.
 static void WriteConfig(
@@ -791,13 +807,27 @@ static void WriteConfig(
   // save the config file
   xe::filesystem::CreateParentFolder(config_path);
 
-  auto handle = xe::filesystem::OpenFile(config_path, "wb");
-  if (!handle) {
-    XELOGE("Failed to open '{}' for writing.",
+  // Through a file of this process's own, so that copies of the app saving at
+  // once, or one that ends here, never leave a mix or a part of it.
+  std::error_code ec;
+  std::filesystem::path target = std::filesystem::canonical(config_path, ec);
+  if (ec) {
+    target = config_path;
+  }
+  const std::filesystem::path temp = TempPath(target);
+  bool written = false;
+  if (auto handle = xe::filesystem::OpenFile(temp, "wb")) {
+    written = fwrite(sb.buffer(), 1, sb.length(), handle) == sb.length();
+    written &= fclose(handle) == 0;
+  }
+  if (written) {
+    std::filesystem::rename(temp, target, ec);
+    written = !ec;
+  }
+  if (!written) {
+    XELOGE("Failed to write '{}'.",
            xe::strip_pii(xe::path_to_utf8(config_path)));
-  } else {
-    fwrite(sb.buffer(), 1, sb.length(), handle);
-    fclose(handle);
+    std::filesystem::remove(temp, ec);
   }
 
   // Notify that config was saved
@@ -865,8 +895,7 @@ void SetConfigSavedCallback(std::function<void()> callback) {
 static bool CopyFileAtomically(const std::filesystem::path& from,
                                const std::filesystem::path& to) {
   std::error_code ec;
-  auto temp = to;
-  temp += ".tmp";
+  const auto temp = TempPath(to);
   std::filesystem::copy_file(
       from, temp, std::filesystem::copy_options::overwrite_existing, ec);
   if (!ec) {
