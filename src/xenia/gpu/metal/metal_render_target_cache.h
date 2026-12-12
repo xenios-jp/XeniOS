@@ -715,7 +715,8 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   void ReplaceConstantSourceTransfers(uint32_t slot, MetalRenderTarget* dest);
   // Accounts for dest being written by these transfers (or a clear).
   void RecordPerformedTransfers(MetalRenderTarget* dest,
-                                const std::vector<Transfer>& transfers);
+                                const std::vector<Transfer>& transfers,
+                                bool start_component_tracking);
   std::array<RenderTarget*, 1 + xenos::kMaxColorRenderTargets>
       pending_draw_pass_render_targets_ = {};
   uint32_t pending_draw_pass_transfer_mask_ = 0;

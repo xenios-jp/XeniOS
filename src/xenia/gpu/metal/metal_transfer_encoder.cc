@@ -1103,9 +1103,9 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
     const Transfer::Rectangle* const transfer_cutout = get_transfer_cutout(i);
     // What draws change from here on is tracked against what the transfers
     // wrote. A resolve clear writes more than the records say.
-    if (!resolve_clear_needed && !transfers.empty() &&
+    if (output && !resolve_clear_needed && !transfers.empty() &&
         !dest_rt->key().is_depth) {
-      dest_metal_rt->StartComponentTracking();
+      output->component_tracking_mask |= uint32_t(1) << i;
     }
     const bool dest_needed_initial_clear = dest_metal_rt->needs_initial_clear();
     bool dest_contents_undefined = dest_metal_rt->contents_undefined();

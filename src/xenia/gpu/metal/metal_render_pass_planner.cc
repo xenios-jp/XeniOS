@@ -193,8 +193,15 @@ void MetalRenderTargetCache::KeepDepthOfStencilRoundTrips() {
 }
 
 void MetalRenderTargetCache::RecordPerformedTransfers(
-    MetalRenderTarget* dest, const std::vector<Transfer>& transfers) {
+    MetalRenderTarget* dest, const std::vector<Transfer>& transfers,
+    bool start_component_tracking) {
   MarkContentChanged(dest);
+  // After the content change, which forgets the written components: started
+  // before it, the tracking never saw a transfer's own generation, and
+  // KeepDepthOfStencilRoundTrips never found a red-only source.
+  if (start_component_tracking) {
+    dest->StartComponentTracking();
+  }
   for (const Transfer& transfer : transfers) {
     RecordTileTransfer(transfer.start_tiles, transfer.end_tiles, dest,
                        static_cast<MetalRenderTarget*>(transfer.source));

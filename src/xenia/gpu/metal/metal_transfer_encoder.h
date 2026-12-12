@@ -100,6 +100,10 @@ class MetalTransferEncoder {
     DrawPassTransferEncoderMutationMask mutations = 0;
     bool render_pass_descriptor_dirty = false;
     uint32_t transferred_target_mask = 0;
+    // Targets whose draws from here on are tracked against what the transfers
+    // wrote. The tracking starts once the transfers are recorded, since
+    // recording them changes the target's content generation.
+    uint32_t component_tracking_mask = 0;
     std::vector<RenderTargetKey> deferred_clear_targets;
   };
 
