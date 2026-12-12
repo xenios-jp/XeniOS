@@ -79,8 +79,13 @@ DEFINE_bool(
 DEFINE_bool(metal_stand_in_exact_depth_stencil, true,
             "A draw that writes depth or stencil and whose pixel shader "
             "decides where (kill, alpha test, alpha to coverage, depth "
-            "output) waits for its pipeline instead of drawing through the "
-            "vertex-only placeholder.",
+            "output) never draws through the vertex-only placeholder while "
+            "its pipeline builds.",
+            "Metal");
+DEFINE_bool(metal_stand_in_skip_depth_stencil_draws, true,
+            "Such a draw (metal_stand_in_exact_depth_stencil) is skipped "
+            "until its pipeline is ready, writing nothing, rather than "
+            "waited for. Draws that wait for another reason still wait.",
             "Metal");
 DEFINE_bool(
     metal_log_frame_gpu_waits, false,
@@ -2787,6 +2792,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
 
   // Configure render targets via MetalRenderTargetCache, similar to D3D12.
   draw_stand_in_wait_reason_ = nullptr;
+  draw_skip_until_ready_ = false;
   draw_window_offset_tiles_ = 0;
   if (render_target_cache_) {
     auto normalized_depth_control = draw_util::GetNormalizedDepthControl(regs);
@@ -2912,7 +2918,11 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     //   (kill, alpha test, alpha to coverage, depth output): the placeholder
     //   has no pixel shader and would write depth and stencil the draw
     //   doesn't, rejecting later draws and staying in what the game keeps.
+    //   Skipping it writes nothing at all, as for a draw whose vertex shader
+    //   is pending, so it is skipped instead of waited for unless something
+    //   else makes it wait.
     const char* stand_in_policy_reason = nullptr;
+    bool depth_stencil_decided_by_pixel_shader = false;
     if (render_target_cache_->update_relies_on_quad_draw()) {
       stand_in_policy_reason = "clear quad";
     } else if (cvars::metal_stand_in_exact_depth_stencil &&
@@ -2933,10 +2943,16 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
            (color_control.alpha_test_enable &&
             color_control.alpha_func != xenos::CompareFunction::kAlways))) {
         stand_in_policy_reason = "pixel shader decides depth/stencil";
+        depth_stencil_decided_by_pixel_shader = true;
       }
     }
     if (!draw_stand_in_wait_reason_) {
-      draw_stand_in_wait_reason_ = stand_in_policy_reason;
+      if (depth_stencil_decided_by_pixel_shader &&
+          cvars::metal_stand_in_skip_depth_stencil_draws) {
+        draw_skip_until_ready_ = true;
+      } else {
+        draw_stand_in_wait_reason_ = stand_in_policy_reason;
+      }
     }
   }
 
@@ -3956,7 +3972,7 @@ bool MetalCommandProcessor::IssueDraw(
           &pipeline_compile_status);
     }
   }
-  if (!pipeline && !exact_shaders_required &&
+  if (!pipeline && !exact_shaders_required && !draw_skip_until_ready_ &&
       (pixel_status != MetalPipelineCache::ShaderCompileStatus::kReady ||
        pipeline_compile_status ==
            MetalPipelineCache::PipelineCompileStatus::kPending)) {

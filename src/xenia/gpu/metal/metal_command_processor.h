@@ -977,6 +977,10 @@ class MetalCommandProcessor : public CommandProcessor,
   // Why the current draw may not use an async stand-in
   // (RenderTargetCache::GetPipelineStandInWaitReason), or null.
   const char* draw_stand_in_wait_reason_ = nullptr;
+  // The current draw writes depth or stencil where its pixel shader decides,
+  // so nothing may stand in for it, and it is skipped rather than awaited
+  // while its pipeline builds (metal_stand_in_skip_depth_stencil_draws).
+  bool draw_skip_until_ready_ = false;
   // Runs the resolve work left to the end of the pass that has just ended.
   void FlushPostPassResolves();
   // Whether every draw in the current render encoder was a pure vertex
