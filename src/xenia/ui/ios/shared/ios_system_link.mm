@@ -901,22 +901,6 @@ NSString* xe_ios_system_link_invite_room(NSURL* url, uint32_t* title_id_out) {
   return code;
 }
 
-NSString* xe_ios_system_link_invite_note(NSString* code, BOOL restarts) {
-  NSString* note = [NSString
-      stringWithFormat:NSLocalizedString(@"This launch joins System Link room %@, once. Players in "
-                                         @"the room can see your IP address and a profile ID. "
-                                         @"System Link needs Online Features to be on.",
-                                         @"Launch prompt for an invite link; %@ is the room code"),
-                       code];
-  if (restarts) {
-    note = [note stringByAppendingFormat:@" %@",
-                                         NSLocalizedString(@"The running game restarts to join.",
-                                                           @"Launch prompt for an invite link to "
-                                                           @"the game that is already running")];
-  }
-  return note;
-}
-
 void xe_ios_join_system_link_room(uint32_t title_id, NSString* code) {
   NSString* normalized = xe_ios_normalize_system_link_room_code(code);
   // An empty code is the title's public lobby, over a private room kept for the title.

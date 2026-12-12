@@ -40,13 +40,9 @@ NSURL* xe_ios_system_link_invite_url(uint32_t title_id, NSString* code);
 // pages.
 NSURL* xe_ios_system_link_share_url(uint32_t title_id, NSString* code);
 // The room code an invite names (xenios://link/CODE?title=…, the lobby page's
-// xenios://join?t=TITLE&r=CODE, or the page itself), or nil for any other URL. Any app or web
-// page can open one, so the room is only set once the player agrees to the launch.
+// xenios://join?t=TITLE&r=CODE, or the page itself), or nil for any other URL. The room is set
+// for the launch the link starts.
 NSString* xe_ios_system_link_invite_room(NSURL* url, uint32_t* title_id_out);
-// Sentences for the launch prompt: the room the invite uses for this launch only, who sees the
-// player's IP address, that it needs Online Features, and, when |restarts| is set, that the
-// running game restarts.
-NSString* xe_ios_system_link_invite_note(NSString* code, BOOL restarts);
 // Makes the room an invite named the room of the game's next launch only, leaving the saved room
 // alone, and tells the player when Online features are off. An empty code is the game's public
 // lobby.

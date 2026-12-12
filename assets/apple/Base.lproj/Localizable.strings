@@ -383,15 +383,6 @@
 /* Friends: the name of a game the library doesn't have */
 "a game that isn't in your library" = "a game that isn't in your library";
 
-/* Alert message; %1$@ is the game to launch, %2$@ the running game */
-"A link wants to launch \"%1$@\". This will stop \"%2$@\", and unsaved progress will be lost." = "A link wants to launch \"%1$@\". This will stop \"%2$@\", and unsaved progress will be lost.";
-
-/* Alert message; %@ is the game title */
-"A link wants to launch \"%@\"." = "A link wants to launch \"%@\".";
-
-/* Alert message; %@ is the game to launch */
-"A link wants to launch \"%@\". This will stop the running game, and unsaved progress will be lost." = "A link wants to launch \"%@\". This will stop the running game, and unsaved progress will be lost.";
-
 /* Fallback version text in the update notice */
 "a new version" = "a new version";
 
@@ -2862,9 +2853,6 @@
 /* compatibility: section */
 "Latest reports" = "Latest reports";
 
-/* Alert button: replace the running game */
-"Launch" = "Launch";
-
 /* Alert message: clearing the shader cache needs a running game */
 "Launch a game before clearing the current game's shader cache." = "Launch a game before clearing the current game's shader cache.";
 
@@ -2877,9 +2865,6 @@
 /* game disc view controller: title
    game page: row */
 "Launch Disc" = "Launch Disc";
-
-/* Alert title: a link wants to launch a game */
-"Launch Game?" = "Launch Game?";
 
 /* Alert message: no launch URL exists for the game */
 "Launch URL unavailable for this game." = "Launch URL unavailable for this game.";
@@ -4263,12 +4248,8 @@
 /* Toast; %@ is the new layout name */
 "Renamed %@." = "Renamed %@.";
 
-/* Alert button: replace the running game
-   system software view controller: action */
+/* system software view controller: action */
 "Replace" = "Replace";
-
-/* Alert title: a link wants to replace the running game */
-"Replace Running Game?" = "Replace Running Game?";
 
 /* system software view controller: title */
 "Replace the Xbox Emulator?" = "Replace the Xbox Emulator?";
@@ -5348,9 +5329,6 @@
 /* Alert text: the game that runs now */
 "the running game" = "the running game";
 
-/* Launch prompt for an invite link to the game that is already running */
-"The running game restarts to join." = "The running game restarts to join.";
-
 /* settings appearance: detail of XeniOS Green */
 "The same greens for every game." = "The same greens for every game.";
 
@@ -5551,9 +5529,6 @@
 
 /* Alert message: patches need a title ID */
 "This item does not expose a title ID, so patches cannot be loaded." = "This item does not expose a title ID, so patches cannot be loaded.";
-
-/* Launch prompt for an invite link; %@ is the room code */
-"This launch joins System Link room %@, once. Players in the room can see your IP address and a profile ID. System Link needs Online Features to be on." = "This launch joins System Link room %@, once. Players in the room can see your IP address and a profile ID. System Link needs Online Features to be on.";
 
 /* Placeholder for a layout whose name is unknown, used in the install prompt */
 "this layout" = "this layout";

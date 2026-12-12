@@ -3931,8 +3931,7 @@ static bool XeJITUsable() {
     return YES;
   }
 
-  // A System Link invite launches its game by title ID. Its room is set only once the
-  // player agrees to the launch.
+  // A System Link invite launches its game by title ID, joining the room it names.
   uint32_t invite_title_id = 0;
   NSString* invite_room = xe_ios_system_link_invite_room(url, &invite_title_id);
   NSURL* launch_url =
@@ -3994,69 +3993,10 @@ static bool XeJITUsable() {
     XELOGI("iOS: External game launch requested: {}", xe::strip_pii(launch_path.string()));
   }
 
-  // Any app or web page can open xenios:// URLs, so a link never starts or replaces a
-  // game without asking.
-  const BOOL replaces_game = self.gameRunning || self.gameStopInProgress;
-  NSString* running_name = replaces_game ? [self runningGameDisplayName] : nil;
-  NSString* message = nil;
-  if (!replaces_game) {
-    message = [NSString stringWithFormat:NSLocalizedString(@"A link wants to launch \"%@\".",
-                                                           @"Alert message; %@ is the game title"),
-                                         display_name];
-  } else if (running_name.length) {
-    message = [NSString
-        stringWithFormat:NSLocalizedString(
-                             @"A link wants to launch \"%1$@\". This will stop \"%2$@\", and unsaved "
-                             @"progress will be lost.",
-                             @"Alert message; %1$@ is the game to launch, %2$@ the running game"),
-                         display_name, running_name];
-  } else {
-    message = [NSString
-        stringWithFormat:NSLocalizedString(@"A link wants to launch \"%@\". This will stop the "
-                                           @"running game, and unsaved progress will be lost.",
-                                           @"Alert message; %@ is the game to launch"),
-                         display_name];
-  }
   if (invite_room) {
-    const BOOL restarts = replaces_game && active_game_title_id_ == invite_title_id;
-    message = [message
-        stringByAppendingFormat:@" %@", xe_ios_system_link_invite_note(invite_room, restarts)];
+    xe_ios_join_system_link_room(invite_title_id, invite_room);
   }
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:replaces_game
-                                   ? NSLocalizedString(
-                                         @"Replace Running Game?",
-                                         @"Alert title: a link wants to replace the running game")
-                                   : NSLocalizedString(
-                                         @"Launch Game?",
-                                         @"Alert title: a link wants to launch a game")
-                       message:message
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:^(__unused UIAlertAction* action) {
-                                         [self clearURLConfirmation];
-                                       }]];
-  const std::filesystem::path confirmed_path = launch_path;
-  [alert
-      addAction:[UIAlertAction
-                    actionWithTitle:replaces_game
-                                        ? NSLocalizedString(
-                                              @"Replace", @"Alert button: replace the running game")
-                                        : NSLocalizedString(
-                                              @"Launch", @"Alert button: replace the running game")
-                              style:replaces_game ? UIAlertActionStyleDestructive
-                                                  : UIAlertActionStyleDefault
-                            handler:^(__unused UIAlertAction* action) {
-                              [self clearURLConfirmation];
-                              if (invite_room) {
-                                xe_ios_join_system_link_room(invite_title_id, invite_room);
-                              }
-                              [self proceedWithExternalLaunchPath:confirmed_path
-                                                      displayName:display_name];
-                            }]];
-  [self presentURLConfirmation:alert];
+  [self proceedWithExternalLaunchPath:launch_path displayName:display_name];
   return YES;
 }
 
