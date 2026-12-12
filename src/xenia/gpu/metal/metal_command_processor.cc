@@ -858,13 +858,17 @@ void MetalCommandProcessor::EndMemexportWatchFrame() {
   }
 }
 
-bool MetalCommandProcessor::CanKeepRenderPassAfterTileResolve() const {
+bool MetalCommandProcessor::CanKeepRenderPassAfterTileResolve(
+    bool takes_draws_after) const {
   // Past this many guest indices in one pass, the tiler's parameter buffer may
   // overflow and split the pass into partial renders anyway (assumed from the
-  // measured knee of 1-1.5 M small triangles).
+  // measured knee of 1-1.5 M small triangles). The budget is for draws still
+  // to come: a pass that takes only resolves from here on bins no more
+  // geometry, and its resolves read its tiles whether or not it was split.
   constexpr uint64_t kTileResolvePassIndexBudget = 1000000;
   return current_render_encoder_ &&
-         render_encoder_index_count_ <= kTileResolvePassIndexBudget;
+         (!takes_draws_after || RenderEncoderResolveOnly() ||
+          render_encoder_index_count_ <= kTileResolvePassIndexBudget);
 }
 
 void MetalCommandProcessor::NoteTileResolveWrite(uint32_t start,

@@ -2300,7 +2300,10 @@ bool MetalRenderTargetCache::TryResolveDirectly(
       // clear waits for its end.
       const bool clears =
           resolve_info.IsClearingDepth() || resolve_info.IsClearingColor();
-      if (!command_processor_.CanKeepRenderPassAfterTileResolve() ||
+      // Kept open, the pass turns resolve-only below with a refresh or a
+      // clear; otherwise it may take more draws.
+      if (!command_processor_.CanKeepRenderPassAfterTileResolve(
+              !(refresh_target || clears)) ||
           (clears && !LeaveResolveClearToPassEnd(resolve_info))) {
         end_pass();
       } else {
@@ -3371,8 +3374,9 @@ bool MetalRenderTargetCache::LeaveResolveClearToPassEnd(
 bool MetalRenderTargetCache::LeaveDepthResolveToPassEnd(
     const draw_util::ResolveInfo& resolve_info, uint32_t dump_base,
     uint32_t dump_row_length_used, uint32_t dump_rows, uint32_t dump_pitch) {
+  // The pass turns resolve-only below.
   if (!CanLeaveResolveToPassEnd() ||
-      !command_processor_.CanKeepRenderPassAfterTileResolve()) {
+      !command_processor_.CanKeepRenderPassAfterTileResolve(false)) {
     return false;
   }
   // Only worth it with color resolves to follow in the pass's tiles.

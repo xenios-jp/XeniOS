@@ -244,7 +244,9 @@ class MetalCommandProcessor : public CommandProcessor,
   // Whether the open pass may stay open after a tile resolve, and the guest
   // memory such resolves wrote while it is open, which no later command of the
   // pass may read or write.
-  bool CanKeepRenderPassAfterTileResolve() const;
+  // takes_draws_after: whether the pass may still take draws after the
+  // resolve, rather than only further resolves.
+  bool CanKeepRenderPassAfterTileResolve(bool takes_draws_after) const;
   void NoteTileResolveWrite(uint32_t start, uint32_t length);
   bool TileResolveWritesOverlap(uint32_t start, uint32_t length) const;
   // A pass kept open after a tile resolve that would have ended it takes
