@@ -13,6 +13,7 @@
 #include <array>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1516,9 +1517,10 @@ MTL::RenderPipelineState* MetalResolveEncoder::GetOrCreateTileResolvePipeline(
   // the kernel (4 bits), the samples (4 bits) and the refresh count.
   uint64_t key = 0;
   MTL::PixelFormat formats[xenos::kMaxColorRenderTargets];
+  const MetalRenderTargetCache::RenderPassTextures textures =
+      render_target_cache_.GetRenderPassTextures(pass_descriptor);
   for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    MTL::Texture* texture =
-        pass_descriptor->colorAttachments()->object(i)->texture();
+    MTL::Texture* texture = textures.color[i];
     formats[i] = texture ? texture->pixelFormat() : MTL::PixelFormatInvalid;
     if (uint32_t(formats[i]) >= 1024) {
       return nullptr;
@@ -1905,15 +1907,12 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   if (!encoder) {
     return "no_pass";
   }
+  // Passes attach only level 0, slice 0, below kMaxColorRenderTargets.
   uint32_t color_index = UINT32_MAX;
-  for (uint32_t i = 0; i < 8; ++i) {
-    MTL::RenderPassColorAttachmentDescriptor* attachment =
-        pass_descriptor->colorAttachments()->object(i);
-    if (attachment->texture() && i >= xenos::kMaxColorRenderTargets) {
-      return "attachments";
-    }
-    if (attachment->texture() == source && !attachment->level() &&
-        !attachment->slice() && !attachment->depthPlane()) {
+  const MetalRenderTargetCache::RenderPassTextures textures =
+      render_target_cache_.GetRenderPassTextures(pass_descriptor);
+  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    if (textures.color[i] == source) {
       color_index = i;
     }
   }

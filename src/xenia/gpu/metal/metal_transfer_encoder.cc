@@ -372,26 +372,21 @@ bool MetalTransferEncoder::GetActiveTransferAttachmentFormats(
     return false;
   }
 
-  if (auto* color_attachments = pass_descriptor->colorAttachments()) {
-    for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-      auto* color_attachment = color_attachments->object(i);
-      MTL::Texture* texture =
-          color_attachment ? color_attachment->texture() : nullptr;
-      if (texture) {
-        attachment_formats_out.color_attachment_formats[i] =
-            texture->pixelFormat();
-      }
+  const MetalRenderTargetCache::RenderPassTextures textures =
+      render_target_cache_.GetRenderPassTextures(pass_descriptor);
+  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    if (MTL::Texture* texture = textures.color[i]) {
+      attachment_formats_out.color_attachment_formats[i] =
+          texture->pixelFormat();
     }
   }
-  if (auto* depth_attachment = pass_descriptor->depthAttachment()) {
-    if (MTL::Texture* texture = depth_attachment->texture()) {
-      attachment_formats_out.depth_attachment_format = texture->pixelFormat();
-    }
+  if (textures.depth) {
+    attachment_formats_out.depth_attachment_format =
+        textures.depth->pixelFormat();
   }
-  if (auto* stencil_attachment = pass_descriptor->stencilAttachment()) {
-    if (MTL::Texture* texture = stencil_attachment->texture()) {
-      attachment_formats_out.stencil_attachment_format = texture->pixelFormat();
-    }
+  if (textures.stencil) {
+    attachment_formats_out.stencil_attachment_format =
+        textures.stencil->pixelFormat();
   }
   return true;
 }

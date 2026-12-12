@@ -193,29 +193,29 @@ uint16_t Float32ToHalf(float value) {
   return uint16_t(sign | half_val);
 }
 
-void GetRenderPassSize(MTL::RenderPassDescriptor* pass_descriptor,
-                       uint32_t fallback_width, uint32_t fallback_height,
-                       uint32_t& width_out, uint32_t& height_out) {
+void GetRenderPassSize(
+    MTL::RenderPassDescriptor* pass_descriptor,
+    const MetalRenderTargetCache::RenderPassTextures& textures,
+    uint32_t fallback_width, uint32_t fallback_height, uint32_t& width_out,
+    uint32_t& height_out) {
   uint32_t width = uint32_t(pass_descriptor->renderTargetWidth());
   uint32_t height = uint32_t(pass_descriptor->renderTargetHeight());
-  // The encoded pass is constrained by every attached mip level, as well as
-  // any explicit render target dimensions. The cache may bind different
-  // targets by the time a later draw reuses this encoder.
-  auto constrain = [&](MTL::RenderPassAttachmentDescriptor* attachment) {
-    if (MTL::Texture* texture = attachment->texture()) {
-      uint32_t attachment_width =
-          std::max(uint32_t(texture->width() >> attachment->level()), 1u);
-      uint32_t attachment_height =
-          std::max(uint32_t(texture->height() >> attachment->level()), 1u);
+  // The encoded pass is constrained by every attachment (all at mip level 0),
+  // as well as any explicit render target dimensions. The cache may bind
+  // different targets by the time a later draw reuses this encoder.
+  auto constrain = [&](MTL::Texture* texture) {
+    if (texture) {
+      uint32_t attachment_width = std::max(uint32_t(texture->width()), 1u);
+      uint32_t attachment_height = std::max(uint32_t(texture->height()), 1u);
       width = width ? std::min(width, attachment_width) : attachment_width;
       height = height ? std::min(height, attachment_height) : attachment_height;
     }
   };
-  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    constrain(pass_descriptor->colorAttachments()->object(i));
+  for (MTL::Texture* texture : textures.color) {
+    constrain(texture);
   }
-  constrain(pass_descriptor->depthAttachment());
-  constrain(pass_descriptor->stencilAttachment());
+  constrain(textures.depth);
+  constrain(textures.stencil);
   width_out = std::max(width ? width : fallback_width, 1u);
   height_out = std::max(height ? height : fallback_height, 1u);
 }
@@ -3402,17 +3402,20 @@ bool MetalCommandProcessor::CanDeferEmptyDrawEncoder() {
   if (!desc) {
     return false;
   }
+  const MetalRenderTargetCache::RenderPassTextures textures =
+      render_target_cache_->GetRenderPassTextures(desc);
   for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    auto* a = desc->colorAttachments()->object(i);
-    if (a->texture() && a->loadAction() == MTL::LoadActionClear) {
+    if (textures.color[i] &&
+        desc->colorAttachments()->object(i)->loadAction() ==
+            MTL::LoadActionClear) {
       return false;
     }
   }
-  if (desc->depthAttachment()->texture() &&
+  if (textures.depth &&
       desc->depthAttachment()->loadAction() == MTL::LoadActionClear) {
     return false;
   }
-  if (desc->stencilAttachment()->texture() &&
+  if (textures.stencil &&
       desc->stencilAttachment()->loadAction() == MTL::LoadActionClear) {
     return false;
   }
@@ -5469,14 +5472,12 @@ void MetalCommandProcessor::BeginCommandBuffer() {
     ff_blend_factor_valid_ = false;
     current_render_pass_descriptor_ = pass_descriptor;
     current_render_pass_descriptor_->retain();
-    {
-      auto* depth_attachment = pass_descriptor->depthAttachment();
-      current_render_pass_has_depth_ =
-          depth_attachment && depth_attachment->texture() != nullptr;
-      auto* stencil_attachment = pass_descriptor->stencilAttachment();
-      current_render_pass_has_stencil_ =
-          stencil_attachment && stencil_attachment->texture() != nullptr;
-    }
+    const MetalRenderTargetCache::RenderPassTextures pass_textures =
+        render_target_cache_
+            ? render_target_cache_->GetRenderPassTextures(pass_descriptor)
+            : MetalRenderTargetCache::ReadRenderPassTextures(pass_descriptor);
+    current_render_pass_has_depth_ = pass_textures.depth != nullptr;
+    current_render_pass_has_stencil_ = pass_textures.stencil != nullptr;
     {
       RenderPassPipelineFormats& formats =
           current_render_pass_pipeline_formats_;
@@ -5485,8 +5486,9 @@ void MetalCommandProcessor::BeginCommandBuffer() {
       formats.depth = MTL::PixelFormatInvalid;
       formats.stencil = MTL::PixelFormatInvalid;
       formats.sample_count = 1;
-      MetalPipelineCache::PopulatePipelineFormatsFromRenderPassDescriptor(
-          pass_descriptor, formats.color, 4, &formats.depth, &formats.stencil,
+      MetalPipelineCache::PopulatePipelineFormatsFromRenderPassTextures(
+          pass_textures.color, pass_textures.depth, pass_textures.stencil,
+          formats.color, 4, &formats.depth, &formats.stencil,
           &formats.sample_count);
     }
 
@@ -5495,7 +5497,7 @@ void MetalCommandProcessor::BeginCommandBuffer() {
     // scissor over this before it runs.
     uint32_t rt_width = 1;
     uint32_t rt_height = 1;
-    GetRenderPassSize(pass_descriptor, render_target_width_,
+    GetRenderPassSize(pass_descriptor, pass_textures, render_target_width_,
                       render_target_height_, rt_width, rt_height);
     render_encoder_width_ = rt_width;
     render_encoder_height_ = rt_height;

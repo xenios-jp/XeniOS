@@ -3853,41 +3853,37 @@ void MetalRenderTargetCache::FinalizeRenderPassStoreActions(
     }
   };
   auto is_dead = [&](MTL::Texture* texture) { return IsStoreDead(texture); };
-  auto* depth_attachment = pass_descriptor->depthAttachment();
-  if (depth_attachment && depth_attachment->texture()) {
+  const RenderPassTextures textures = GetRenderPassTextures(pass_descriptor);
+  if (textures.depth) {
+    auto* depth_attachment = pass_descriptor->depthAttachment();
     count_load(depth_attachment->loadAction());
     MTL::StoreAction resolved_store = depth_attachment->storeAction();
     if (resolved_store == MTL::StoreActionUnknown) {
-      resolved_store = is_dead(depth_attachment->texture())
-                           ? MTL::StoreActionDontCare
-                           : MTL::StoreActionStore;
+      resolved_store = is_dead(textures.depth) ? MTL::StoreActionDontCare
+                                               : MTL::StoreActionStore;
       encoder->setDepthStoreAction(resolved_store);
     }
     count_store(resolved_store);
   }
-  auto* stencil_attachment = pass_descriptor->stencilAttachment();
-  if (stencil_attachment && stencil_attachment->texture()) {
+  if (textures.stencil) {
+    auto* stencil_attachment = pass_descriptor->stencilAttachment();
     count_load(stencil_attachment->loadAction());
     MTL::StoreAction resolved_store = stencil_attachment->storeAction();
     if (resolved_store == MTL::StoreActionUnknown) {
-      resolved_store = is_dead(stencil_attachment->texture())
-                           ? MTL::StoreActionDontCare
-                           : MTL::StoreActionStore;
+      resolved_store = is_dead(textures.stencil) ? MTL::StoreActionDontCare
+                                                 : MTL::StoreActionStore;
       encoder->setStencilStoreAction(resolved_store);
     }
     count_store(resolved_store);
   }
-  auto* color_attachments = pass_descriptor->colorAttachments();
   for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    auto* color_attachment =
-        color_attachments ? color_attachments->object(i) : nullptr;
-    if (color_attachment && color_attachment->texture()) {
+    if (textures.color[i]) {
+      auto* color_attachment = pass_descriptor->colorAttachments()->object(i);
       count_load(color_attachment->loadAction());
       MTL::StoreAction resolved_store = color_attachment->storeAction();
       if (resolved_store == MTL::StoreActionUnknown) {
-        resolved_store = is_dead(color_attachment->texture())
-                             ? MTL::StoreActionDontCare
-                             : MTL::StoreActionStore;
+        resolved_store = is_dead(textures.color[i]) ? MTL::StoreActionDontCare
+                                                    : MTL::StoreActionStore;
         encoder->setColorStoreAction(resolved_store, i);
       }
       count_store(resolved_store);

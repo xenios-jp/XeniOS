@@ -852,6 +852,7 @@ MTL::RenderPassDescriptor* MetalRenderTargetCache::GetRenderPassDescriptor(
   ++render_pass_descriptor_builds_;
   cached_render_pass_descriptor_sample_count_ = expected_sample_count;
   cached_render_pass_descriptor_pending_clears_.fill(nullptr);
+  cached_render_pass_textures_ = RenderPassTextures();
 
   // Queued transfers that rewrite a destination in full make loading its old
   // contents into tile memory pointless, but only for the pass that actually
@@ -880,6 +881,7 @@ MTL::RenderPassDescriptor* MetalRenderTargetCache::GetRenderPassDescriptor(
   if (current_depth_target_ && current_depth_target_->texture()) {
     auto* depth_attachment = cached_render_pass_descriptor_->depthAttachment();
     depth_attachment->setTexture(current_depth_target_->texture());
+    cached_render_pass_textures_.depth = current_depth_target_->texture();
 
     // Clear on first bind to avoid synchronous clears at creation.
     uint32_t depth_key = current_depth_target_->key().key;
@@ -903,6 +905,7 @@ MTL::RenderPassDescriptor* MetalRenderTargetCache::GetRenderPassDescriptor(
       auto* stencil_attachment =
           cached_render_pass_descriptor_->stencilAttachment();
       stencil_attachment->setTexture(stencil_texture);
+      cached_render_pass_textures_.stencil = stencil_texture;
       if (depth_needs_clear) {
         stencil_attachment->setLoadAction(MTL::LoadActionClear);
         stencil_attachment->setClearStencil(
@@ -942,6 +945,8 @@ MTL::RenderPassDescriptor* MetalRenderTargetCache::GetRenderPassDescriptor(
       auto* color_attachment =
           cached_render_pass_descriptor_->colorAttachments()->object(i);
       color_attachment->setTexture(current_color_targets_[i]->texture());
+      cached_render_pass_textures_.color[i] =
+          current_color_targets_[i]->texture();
 
       // Clear on first bind to avoid synchronous clears at creation.
       bool color_needs_clear = current_color_targets_[i]->needs_initial_clear();
@@ -1081,6 +1086,7 @@ MTL::RenderPassDescriptor* MetalRenderTargetCache::GetRenderPassDescriptor(
     auto* color_attachment =
         cached_render_pass_descriptor_->colorAttachments()->object(0);
     color_attachment->setTexture(dummy_color_target_->texture());
+    cached_render_pass_textures_.color[0] = dummy_color_target_->texture();
     color_attachment->setLoadAction(MTL::LoadActionDontCare);
     color_attachment->setStoreAction(MTL::StoreActionDontCare);
 
@@ -1186,6 +1192,23 @@ void MetalRenderTargetCache::SetRenderPassArea(
   RestrictRenderArea(pass_descriptor, keys, key_count, min_height);
 }
 
+MetalRenderTargetCache::RenderPassTextures
+MetalRenderTargetCache::ReadRenderPassTextures(
+    MTL::RenderPassDescriptor* pass_descriptor) {
+  RenderPassTextures textures;
+  if (!pass_descriptor) {
+    return textures;
+  }
+  MTL::RenderPassColorAttachmentDescriptorArray* color_attachments =
+      pass_descriptor->colorAttachments();
+  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    textures.color[i] = color_attachments->object(i)->texture();
+  }
+  textures.depth = pass_descriptor->depthAttachment()->texture();
+  textures.stencil = pass_descriptor->stencilAttachment()->texture();
+  return textures;
+}
+
 void MetalRenderTargetCache::RestrictRenderArea(
     MTL::RenderPassDescriptor* pass_descriptor, const RenderTargetKey* keys,
     uint32_t key_count, uint32_t min_height) const {
@@ -1197,17 +1220,18 @@ void MetalRenderTargetCache::RestrictRenderArea(
   // The render area can't exceed any attachment, a dummy color one too.
   uint32_t width = UINT32_MAX;
   uint32_t full_height = UINT32_MAX;
-  auto constrain = [&](MTL::RenderPassAttachmentDescriptor* attachment) {
-    if (MTL::Texture* texture = attachment->texture()) {
+  auto constrain = [&](MTL::Texture* texture) {
+    if (texture) {
       width = std::min(width, uint32_t(texture->width()));
       full_height = std::min(full_height, uint32_t(texture->height()));
     }
   };
-  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    constrain(pass_descriptor->colorAttachments()->object(i));
+  const RenderPassTextures textures = GetRenderPassTextures(pass_descriptor);
+  for (MTL::Texture* texture : textures.color) {
+    constrain(texture);
   }
-  constrain(pass_descriptor->depthAttachment());
-  constrain(pass_descriptor->stencilAttachment());
+  constrain(textures.depth);
+  constrain(textures.stencil);
   if (width == UINT32_MAX) {
     return;
   }

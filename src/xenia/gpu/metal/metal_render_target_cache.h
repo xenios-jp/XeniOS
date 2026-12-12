@@ -336,6 +336,25 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   }
   uint32_t SetClearQuadLoadActions(MTL::RenderPassDescriptor* pass_descriptor);
   void RestoreClearQuadLoadActions(uint32_t attachment_mask);
+  // The textures a render pass descriptor attaches. Descriptors here attach
+  // only mip level 0, slice 0, to color slots below kMaxColorRenderTargets.
+  struct RenderPassTextures {
+    MTL::Texture* color[xenos::kMaxColorRenderTargets] = {};
+    MTL::Texture* depth = nullptr;
+    MTL::Texture* stencil = nullptr;
+  };
+  static RenderPassTextures ReadRenderPassTextures(
+      MTL::RenderPassDescriptor* pass_descriptor);
+  // For the descriptor GetRenderPassDescriptor built, the textures it attached
+  // there, without asking Metal for each attachment back; any other descriptor
+  // is read.
+  RenderPassTextures GetRenderPassTextures(
+      MTL::RenderPassDescriptor* pass_descriptor) const {
+    if (pass_descriptor && pass_descriptor == cached_render_pass_descriptor_) {
+      return cached_render_pass_textures_;
+    }
+    return ReadRenderPassTextures(pass_descriptor);
+  }
   // Whether an existing encoder's descriptor still binds the textures needed
   // by the current guest render-target configuration.
   bool IsRenderPassDescriptorCompatible(
@@ -783,6 +802,7 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   MTL::RenderPassDescriptor* cached_render_pass_descriptor_ = nullptr;
   bool render_pass_descriptor_dirty_ = true;
   uint32_t cached_render_pass_descriptor_sample_count_ = 0;
+  RenderPassTextures cached_render_pass_textures_;
   uint64_t render_pass_descriptor_builds_ = 0;
   // First-use clears are not consumed until an encoder has actually been
   // created from the cached descriptor. Index 0 is depth, 1 + i are colors.

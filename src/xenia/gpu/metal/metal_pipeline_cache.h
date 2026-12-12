@@ -266,6 +266,12 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
       MTL::PixelFormat* color_formats, uint32_t color_count,
       MTL::PixelFormat* depth_format, MTL::PixelFormat* stencil_format,
       uint32_t* sample_count);
+  // The same from the textures attached to the pass.
+  static void PopulatePipelineFormatsFromRenderPassTextures(
+      MTL::Texture* const* color_textures, MTL::Texture* depth_texture,
+      MTL::Texture* stencil_texture, MTL::PixelFormat* color_formats,
+      uint32_t color_count, MTL::PixelFormat* depth_format,
+      MTL::PixelFormat* stencil_format, uint32_t* sample_count);
 
  private:
   static constexpr uint32_t kPipelineStorageAPIMagicMetal = 'MTLP';

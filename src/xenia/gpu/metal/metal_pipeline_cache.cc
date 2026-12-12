@@ -365,7 +365,31 @@ void MetalPipelineCache::PopulatePipelineFormatsFromRenderPassDescriptor(
   if (!pass_descriptor) {
     return;
   }
+  MTL::Texture* color_textures[4] = {};
+  color_count = std::min(color_count, uint32_t(std::size(color_textures)));
+  if (color_formats) {
+    auto* color_attachments = pass_descriptor->colorAttachments();
+    for (uint32_t i = 0; i < color_count; ++i) {
+      auto* attachment =
+          color_attachments ? color_attachments->object(i) : nullptr;
+      color_textures[i] = attachment ? attachment->texture() : nullptr;
+    }
+  }
+  auto* depth_attachment =
+      depth_format ? pass_descriptor->depthAttachment() : nullptr;
+  auto* stencil_attachment =
+      stencil_format ? pass_descriptor->stencilAttachment() : nullptr;
+  PopulatePipelineFormatsFromRenderPassTextures(
+      color_textures, depth_attachment ? depth_attachment->texture() : nullptr,
+      stencil_attachment ? stencil_attachment->texture() : nullptr,
+      color_formats, color_count, depth_format, stencil_format, sample_count);
+}
 
+void MetalPipelineCache::PopulatePipelineFormatsFromRenderPassTextures(
+    MTL::Texture* const* color_textures, MTL::Texture* depth_texture,
+    MTL::Texture* stencil_texture, MTL::PixelFormat* color_formats,
+    uint32_t color_count, MTL::PixelFormat* depth_format,
+    MTL::PixelFormat* stencil_format, uint32_t* sample_count) {
   auto update_sample_count = [&](MTL::Texture* texture) {
     if (!texture || !sample_count) {
       return;
@@ -378,40 +402,22 @@ void MetalPipelineCache::PopulatePipelineFormatsFromRenderPassDescriptor(
   };
 
   if (color_formats) {
-    auto* color_attachments = pass_descriptor->colorAttachments();
     for (uint32_t i = 0; i < color_count; ++i) {
-      auto* attachment =
-          color_attachments ? color_attachments->object(i) : nullptr;
-      if (!attachment) {
-        continue;
-      }
-      MTL::Texture* texture = attachment->texture();
-      if (!texture) {
-        continue;
-      }
-      color_formats[i] = texture->pixelFormat();
-      update_sample_count(texture);
-    }
-  }
-
-  if (depth_format) {
-    if (auto* depth_attachment = pass_descriptor->depthAttachment()) {
-      MTL::Texture* texture = depth_attachment->texture();
-      if (texture) {
-        *depth_format = texture->pixelFormat();
+      if (MTL::Texture* texture = color_textures[i]) {
+        color_formats[i] = texture->pixelFormat();
         update_sample_count(texture);
       }
     }
   }
 
-  if (stencil_format) {
-    if (auto* stencil_attachment = pass_descriptor->stencilAttachment()) {
-      MTL::Texture* texture = stencil_attachment->texture();
-      if (texture) {
-        *stencil_format = texture->pixelFormat();
-        update_sample_count(texture);
-      }
-    }
+  if (depth_format && depth_texture) {
+    *depth_format = depth_texture->pixelFormat();
+    update_sample_count(depth_texture);
+  }
+
+  if (stencil_format && stencil_texture) {
+    *stencil_format = stencil_texture->pixelFormat();
+    update_sample_count(stencil_texture);
   }
 
   if (depth_format && stencil_format) {
