@@ -35,6 +35,7 @@ void MetalBufferHazards::Encoder::BeginCommon(
   hazards_ = &hazards;
   command_buffer_ = command_buffer;
   render_ = nullptr;
+  render_proxy_ = nullptr;
   compute_ = nullptr;
   blit_ = nullptr;
   reads_.clear();
@@ -99,7 +100,9 @@ void MetalBufferHazards::Encoder::Wait(MTL::Fence* fence) {
     return;
   }
   waited_fences_.push_back(fence);
-  if (render_) {
+  if (render_proxy_) {
+    render_proxy_->waitForFence(fence, kRenderStages);
+  } else if (render_) {
     render_->waitForFence(fence, kRenderStages);
   } else if (compute_) {
     compute_->waitForFence(fence);
@@ -213,7 +216,9 @@ void MetalBufferHazards::Encoder::End() {
     }
     hazards.free_fences_.insert(hazards.free_fences_.end(),
                                 skipped_fences.begin(), skipped_fences.end());
-    if (render_) {
+    if (render_proxy_) {
+      render_proxy_->updateFence(fence, kRenderStages);
+    } else if (render_) {
       render_->updateFence(fence, kRenderStages);
     } else if (compute_) {
       compute_->updateFence(fence);
@@ -247,6 +252,7 @@ void MetalBufferHazards::Encoder::Deactivate() {
   hazards_ = nullptr;
   command_buffer_ = nullptr;
   render_ = nullptr;
+  render_proxy_ = nullptr;
   compute_ = nullptr;
   blit_ = nullptr;
 }

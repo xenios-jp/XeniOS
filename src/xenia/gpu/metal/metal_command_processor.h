@@ -38,7 +38,9 @@
 #include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/metal/metal_argument_binder.h"
 #include "xenia/gpu/metal/metal_buffer_hazards.h"
+#include "xenia/gpu/metal/metal_encode_queue.h"
 #include "xenia/gpu/metal/metal_primitive_processor.h"
+#include "xenia/gpu/metal/metal_render_encoder_proxy.h"
 #include "xenia/gpu/metal/metal_render_target_cache.h"
 #include "xenia/gpu/metal/metal_shader.h"
 #include "xenia/gpu/metal/metal_shared_memory.h"
@@ -93,8 +95,19 @@ class MetalCommandProcessor : public CommandProcessor,
   // order: Metal framebuffer fetch, through spirv2air.
   bool SupportsHostRenderTargetFeedback() const;
   MTL::CommandQueue* GetMetalCommandQueue() const { return command_queue_; }
+  // The caller may encode into it, so the draws recorded so far are encoded
+  // first.
   MTL::CommandBuffer* GetCurrentCommandBuffer() const {
+    DrainEncodeQueue();
     return current_command_buffer_;
+  }
+  // Returns once the encode thread has encoded every recorded draw call. Due
+  // before anything but render_enc_ calls the render encoder or encodes into
+  // the command buffer.
+  void DrainEncodeQueue() const {
+    if (encode_queue_) {
+      encode_queue_->Drain();
+    }
   }
   bool HasActiveRenderEncoder() const {
     return current_render_encoder_ != nullptr;
@@ -219,6 +232,7 @@ class MetalCommandProcessor : public CommandProcessor,
     if (!current_render_encoder_ || !current_render_pass_descriptor_) {
       return nullptr;
     }
+    DrainEncodeQueue();
     descriptor_out = current_render_pass_descriptor_;
     width_out = render_encoder_width_;
     height_out = render_encoder_height_;
@@ -582,6 +596,10 @@ class MetalCommandProcessor : public CommandProcessor,
   // Current command buffer and encoder
   MTL::CommandBuffer* current_command_buffer_ = nullptr;
   MTL::RenderCommandEncoder* current_render_encoder_ = nullptr;
+  // The guest's draws call current_render_encoder_ through render_enc_, which
+  // with metal_encode_thread records the calls for the encode thread.
+  std::unique_ptr<MetalEncodeQueue> encode_queue_;
+  MetalRenderEncoderProxy render_enc_;
   MetalBufferHazards::Encoder render_encoder_shared_memory_hazards_;
   // Vertex fetch ranges requested for the current draw, as [start, length].
   std::vector<std::pair<uint32_t, uint32_t>> draw_shared_memory_reads_;

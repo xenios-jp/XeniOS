@@ -5,6 +5,8 @@ add_library(xenia-gpu-metal STATIC
   metal_buffer_hazards.h
   metal_command_processor.cc
   metal_command_processor.h
+  metal_encode_queue.cc
+  metal_encode_queue.h
   metal_graphics_system.cc
   metal_graphics_system.h
   metal_heap_pool.cc
@@ -15,6 +17,7 @@ add_library(xenia-gpu-metal STATIC
   metal_pipeline_cache.h
   metal_primitive_processor.cc
   metal_primitive_processor.h
+  metal_render_encoder_proxy.h
   metal_render_pass_planner.cc
   metal_render_target_cache.cc
   metal_render_target_cache.h

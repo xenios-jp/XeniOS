@@ -76,6 +76,17 @@ DEFINE_bool(
     "Don't issue a draw that writes no color, depth or stencil, exports "
     "nothing to memory and is counted by no occlusion query.",
     "GPU");
+#if XE_PLATFORM_IOS
+// On phones the GPU command thread is what limits the frame rate.
+#define XE_METAL_ENCODE_THREAD_DEFAULT true
+#else
+#define XE_METAL_ENCODE_THREAD_DEFAULT false
+#endif
+DEFINE_bool(metal_encode_thread, XE_METAL_ENCODE_THREAD_DEFAULT,
+            "Encode the guest's draws into Metal on a second thread, fed in "
+            "order by the GPU command thread.",
+            "Metal");
+#undef XE_METAL_ENCODE_THREAD_DEFAULT
 DEFINE_bool(metal_stand_in_exact_depth_stencil, true,
             "A draw that writes depth or stencil and whose pixel shader "
             "decides where (kill, alpha test, alpha to coverage, depth "
@@ -352,6 +363,9 @@ std::string MetalCommandProcessor::MakeTitleStateSuffix() const {
 }
 
 MetalCommandProcessor::~MetalCommandProcessor() {
+  DrainEncodeQueue();
+  render_enc_.Attach(nullptr, nullptr);
+  encode_queue_.reset();
   render_encoder_shared_memory_hazards_.Abandon();
   // End any active render encoder before releasing
   // Note: Only call endEncoding if the encoder is still active
@@ -604,6 +618,7 @@ uint64_t MetalCommandProcessor::GetCompletedSubmission() const {
 
 bool MetalCommandProcessor::TryWriteShaderDoneFence(uint32_t address,
                                                     uint32_t value) {
+  // Encodes only with no render encoder open, when nothing is recorded.
   if (!shared_memory_ || !shared_memory_->is_zero_copy()) {
     return false;
   }
@@ -689,6 +704,7 @@ void MetalCommandProcessor::OnFencesCompleted(uint64_t id, bool succeeded) {
 }
 
 void MetalCommandProcessor::EncodeDeferredShaderDoneFences() {
+  DrainEncodeQueue();
   // Cleared first: EndSharedComputeEncoder below would encode them again.
   shader_done_fences_outside_pass_ = false;
   if (pending_shader_done_fence_values_.empty()) {
@@ -1014,6 +1030,9 @@ bool MetalCommandProcessor::SetupContext() {
 
   const ui::metal::MetalProvider& provider = GetMetalProvider();
   device_ = provider.GetDevice();
+  if (cvars::metal_encode_thread && !encode_queue_) {
+    encode_queue_ = std::make_unique<MetalEncodeQueue>();
+  }
   command_queue_ = provider.GetCommandQueue();
 
   if (!device_ || !command_queue_) {
@@ -1711,6 +1730,7 @@ void MetalCommandProcessor::WaitForPendingCompletionHandlers() {
 }
 
 void MetalCommandProcessor::ShutdownContext() {
+  DrainEncodeQueue();
   strip_merge_.SetBackend(nullptr);
   render_encoder_memexport_ranges_.clear();
   pending_shader_done_fence_ranges_.clear();
@@ -2440,8 +2460,8 @@ CommandProcessor::QueryOpenResult MetalCommandProcessor::OpenQuery(
     return QueryOpenResult::kFailed;
   }
 
-  current_render_encoder_->setVisibilityResultMode(
-      MTL::VisibilityResultModeCounting, active_query.offset);
+  render_enc_.setVisibilityResultMode(MTL::VisibilityResultModeCounting,
+                                      active_query.offset);
   zpd_active_query_ = active_query;
   return QueryOpenResult::kOpened;
 }
@@ -2457,8 +2477,8 @@ bool MetalCommandProcessor::CloseQuery(ReportHandle report_handle,
   // Disable at this segment's own offset. The offset passed alongside Disabled
   // is still touched by the pass, so a hardcoded 0 would zero pool slot 0 and
   // make whatever segment owns it resolve as fully occluded.
-  current_render_encoder_->setVisibilityResultMode(
-      MTL::VisibilityResultModeDisabled, zpd_active_query_.offset);
+  render_enc_.setVisibilityResultMode(MTL::VisibilityResultModeDisabled,
+                                      zpd_active_query_.offset);
 
   MetalZPDResolve resolve;
   resolve.submission = GetCurrentSubmission();
@@ -2740,9 +2760,8 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     // and exports, a fresh vertex-to-vertex buffer memory barrier does; any
     // other draw ends the pass.
     if (pure_memexport_draw && render_encoder_memexport_draws_are_pure_) {
-      current_render_encoder_->memoryBarrier(MTL::BarrierScopeBuffers,
-                                             MTL::RenderStageVertex,
-                                             MTL::RenderStageVertex);
+      render_enc_.memoryBarrier(MTL::BarrierScopeBuffers,
+                                MTL::RenderStageVertex, MTL::RenderStageVertex);
       memexport_barrier_encoded = true;
     } else {
       EndRenderEncoder();
@@ -2757,9 +2776,9 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       DrawExportsOverlapPassReads()) {
     if (pure_memexport_draw && !render_encoder_pixel_stage_fetches_) {
       if (!memexport_barrier_encoded) {
-        current_render_encoder_->memoryBarrier(MTL::BarrierScopeBuffers,
-                                               MTL::RenderStageVertex,
-                                               MTL::RenderStageVertex);
+        render_enc_.memoryBarrier(MTL::BarrierScopeBuffers,
+                                  MTL::RenderStageVertex,
+                                  MTL::RenderStageVertex);
       }
     } else {
       EndRenderEncoder();
@@ -3242,7 +3261,7 @@ void MetalCommandProcessor::ApplyViewportAndScissor(
   mtl_viewport.zfar = viewport_info.z_max;
   if (!msl_viewport_valid_ ||
       std::memcmp(&msl_viewport_, &mtl_viewport, sizeof(mtl_viewport)) != 0) {
-    current_render_encoder_->setViewport(mtl_viewport);
+    render_enc_.setViewport(mtl_viewport);
     msl_viewport_ = mtl_viewport;
     msl_viewport_valid_ = true;
   }
@@ -3256,7 +3275,7 @@ void MetalCommandProcessor::ApplyViewportAndScissor(
       msl_scissor_.y != mtl_scissor.y ||
       msl_scissor_.width != mtl_scissor.width ||
       msl_scissor_.height != mtl_scissor.height) {
-    current_render_encoder_->setScissorRect(mtl_scissor);
+    render_enc_.setScissorRect(mtl_scissor);
     msl_scissor_ = mtl_scissor;
     msl_scissor_valid_ = true;
   }
@@ -4084,7 +4103,7 @@ bool MetalCommandProcessor::IssueDraw(
   ApplyViewportAndScissor(regs, viewport_info);
 
   if (msl_bound_pipeline_state_ != pipeline) {
-    current_render_encoder_->setRenderPipelineState(pipeline);
+    render_enc_.setRenderPipelineState(pipeline);
     msl_bound_pipeline_state_ = pipeline;
   }
   ApplyRasterizerState(primitive_polygonal);
@@ -4106,9 +4125,8 @@ bool MetalCommandProcessor::IssueDraw(
       std::memcmp(ff_blend_factor_, blend_constants, sizeof(float) * 4) != 0) {
     std::memcpy(ff_blend_factor_, blend_constants, sizeof(float) * 4);
     ff_blend_factor_valid_ = true;
-    current_render_encoder_->setBlendColor(
-        blend_constants[0], blend_constants[1], blend_constants[2],
-        blend_constants[3]);
+    render_enc_.setBlendColor(blend_constants[0], blend_constants[1],
+                              blend_constants[2], blend_constants[3]);
   }
 
   UpdateGuestConstantCaches(metal_vertex_shader, metal_pixel_shader, regs);
@@ -4158,18 +4176,17 @@ bool MetalCommandProcessor::IssueDraw(
   OpenQuerySegment(false);
 
   if (is_tessellated) {
-    current_render_encoder_->setVertexBuffer(native_tess.cp_buffer,
-                                             native_tess.cp_offset,
-                                             kSpirv2airControlPointBufferIndex);
+    render_enc_.setVertexBuffer(native_tess.cp_buffer, native_tess.cp_offset,
+                                kSpirv2airControlPointBufferIndex);
     UseRenderEncoderResource(native_tess.cp_buffer, MTL::ResourceUsageRead);
-    current_render_encoder_->setTessellationFactorBuffer(
-        native_tess.factor_buffer, native_tess.factor_offset, 0);
+    render_enc_.setTessellationFactorBuffer(native_tess.factor_buffer,
+                                            native_tess.factor_offset, 0);
     UseRenderEncoderResource(native_tess.factor_buffer, MTL::ResourceUsageRead);
     DrawStripMergeBands([&]() {
-      current_render_encoder_->drawPatches(
-          NS::UInteger(native_tess.cp_per_patch), NS::UInteger(0),
-          NS::UInteger(native_tess.patch_count), nullptr, 0, NS::UInteger(1),
-          NS::UInteger(0));
+      render_enc_.drawPatches(NS::UInteger(native_tess.cp_per_patch),
+                              NS::UInteger(0),
+                              NS::UInteger(native_tess.patch_count),
+                              NS::UInteger(1), NS::UInteger(0));
     });
   } else {
     if (draw_index_buffer.indexed) {
@@ -4178,17 +4195,17 @@ bool MetalCommandProcessor::IssueDraw(
     }
     DrawStripMergeBands([&]() {
       if (draw_index_buffer.indexed) {
-        current_render_encoder_->drawIndexedPrimitives(
+        render_enc_.drawIndexedPrimitives(
             draw_index_buffer.primitive_type,
             NS::UInteger(draw_index_buffer.index_count),
             draw_index_buffer.index_type, draw_index_buffer.buffer,
             NS::UInteger(draw_index_buffer.offset), NS::UInteger(1),
             NS::Integer(0), NS::UInteger(0));
       } else {
-        current_render_encoder_->drawPrimitives(
-            draw_index_buffer.primitive_type, NS::UInteger(0),
-            NS::UInteger(draw_index_buffer.index_count), NS::UInteger(1),
-            NS::UInteger(0));
+        render_enc_.drawPrimitives(draw_index_buffer.primitive_type,
+                                   NS::UInteger(0),
+                                   NS::UInteger(draw_index_buffer.index_count),
+                                   NS::UInteger(1), NS::UInteger(0));
       }
     });
   }
@@ -4205,6 +4222,10 @@ bool MetalCommandProcessor::IssueDraw(
     render_target_cache_->NoteDrawWrites();
   }
   ++current_draw_index_;
+  // The encode thread starts on this draw while the next one is prepared.
+  if (MetalEncodeQueue* queue = render_enc_.queue()) {
+    queue->Publish();
+  }
   return true;
 }
 
@@ -4298,12 +4319,12 @@ void MetalCommandProcessor::DrawStripMergeBands(
     MTL::ScissorRect band_scissor = scissor;
     band_scissor.y = NS::UInteger(top);
     band_scissor.height = NS::UInteger(bottom - top);
-    current_render_encoder_->setViewport(band_viewport);
-    current_render_encoder_->setScissorRect(band_scissor);
+    render_enc_.setViewport(band_viewport);
+    render_enc_.setScissorRect(band_scissor);
     draw();
   }
-  current_render_encoder_->setViewport(viewport);
-  current_render_encoder_->setScissorRect(scissor);
+  render_enc_.setViewport(viewport);
+  render_enc_.setScissorRect(scissor);
 }
 
 bool MetalCommandProcessor::IssueCopy() {
@@ -4795,6 +4816,7 @@ void MetalCommandProcessor::InvalidateRenderEncoderStateAfterDrawPassTransfers(
 MTL::ComputeCommandEncoder* MetalCommandProcessor::BeginSharedComputeEncoder(
     MTL::CommandBuffer* command_buffer,
     MetalBufferHazards::Encoder** hazards_out) {
+  DrainEncodeQueue();
   if (!command_buffer || command_buffer != current_command_buffer_) {
     return nullptr;
   }
@@ -4852,6 +4874,7 @@ MTL::RenderCommandEncoder* MetalCommandProcessor::GetRenderEncoderForDepthClear(
     return nullptr;
   }
   *pass_descriptor_out = current_render_pass_descriptor_;
+  DrainEncodeQueue();
   return current_render_encoder_;
 }
 
@@ -4904,6 +4927,7 @@ bool MetalCommandProcessor::EncodeHeldDrawPassTransfers() {
   CloseQuerySegment();
   MetalRenderTargetCache::DrawPassTransferEncoderMutationMask mutations =
       MetalRenderTargetCache::kDrawPassTransferEncoderMutationNone;
+  DrainEncodeQueue();
   bool transfers_encoded = render_target_cache_->EncodePendingDrawPassTransfers(
       current_render_encoder_, current_render_pass_descriptor_, &mutations);
   InvalidateRenderEncoderStateAfterDrawPassTransfers(mutations);
@@ -4950,6 +4974,9 @@ void MetalCommandProcessor::EndRenderEncoder() {
     CloseQuerySegment();
   }
   render_encoder_shared_memory_hazards_.End();
+  // Everything recorded for the pass is encoded before the pass is touched
+  // here and ended.
+  DrainEncodeQueue();
   if (render_target_cache_) {
     render_target_cache_->FinalizeRenderPassStoreActions(
         current_render_encoder_, current_render_pass_descriptor_);
@@ -4960,6 +4987,7 @@ void MetalCommandProcessor::EndRenderEncoder() {
   }
   current_render_encoder_->release();
   current_render_encoder_ = nullptr;
+  render_enc_.Attach(nullptr, nullptr);
   ++command_buffer_render_passes_;
   if (current_render_pass_descriptor_) {
     current_render_pass_descriptor_->release();
@@ -5031,7 +5059,7 @@ void MetalCommandProcessor::UseRenderEncoderResource(MTL::Resource* resource,
     return;
   }
   declared_usage_bits |= usage_bits;
-  current_render_encoder_->useResource(resource, usage);
+  render_enc_.useResource(resource, usage);
 }
 
 void MetalCommandProcessor::SetRenderEncoderBuffer(RenderEncoderStage stage,
@@ -5054,16 +5082,16 @@ void MetalCommandProcessor::SetRenderEncoderBuffer(RenderEncoderStage stage,
   switch (stage) {
     case RenderEncoderStage::kVertex:
       if (offset_only) {
-        current_render_encoder_->setVertexBufferOffset(offset, index);
+        render_enc_.setVertexBufferOffset(offset, index);
       } else {
-        current_render_encoder_->setVertexBuffer(buffer, offset, index);
+        render_enc_.setVertexBuffer(buffer, offset, index);
       }
       break;
     case RenderEncoderStage::kFragment:
       if (offset_only) {
-        current_render_encoder_->setFragmentBufferOffset(offset, index);
+        render_enc_.setFragmentBufferOffset(offset, index);
       } else {
-        current_render_encoder_->setFragmentBuffer(buffer, offset, index);
+        render_enc_.setFragmentBuffer(buffer, offset, index);
       }
       break;
     default:
@@ -5214,6 +5242,7 @@ void MetalCommandProcessor::BeginCommandBuffer() {
     // avoid leaking cached binding state into the new encoder.
     render_encoder_shared_memory_hazards_.Abandon();
     ResetMslRenderEncoderStateCache();
+    DrainEncodeQueue();
     // Note: renderCommandEncoder() returns an autoreleased object, we must
     // retain it.
     current_render_encoder_ =
@@ -5227,10 +5256,12 @@ void MetalCommandProcessor::BeginCommandBuffer() {
       return;
     }
     current_render_encoder_->retain();
+    render_enc_.Attach(current_render_encoder_, encode_queue_.get());
     if (shared_memory_ && shared_memory_->hazards()) {
       render_encoder_shared_memory_hazards_.Begin(*shared_memory_->hazards(),
                                                   current_command_buffer_,
                                                   current_render_encoder_);
+      render_encoder_shared_memory_hazards_.SetRenderProxy(&render_enc_);
     }
     // A non-null encoder will execute the descriptor's first-use clears when
     // the pass ends. Keep them pending across encoder-creation failures.
@@ -5295,6 +5326,7 @@ void MetalCommandProcessor::BeginCommandBuffer() {
     CloseQuerySegment();
     MetalRenderTargetCache::DrawPassTransferEncoderMutationMask mutations =
         MetalRenderTargetCache::kDrawPassTransferEncoderMutationNone;
+    DrainEncodeQueue();
     bool transfers_encoded =
         render_target_cache_->EncodePendingDrawPassTransfers(
             current_render_encoder_, pass_descriptor, &mutations);
@@ -5457,6 +5489,7 @@ void MetalCommandProcessor::ScheduleSpirvArgumentBufferRelease(
 }
 
 void MetalCommandProcessor::EndCommandBuffer(CommandBufferKind next_kind) {
+  DrainEncodeQueue();
   // Before the commit: export output of this command buffer goes under the
   // read watch while its owners can still name this submission.
   FlushMemexportWatchRanges();
@@ -5644,7 +5677,7 @@ void MetalCommandProcessor::ApplyDepthStencilState(
   }
 
   if (state != msl_depth_stencil_state_) {
-    current_render_encoder_->setDepthStencilState(state);
+    render_enc_.setDepthStencilState(state);
     msl_depth_stencil_state_ = state;
   }
 
@@ -5655,7 +5688,7 @@ void MetalCommandProcessor::ApplyDepthStencilState(
                             : ref_front;
     uint32_t reference = ref_front | (ref_back << 8);
     if (!msl_stencil_reference_valid_ || msl_stencil_reference_ != reference) {
-      current_render_encoder_->setStencilReferenceValues(ref_front, ref_back);
+      render_enc_.setStencilReferenceValues(ref_front, ref_back);
       msl_stencil_reference_valid_ = true;
       msl_stencil_reference_ = reference;
     }
@@ -5724,21 +5757,20 @@ void MetalCommandProcessor::ApplyRasterizerState(bool primitive_polygonal) {
   // draw in this encoder is set.
   bool all = !msl_rasterizer_state_valid_;
   if (all || cull_mode != msl_cull_mode_) {
-    current_render_encoder_->setCullMode(cull_mode);
+    render_enc_.setCullMode(cull_mode);
   }
   if (all || winding != msl_winding_) {
-    current_render_encoder_->setFrontFacingWinding(winding);
+    render_enc_.setFrontFacingWinding(winding);
   }
   if (all || fill_mode != msl_fill_mode_) {
-    current_render_encoder_->setTriangleFillMode(fill_mode);
+    render_enc_.setTriangleFillMode(fill_mode);
   }
   if (all || depth_bias_constant != msl_depth_bias_constant_ ||
       depth_bias_slope != msl_depth_bias_slope_) {
-    current_render_encoder_->setDepthBias(depth_bias_constant, depth_bias_slope,
-                                          0.0f);
+    render_enc_.setDepthBias(depth_bias_constant, depth_bias_slope, 0.0f);
   }
   if (all || depth_clip_mode != msl_depth_clip_mode_) {
-    current_render_encoder_->setDepthClipMode(depth_clip_mode);
+    render_enc_.setDepthClipMode(depth_clip_mode);
   }
   msl_rasterizer_state_valid_ = true;
   msl_cull_mode_ = cull_mode;

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "third_party/metal-cpp/Metal/Metal.hpp"
+#include "xenia/gpu/metal/metal_render_encoder_proxy.h"
 
 namespace xe {
 namespace gpu {
@@ -49,6 +50,11 @@ class MetalBufferHazards {
                MTL::ComputeCommandEncoder* encoder);
     void Begin(MetalBufferHazards& hazards, MTL::CommandBuffer* command_buffer,
                MTL::BlitCommandEncoder* encoder);
+    // Fences of a render encoder go through the draw calls' proxy, in order
+    // with the draws.
+    void SetRenderProxy(MetalRenderEncoderProxy* proxy) {
+      render_proxy_ = proxy;
+    }
     bool is_active() const { return hazards_ != nullptr; }
     // Accesses already encoded in this still-open encoder.
     bool HasAccess(uint32_t start, uint32_t length) const;
@@ -94,6 +100,7 @@ class MetalBufferHazards {
     MetalBufferHazards* hazards_ = nullptr;
     MTL::CommandBuffer* command_buffer_ = nullptr;
     MTL::RenderCommandEncoder* render_ = nullptr;
+    MetalRenderEncoderProxy* render_proxy_ = nullptr;
     MTL::ComputeCommandEncoder* compute_ = nullptr;
     MTL::BlitCommandEncoder* blit_ = nullptr;
     // Sorted and disjoint.
