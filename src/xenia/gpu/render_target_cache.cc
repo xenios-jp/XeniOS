@@ -1679,10 +1679,50 @@ bool RenderTargetCache::GetDepthClearRetarget(
     }
     return true;
   };
-  if (!column_first && column_end == pitch_tiles) {
-    if (!is_owned(draw_key.base_tiles + row_first * pitch_tiles,
-                  draw_key.base_tiles + row_end * pitch_tiles)) {
+  // A guest that writes the stencil of its depth through an 8_8_8_8 view of
+  // the same tiles (stencil in red, as both depth formats keep it in the low
+  // byte) and then clears the depth through the 4x view leaves the 8_8_8_8
+  // render target owning the tiles. The 1x depth render target may take them
+  // back with the stencil only if the rectangle rewrites every depth sample
+  // of them: whole rows of tiles, each tile whole.
+  const uint32_t take_start = draw_key.base_tiles + row_first * pitch_tiles;
+  const uint32_t take_end = draw_key.base_tiles + row_end * pitch_tiles;
+  auto is_alias_owned = [&]() -> bool {
+    if (!write_depth || owner_key.msaa_samples != xenos::MsaaSamples::k1X ||
+        column_first || column_end != pitch_tiles || left > 0.0f ||
+        uint32_t(right) * 2 != pitch_tiles * xenos::kEdramTileWidthSamples ||
+        (uint32_t(top) * 2) % xenos::kEdramTileHeightSamples ||
+        (uint32_t(bottom) * 2) % xenos::kEdramTileHeightSamples) {
       return false;
+    }
+    RenderTargetKey alias_key = owner_key;
+    alias_key.is_depth = 0;
+    alias_key.resource_format =
+        uint32_t(xenos::ColorRenderTargetFormat::k_8_8_8_8);
+    uint32_t owned_until = take_start;
+    auto it = ownership_ranges_.upper_bound(take_start);
+    if (it != ownership_ranges_.begin()) {
+      --it;
+    }
+    for (; it != ownership_ranges_.end() && it->first < take_end; ++it) {
+      const OwnershipRange& range = it->second;
+      if (range.end_tiles <= take_start) {
+        continue;
+      }
+      if (it->first > owned_until || range.render_target != alias_key) {
+        return false;
+      }
+      owned_until = range.end_tiles;
+    }
+    return owned_until >= take_end;
+  };
+  bool take_from_alias = false;
+  if (!column_first && column_end == pitch_tiles) {
+    if (!is_owned(take_start, take_end)) {
+      if (!is_alias_owned()) {
+        return false;
+      }
+      take_from_alias = true;
     }
   } else {
     for (uint32_t row = row_first; row < row_end; ++row) {
@@ -1714,6 +1754,9 @@ bool RenderTargetCache::GetDepthClearRetarget(
   retarget_out.write_stencil = write_stencil;
   retarget_out.stencil_value = stencil_value & 0xFF;
   retarget_out.stencil_write_mask = stencil_ref_mask.stencilwritemask & 0xFF;
+  retarget_out.take_start_tiles =
+      take_from_alias ? take_start - draw_key.base_tiles : 0;
+  retarget_out.take_length_tiles = take_from_alias ? take_end - take_start : 0;
   retarget_out.guest_depth =
       !write_depth || z == 0.0f
           ? 0
@@ -1721,6 +1764,12 @@ bool RenderTargetCache::GetDepthClearRetarget(
                  ? 0xFFFFFF
                  : xenos::Float32To20e4(1.0f, true));
   return true;
+}
+
+void RenderTargetCache::TakeDepthClearRetargetTiles(
+    const DepthClearRetarget& retarget, std::vector<Transfer>& transfers_out) {
+  ChangeOwnership(retarget.owner->key(), retarget.take_start_tiles,
+                  retarget.take_length_tiles, &transfers_out);
 }
 
 bool RenderTargetCache::TrackLastUpdateDrawTarget(uint64_t frame) {

@@ -2794,6 +2794,14 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
   const RenderTargetKey key = owner->key();
   MTL::Texture* depth_texture = owner->texture();
   MTL::Texture* stencil_texture = owner->stencil_attachment_texture();
+  // Taking the tiles back from an 8_8_8_8 alias is a stencil-only transfer
+  // into the owner's pass, which keeps the owner's depth until the clear
+  // rewrites it.
+  const bool take = retarget.take_length_tiles != 0;
+  if (take && (!transfer_encoder_->UseNativeStencilOutputInTransfers() ||
+               IsDrawResolutionScaled())) {
+    return false;
+  }
   if (!depth_texture || !stencil_texture || owner->needs_initial_clear() ||
       owner->clear_deferred() ||
       depth_texture->pixelFormat() != MTL::PixelFormatDepth32Float ||
@@ -2860,7 +2868,7 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
   // what the pass holds: the clear is then one more draw of that pass.
   MTL::RenderPassDescriptor* open_descriptor = nullptr;
   MTL::RenderCommandEncoder* open_encoder =
-      !HasPostPassResolves() && dead_store_render_targets_.empty()
+      !take && !HasPostPassResolves() && dead_store_render_targets_.empty()
           ? command_processor_.GetRenderEncoderForDepthClear(
                 depth_texture, stencil_texture, &open_descriptor)
           : nullptr;
@@ -2912,6 +2920,16 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
   auto* encoder = cmd->renderCommandEncoder(rp);
   if (!encoder) {
     return false;
+  }
+  if (take) {
+    std::vector<Transfer> transfers;
+    TakeDepthClearRetargetTiles(retarget, transfers);
+    for (Transfer& transfer : transfers) {
+      transfer.host_depth_source = nullptr;
+    }
+    RenderTarget* owner_rt = owner;
+    PerformTransfersAndResolveClears(1, &owner_rt, &transfers, nullptr, nullptr,
+                                     nullptr, cmd, encoder, rp, nullptr, true);
   }
   draw_clear(encoder, pipeline);
   encoder->endEncoding();

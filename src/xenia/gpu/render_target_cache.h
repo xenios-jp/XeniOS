@@ -798,6 +798,12 @@ class RenderTargetCache {
     bool write_stencil = false;
     uint32_t stencil_value = 0;
     uint32_t stencil_write_mask = 0;
+    // A non-zero length if an 8_8_8_8 alias of the owner holds the tiles: the
+    // owner takes them back first (ChangeOwnership of these tiles, relative to
+    // its base: whole rows, all inside the rectangle), getting only the
+    // stencil from the alias, since the rectangle rewrites all of their depth.
+    uint32_t take_start_tiles = 0;
+    uint32_t take_length_tiles = 0;
   };
   // Writes them, keeping what isn't written and everything outside the
   // rectangle.
@@ -805,6 +811,10 @@ class RenderTargetCache {
   virtual bool PerformDepthClearRetarget(const DepthClearRetarget& retarget) {
     return false;
   }
+  // For PerformDepthClearRetarget with take_length_tiles: gives the owner the
+  // tiles it takes back, appending the transfers from the alias.
+  void TakeDepthClearRetargetTiles(const DepthClearRetarget& retarget,
+                                   std::vector<Transfer>& transfers_out);
 
   void ResetAccumulatedRenderTargets() {
     are_accumulated_render_targets_valid_ = false;
