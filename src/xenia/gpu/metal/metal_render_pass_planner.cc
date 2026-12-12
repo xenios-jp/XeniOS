@@ -34,6 +34,7 @@
 DECLARE_bool(metal_transfer_in_draw_pass);
 DECLARE_bool(metal_defer_resolve_clears);
 DECLARE_bool(metal_resolve_store_dontcare);
+DECLARE_bool(metal_strip_merge_constant_clears);
 DECLARE_int32(metal_memory_log_rate);
 
 namespace xe {
@@ -745,7 +746,33 @@ bool GetWholeTileColumnRectangle(Rectangle& rectangle, xenos::MsaaSamples from,
   rectangle.height_pixels = bottom - top;
   return true;
 }
+
+// The color of a clear that writes the guest dword `value` in the color
+// formats IsConstantClearColorFormat accepts.
+void GetConstantClearColor(xenos::ColorRenderTargetFormat format,
+                           uint32_t value, float color[4]) {
+  if (format == xenos::ColorRenderTargetFormat::k_8_8_8_8) {
+    MetalTransferEncoder::GetResolveClearColor8888(value, color);
+  } else {
+    for (uint32_t j = 0; j < 3; ++j) {
+      color[j] = ((value >> (j * 10)) & 0x3FF) * (1.0f / 0x3FF);
+    }
+    color[3] = ((value >> 30) & 0x3) * (1.0f / 0x3);
+  }
+}
 }  // namespace
+
+bool MetalRenderTargetCache::IsConstantClearColorFormat(
+    RenderTargetKey key) const {
+  const xenos::ColorRenderTargetFormat format = key.GetColorFormat();
+  bool is_uint = false;
+  GetColorOwnershipTransferPixelFormat(format, &is_uint);
+  return !is_uint && !key.Is64bpp() &&
+         (format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
+          format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
+          format ==
+              xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10);
+}
 
 void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
     RenderTarget* const* render_targets) {
@@ -756,7 +783,14 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
   // Each attachment's transfers on their own: the clear and the cutout are the
   // destination's.
   const std::vector<Transfer>* transfer_lists = last_update_transfers();
-  for (uint32_t i = 1; i <= xenos::kMaxColorRenderTargets; ++i) {
+  // Depth only into the bands of a strip-merged render target
+  // (ReplaceConstantBandTransfers).
+  const uint32_t first_slot = ::cvars::metal_strip_merge_constant_clears &&
+                                      render_targets[0] &&
+                                      render_targets[0]->key().strip_merged
+                                  ? 0
+                                  : 1;
+  for (uint32_t i = first_slot; i <= xenos::kMaxColorRenderTargets; ++i) {
     if (!transfer_lists[i].empty() && render_targets[i] &&
         !(update_cutout_mask_ & (uint32_t(1) << i))) {
       ReplaceConstantSourceTransfers(
@@ -769,15 +803,14 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
     uint32_t slot, MetalRenderTarget* dest) {
   const std::vector<Transfer>& transfers = last_update_transfers()[slot];
   const RenderTargetKey dest_key = dest->key();
-  const xenos::ColorRenderTargetFormat format = dest_key.GetColorFormat();
-  bool is_uint = false;
-  GetColorOwnershipTransferPixelFormat(format, &is_uint);
-  if (is_uint || dest_key.Is64bpp() ||
-      (format != xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
-       format != xenos::ColorRenderTargetFormat::k_2_10_10_10 &&
-       format != xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10)) {
+  if (::cvars::metal_strip_merge_constant_clears && dest_key.strip_merged &&
+      ReplaceConstantBandTransfers(slot, dest)) {
     return;
   }
+  if (dest_key.is_depth || !IsConstantClearColorFormat(dest_key)) {
+    return;
+  }
+  const xenos::ColorRenderTargetFormat format = dest_key.GetColorFormat();
   // One constant behind every transfer, from sources laid out like the
   // destination but for the sample count (a 1x target is cleared as a 4x one of
   // half the size, the same samples), over whole rows of the destination that
@@ -860,16 +893,8 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
   if (!IsRenderTargetDataOnlyInRectangle(dest_key, false, rows)) {
     return;
   }
-  const uint32_t value = constant->value;
   float color[4];
-  if (format == xenos::ColorRenderTargetFormat::k_8_8_8_8) {
-    MetalTransferEncoder::GetResolveClearColor8888(value, color);
-  } else {
-    for (uint32_t j = 0; j < 3; ++j) {
-      color[j] = ((value >> (j * 10)) & 0x3FF) * (1.0f / 0x3FF);
-    }
-    color[3] = ((value >> 30) & 0x3) * (1.0f / 0x3);
-  }
+  GetConstantClearColor(format, constant->value, color);
   // The pass binding the destination clears all of it to the constant as its
   // load action, and the transfers fill only what lies outside the
   // constant's rectangle.
@@ -888,6 +913,139 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
     update_cutout_mask_ |= uint32_t(1) << slot;
     update_cutouts_[slot] = constant_rectangle;
   }
+}
+
+bool MetalRenderTargetCache::ReplaceConstantBandTransfers(
+    uint32_t slot, MetalRenderTarget* dest) {
+  std::vector<Transfer>& transfers = last_update_transfers()[slot];
+  const RenderTargetKey dest_key = dest->key();
+  const uint32_t band_count = strip_merge_bands_.count;
+  if (!dest_key.strip_merged || !band_count ||
+      band_count > StripMerge::kMaxStrips) {
+    return false;
+  }
+  if (dest_key.is_depth ? update_depth_keep_dest_depth_
+                        : !IsConstantClearColorFormat(dest_key)) {
+    return false;
+  }
+  const uint32_t pitch_tiles = dest_key.GetPitchTiles();
+  const uint32_t band_tiles = GetStripMergeBandTiles(dest_key);
+  const uint32_t band_rows = GetStripMergeBandRows(dest_key);
+  const uint32_t band_width = pitch_tiles * (xenos::kEdramTileWidthSamples >>
+                                             uint32_t(dest_key.msaa_samples >=
+                                                      xenos::MsaaSamples::k4X));
+  if (!band_tiles) {
+    return false;
+  }
+  // A source that isn't strip-merged fills each band with a transfer of its
+  // own, all reading the same tiles of it. Where it holds a constant in all of
+  // them, those transfers write the constant over whole bands, which a clear
+  // of the destination writes too. Every other band has to be overwritten
+  // whole by the remaining transfers, drawn after the clear, which mustn't
+  // read the destination or touch the constant bands.
+  auto is_constant_transfer = [&](const Transfer& transfer,
+                                  const ConstantContent*& constant_out) {
+    auto* source = static_cast<MetalRenderTarget*>(transfer.source);
+    if (!source || transfer.band_count != 1 || transfer.source_band_shift ||
+        transfer.host_depth_source) {
+      return false;
+    }
+    const RenderTargetKey source_key = source->key();
+    if (source_key.strip_merged ||
+        source_key.base_tiles != dest_key.base_tiles ||
+        source_key.pitch_tiles_at_32bpp != dest_key.pitch_tiles_at_32bpp ||
+        (dest_key.is_depth
+             ? !source_key.is_depth ||
+                   source_key.GetDepthFormat() != dest_key.GetDepthFormat()
+             : !source_key.is_depth && source_key.Is64bpp())) {
+      return false;
+    }
+    const ConstantContent* constant = FindConstantContent(source);
+    if (!constant) {
+      return false;
+    }
+    // All of the band, in the destination's samples.
+    Transfer::Rectangle rectangle = constant->rectangle;
+    if (source_key.msaa_samples != dest_key.msaa_samples &&
+        !GetWholeTileColumnRectangle(rectangle, source_key.msaa_samples,
+                                     dest_key.msaa_samples)) {
+      return false;
+    }
+    if (rectangle.x_pixels || rectangle.y_pixels ||
+        rectangle.width_pixels < band_width ||
+        rectangle.height_pixels < band_rows) {
+      return false;
+    }
+    constant_out = constant;
+    return true;
+  };
+  const ConstantContent* constant = nullptr;
+  uint32_t constant_bands = 0, other_bands = 0;
+  uint32_t band_tile_counts[StripMerge::kMaxStrips] = {};
+  for (const Transfer& transfer : transfers) {
+    // Inside the tiles of a band, which the bands all share.
+    if (transfer.start_tiles < dest_key.base_tiles ||
+        transfer.end_tiles > dest_key.base_tiles + band_tiles ||
+        uint32_t(transfer.band_first) + transfer.band_count > band_count) {
+      return false;
+    }
+    const uint32_t transfer_bands =
+        transfer.band_count
+            ? ((uint32_t(1) << transfer.band_count) - 1) << transfer.band_first
+            : (uint32_t(1) << band_count) - 1;
+    const ConstantContent* transfer_constant = nullptr;
+    if (is_constant_transfer(transfer, transfer_constant) &&
+        (!constant || constant->value == transfer_constant->value)) {
+      constant = transfer_constant;
+      constant_bands |= transfer_bands;
+    } else {
+      if (transfer.source == dest || transfer.host_depth_source == dest) {
+        return false;
+      }
+      other_bands |= transfer_bands;
+    }
+    for (uint32_t i = 0; i < band_count; ++i) {
+      if (transfer_bands & (uint32_t(1) << i)) {
+        band_tile_counts[i] += transfer.end_tiles - transfer.start_tiles;
+      }
+    }
+  }
+  // The transfers into a band don't overlap, so the tile counts tell whether
+  // they cover it whole.
+  if (!constant || (constant_bands & other_bands)) {
+    return false;
+  }
+  for (uint32_t i = 0; i < band_count; ++i) {
+    if (band_tile_counts[i] != band_tiles) {
+      return false;
+    }
+  }
+  const uint32_t value = constant->value;
+  if (dest_key.is_depth) {
+    // Without a host depth source, the transfers write the guest depth
+    // converted as a resolve clear converts it, and the guest stencil.
+    dest->DeferDepthClear(MetalTransferEncoder::GetResolveClearDepth(
+                              dest_key.GetDepthFormat(), value),
+                          value & 0xFF);
+  } else {
+    float color[4];
+    GetConstantClearColor(dest_key.GetColorFormat(), value, color);
+    dest->DeferColorClear(color);
+  }
+  dest->NoteDeferredClearRows(GetRenderTargetOwnedHeight(dest_key));
+  deferred_clear_targets_.push_back(dest_key);
+  render_pass_descriptor_dirty_ = true;
+  MarkContentChanged(dest);
+  // The transfers into the constant bands are the clear's.
+  const size_t transfer_count = transfers.size();
+  EraseTransfersIf(transfers, [&](const Transfer& transfer) {
+    const ConstantContent* transfer_constant = nullptr;
+    return is_constant_transfer(transfer, transfer_constant) &&
+           transfer_constant->value == value;
+  });
+  pass_stats_.strip_merge_constant_band_clears +=
+      transfer_count - transfers.size();
+  return true;
 }
 
 bool MetalRenderTargetCache::DeferClearQuadDepth(bool counted_by_query) {
@@ -3624,13 +3782,15 @@ void MetalRenderTargetCache::LogPassStats() const {
       "MetalTBDR: passes={} load(clear={}, dontcare={}, load={}) "
       "store(dontcare={}, store={}) resolves(tile={}, kept_pass={}, "
       "direct={}, edram={}, depth_deferred={}) transfers(in_pass={}, "
-      "standalone={}, elided={}, stencil_keep_depth={}) deferred_clears={}",
+      "standalone={}, elided={}, stencil_keep_depth={}) deferred_clears={} "
+      "band_constant_clears={}",
       s.draw_passes, s.load_action_clear, s.load_action_dontcare,
       s.load_action_load, s.store_action_dontcare, s.store_action_store,
       s.tile_resolves, s.tile_resolves_kept_pass, s.direct_resolves,
       s.edram_resolves, s.depth_resolves_deferred, s.in_pass_transfer_flushes,
       s.standalone_transfer_flushes, s.transfers_elided,
-      s.stencil_round_trips_kept_depth, s.deferred_resolve_clears);
+      s.stencil_round_trips_kept_depth, s.deferred_resolve_clears,
+      s.strip_merge_constant_band_clears);
   if (!s.tile_resolve_rejections.empty()) {
     std::vector<std::pair<std::string_view, uint64_t>> sorted(
         s.tile_resolve_rejections.begin(), s.tile_resolve_rejections.end());

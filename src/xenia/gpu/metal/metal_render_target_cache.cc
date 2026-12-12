@@ -49,6 +49,11 @@ DEFINE_bool(metal_defer_resolve_clears, true,
             "that binds it, as its clear load action, rather than clearing "
             "it in a pass of its own",
             "Metal");
+DEFINE_bool(metal_strip_merge_constant_clears, true,
+            "Clear the bands of a strip-merged render target to a constant "
+            "with its load action rather than transfer the constant into "
+            "each band from a render target that isn't strip-merged",
+            "Metal");
 DEFINE_bool(metal_resolve_store_dontcare, true,
             "Don't store the attachments of a render pass ended by a resolve "
             "that clears them whole without reading them",

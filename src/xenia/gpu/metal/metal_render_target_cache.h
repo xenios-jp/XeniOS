@@ -721,9 +721,17 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
                           const Shader& vertex_shader);
   // Transfers out of constant render targets become deferred clears of the
   // destination when that gives the same bits, for every color attachment on
-  // its own.
+  // its own. Into a strip-merged one, depth too, the transfers filling its
+  // bands (ReplaceConstantBandTransfers).
   void ReplaceConstantSourceTransfers(RenderTarget* const* render_targets);
   void ReplaceConstantSourceTransfers(uint32_t slot, MetalRenderTarget* dest);
+  // Into a strip-merged destination, the transfers that fill whole bands of it
+  // from a constant render target that isn't strip-merged, when the others
+  // overwrite the rest of its bands whole. Returns whether it replaced them.
+  bool ReplaceConstantBandTransfers(uint32_t slot, MetalRenderTarget* dest);
+  // Color formats whose transfer of a constant guest dword a clear can stand
+  // in for.
+  bool IsConstantClearColorFormat(RenderTargetKey key) const;
   // Accounts for dest being written by these transfers (or a clear).
   void RecordPerformedTransfers(MetalRenderTarget* dest,
                                 const std::vector<Transfer>& transfers,
@@ -1014,6 +1022,9 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     uint64_t in_pass_transfer_flushes = 0;
     uint64_t standalone_transfer_flushes = 0;
     uint64_t deferred_resolve_clears = 0;
+    // Transfers into the bands of strip-merged render targets from a constant
+    // render target replaced by a clear.
+    uint64_t strip_merge_constant_band_clears = 0;
     // Keyed by static literal reason strings from TileResolveInOpenPass /
     // GetPostPassResolveConflict / ResolveWithInfo.
     std::unordered_map<std::string_view, uint64_t> tile_resolve_rejections;
