@@ -451,6 +451,12 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   };
   // For the next Update only.
   void SetClearQuadDraw(const ClearQuadDraw& draw) { clear_quad_draw_ = draw; }
+  // After Update: a clear quad that only writes a constant depth and stencil
+  // to the whole depth target, and would begin a pass of its own, becomes a
+  // deferred clear of the target instead, performed by the next pass that
+  // binds it as its clear load action, or by PerformDeferredClears before
+  // anything else reads it. True if the draw is left out.
+  bool DeferClearQuadDepth(bool counted_by_query);
   // Clear quads drawn ahead of the transfers queued for their pass, so the
   // transfers leave out every quad of a split clear. Called where the pass
   // would encode the queue: true holds it back for the quad about to be drawn.
@@ -635,6 +641,11 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     MetalRenderTarget* render_target = nullptr;
     uint32_t value = 0;
     Transfer::Rectangle rectangle = {};
+    // The host depth the quad writes, and whether the quad writes nothing
+    // else and begins a pass of its own, so a clear load action can stand in
+    // for it (DeferClearQuadDepth).
+    float host_depth = 0.0f;
+    bool deferrable = false;
   };
   PendingConstant pending_constant_;
   // Per attachment (bit 0 depth and stencil, bits 1 and up color): the

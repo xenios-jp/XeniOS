@@ -706,6 +706,13 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
           (guest_depth << 8) |
           (regs.Get<reg::RB_STENCILREFMASK>().stencilref & 0xFF);
       pending_constant_.rectangle = covered;
+      // The host depth is Z itself, clamped to the depth range.
+      pending_constant_.host_depth =
+          z_zero ? 0.0f : (z_one ? 1.0f : positions.z[0]);
+      pending_constant_.deferrable =
+          draw.pass_begin && !draw.has_pixel_shader &&
+          !draw_color_write_mask_ && !draw.band_count &&
+          !draw.window_offset_in_edram;
     }
   }
 }
@@ -881,6 +888,68 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
     update_cutout_mask_ |= uint32_t(1) << slot;
     update_cutouts_[slot] = constant_rectangle;
   }
+}
+
+bool MetalRenderTargetCache::DeferClearQuadDepth(bool counted_by_query) {
+  const PendingConstant constant = pending_constant_;
+  MetalRenderTarget* depth = constant.render_target;
+  if (!::cvars::metal_defer_resolve_clears || !constant.deferrable ||
+      counted_by_query || !depth || depth != current_depth_target_ ||
+      command_processor_.HasActiveRenderEncoder()) {
+    return false;
+  }
+  // Transfers for the quad's pass, queued or not: into the depth target only,
+  // each inside the quad's rectangle, which overwrites all of it, so the pass
+  // would hold the quad alone.
+  auto inside_quad = [&](const std::vector<Transfer>& transfers) {
+    Transfer::Rectangle left[Transfer::kMaxRectanglesWithCutout];
+    for (const Transfer& transfer : transfers) {
+      if (transfer.GetRectangles(depth->key(), edram_tile_count(), left,
+                                 &constant.rectangle)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (HasPendingDrawPassTransfers()
+          ? pending_draw_pass_transfer_mask_ != 1 ||
+                pending_draw_pass_render_targets_[0] != depth ||
+                !inside_quad(pending_draw_pass_transfers_[0])
+          : quad_hold_slot_ != UINT32_MAX) {
+    return false;
+  }
+  std::vector<Transfer>* transfer_lists = last_update_transfers();
+  for (uint32_t i = 1; i <= xenos::kMaxColorRenderTargets; ++i) {
+    if (!transfer_lists[i].empty()) {
+      return false;
+    }
+  }
+  if (!inside_quad(transfer_lists[0])) {
+    return false;
+  }
+  // The clear has to reach everything the quad does: every row the target
+  // holds data in is inside the quad's rectangle (as for a paired resolve
+  // clear), and the quad wrote every sample of it (the rule's demands).
+  const RenderTargetKey key = depth->key();
+  if (!IsRenderTargetDataOnlyInRectangle(key, false, constant.rectangle)) {
+    return false;
+  }
+  // The quad writes Z itself as the host depth and the stencil reference to
+  // every sample, with no pixel shader and no color: the clear load action
+  // writes the same values, and the ownership and constant records are the
+  // ones the drawn quad would leave. The transfers it overwrites are dropped,
+  // and with them the quad hold.
+  transfer_lists[0].clear();
+  ClearPendingDrawPassTransfers();
+  depth->DeferDepthClear(constant.host_depth, constant.value & 0xFF);
+  depth->NoteDeferredClearRows(GetRenderTargetOwnedHeight(key));
+  deferred_clear_targets_.push_back(key);
+  ++pass_stats_.deferred_resolve_clears;
+  MarkContentChanged(depth);
+  SetConstantContent(depth, constant.value, constant.rectangle);
+  pending_constant_ = PendingConstant();
+  render_pass_descriptor_dirty_ = true;
+  return true;
 }
 
 void MetalRenderTargetCache::NoteDrawWrites() {

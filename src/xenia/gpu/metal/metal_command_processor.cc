@@ -2920,6 +2920,11 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       // (depth_clear_retarget_4x): nothing is left of the draw.
       return true;
     }
+    if (render_target_cache_->DeferClearQuadDepth(IsDrawCountedByQuery())) {
+      // The depth clear quad became the target's deferred clear: nothing is
+      // left of the draw.
+      return true;
+    }
     // A stand-in (the placeholder, or skipping the draw) only suits a pass
     // redrawn every frame. A one-off render to a texture or generated data in
     // a small render target waits for its real pipeline, as on D3D12 and
