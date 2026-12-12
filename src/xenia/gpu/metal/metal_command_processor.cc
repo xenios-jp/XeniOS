@@ -4984,6 +4984,7 @@ void MetalCommandProcessor::FlushPostPassResolves() {
 
 void MetalCommandProcessor::ResetRenderEncoderResourceUsage() {
   render_encoder_resource_usage_.clear();
+  ++render_encoder_resource_epoch_;
   render_encoder_textures_.clear();
 }
 
@@ -5322,7 +5323,8 @@ void MetalCommandProcessor::BeginCommandBuffer() {
 
 bool MetalCommandProcessor::AcquireSpirvArgumentBufferSlice(
     uint32_t bytes, uint32_t alignment, MTL::Buffer** buffer_out,
-    NS::UInteger* offset_out, bool gpu_written) {
+    NS::UInteger* offset_out, bool gpu_written, uint8_t** mapping_out,
+    uint64_t* gpu_address_out) {
   if (!buffer_out || !offset_out) {
     return false;
   }
@@ -5346,6 +5348,12 @@ bool MetalCommandProcessor::AcquireSpirvArgumentBufferSlice(
       page->offset = aligned_offset + bytes;
       *buffer_out = page->buffer;
       *offset_out = NS::UInteger(aligned_offset);
+      if (mapping_out) {
+        *mapping_out = page->contents + aligned_offset;
+      }
+      if (gpu_address_out) {
+        *gpu_address_out = page->gpu_address + aligned_offset;
+      }
       return *buffer_out != nullptr;
     }
   }
@@ -5376,6 +5384,8 @@ bool MetalCommandProcessor::AcquireSpirvArgumentBufferSlice(
     if (!page->buffer) {
       return false;
     }
+    page->contents = static_cast<uint8_t*>(page->buffer->contents());
+    page->gpu_address = uint64_t(page->buffer->gpuAddress());
   }
   page->offset = 0;
   command_buffer_pages.push_back(page);
@@ -5387,6 +5397,12 @@ bool MetalCommandProcessor::AcquireSpirvArgumentBufferSlice(
   page->offset = aligned_offset + bytes;
   *buffer_out = page->buffer;
   *offset_out = NS::UInteger(aligned_offset);
+  if (mapping_out) {
+    *mapping_out = page->contents + aligned_offset;
+  }
+  if (gpu_address_out) {
+    *gpu_address_out = page->gpu_address + aligned_offset;
+  }
   return *buffer_out != nullptr;
 }
 

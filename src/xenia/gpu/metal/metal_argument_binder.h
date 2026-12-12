@@ -162,6 +162,25 @@ class MetalArgumentBinder {
 
   MetalCommandProcessor& command_processor_;
 
+  // GPU addresses of the two buffers every draw references, taken once per
+  // buffer object rather than asked of Metal per draw.
+  MTL::Buffer* runtime_data_buffer_ = nullptr;
+  uint64_t runtime_data_address_ = 0;
+  MTL::Buffer* shared_memory_buffer_ = nullptr;
+  uint64_t shared_memory_address_ = 0;
+
+  // The buffers the last Bind declared on the render encoder, with the
+  // encoder's resource epoch then. Declaring the same set again, with the same
+  // textures, is a no-op, so it's skipped.
+  static constexpr size_t kResidentBufferCount = 12;
+  using ResidentBuffers = std::array<MTL::Resource*, kResidentBufferCount>;
+  ResidentBuffers declared_buffers_{};
+  uint64_t declared_epoch_ = 0;
+  bool declared_valid_ = false;
+  bool declared_shared_memory_write_ = false;
+  // Set whenever resident_textures_ is rebuilt.
+  bool resident_textures_changed_ = true;
+
   // Rebuilt per draw. Members rather than locals to keep the allocations.
   std::vector<DescriptorEntry> texture_heap_entries_;
   std::vector<DescriptorEntry> sampler_heap_entries_;

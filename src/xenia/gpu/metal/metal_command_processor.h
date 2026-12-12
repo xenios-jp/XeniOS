@@ -277,11 +277,21 @@ class MetalCommandProcessor : public CommandProcessor,
   void DrainCommandBufferAutoreleasePool();
   // Sub-allocates from a command-buffer scoped pool, recycled once the GPU is
   // done with it.
+  // mapping_out and gpu_address_out, if given, receive the slice's CPU
+  // pointer and GPU address, taken once per page rather than from the buffer.
   bool AcquireSpirvArgumentBufferSlice(uint32_t bytes, uint32_t alignment,
                                        MTL::Buffer** buffer_out,
                                        NS::UInteger* offset_out,
-                                       bool gpu_written = false);
+                                       bool gpu_written = false,
+                                       uint8_t** mapping_out = nullptr,
+                                       uint64_t* gpu_address_out = nullptr);
   MTL::Buffer* null_buffer() const { return null_buffer_; }
+  // Changes whenever the resources declared on the render encoder are
+  // forgotten (a new encoder, or none), so equal values across draws mean that
+  // everything declared at the first is still declared at the second.
+  uint64_t render_encoder_resource_epoch() const {
+    return render_encoder_resource_epoch_;
+  }
   MTL::SamplerState* null_sampler() const { return null_sampler_; }
 
   // Get current render pass descriptor (for render target binding)
@@ -498,6 +508,9 @@ class MetalCommandProcessor : public CommandProcessor,
 
   struct SpirvArgumentBufferPage {
     MTL::Buffer* buffer = nullptr;
+    // buffer->contents() and buffer->gpuAddress(), fixed for its lifetime.
+    uint8_t* contents = nullptr;
+    uint64_t gpu_address = 0;
     size_t bytes = 0;
     size_t offset = 0;
     bool gpu_written = false;
@@ -675,6 +688,8 @@ class MetalCommandProcessor : public CommandProcessor,
     uint32_t epoch_ = 1;
   };
   EncoderResourceUsage render_encoder_resource_usage_;
+  // Bumped whenever render_encoder_resource_usage_ is emptied.
+  uint64_t render_encoder_resource_epoch_ = 0;
   // The textures among them.
   std::vector<MTL::Texture*> render_encoder_textures_;
 

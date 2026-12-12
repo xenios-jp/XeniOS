@@ -47,14 +47,12 @@ void MetalArgumentBinder::ResetUploadCaches() {
 bool MetalArgumentBinder::Upload(const void* data, uint32_t size,
                                  Slice& slice_out) {
   uint32_t bytes = std::max(size, uint32_t(1));
+  uint8_t* mapping;
   if (!command_processor_.AcquireSpirvArgumentBufferSlice(
-          bytes, kSliceAlignment, &slice_out.buffer, &slice_out.offset)) {
+          bytes, kSliceAlignment, &slice_out.buffer, &slice_out.offset,
+          /*gpu_written=*/false, &mapping, &slice_out.gpu_address)) {
     return false;
   }
-  slice_out.gpu_address =
-      uint64_t(slice_out.buffer->gpuAddress()) + uint64_t(slice_out.offset);
-  uint8_t* mapping =
-      static_cast<uint8_t*>(slice_out.buffer->contents()) + slice_out.offset;
   if (data && size) {
     std::memcpy(mapping, data, size);
   } else {
@@ -177,6 +175,7 @@ bool MetalArgumentBinder::Bind(MTL::RenderCommandEncoder* encoder,
     texture_heap_entries_.clear();
     sampler_heap_entries_.clear();
     resident_textures_.clear();
+    resident_textures_changed_ = true;
     for (uint32_t stage = 0; stage < kStageCount; ++stage) {
       if (!GatherStage(stage_shaders[stage], stage_ranges[stage])) {
         return false;
@@ -303,9 +302,16 @@ bool MetalArgumentBinder::Bind(MTL::RenderCommandEncoder* encoder,
   for (size_t i = 0; i < kConstantCount; ++i) {
     set_argument(constant_bindings[i].slot, slice_address(constant_slices[i]));
   }
-  set_argument(ArgumentSlot::kRuntimeData,
-               uint64_t(runtime_data_buffer->gpuAddress()));
-  uint64_t shared_memory_address = uint64_t(shared_memory_buffer->gpuAddress());
+  if (runtime_data_buffer != runtime_data_buffer_) {
+    runtime_data_buffer_ = runtime_data_buffer;
+    runtime_data_address_ = uint64_t(runtime_data_buffer->gpuAddress());
+  }
+  if (shared_memory_buffer != shared_memory_buffer_) {
+    shared_memory_buffer_ = shared_memory_buffer;
+    shared_memory_address_ = uint64_t(shared_memory_buffer->gpuAddress());
+  }
+  set_argument(ArgumentSlot::kRuntimeData, runtime_data_address_);
+  uint64_t shared_memory_address = shared_memory_address_;
   set_argument(ArgumentSlot::kSharedMemorySrv, shared_memory_address);
   set_argument(ArgumentSlot::kSharedMemoryUav, shared_memory_address);
   set_argument(ArgumentSlot::kTextureIndicesVertex,
@@ -347,21 +353,33 @@ bool MetalArgumentBinder::Bind(MTL::RenderCommandEncoder* encoder,
   bind_all_stages(argument_buffer, kArgumentBufferIndex);
   // Binding covers only the three buffers above; everything the shaders reach
   // through a GPU address has to be made resident explicitly.
-  auto use_slice = [&](const Slice& slice) {
-    command_processor_.UseRenderEncoderResource(slice.buffer,
-                                                MTL::ResourceUsageRead);
+  // Declarations only accumulate until the encoder's epoch changes, so if this
+  // draw's set equals the one the last draw declared in the same epoch, every
+  // call below would find its resource already declared with its usage.
+  ResidentBuffers buffers = {
+      texture_heap.buffer,           sampler_heap.buffer,
+      argument_buffer.buffer,        constant_slices[0].buffer,
+      constant_slices[1].buffer,     constant_slices[2].buffer,
+      constant_slices[3].buffer,     constant_slices[4].buffer,
+      stage_index_buffers[0].buffer, stage_index_buffers[1].buffer,
+      runtime_data_buffer,           shared_memory_buffer,
   };
-  use_slice(texture_heap);
-  use_slice(sampler_heap);
-  use_slice(argument_buffer);
-  for (const Slice& slice : constant_slices) {
-    use_slice(slice);
+  static_assert(kConstantCount == 5 && kStageCount == 2);
+  const uint64_t epoch = command_processor_.render_encoder_resource_epoch();
+  if (declared_valid_ && declared_epoch_ == epoch &&
+      !resident_textures_changed_ &&
+      declared_shared_memory_write_ == memexport_used &&
+      declared_buffers_ == buffers) {
+    return true;
   }
-  for (const Slice& slice : stage_index_buffers) {
-    use_slice(slice);
+  for (size_t i = 0; i + 1 < kResidentBufferCount; ++i) {
+    // Most slices share a page: skip a repeat of the previous buffer.
+    if (i && buffers[i] == buffers[i - 1]) {
+      continue;
+    }
+    command_processor_.UseRenderEncoderResource(buffers[i],
+                                                MTL::ResourceUsageRead);
   }
-  command_processor_.UseRenderEncoderResource(runtime_data_buffer,
-                                              MTL::ResourceUsageRead);
   MTL::ResourceUsage shared_memory_usage = MTL::ResourceUsageRead;
   if (memexport_used) {
     shared_memory_usage |= MTL::ResourceUsageWrite;
@@ -372,6 +390,13 @@ bool MetalArgumentBinder::Bind(MTL::RenderCommandEncoder* encoder,
     command_processor_.UseRenderEncoderResource(texture,
                                                 MTL::ResourceUsageRead);
   }
+  // With no encoder nothing was declared, and the next encoder starts a new
+  // epoch.
+  declared_valid_ = true;
+  declared_epoch_ = epoch;
+  declared_buffers_ = buffers;
+  declared_shared_memory_write_ = memexport_used;
+  resident_textures_changed_ = false;
   return true;
 }
 
