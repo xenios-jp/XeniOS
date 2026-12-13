@@ -73,10 +73,8 @@ void TraceWriter::Close() {
   }
 }
 
-void TraceWriter::WritePrimaryBufferStart(uint32_t base_ptr, uint32_t count) {
-  if (!file_) {
-    return;
-  }
+void TraceWriter::WritePrimaryBufferStartToFile(uint32_t base_ptr,
+                                                uint32_t count) {
   PrimaryBufferStartCommand cmd = {
       TraceCommandType::kPrimaryBufferStart,
       base_ptr,
@@ -85,20 +83,15 @@ void TraceWriter::WritePrimaryBufferStart(uint32_t base_ptr, uint32_t count) {
   fwrite(&cmd, 1, sizeof(cmd), file_);
 }
 
-void TraceWriter::WritePrimaryBufferEnd() {
-  if (!file_) {
-    return;
-  }
+void TraceWriter::WritePrimaryBufferEndToFile() {
   PrimaryBufferEndCommand cmd = {
       TraceCommandType::kPrimaryBufferEnd,
   };
   fwrite(&cmd, 1, sizeof(cmd), file_);
 }
 
-void TraceWriter::WriteIndirectBufferStart(uint32_t base_ptr, uint32_t count) {
-  if (!file_) {
-    return;
-  }
+void TraceWriter::WriteIndirectBufferStartToFile(uint32_t base_ptr,
+                                                 uint32_t count) {
   IndirectBufferStartCommand cmd = {
       TraceCommandType::kIndirectBufferStart,
       base_ptr,
@@ -107,20 +100,14 @@ void TraceWriter::WriteIndirectBufferStart(uint32_t base_ptr, uint32_t count) {
   fwrite(&cmd, 1, sizeof(cmd), file_);
 }
 
-void TraceWriter::WriteIndirectBufferEnd() {
-  if (!file_) {
-    return;
-  }
+void TraceWriter::WriteIndirectBufferEndToFile() {
   IndirectBufferEndCommand cmd = {
       TraceCommandType::kIndirectBufferEnd,
   };
   fwrite(&cmd, 1, sizeof(cmd), file_);
 }
 
-void TraceWriter::WritePacketStart(uint32_t base_ptr, uint32_t count) {
-  if (!file_) {
-    return;
-  }
+void TraceWriter::WritePacketStartToFile(uint32_t base_ptr, uint32_t count) {
   PacketStartCommand cmd = {
       TraceCommandType::kPacketStart,
       base_ptr,
@@ -130,29 +117,20 @@ void TraceWriter::WritePacketStart(uint32_t base_ptr, uint32_t count) {
   fwrite(membase_ + base_ptr, 4, count, file_);
 }
 
-void TraceWriter::WritePacketEnd() {
-  if (!file_) {
-    return;
-  }
+void TraceWriter::WritePacketEndToFile() {
   PacketEndCommand cmd = {
       TraceCommandType::kPacketEnd,
   };
   fwrite(&cmd, 1, sizeof(cmd), file_);
 }
 
-void TraceWriter::WriteMemoryRead(uint32_t base_ptr, size_t length,
-                                  const void* host_ptr) {
-  if (!file_) {
-    return;
-  }
+void TraceWriter::WriteMemoryReadToFile(uint32_t base_ptr, size_t length,
+                                        const void* host_ptr) {
   WriteMemoryCommand(TraceCommandType::kMemoryRead, base_ptr, length, host_ptr);
 }
 
-void TraceWriter::WriteMemoryReadCached(uint32_t base_ptr, size_t length) {
-  if (!file_) {
-    return;
-  }
-
+void TraceWriter::WriteMemoryReadCachedToFile(uint32_t base_ptr,
+                                              size_t length) {
   // HACK: length is guaranteed to be within 32-bits (guest memory)
   uint64_t key = uint64_t(base_ptr) << 32 | uint64_t(length);
   if (cached_memory_reads_.find(key) == cached_memory_reads_.end()) {
@@ -161,11 +139,8 @@ void TraceWriter::WriteMemoryReadCached(uint32_t base_ptr, size_t length) {
   }
 }
 
-void TraceWriter::WriteMemoryReadCachedNop(uint32_t base_ptr, size_t length) {
-  if (!file_) {
-    return;
-  }
-
+void TraceWriter::WriteMemoryReadCachedNopToFile(uint32_t base_ptr,
+                                                 size_t length) {
   // HACK: length is guaranteed to be within 32-bits (guest memory)
   uint64_t key = uint64_t(base_ptr) << 32 | uint64_t(length);
   if (cached_memory_reads_.find(key) == cached_memory_reads_.end()) {
@@ -173,11 +148,8 @@ void TraceWriter::WriteMemoryReadCachedNop(uint32_t base_ptr, size_t length) {
   }
 }
 
-void TraceWriter::WriteMemoryWrite(uint32_t base_ptr, size_t length,
-                                   const void* host_ptr) {
-  if (!file_) {
-    return;
-  }
+void TraceWriter::WriteMemoryWriteToFile(uint32_t base_ptr, size_t length,
+                                         const void* host_ptr) {
   WriteMemoryCommand(TraceCommandType::kMemoryWrite, base_ptr, length,
                      host_ptr);
 }
@@ -264,10 +236,7 @@ void TraceWriter::WriteEdramSnapshot(const void* snapshot, size_t size_bytes) {
   }
 }
 
-void TraceWriter::WriteEvent(EventCommand::Type event_type) {
-  if (!file_) {
-    return;
-  }
+void TraceWriter::WriteEventToFile(EventCommand::Type event_type) {
   EventCommand cmd = {
       TraceCommandType::kEvent,
       event_type,

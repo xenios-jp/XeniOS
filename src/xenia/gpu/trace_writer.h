@@ -14,6 +14,7 @@
 #include <set>
 #include <string>
 
+#include "xenia/base/platform.h"
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/trace_protocol.h"
 
@@ -21,7 +22,9 @@
 // function calls (even if they just immediately return) is 0.40-0.60% cpu time
 // total. with inlining they just bloat the caller and negatively impact
 // register allocation for the caller
-// XENIA_ENABLE_GPU_TRACE enables it in Release too.
+// XENIA_ENABLE_GPU_TRACE enables it in Release too, where each call while no
+// trace is open costs one inlined check of the file pointer and the writing
+// itself stays out of line.
 #if defined(NDEBUG) && !defined(XE_OPTION_GPU_TRACE)
 #define XE_ENABLE_TRACE_WRITER_INSTRUMENTATION 0
 #else
@@ -43,20 +46,44 @@ class TraceWriter {
   void Flush();
   void Close();
 
-  void WritePrimaryBufferStart(uint32_t base_ptr, uint32_t count);
-  void WritePrimaryBufferEnd();
-  void WriteIndirectBufferStart(uint32_t base_ptr, uint32_t count);
-  void WriteIndirectBufferEnd();
-  void WritePacketStart(uint32_t base_ptr, uint32_t count);
-  void WritePacketEnd();
+  void WritePrimaryBufferStart(uint32_t base_ptr, uint32_t count) {
+    XE_UNLIKELY_IF(file_) { WritePrimaryBufferStartToFile(base_ptr, count); }
+  }
+  void WritePrimaryBufferEnd() {
+    XE_UNLIKELY_IF(file_) { WritePrimaryBufferEndToFile(); }
+  }
+  void WriteIndirectBufferStart(uint32_t base_ptr, uint32_t count) {
+    XE_UNLIKELY_IF(file_) { WriteIndirectBufferStartToFile(base_ptr, count); }
+  }
+  void WriteIndirectBufferEnd() {
+    XE_UNLIKELY_IF(file_) { WriteIndirectBufferEndToFile(); }
+  }
+  void WritePacketStart(uint32_t base_ptr, uint32_t count) {
+    XE_UNLIKELY_IF(file_) { WritePacketStartToFile(base_ptr, count); }
+  }
+  void WritePacketEnd() {
+    XE_UNLIKELY_IF(file_) { WritePacketEndToFile(); }
+  }
   void WriteMemoryRead(uint32_t base_ptr, size_t length,
-                       const void* host_ptr = nullptr);
-  void WriteMemoryReadCached(uint32_t base_ptr, size_t length);
-  void WriteMemoryReadCachedNop(uint32_t base_ptr, size_t length);
+                       const void* host_ptr = nullptr) {
+    XE_UNLIKELY_IF(file_) { WriteMemoryReadToFile(base_ptr, length, host_ptr); }
+  }
+  void WriteMemoryReadCached(uint32_t base_ptr, size_t length) {
+    XE_UNLIKELY_IF(file_) { WriteMemoryReadCachedToFile(base_ptr, length); }
+  }
+  void WriteMemoryReadCachedNop(uint32_t base_ptr, size_t length) {
+    XE_UNLIKELY_IF(file_) { WriteMemoryReadCachedNopToFile(base_ptr, length); }
+  }
   void WriteMemoryWrite(uint32_t base_ptr, size_t length,
-                        const void* host_ptr = nullptr);
+                        const void* host_ptr = nullptr) {
+    XE_UNLIKELY_IF(file_) {
+      WriteMemoryWriteToFile(base_ptr, length, host_ptr);
+    }
+  }
   void WriteEdramSnapshot(const void* snapshot, size_t size_bytes);
-  void WriteEvent(EventCommand::Type event_type);
+  void WriteEvent(EventCommand::Type event_type) {
+    XE_UNLIKELY_IF(file_) { WriteEventToFile(event_type); }
+  }
   void WriteRegisters(uint32_t first_register, const uint32_t* register_values,
                       uint32_t register_count, bool execute_callbacks_on_play);
   void WriteGammaRamp(const reg::DC_LUT_30_COLOR* gamma_ramp_256_entry_table,
@@ -64,6 +91,26 @@ class TraceWriter {
                       uint32_t gamma_ramp_rw_component);
 
  private:
+  XE_NOINLINE XE_COLD void WritePrimaryBufferStartToFile(uint32_t base_ptr,
+                                                         uint32_t count);
+  XE_NOINLINE XE_COLD void WritePrimaryBufferEndToFile();
+  XE_NOINLINE XE_COLD void WriteIndirectBufferStartToFile(uint32_t base_ptr,
+                                                          uint32_t count);
+  XE_NOINLINE XE_COLD void WriteIndirectBufferEndToFile();
+  XE_NOINLINE XE_COLD void WritePacketStartToFile(uint32_t base_ptr,
+                                                  uint32_t count);
+  XE_NOINLINE XE_COLD void WritePacketEndToFile();
+  XE_NOINLINE XE_COLD void WriteMemoryReadToFile(uint32_t base_ptr,
+                                                 size_t length,
+                                                 const void* host_ptr);
+  XE_NOINLINE XE_COLD void WriteMemoryReadCachedToFile(uint32_t base_ptr,
+                                                       size_t length);
+  XE_NOINLINE XE_COLD void WriteMemoryReadCachedNopToFile(uint32_t base_ptr,
+                                                          size_t length);
+  XE_NOINLINE XE_COLD void WriteMemoryWriteToFile(uint32_t base_ptr,
+                                                  size_t length,
+                                                  const void* host_ptr);
+  XE_NOINLINE XE_COLD void WriteEventToFile(EventCommand::Type event_type);
   void WriteMemoryCommand(TraceCommandType type, uint32_t base_ptr,
                           size_t length, const void* host_ptr = nullptr);
 
