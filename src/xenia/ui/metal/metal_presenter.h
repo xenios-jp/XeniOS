@@ -97,6 +97,8 @@ class MetalPresenter : public Presenter {
   Surface::TypeFlags GetSupportedSurfaceTypes() const override;
   bool CaptureGuestOutput(RawImage& image_out) override;
 
+  double GetScreenHighestRefreshRate() override;
+
   // Turned on by the user's setting or by the running game's patch.
   static bool IsMetalFXOn();
   // Whether the device has MetalFX.

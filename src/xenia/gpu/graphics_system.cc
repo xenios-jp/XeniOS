@@ -259,11 +259,36 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
                 }
 #endif
               } else {
-                // Unlimited mode (guest_display_refresh_cap=false) - fire
-                // vblanks as fast as possible Host presentation is separately
-                // throttled by framerate_limit
-                MarkVblank();
-                threading::Sleep(std::chrono::milliseconds(1));
+                // Unlimited mode (guest_display_refresh_cap=false): vblanks
+                // every 1 ms. With a host frame rate limit, vblanks come at the
+                // limit, so a game that waits for one paces itself to it:
+                // throttling at the swap alone leaves frames late, and frame
+                // times uneven.
+                const uint32_t host_limit =
+                    host_framerate_limit_.load(std::memory_order_relaxed);
+                if (host_limit && host_limit < 1000) {
+                  const uint64_t tick_freq = Clock::guest_tick_frequency();
+                  const uint64_t period = tick_freq / host_limit;
+                  const uint64_t slack = tick_freq / 1000;  // 1 ms
+                  const uint64_t now = Clock::QueryGuestTickCount();
+                  const uint64_t time_delta = now - last_frame_time;
+                  if (time_delta >= period) {
+                    // As at the swap, a late vblank isn't made up for.
+                    last_frame_time += period;
+                    if (now > last_frame_time + slack) {
+                      last_frame_time = now - slack;
+                    }
+                    MarkVblank();
+                  } else {
+                    threading::DeadlineSleep(
+                        std::chrono::microseconds(static_cast<int64_t>(
+                            (period - time_delta) * 1000000.0 /
+                            (tick_freq * Clock::guest_time_scalar()))));
+                  }
+                } else {
+                  MarkVblank();
+                  threading::Sleep(std::chrono::milliseconds(1));
+                }
               }
             }
             return 0;

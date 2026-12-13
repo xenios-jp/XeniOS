@@ -210,9 +210,12 @@ class CommandProcessor {
                          uint32_t frontbuffer_height) {}
 
   // Throttle presentation based on framerate_limit cvar.
-  // Called after IssueSwap to limit host frame rate without affecting guest
-  // vblank timing.
+  // Called before IssueSwap to hold a frame until it's due under the host
+  // frame rate limit.
   void ThrottlePresentation();
+  // framerate_limit, lowered to the screen's rate with framerate_limit_screen;
+  // 0 for none.
+  uint32_t GetFramerateLimit();
 
   // May be called not only from the command processor thread when the command
   // processor is paused, and the termination of this function may be explicitly

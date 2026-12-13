@@ -46,6 +46,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#include <TargetConditionals.h>
 #import <dispatch/dispatch.h>
 #if __has_include(<MetalFX/MetalFX.h>)
 #import <MetalFX/MetalFX.h>
@@ -574,6 +575,49 @@ void MetalPresenter::EncodeGuestOutputDraw(id render_encoder_id, const GuestOutp
   [render_encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
 }
 
+// How many pictures a second the screen showing a layer can show, looked up on
+// the main thread about once a second. 0 until the first time.
+static double GetLayerRefreshRate(CAMetalLayer* layer) {
+  static std::atomic<double> rate{0.0};
+  static double next_look = 0.0;
+  const double now = CACurrentMediaTime();
+  if (now < next_look) {
+    return rate.load(std::memory_order_relaxed);
+  }
+  next_look = now + 1.0;
+  [layer retain];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    double found = 0.0;
+    for (CALayer* around = layer; around && !found; around = around.superlayer) {
+      id view = around.delegate;
+#if TARGET_OS_IPHONE
+      if ([view isKindOfClass:[UIView class]]) {
+        found = ((UIView*)view).window.windowScene.screen.maximumFramesPerSecond;
+      }
+#else
+      if ([view isKindOfClass:[NSView class]]) {
+        found = ((NSView*)view).window.screen.maximumFramesPerSecond;
+      }
+#endif
+    }
+#if TARGET_OS_IPHONE
+    if (NSProcessInfo.processInfo.lowPowerModeEnabled) {
+      found = std::min(found, 60.0);
+    }
+#endif
+    if (found && found != rate.load(std::memory_order_relaxed)) {
+      XELOGI("Metal presenter: on a {:.0f} Hz screen", found);
+      rate.store(found, std::memory_order_relaxed);
+    }
+    [layer release];
+  });
+  return rate.load(std::memory_order_relaxed);
+}
+
+double MetalPresenter::GetScreenHighestRefreshRate() {
+  return metal_layer_ ? GetLayerRefreshRate(metal_layer_) : 0.0;
+}
+
 void MetalPresenter::EncodeFrameRateOverlay(
     id render_encoder_id, const std::vector<GuestOutputPaintFlow::ClearRectangle>& overlay,
     size_t shadow_count, uint32_t drawable_width, uint32_t drawable_height) const {
@@ -806,7 +850,18 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawe
     }];
   }
 
+  const double minimum_frame_duration = GetMinimumFrameDuration();
+#if TARGET_OS_SIMULATOR
+  // The Simulator SDK has no presentDrawable:afterMinimumDuration:.
+  (void)minimum_frame_duration;
   [command_buffer presentDrawable:drawable];
+#else
+  if (minimum_frame_duration > 0.0) {
+    [command_buffer presentDrawable:drawable afterMinimumDuration:minimum_frame_duration];
+  } else {
+    [command_buffer presentDrawable:drawable];
+  }
+#endif
   [command_buffer commit];
 
   return PaintResult::kPresented;

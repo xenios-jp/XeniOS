@@ -20,6 +20,7 @@ DECLARE_path(dump_shaders);
 DECLARE_bool(guest_display_refresh_cap);
 
 DECLARE_uint32(framerate_limit);
+DECLARE_bool(framerate_limit_screen);
 
 // Whether guest vblanks come at the console's rate: guest_display_refresh_cap,
 // unless the running title's patches lift it (refresh_cap = false in a patch).

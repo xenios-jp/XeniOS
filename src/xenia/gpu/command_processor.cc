@@ -513,9 +513,34 @@ void CommandProcessor::SetDesiredSwapPostEffect(
   });
 }
 
+uint32_t CommandProcessor::GetFramerateLimit() {
+  uint32_t limit = cvars::framerate_limit;
+  if (cvars::framerate_limit_screen) {
+    ui::Presenter* presenter =
+        graphics_system_ ? graphics_system_->presenter() : nullptr;
+    const double screen =
+        presenter ? presenter->GetScreenHighestRefreshRate() : 0.0;
+    if (screen >= 1.0) {
+      const uint32_t screen_limit = uint32_t(screen + 0.5);
+      limit = limit ? std::min(limit, screen_limit) : screen_limit;
+    }
+  }
+  return limit;
+}
+
 void CommandProcessor::ThrottlePresentation() {
   // Host frame rate limiting based on framerate_limit cvar.
-  const uint32_t framerate_limit = cvars::framerate_limit;
+  const uint32_t framerate_limit = GetFramerateLimit();
+  if (graphics_system_) {
+    graphics_system_->SetHostFramerateLimit(framerate_limit);
+  }
+  if (ui::Presenter* presenter =
+          graphics_system_ ? graphics_system_->presenter() : nullptr) {
+    // 2 ms short of the frame time, so that a frame due on a refresh of the
+    // screen isn't held for the next one.
+    presenter->SetMinimumFrameDuration(
+        framerate_limit ? std::max(1.0 / framerate_limit - 0.002, 0.0) : 0.0);
+  }
 
   if (framerate_limit == 0) {
     // No host frame limiting
@@ -535,11 +560,13 @@ void CommandProcessor::ThrottlePresentation() {
     const uint64_t time_delta = current_time - last_swap_time_;
 
     if (time_delta >= target_duration_ticks) {
-      // If we've fallen behind by more than 2 frames, reset to catch up
-      if (time_delta > target_duration_ticks * 2) {
-        last_swap_time_ = current_time;
-      } else {
-        last_swap_time_ += target_duration_ticks;
+      // Keep the deadlines on one grid so sleep overshoot doesn't lower the
+      // rate, but don't make up for a frame that came late: catching it up
+      // would make the next frame short, and frame times uneven.
+      const uint64_t slack_ticks = tick_freq / 1000;  // 1 ms
+      last_swap_time_ += target_duration_ticks;
+      if (current_time > last_swap_time_ + slack_ticks) {
+        last_swap_time_ = current_time - slack_ticks;
       }
       return;
     }

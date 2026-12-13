@@ -904,6 +904,8 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_XE_SWAP(uint32_t packet,
   swap_frontbuffer_ptr_ = frontbuffer_ptr;
   swap_frontbuffer_width_ = frontbuffer_width;
   swap_frontbuffer_height_ = frontbuffer_height;
+  // Host frame rate limit: the frame is held until it's due, then shown.
+  COMMAND_PROCESSOR::ThrottlePresentation();
   COMMAND_PROCESSOR::IssueScalerSwap();
   swap_representable_ = true;
   graphics_system_->OnGuestSwap();
@@ -911,9 +913,6 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_XE_SWAP(uint32_t packet,
 
   // Advance the present-frame counter shown in the log prefix.
   logging::IncrementFrameNumber();
-
-  // Apply host frame rate limiting (separate from guest vblank timing)
-  COMMAND_PROCESSOR::ThrottlePresentation();
 
   return true;
 }

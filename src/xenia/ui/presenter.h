@@ -334,6 +334,19 @@ class Presenter {
   using GuestOutputRefreshObserver = void (*)();
   static void SetGuestOutputRefreshObserver(
       GuestOutputRefreshObserver observer);
+  // The most frames a second the screen can show, not lowered for heat or
+  // power but for Low Power Mode; 0 if not known.
+  virtual double GetScreenHighestRefreshRate() { return 0.0; }
+  // From any thread: the shortest time, in seconds, a frame stays on the
+  // screen before the next replaces it (0 for none), for a frame rate limit,
+  // so a frame that comes late doesn't pull the next one in early.
+  void SetMinimumFrameDuration(double seconds) {
+    minimum_frame_duration_.store(seconds, std::memory_order_relaxed);
+  }
+  double GetMinimumFrameDuration() const {
+    return minimum_frame_duration_.load(std::memory_order_relaxed);
+  }
+
   // The implementation must be callable from any thread, including from
   // multiple at the same time, and it should acquire the latest guest output
   // image via ConsumeGuestOutput.
@@ -740,6 +753,8 @@ class Presenter {
                          size_t& shadow_count_out);
 
  private:
+  std::atomic<double> minimum_frame_duration_{0.0};
+
   enum class PaintMode {
     // Don't paint at all.
     // Painting lifecycle is accessible only by the UI thread.

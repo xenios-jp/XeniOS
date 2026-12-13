@@ -72,9 +72,20 @@ DEFINE_bool(guest_display_refresh_cap, true,
 DEFINE_uint32(
     framerate_limit, 0,
     "Host frame rate limit in FPS. 0 = unlimited.\n"
-    "Throttles presentation without affecting guest vblank timing.\n"
-    "Guest vblanks are controlled by use_50Hz_mode (50Hz PAL, 60Hz NTSC).",
+    "Frames are shown no faster than this, evenly. Guest vblanks stay at\n"
+    "use_50Hz_mode's rate (50Hz PAL, 60Hz NTSC) unless a patch lifts the\n"
+    "refresh cap; then they come at this limit.",
     "GPU");
+#if XE_PLATFORM_IOS
+#define XE_FRAMERATE_LIMIT_SCREEN_DEFAULT true
+#else
+#define XE_FRAMERATE_LIMIT_SCREEN_DEFAULT false
+#endif
+DEFINE_bool(framerate_limit_screen, XE_FRAMERATE_LIMIT_SCREEN_DEFAULT,
+            "Never present faster than the screen can show: framerate_limit, "
+            "or no limit (0), is lowered to the most frames a second the "
+            "screen shows (120 on ProMotion, 60 in Low Power Mode).",
+            "GPU");
 
 static std::atomic<bool> is_refresh_cap_lifted = false;
 

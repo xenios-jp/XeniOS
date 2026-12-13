@@ -117,6 +117,12 @@ class GraphicsSystem {
   void RequestEndTracing();
   bool is_tracing_stream() const;
 
+  // From the command processor at each swap: the host frame rate limit, 0 for
+  // none. With the guest's refresh cap lifted, vblanks come at this rate.
+  void SetHostFramerateLimit(uint32_t limit) {
+    host_framerate_limit_.store(limit, std::memory_order_relaxed);
+  }
+
   bool is_paused() const { return paused_; }
   void Pause();
   void Resume();
@@ -249,6 +255,7 @@ class GraphicsSystem {
   // 0 before the first vblank fires.
   std::atomic<uint64_t> last_vblank_guest_tick_{0};
   std::atomic<uint64_t> vblank_period_ticks_{0};
+  std::atomic<uint32_t> host_framerate_limit_{0};
 
   RegisterFile* register_file_;
   std::unique_ptr<CommandProcessor> command_processor_;

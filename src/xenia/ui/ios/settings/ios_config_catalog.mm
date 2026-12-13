@@ -363,17 +363,22 @@ static std::vector<IOSConfigSection> BuildDisplaySections() {
                  "Keeps the game's aspect ratio with bars. Turn off with a widescreen patch "
                  "that fills the screen.",
                  true);
-  AddChoiceSetting(display.items, IOSConfigControlType::kChoiceUInt64, "framerate_limit",
-                   "Frame Rate Limit",
-                   "Lower limits run cooler and save battery.",
-                   0,
-                   {{"Unlimited", 0},
-                    {"30 FPS", 30},
-                    {"45 FPS", 45},
-                    {"60 FPS", 60},
-                    {"90 FPS", 90},
-                    {"120 FPS", 120}},
-                   "FPS");
+  {
+    // The screen's rate and the limits under it: never faster than the screen shows
+    // (framerate_limit_screen).
+    const NSInteger screen = UIScreen.mainScreen.maximumFramesPerSecond ?: 60;
+    std::vector<IOSConfigChoice> limits = {{"Screen", 0}};
+    for (const int64_t limit : {30, 60, 120}) {
+      if (limit <= int64_t(screen)) {
+        limits.push_back({std::to_string(limit) + " FPS", limit});
+      }
+    }
+    AddChoiceSetting(display.items, IOSConfigControlType::kChoiceUInt64, "framerate_limit",
+                     "Frame Rate Limit",
+                     "Screen runs as fast as the screen shows (120 with ProMotion, otherwise "
+                     "60). Lower limits run cooler and save battery. Also in the pause menu.",
+                     0, std::move(limits), "FPS");
+  }
   AddStringChoiceSetting(
       display.items, "screen_fill_detail", "Picture Size",
       "For games whose Fill Screen patch draws a larger picture. Smaller ones "
