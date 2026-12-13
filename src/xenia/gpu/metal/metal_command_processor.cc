@@ -5288,10 +5288,12 @@ void MetalCommandProcessor::BeginCommandBuffer() {
 
   // The visibility result buffer has to be on the descriptor before the encoder
   // is created, so a segment waiting to open needs the pool allocated now.
-  const bool zpd_segment_pending =
-      zpd_mode_ != ZPDMode::kFake &&
-      zpd_current_report_.handle != kInvalidReportHandle &&
-      active_segment_.segment_pending_begin;
+  auto is_zpd_segment_pending = [&]() {
+    return zpd_mode_ != ZPDMode::kFake &&
+           zpd_current_report_.handle != kInvalidReportHandle &&
+           active_segment_.segment_pending_begin;
+  };
+  const bool zpd_segment_pending = is_zpd_segment_pending();
   if (zpd_segment_pending) {
     EnsureQueryResources();
   }
@@ -5397,8 +5399,16 @@ void MetalCommandProcessor::BeginCommandBuffer() {
     pass_settings_visibility_buffer_ = buffer;
   };
   // Only passes that host a query need the buffer. A segment pending later
-  // restarts the encoder above to pick it up.
-  if (zpd_segment_pending && IsQueryPoolReady()) {
+  // restarts the encoder above to pick it up. Ending the open pass above
+  // closes its segment, leaving the report's next one pending, so a pass
+  // created here checks again rather than be restarted at its first draw.
+  bool zpd_segment_pending_for_pass = zpd_segment_pending;
+  if (!current_render_encoder_ && !zpd_segment_pending_for_pass &&
+      is_zpd_segment_pending()) {
+    EnsureQueryResources();
+    zpd_segment_pending_for_pass = true;
+  }
+  if (zpd_segment_pending_for_pass && IsQueryPoolReady()) {
     set_visibility_buffer(zpd_visibility_pool_->visibility_buffer());
     // Slots from earlier passes may still await CPU readback. The accumulate
     // result type keeps them across passes; otherwise the pool copies each
