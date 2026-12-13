@@ -830,7 +830,7 @@ def download_slang():
 def run_cmake_configure(cc=None, generator=None, build_tests=False,
                         disable_lto=False, enable_profiler=False,
                         enable_itrace=False, enable_dtrace=False,
-                        enable_ftrace=False, enable_gpu_trace=False,
+                        enable_ftrace=False, enable_gpu_trace=None,
                         build_misc=False,
                         target_arch=None, config=None):
     """Runs `cmake` to (re)configure build/ from the source root.
@@ -842,7 +842,7 @@ def run_cmake_configure(cc=None, generator=None, build_tests=False,
     (faster Release link, at the cost of LTO's whole-program opts);
     enable_profiler toggles -DXENIA_ENABLE_PROFILER=ON (microprofile
     instrumentation; UI overlay only in Debug, profile.html dump on
-    shutdown otherwise); enable_gpu_trace toggles
+    shutdown otherwise); enable_gpu_trace (None: platform default, ON on iOS) sets
     -DXENIA_ENABLE_GPU_TRACE=ON (GPU trace capture in Release, which
     Debug always has); build_misc toggles -DXENIA_BUILD_MISC=ON (trace
     viewers and dumps, shader compiler, vfs-dump, demos).
@@ -940,8 +940,10 @@ def run_cmake_configure(cc=None, generator=None, build_tests=False,
     args += [f"-DXENIA_ENABLE_ITRACE={'ON' if enable_itrace else 'OFF'}"]
     args += [f"-DXENIA_ENABLE_DTRACE={'ON' if enable_dtrace else 'OFF'}"]
     args += [f"-DXENIA_ENABLE_FTRACE={'ON' if enable_ftrace else 'OFF'}"]
-    args += [
-        f"-DXENIA_ENABLE_GPU_TRACE={'ON' if enable_gpu_trace else 'OFF'}"]
+    if enable_gpu_trace is not None:
+        # Unset: CMakeLists.txt decides (ON on iOS, OFF elsewhere).
+        args += [
+            f"-DXENIA_ENABLE_GPU_TRACE={'ON' if enable_gpu_trace else 'OFF'}"]
     args += [f"-DXENIA_BUILD_MISC={'ON' if build_misc else 'OFF'}"]
     if config:
         args += [f"-DCMAKE_BUILD_TYPE={config.title()}"]
@@ -1201,10 +1203,17 @@ class BaseBuildCommand(Command):
                  "-DXENIA_ENABLE_FTRACE=ON). For debugging only.")
         self.parser.add_argument(
             "--enable-gpu-trace", dest="enable_gpu_trace",
-            action="store_true", default=False,
+            action="store_true", default=None,
             help="Enables GPU trace capture in Release builds (sets "
                  "-DXENIA_ENABLE_GPU_TRACE=ON). Debug always has it. Costs "
-                 "0.40-0.60%% CPU from the trace hooks.")
+                 "0.40-0.60%% CPU from the trace hooks. Without this or "
+                 "--disable-gpu-trace the platform default holds: ON for iOS "
+                 "(GPU Lab), OFF elsewhere.")
+        self.parser.add_argument(
+            "--disable-gpu-trace", dest="enable_gpu_trace",
+            action="store_false", default=None,
+            help="Leaves GPU trace capture out of Release builds (sets "
+                 "-DXENIA_ENABLE_GPU_TRACE=OFF), also on iOS.")
         self.parser.add_argument(
             "--build-misc", dest="build_misc", action="store_true",
             default=False,

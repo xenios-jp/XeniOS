@@ -91,7 +91,14 @@ option(XENIA_ENABLE_PROFILER "Enable profiler (UI is Debug-only)" OFF)
 option(XENIA_ENABLE_ITRACE "Enable JIT per-instruction tracing to the log (slow)" OFF)
 option(XENIA_ENABLE_DTRACE "Enable JIT per-operation data tracing to the log (very slow)" OFF)
 option(XENIA_ENABLE_FTRACE "Enable JIT per-function-call tracing to the log" OFF)
-option(XENIA_ENABLE_GPU_TRACE "Enable GPU trace capture in Release" OFF)
+# XeniOS's GPU Lab captures frames in Release builds.
+if(XE_PLATFORM_IOS)
+  set(_xe_gpu_trace_default ON)
+else()
+  set(_xe_gpu_trace_default OFF)
+endif()
+option(XENIA_ENABLE_GPU_TRACE "Enable GPU trace capture in Release"
+       ${_xe_gpu_trace_default})
 option(XENIA_BUILD_IOS_TRACE_APP
        "Build the iOS Metal trace replay app (Xenia Trace Bench)" OFF)
 
