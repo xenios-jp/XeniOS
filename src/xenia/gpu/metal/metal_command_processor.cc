@@ -4412,8 +4412,11 @@ const char* MetalCommandProcessor::StripMergeBegin(
   if (!render_target_cache_->FlushPendingDrawPassTransfers()) {
     return "the queued render target transfers failed";
   }
-  return render_target_cache_->BeginStripMerge(layout.strip_count,
-                                               layout.band_tile_rows());
+  return render_target_cache_->BeginStripMerge(
+      layout.strip_count, layout.band_tile_rows(),
+      layout.last_band_clipped()
+          ? layout.last_band_rows() / layout.tile_height()
+          : 0);
 }
 
 bool MetalCommandProcessor::StripMergeSeedCarry(

@@ -3371,11 +3371,15 @@ void MetalRenderTargetCache::PlanResolveStoreActions(
         std::min(first_start_tiles + cleared_length_tiles, edram_tile_count());
     const uint32_t wrapped_length_tiles =
         cleared_length_tiles - (first_end_tiles - first_start_tiles);
-    if (GetRangeRectangles(first_start_tiles, first_end_tiles, cleared_key,
-                           is_64bpp, outside, &rect) ||
+    if (DropRectanglesWithoutData(
+            cleared_key, outside,
+            GetRangeRectangles(first_start_tiles, first_end_tiles, cleared_key,
+                               is_64bpp, outside, &rect)) ||
         (wrapped_length_tiles &&
-         GetRangeRectangles(0, wrapped_length_tiles, cleared_key, is_64bpp,
-                            outside, &rect))) {
+         DropRectanglesWithoutData(
+             cleared_key, outside,
+             GetRangeRectangles(0, wrapped_length_tiles, cleared_key, is_64bpp,
+                                outside, &rect)))) {
       return;
     }
     for (const ResolveCopyDumpRectangle& read : read_rectangles) {
@@ -3813,7 +3817,7 @@ void MetalRenderTargetCache::LogPassStats() const {
       "direct={}, edram={}, depth_deferred={}) transfers(in_pass={}, "
       "standalone={}, elided={}, stencil_keep_depth={}) deferred_clears={} "
       "band_constant_clears={} area_draws_only={} area_vertex_rows={} "
-      "tile_copy_dead_stores={}",
+      "tile_copy_dead_stores={} frame_clipped_rows={}",
       s.draw_passes, s.load_action_clear, s.load_action_dontcare,
       s.load_action_load, s.store_action_dontcare, s.store_action_store,
       s.tile_resolves, s.tile_resolves_kept_pass, s.direct_resolves,
@@ -3821,7 +3825,8 @@ void MetalRenderTargetCache::LogPassStats() const {
       s.standalone_transfer_flushes, s.transfers_elided,
       s.stencil_round_trips_kept_depth, s.deferred_resolve_clears,
       s.strip_merge_constant_band_clears, s.render_area_draws_only,
-      s.render_area_vertex_rows, s.tile_copy_dead_stores);
+      s.render_area_vertex_rows, s.tile_copy_dead_stores,
+      strip_merge_frame_clipped_drops());
   if (!s.tile_resolve_rejections.empty()) {
     std::vector<std::pair<std::string_view, uint64_t>> sorted(
         s.tile_resolve_rejections.begin(), s.tile_resolve_rejections.end());

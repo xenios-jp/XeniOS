@@ -2332,11 +2332,15 @@ bool RenderTargetCache::IsRenderTargetDataOnlyInRectangle(
         start_tiles < key.base_tiles && end_tiles > key.base_tiles
             ? key.base_tiles
             : end_tiles;
-    if (GetRangeRectangles(start_tiles, split_tiles, key, is_64bpp, outside,
-                           &rectangle) ||
+    if (DropRectanglesWithoutData(
+            key, outside,
+            GetRangeRectangles(start_tiles, split_tiles, key, is_64bpp, outside,
+                               &rectangle)) ||
         (split_tiles < end_tiles &&
-         GetRangeRectangles(split_tiles, end_tiles, key, is_64bpp, outside,
-                            &rectangle))) {
+         DropRectanglesWithoutData(
+             key, outside,
+             GetRangeRectangles(split_tiles, end_tiles, key, is_64bpp, outside,
+                                &rectangle)))) {
       return false;
     }
   }

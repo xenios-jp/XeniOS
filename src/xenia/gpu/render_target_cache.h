@@ -338,7 +338,10 @@ class RenderTargetCache {
       strip_merge->set_edram_tile_count(edram_tile_count_);
     }
   }
-  const char* BeginStripMerge(uint32_t band_count, uint32_t band_tile_rows);
+  // With last_band_tile_rows nonzero, the frame clips the last strip to its
+  // first last_band_tile_rows tile rows (StripMerge::Layout::last_band_rows).
+  const char* BeginStripMerge(uint32_t band_count, uint32_t band_tile_rows,
+                              uint32_t last_band_tile_rows = 0);
   // Every strip-merged render target referenced in the EDRAM ownership stays
   // there, its band `band` being the EDRAM that strip leaves: transfers out of
   // it read that band, and it moves into its ordinary twin only for what
@@ -878,6 +881,9 @@ class RenderTargetCache {
   uint32_t strip_merge_resolve_clear_bottom() const {
     return strip_merge_resolve_clear_bottom_;
   }
+  uint64_t strip_merge_frame_clipped_drops() const {
+    return strip_merge_frame_clipped_drops_;
+  }
   // The band shape of strip-merged render targets, count 0 before any.
   struct StripMergeBands {
     uint32_t count = 0;
@@ -1013,6 +1019,17 @@ class RenderTargetCache {
   bool IsRenderTargetDataOnlyInRectangle(
       RenderTargetKey key, bool is_64bpp,
       const Transfer::Rectangle& rectangle) const;
+  // Drops the rectangles, of a render target with the key, that hold no EDRAM
+  // data though its ownership covers them, returning how many are left: in a
+  // strip-merged render target of the active session, the rows of the last
+  // band below a frame that clips the last strip. The last strip neither
+  // draws, resolves nor clears them (StripMerge::DeriveLayout,
+  // NoteDrawTiles), the bands of the carry before the last are what the next
+  // session reads, and the ended session's last band holds the EDRAM only
+  // above them (EndStripMerge).
+  uint32_t DropRectanglesWithoutData(RenderTargetKey key,
+                                     Transfer::Rectangle* rectangles,
+                                     uint32_t rectangle_count) const;
   // The rows from the top of the render target with the key that hold every
   // EDRAM range it holds in any of the ownership roles (in its pixels, at 1x
   // resolution scale), 0 if it holds none.
@@ -1381,6 +1398,12 @@ class RenderTargetCache {
   }
   StripMerge* strip_merge_ = nullptr;
   bool strip_merge_active_ = false;
+  // Of the active session, the tile rows of the last band above the frame
+  // bottom, 0 if the frame doesn't clip the last strip.
+  uint32_t strip_merge_last_band_tile_rows_ = 0;
+  // For backend statistics: the DropRectanglesWithoutData calls that dropped
+  // any.
+  mutable uint64_t strip_merge_frame_clipped_drops_ = 0;
   bool strip_merge_keep_carries_ = false;
   uint32_t strip_merge_resolve_bottom_ = 0;
   uint32_t strip_merge_resolve_clear_bottom_ = 0;

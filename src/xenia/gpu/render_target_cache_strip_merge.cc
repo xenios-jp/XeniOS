@@ -206,7 +206,8 @@ void RenderTargetCache::ConsumeStripMergeCarries(uint32_t start_tiles,
 }
 
 const char* RenderTargetCache::BeginStripMerge(uint32_t band_count,
-                                               uint32_t band_tile_rows) {
+                                               uint32_t band_tile_rows,
+                                               uint32_t last_band_tile_rows) {
   if (GetPath() != Path::kHostRenderTargets) {
     return "the render targets aren't host ones";
   }
@@ -251,6 +252,8 @@ const char* RenderTargetCache::BeginStripMerge(uint32_t band_count,
     MaterializeStripMergeTwin(key, "drawn again");
   }
   strip_merge_active_ = true;
+  strip_merge_last_band_tile_rows_ =
+      last_band_tile_rows < band_tile_rows ? last_band_tile_rows : 0;
   are_accumulated_render_targets_valid_ = false;
   return nullptr;
 }
@@ -389,6 +392,7 @@ void RenderTargetCache::EndStripMerge(uint32_t band, bool carry,
     return;
   }
   strip_merge_active_ = false;
+  strip_merge_last_band_tile_rows_ = 0;
   uint32_t band_count = strip_merge_bands_.count;
   carry = carry && band + 1 == band_count;
   PruneStripMergePending();
@@ -684,6 +688,31 @@ uint32_t RenderTargetCache::GetRangeRectangles(
     }
   }
   return rectangle_count;
+}
+
+uint32_t RenderTargetCache::DropRectanglesWithoutData(
+    RenderTargetKey key, Transfer::Rectangle* rectangles,
+    uint32_t rectangle_count) const {
+  if (!strip_merge_active_ || !strip_merge_last_band_tile_rows_ ||
+      !key.strip_merged || strip_merge_bands_.count < 2 ||
+      GetStripMergePendingBand(key) >= 0) {
+    return rectangle_count;
+  }
+  // Each banded rectangle is inside one band.
+  const uint32_t band_rows = GetStripMergeBandRows(key);
+  const uint32_t frame_bottom = (strip_merge_bands_.count - 1) * band_rows +
+                                band_rows / strip_merge_bands_.tile_rows *
+                                    strip_merge_last_band_tile_rows_;
+  uint32_t kept = 0;
+  for (uint32_t i = 0; i < rectangle_count; ++i) {
+    if (rectangles[i].y_pixels < frame_bottom) {
+      rectangles[kept++] = rectangles[i];
+    }
+  }
+  if (kept < rectangle_count) {
+    ++strip_merge_frame_clipped_drops_;
+  }
+  return kept;
 }
 
 void RenderTargetCache::MergeSameOwnershipRanges() {
