@@ -1607,11 +1607,10 @@ bool MetalRenderTargetCache::PerformTransfersAndResolveClears(
       resolve_clear_rectangle != nullptr;
   assert_false(resolve_clear_needed && transfer_cutouts);
 
-  // Resolve clears build a pass of their own around a clear load action, which
-  // the guest's already-started pass cannot provide.
+  // Into the guest's pass, resolve clears are drawn
+  // (PerformResolveClearInPass).
   const bool use_active_render_encoder = active_render_encoder != nullptr;
-  if (use_active_render_encoder &&
-      (resolve_clear_needed || !active_render_pass_descriptor)) {
+  if (use_active_render_encoder && !active_render_pass_descriptor) {
     return false;
   }
   TransferAttachmentFormats active_attachment_formats;
@@ -1641,6 +1640,24 @@ bool MetalRenderTargetCache::PerformTransfersAndResolveClears(
       continue;
     }
     any_work = true;
+    // The guest's pass can't wait for a source's deferred clear to be
+    // performed in a pass of its own, unless the transfer writes it as a
+    // clear.
+    if (use_active_render_encoder) {
+      for (const Transfer& transfer : transfers) {
+        uint32_t dword;
+        if (GetDeferredClearTransferDword(transfer, dest_rt->key(), dword)) {
+          continue;
+        }
+        for (RenderTarget* source :
+             {transfer.source, transfer.host_depth_source}) {
+          if (source &&
+              static_cast<MetalRenderTarget*>(source)->clear_deferred()) {
+            return false;
+          }
+        }
+      }
+    }
     if (!dest_rt->key().is_depth || dest_rt == renamed_depth_dest) {
       continue;
     }
@@ -1673,8 +1690,24 @@ bool MetalRenderTargetCache::PerformTransfersAndResolveClears(
       return false;
     }
     command_processor_.EndRenderEncoder();
-    // The passes below read and partially write the backings.
-    PerformDeferredClears(cmd);
+    // The passes below read and partially write the backings of these alone.
+    // A source whose deferred clear a transfer writes as a clear isn't read.
+    std::vector<RenderTarget*> touched;
+    for (uint32_t i = 0; i < render_target_count; ++i) {
+      if (!render_targets[i]) {
+        continue;
+      }
+      touched.push_back(render_targets[i]);
+      for (const Transfer& transfer : render_target_transfers[i]) {
+        uint32_t dword;
+        if (!GetDeferredClearTransferDword(transfer, render_targets[i]->key(),
+                                           dword)) {
+          touched.push_back(transfer.source);
+          touched.push_back(transfer.host_depth_source);
+        }
+      }
+    }
+    PerformDeferredClears(cmd, &touched);
   }
 
   // Past every fallback to another path, so each transfer is logged once.

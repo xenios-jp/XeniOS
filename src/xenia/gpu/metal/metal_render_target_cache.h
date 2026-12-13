@@ -147,6 +147,7 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
         clear_stencil_ = 0;
         clear_color_[0] = clear_color_[1] = clear_color_[2] = clear_color_[3] =
             0.0f;
+        deferred_clear_dword_valid_ = false;
       }
     }
     // Nothing has written the whole backing since it was created, and Metal
@@ -166,15 +167,30 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     void DeferDepthClear(float depth, uint32_t stencil) {
       needs_initial_clear_ = true;
       clear_deferred_ = true;
+      deferred_clear_dword_valid_ = false;
       clear_depth_ = depth;
       clear_stencil_ = stencil;
     }
     void DeferColorClear(const float color[4]) {
       needs_initial_clear_ = true;
       clear_deferred_ = true;
+      deferred_clear_dword_valid_ = false;
       for (uint32_t i = 0; i < 4; ++i) {
         clear_color_[i] = color[i];
       }
+    }
+    // The guest EDRAM dword the deferred color clear writes in every sample of
+    // all the target holds, set after DeferColorClear when it's known.
+    void SetDeferredClearDword(uint32_t value) {
+      deferred_clear_dword_ = value;
+      deferred_clear_dword_valid_ = true;
+    }
+    bool GetDeferredClearDword(uint32_t& value_out) const {
+      if (!clear_deferred_ || !deferred_clear_dword_valid_) {
+        return false;
+      }
+      value_out = deferred_clear_dword_;
+      return true;
     }
     // The rows (guest pixels) a deferred clear has to cover: what the target
     // owned when the clear was deferred. UINT32_MAX for all of it.
@@ -232,6 +248,8 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     bool needs_initial_clear_ = true;
     bool contents_undefined_ = false;
     bool clear_deferred_ = false;
+    bool deferred_clear_dword_valid_ = false;
+    uint32_t deferred_clear_dword_ = 0;
     uint32_t deferred_clear_rows_ = 0;
     float clear_depth_ = 1.0f;
     uint32_t clear_stencil_ = 0;
@@ -452,6 +470,13 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   bool PostPassResolvesWrite(uint32_t start, uint32_t length) const;
   // Runs it, in guest order.
   void FlushPostPassResolves(MTL::CommandBuffer* command_buffer);
+  // Before the pass with the encoder and the descriptor ends: draws the clears
+  // left to its end that only clear part of attachments of the pass, needing
+  // no transfer, into it, rather than in passes of their own that load and
+  // store the attachments again. The rest stays for FlushPostPassResolves.
+  void PerformPostPassResolveClearsInPass(
+      MTL::RenderCommandEncoder* encoder,
+      MTL::RenderPassDescriptor* pass_descriptor);
 
   // Render encoder state the transfer draws overwrite when they are encoded
   // into the guest's own render pass.
@@ -792,6 +817,14 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // Color formats whose transfer of a constant guest dword a clear can stand
   // in for.
   bool IsConstantClearColorFormat(RenderTargetKey key) const;
+  // Whether the transfer into a render target with dest_key writes one guest
+  // dword, returned, in every sample it writes: its source's clear to it is
+  // still deferred, and covers every row the transfer may read. A clear of
+  // the transfer's rectangles can then write it without the source's clear
+  // being performed.
+  bool GetDeferredClearTransferDword(const Transfer& transfer,
+                                     RenderTargetKey dest_key,
+                                     uint32_t& value_out) const;
   // Accounts for dest being written by these transfers (or a clear).
   void RecordPerformedTransfers(MetalRenderTarget* dest,
                                 const std::vector<Transfer>& transfers,
@@ -889,9 +922,11 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
       const std::vector<Transfer>* transfers, const uint64_t* clear_values,
       const Transfer::Rectangle& rectangle, MTL::CommandBuffer* cmd);
   // Encodes the clears deferred to the next pass's load actions, for anything
-  // about to read the backings or write them outside a whole-attachment pass.
+  // about to read the backings or write them outside a whole-attachment pass:
+  // with only, of those render targets alone, the others staying deferred.
   // There must be no render encoder open on cmd.
-  void PerformDeferredClears(MTL::CommandBuffer* cmd = nullptr);
+  void PerformDeferredClears(MTL::CommandBuffer* cmd = nullptr,
+                             const std::vector<RenderTarget*>* only = nullptr);
   // Before a resolve ends the guest's pass: the attachments of that pass the
   // resolve clears whole and doesn't read, for FinalizeRenderPassStoreActions.
   // With copied_in_tiles_out, the copy has already read the attachments in
@@ -950,6 +985,12 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // The resolve's clear, after its copy.
   bool PerformResolveClear(const draw_util::ResolveInfo& resolve_info,
                            MTL::CommandBuffer* command_buffer);
+  // The resolve's clear as draws into the open pass, if it only clears part of
+  // attachments of the pass, needs no transfer, and the store plan doesn't
+  // drop them. False if not done.
+  bool PerformResolveClearInPass(const draw_util::ResolveInfo& resolve_info,
+                                 MTL::RenderCommandEncoder* encoder,
+                                 MTL::RenderPassDescriptor* pass_descriptor);
   struct PostPassResolve {
     draw_util::ResolveInfo resolve_info;
     // The whole resolve, rather than only its clear.
@@ -1100,6 +1141,11 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     // Attachments not stored because the resolve that clears them whole read
     // them only in the pass's tiles.
     uint64_t tile_copy_dead_stores = 0;
+    // Resolve clears left to the pass end drawn into the pass rather than in
+    // passes of their own.
+    uint64_t in_pass_resolve_clears = 0;
+    // Transfers drawn as clears to their sources' deferred clear values.
+    uint64_t deferred_clear_transfers = 0;
     // Keyed by static literal reason strings from TileResolveInOpenPass /
     // GetPostPassResolveConflict / ResolveWithInfo.
     std::unordered_map<std::string_view, uint64_t> tile_resolve_rejections;

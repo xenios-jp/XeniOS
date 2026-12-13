@@ -774,6 +774,50 @@ bool MetalRenderTargetCache::IsConstantClearColorFormat(
               xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10);
 }
 
+bool MetalRenderTargetCache::GetDeferredClearTransferDword(
+    const Transfer& transfer, RenderTargetKey dest_key,
+    uint32_t& value_out) const {
+  auto* source = static_cast<const MetalRenderTarget*>(transfer.source);
+  if (!source || transfer.host_depth_source || dest_key.is_depth ||
+      IsDrawResolutionScaled() || !IsConstantClearColorFormat(dest_key)) {
+    return false;
+  }
+  // The guest dword is the source's host value as a transfer reads it.
+  const RenderTargetKey source_key = source->key();
+  if (source_key.is_depth || !IsConstantClearColorFormat(source_key) ||
+      !source->GetDeferredClearDword(value_out)) {
+    return false;
+  }
+  // The rows the transfer may read: of every band of a strip-merged source.
+  uint32_t bottom = 0;
+  Transfer::Rectangle rectangles[kMaxBandedRectanglesWithoutCutout];
+  auto add_range = [&](uint32_t start_tiles, uint32_t end_tiles) {
+    uint32_t rectangle_count = GetRangeRectangles(
+        start_tiles, end_tiles, source_key, false, rectangles);
+    for (uint32_t i = 0; i < rectangle_count; ++i) {
+      bottom = std::max(bottom,
+                        rectangles[i].y_pixels + rectangles[i].height_pixels);
+    }
+  };
+  if (source_key.strip_merged) {
+    bottom = GetStripMergeBandRows(source_key) *
+             std::max(strip_merge_bands_.count, uint32_t(1));
+  } else {
+    // Split where the source's EDRAM addressing wraps, as GetRangeRectangles
+    // takes it.
+    const uint32_t split_tiles =
+        transfer.start_tiles < source_key.base_tiles &&
+                transfer.end_tiles > source_key.base_tiles
+            ? source_key.base_tiles
+            : transfer.end_tiles;
+    add_range(transfer.start_tiles, split_tiles);
+    if (split_tiles < transfer.end_tiles) {
+      add_range(split_tiles, transfer.end_tiles);
+    }
+  }
+  return bottom && bottom <= source->deferred_clear_rows();
+}
+
 void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
     RenderTarget* const* render_targets) {
   if (constant_contents_.empty() || draw_resolution_scale_x() != 1 ||
@@ -899,6 +943,7 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
   // load action, and the transfers fill only what lies outside the
   // constant's rectangle.
   dest->DeferColorClear(color);
+  dest->SetDeferredClearDword(constant->value);
   dest->NoteDeferredClearRows(GetRenderTargetOwnedHeight(dest_key));
   deferred_clear_targets_.push_back(dest_key);
   render_pass_descriptor_dirty_ = true;
@@ -1031,6 +1076,7 @@ bool MetalRenderTargetCache::ReplaceConstantBandTransfers(
     float color[4];
     GetConstantClearColor(dest_key.GetColorFormat(), value, color);
     dest->DeferColorClear(color);
+    dest->SetDeferredClearDword(value);
   }
   dest->NoteDeferredClearRows(GetRenderTargetOwnedHeight(dest_key));
   deferred_clear_targets_.push_back(dest_key);
@@ -2960,6 +3006,9 @@ MetalRenderTargetCache::TryPerformPairedResolveClear(
   if (full_clear && ::cvars::metal_defer_resolve_clears) {
     depth->DeferDepthClear(clear_depth, stencil_value);
     color->DeferColorClear(color_constants.color);
+    if (IsConstantClearColorFormat(color_key)) {
+      color->SetDeferredClearDword(uint32_t(clear_values[1]));
+    }
     depth->NoteDeferredClearRows(GetRenderTargetOwnedHeight(depth_key));
     color->NoteDeferredClearRows(GetRenderTargetOwnedHeight(color_key));
     deferred_clear_targets_.push_back(depth_key);
@@ -3200,6 +3249,10 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
     return false;
   }
   command_processor_.EndRenderEncoder();
+  // The alias the tiles are taken from is read in the pass below.
+  if (take) {
+    PerformDeferredClears(cmd);
+  }
   auto* rp = MTL::RenderPassDescriptor::renderPassDescriptor();
   SetRenderPassSamplePositions(rp, sample_count);
   auto* da = rp->depthAttachment();
@@ -3234,7 +3287,8 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
   return true;
 }
 
-void MetalRenderTargetCache::PerformDeferredClears(MTL::CommandBuffer* cmd) {
+void MetalRenderTargetCache::PerformDeferredClears(
+    MTL::CommandBuffer* cmd, const std::vector<RenderTarget*>* only) {
   if (deferred_clear_targets_.empty()) {
     return;
   }
@@ -3248,6 +3302,10 @@ void MetalRenderTargetCache::PerformDeferredClears(MTL::CommandBuffer* cmd) {
     MetalRenderTarget* rt = it->second;
     // Already performed by a pass that bound it, or listed twice.
     if (!rt->clear_deferred()) {
+      continue;
+    }
+    if (only && std::find(only->cbegin(), only->cend(), rt) == only->cend()) {
+      deferred_clear_targets_.push_back(key);
       continue;
     }
     MTL::Texture* texture = rt->texture();
@@ -3431,6 +3489,132 @@ bool MetalRenderTargetCache::PerformResolveClear(
                                             nullptr, clear_values,
                                             &clear_rectangle, command_buffer);
   }
+  return true;
+}
+
+bool MetalRenderTargetCache::PerformResolveClearInPass(
+    const draw_util::ResolveInfo& resolve_info,
+    MTL::RenderCommandEncoder* encoder,
+    MTL::RenderPassDescriptor* pass_descriptor) {
+  if (!resolve_info.IsClearingDepth() && !resolve_info.IsClearingColor()) {
+    return false;
+  }
+  ResolveClearPlan plan;
+  if (!GetHostRenderTargetsResolveClearPlan(resolve_info, plan)) {
+    return false;
+  }
+  const Transfer::Rectangle& rect = plan.clear_rectangle;
+  TransferAttachmentFormats attachment_formats;
+  if (!transfer_encoder_->GetActiveTransferAttachmentFormats(
+          pass_descriptor, attachment_formats)) {
+    return false;
+  }
+  // Indexed like the transfers into the pass: 0 depth, 1 to 4 color.
+  RenderTarget* render_targets[1 + xenos::kMaxColorRenderTargets] = {};
+  // Finds the attachment of the pass the clear draws into, and whether drawing
+  // it there is as the separate pass would do it.
+  auto find_attachment = [&](RenderTargetKey key,
+                             uint32_t start_tiles_base_relative,
+                             uint32_t length_tiles) -> bool {
+    if (!length_tiles) {
+      return true;
+    }
+    MetalRenderTarget* rt = nullptr;
+    uint32_t index = 0;
+    if (key.is_depth) {
+      rt = current_depth_target_;
+      if (!rt || rt->key() != key ||
+          pass_descriptor->depthAttachment()->texture() != rt->texture()) {
+        return false;
+      }
+      if (MTL::Texture* stencil = rt->stencil_attachment_texture()) {
+        if (pass_descriptor->stencilAttachment()->texture() != stencil) {
+          return false;
+        }
+      }
+    } else {
+      for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+        if (current_color_targets_[i] &&
+            current_color_targets_[i]->key() == key) {
+          rt = current_color_targets_[i];
+          index = 1 + i;
+          break;
+        }
+      }
+      // The clear draws through the ownership transfer view.
+      if (!rt) {
+        return false;
+      }
+      MTL::Texture* attachment =
+          pass_descriptor->colorAttachments()->object(index - 1)->texture();
+      if (!attachment || attachment != rt->transfer_texture() ||
+          attachment->pixelFormat() != GetColorOwnershipTransferPixelFormat(
+                                           key.GetColorFormat(), nullptr)) {
+        return false;
+      }
+    }
+    // A clear of everything it holds is the next pass's load action instead.
+    if (rt->clear_deferred() || rt->contents_undefined() ||
+        rt->needs_initial_clear() || !rt->texture() ||
+        std::find(dead_store_render_targets_.cbegin(),
+                  dead_store_render_targets_.cend(),
+                  rt) != dead_store_render_targets_.cend() ||
+        IsRenderTargetDataOnlyInRectangle(key, key.Is64bpp(), rect) ||
+        !AreTilesOwnedOnlyBy(key, start_tiles_base_relative, length_tiles)) {
+      return false;
+    }
+    // Inside the pass's render area.
+    const uint32_t area_width = pass_descriptor->renderTargetWidth()
+                                    ? pass_descriptor->renderTargetWidth()
+                                    : rt->texture()->width();
+    const uint32_t area_height = pass_descriptor->renderTargetHeight()
+                                     ? pass_descriptor->renderTargetHeight()
+                                     : rt->texture()->height();
+    if (rect.x_pixels + rect.width_pixels > area_width ||
+        rect.y_pixels + rect.height_pixels > area_height) {
+      return false;
+    }
+    render_targets[index] = rt;
+    return true;
+  };
+  if (!find_attachment(plan.depth_render_target_key,
+                       plan.depth_clear_start_tiles_base_relative,
+                       plan.depth_clear_length_tiles) ||
+      !find_attachment(plan.color_render_target_key,
+                       plan.color_clear_start_tiles_base_relative,
+                       plan.color_clear_length_tiles)) {
+    return false;
+  }
+  Transfer::Rectangle clear_rectangle;
+  RenderTarget* clear_targets[2] = {};
+  std::vector<Transfer> clear_transfers[2];
+  if (!PrepareHostRenderTargetsResolveClear(
+          resolve_info, clear_rectangle, clear_targets[0], clear_transfers[0],
+          clear_targets[1], clear_transfers[1])) {
+    return false;
+  }
+  std::vector<Transfer> transfers[1 + xenos::kMaxColorRenderTargets];
+  uint64_t clear_values[1 + xenos::kMaxColorRenderTargets] = {};
+  transfers[0] = std::move(clear_transfers[0]);
+  clear_values[0] = resolve_info.rb_depth_clear;
+  for (uint32_t i = 1; i <= xenos::kMaxColorRenderTargets; ++i) {
+    if (render_targets[i]) {
+      transfers[i] = std::move(clear_transfers[1]);
+      // As in PerformResolveClear.
+      clear_values[i] = resolve_info.color_edram_info.format_is_64bpp
+                            ? resolve_info.rb_color_clear_lo |
+                                  (uint64_t(resolve_info.rb_color_clear) << 32)
+                            : resolve_info.rb_color_clear;
+    }
+  }
+  if (!PerformTransfersAndResolveClears(
+          1 + xenos::kMaxColorRenderTargets, render_targets, transfers, nullptr,
+          clear_values, &clear_rectangle, nullptr, encoder, pass_descriptor)) {
+    XELOGE(
+        "MetalRenderTargetCache: a resolve clear left to the end of the pass "
+        "failed in the pass");
+  }
+  ++pass_stats_.in_pass_resolve_clears;
   return true;
 }
 
@@ -3749,6 +3933,60 @@ void MetalRenderTargetCache::EncodePostPassRefreshCopies(
   }
 }
 
+void MetalRenderTargetCache::PerformPostPassResolveClearsInPass(
+    MTL::RenderCommandEncoder* encoder,
+    MTL::RenderPassDescriptor* pass_descriptor) {
+  if (post_pass_resolves_.empty() || !encoder || !pass_descriptor ||
+      flushing_post_pass_resolves_ || IsDrawResolutionScaled() ||
+      HasPendingDrawPassTransfers()) {
+    return;
+  }
+  flushing_post_pass_resolves_ = true;
+  const uint32_t strip_merge_bottom = strip_merge_resolve_bottom();
+  std::vector<PostPassResolve> left;
+  // Per resolve, how many of the ones before it are left: where the refresh
+  // copies go among those.
+  std::vector<size_t> left_before(post_pass_resolves_.size() + 1);
+  bool copy_before = false;
+  for (size_t i = 0; i < post_pass_resolves_.size(); ++i) {
+    left_before[i] = left.size();
+    PostPassResolve& resolve = post_pass_resolves_[i];
+    bool done = false;
+    // Not ahead of a whole resolve, which may read what the clear writes, or
+    // of a clear left after the pass in the same tiles.
+    if (!resolve.copy && !copy_before) {
+      bool overlaps = false;
+      for (const PostPassResolve& later : left) {
+        for (uint32_t a = 0; a < 2; ++a) {
+          for (uint32_t b = 0; b < 2; ++b) {
+            overlaps |= EdramTileRangesOverlap(
+                resolve.clear_start_tiles[a], resolve.clear_length_tiles[a],
+                later.clear_start_tiles[b], later.clear_length_tiles[b],
+                edram_tile_count());
+          }
+        }
+      }
+      if (!overlaps) {
+        SetStripMergeResolveBottom(resolve.strip_merge_resolve_bottom);
+        done = PerformResolveClearInPass(resolve.resolve_info, encoder,
+                                         pass_descriptor);
+      }
+    }
+    copy_before |= resolve.copy;
+    if (!done) {
+      left.push_back(std::move(resolve));
+    }
+  }
+  left_before[post_pass_resolves_.size()] = left.size();
+  for (PostPassRefreshCopy& copy : post_pass_refresh_copies_) {
+    copy.post_pass_resolves_before = left_before[std::min(
+        copy.post_pass_resolves_before, post_pass_resolves_.size())];
+  }
+  post_pass_resolves_ = std::move(left);
+  SetStripMergeResolveBottom(strip_merge_bottom);
+  flushing_post_pass_resolves_ = false;
+}
+
 void MetalRenderTargetCache::FlushPostPassResolves(
     MTL::CommandBuffer* command_buffer) {
   if (flushing_post_pass_resolves_ ||
@@ -3817,7 +4055,8 @@ void MetalRenderTargetCache::LogPassStats() const {
       "direct={}, edram={}, depth_deferred={}) transfers(in_pass={}, "
       "standalone={}, elided={}, stencil_keep_depth={}) deferred_clears={} "
       "band_constant_clears={} area_draws_only={} area_vertex_rows={} "
-      "tile_copy_dead_stores={} frame_clipped_rows={}",
+      "tile_copy_dead_stores={} frame_clipped_rows={} in_pass_clears={} "
+      "clear_transfers={}",
       s.draw_passes, s.load_action_clear, s.load_action_dontcare,
       s.load_action_load, s.store_action_dontcare, s.store_action_store,
       s.tile_resolves, s.tile_resolves_kept_pass, s.direct_resolves,
@@ -3826,7 +4065,8 @@ void MetalRenderTargetCache::LogPassStats() const {
       s.stencil_round_trips_kept_depth, s.deferred_resolve_clears,
       s.strip_merge_constant_band_clears, s.render_area_draws_only,
       s.render_area_vertex_rows, s.tile_copy_dead_stores,
-      strip_merge_frame_clipped_drops());
+      strip_merge_frame_clipped_drops(), s.in_pass_resolve_clears,
+      s.deferred_clear_transfers);
   if (!s.tile_resolve_rejections.empty()) {
     std::vector<std::pair<std::string_view, uint64_t>> sorted(
         s.tile_resolve_rejections.begin(), s.tile_resolve_rejections.end());

@@ -1459,7 +1459,11 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
       };
 
       for (const Transfer& transfer : transfers) {
-        if (!try_blit_transfer(transfer)) {
+        // The source of a transfer written as a clear still holds old data.
+        uint32_t clear_dword;
+        if (render_target_cache_.GetDeferredClearTransferDword(
+                transfer, dest_key, clear_dword) ||
+            !try_blit_transfer(transfer)) {
           filtered_transfers.push_back(transfer);
         }
       }
@@ -1472,6 +1476,20 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
     const bool disable_transfer_shaders = false;
     const std::vector<Transfer>& transfers_for_shaders =
         used_blit ? filtered_transfers : transfers;
+    // A transfer from a source whose clear to a guest dword is still deferred
+    // writes that dword, as a clear of its rectangles, the source's clear not
+    // being performed for it.
+    std::vector<Transfer> drawn_transfers;
+    std::vector<std::pair<const Transfer*, uint32_t>> clear_transfers;
+    for (const Transfer& transfer : transfers_for_shaders) {
+      uint32_t clear_dword;
+      if (render_target_cache_.GetDeferredClearTransferDword(transfer, dest_key,
+                                                             clear_dword)) {
+        clear_transfers.emplace_back(&transfer, clear_dword);
+      } else {
+        drawn_transfers.push_back(transfer);
+      }
+    }
 
     auto is_full_target_rectangle =
         [&](const Transfer::Rectangle& rect) -> bool {
@@ -1525,7 +1543,9 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
     MTL::ClearColor resolve_clear_color = MTL::ClearColor(0.0, 0.0, 0.0, 0.0);
     double resolve_clear_depth = 1.0;
     uint32_t resolve_clear_stencil = 0;
-    if (resolve_clear_needed && resolve_clear_fully_overwrites_target) {
+    // The guest's pass has loaded already: there the clear is drawn.
+    if (resolve_clear_needed && resolve_clear_fully_overwrites_target &&
+        !use_active_render_encoder) {
       const uint64_t clear_value = render_target_resolve_clear_values[i];
       if (dest_is_depth) {
         resolve_clear_depth =
@@ -1590,6 +1610,10 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
             float(resolve_clear_color.red), float(resolve_clear_color.green),
             float(resolve_clear_color.blue), float(resolve_clear_color.alpha)};
         dest_metal_rt->DeferColorClear(color);
+        if (render_target_cache_.IsConstantClearColorFormat(dest_key)) {
+          dest_metal_rt->SetDeferredClearDword(
+              uint32_t(render_target_resolve_clear_values[i]));
+        }
       }
       if (dest_contents_undefined) {
         dest_metal_rt->SetContentsUndefined();
@@ -1690,16 +1714,16 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
       return false;
     }
 
-    if (!transfers_for_shaders.empty() && disable_transfer_shaders) {
+    if (!drawn_transfers.empty() && disable_transfer_shaders) {
       static uint32_t transfer_shader_skip_log_count = 0;
       if (transfer_shader_skip_log_count < 8) {
         ++transfer_shader_skip_log_count;
         XELOGW(
             "MetalTransferEncoder::PerformTransfersAndResolveClears: "
             "transfer shaders disabled; skipping {} transfers for RT {}",
-            transfers_for_shaders.size(), i);
+            drawn_transfers.size(), i);
       }
-    } else if (!transfers_for_shaders.empty()) {
+    } else if (!drawn_transfers.empty()) {
       // The depth draw carries the guest stencil where the device allows it,
       // which leaves nothing for the clear and the per-bit draws to do.
       bool use_native_stencil_output =
@@ -1708,10 +1732,10 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
       bool stencil_clear_needed = need_stencil_bit_draws;
 
       transfer_invocations_.clear();
-      transfer_invocations_.reserve(transfers_for_shaders.size() *
+      transfer_invocations_.reserve(drawn_transfers.size() *
                                     (need_stencil_bit_draws ? 2 : 1));
 
-      for (const Transfer& transfer : transfers_for_shaders) {
+      for (const Transfer& transfer : drawn_transfers) {
         if (transfer.source) {
           auto* source = static_cast<MetalRenderTarget*>(transfer.source);
           source->SetTemporarySortIndex(UINT32_MAX);
@@ -1732,7 +1756,7 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
 
       for (uint32_t pass = 0; pass <= uint32_t(need_stencil_bit_draws);
            ++pass) {
-        for (const Transfer& transfer : transfers_for_shaders) {
+        for (const Transfer& transfer : drawn_transfers) {
           if (!transfer.source) {
             continue;
           }
@@ -1800,7 +1824,7 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
                     kDrawPassTransferEncoderMutationStencilReference |
                 MetalRenderTargetCache::
                     kDrawPassTransferEncoderMutationFragmentSlot0);
-            for (const Transfer& transfer : transfers_for_shaders) {
+            for (const Transfer& transfer : drawn_transfers) {
               Transfer::Rectangle rectangles
                   [MetalRenderTargetCache::kMaxBandedRectanglesWithCutout];
               uint32_t rectangle_count =
@@ -2312,6 +2336,48 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
           any_transfers_done = true;
         }
       }
+    }
+
+    for (const auto& clear_transfer : clear_transfers) {
+      const DecodedResolveClearColor decoded = DecodeResolveClearColor(
+          dest_key.GetColorFormat(), clear_transfer.second,
+          render_target_cache_.gamma_render_target_as_unorm16_);
+      MTL::RenderPipelineState* clear_pipeline =
+          GetOrCreateTransferClearPipeline(
+              render_target_cache_.GetColorOwnershipTransferPixelFormat(
+                  dest_key.GetColorFormat(), nullptr),
+              false, false, dest_sample_count, active_color_attachment_index,
+              active_color_formats, active_depth_format, active_stencil_format);
+      MTL::DepthStencilState* no_depth_state = GetTransferNoDepthStencilState();
+      MTL::RenderCommandEncoder* clear_encoder =
+          clear_pipeline && no_depth_state ? ensure_transfer_encoder()
+                                           : nullptr;
+      if (!clear_encoder) {
+        return false;
+      }
+      clear_encoder->setRenderPipelineState(clear_pipeline);
+      clear_encoder->setDepthStencilState(no_depth_state);
+      clear_encoder->setFragmentBytes(&decoded.float_constants,
+                                      sizeof(decoded.float_constants), 0);
+      mark_encoder_mutation(
+          MetalRenderTargetCache::kDrawPassTransferEncoderMutationPipeline |
+          MetalRenderTargetCache::kDrawPassTransferEncoderMutationDepthStencil |
+          MetalRenderTargetCache::
+              kDrawPassTransferEncoderMutationFragmentSlot0);
+      Transfer::Rectangle
+          rectangles[MetalRenderTargetCache::kMaxBandedRectanglesWithCutout];
+      uint32_t rectangle_count = render_target_cache_.GetTransferRectangles(
+          *clear_transfer.first, dest_key, dest_key.Is64bpp(), rectangles,
+          transfer_cutout);
+      for (uint32_t rect_index = 0; rect_index < rectangle_count;
+           ++rect_index) {
+        if (set_rect_viewport(clear_encoder, rectangles[rect_index])) {
+          clear_encoder->drawPrimitives(MTL::PrimitiveTypeTriangle,
+                                        NS::UInteger(0), NS::UInteger(3));
+        }
+      }
+      ++render_target_cache_.pass_stats_.deferred_clear_transfers;
+      any_transfers_done = true;
     }
 
     if (resolve_clear_needed && !resolve_clear_via_load_action) {

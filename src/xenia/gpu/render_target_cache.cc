@@ -2347,6 +2347,31 @@ bool RenderTargetCache::IsRenderTargetDataOnlyInRectangle(
   return true;
 }
 
+bool RenderTargetCache::AreTilesOwnedOnlyBy(RenderTargetKey key,
+                                            uint32_t start_tiles_base_relative,
+                                            uint32_t length_tiles) const {
+  if (GetStripMergePendingBand(key) >= 0) {
+    return false;
+  }
+  if (!length_tiles) {
+    return true;
+  }
+  // As ChangeOwnership addresses them, wrapping once at the tile count.
+  uint32_t start_tiles =
+      (key.base_tiles + start_tiles_base_relative) & (edram_tile_count_ - 1);
+  uint32_t end_tiles = start_tiles + std::min(length_tiles, edram_tile_count_);
+  auto owned_only = [&](uint32_t extent_start, uint32_t extent_end) {
+    return ForEachOwnershipRangeInExtent(
+        extent_start, extent_end, [&](uint32_t, const OwnershipRange& range) {
+          return range.render_target.IsEmpty() || range.render_target == key;
+        });
+  };
+  return owned_only(start_tiles, std::min(end_tiles, edram_tile_count_)) &&
+         (end_tiles <= edram_tile_count_ ||
+          owned_only(
+              0, std::min(end_tiles & (edram_tile_count_ - 1), start_tiles)));
+}
+
 uint32_t RenderTargetCache::GetRenderTargetOwnedHeight(
     RenderTargetKey key) const {
   uint32_t height = 0;

@@ -5149,6 +5149,9 @@ void MetalCommandProcessor::EndRenderEncoder() {
   }
 #endif
   if (render_target_cache_) {
+    // Outside the query segment, which has closed.
+    render_target_cache_->PerformPostPassResolveClearsInPass(
+        current_render_encoder_, current_render_pass_descriptor_);
     render_target_cache_->FinalizeRenderPassStoreActions(
         current_render_encoder_, current_render_pass_descriptor_);
   }

@@ -1019,6 +1019,13 @@ class RenderTargetCache {
   bool IsRenderTargetDataOnlyInRectangle(
       RenderTargetKey key, bool is_64bpp,
       const Transfer::Rectangle& rectangle) const;
+  // Whether every ownership range in the tiles from the key's base that has an
+  // owner has the key's render target as it, and the key isn't a strip-merged
+  // one of an ended session, so claiming the tiles for it transfers nothing
+  // into it and moves nothing into a twin (ChangeOwnership).
+  bool AreTilesOwnedOnlyBy(RenderTargetKey key,
+                           uint32_t start_tiles_base_relative,
+                           uint32_t length_tiles) const;
   // Drops the rectangles, of a render target with the key, that hold no EDRAM
   // data though its ownership covers them, returning how many are left: in a
   // strip-merged render target of the active session, the rows of the last
