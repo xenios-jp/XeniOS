@@ -27,6 +27,8 @@ struct XeTileResolveConstants {
   uint2 refresh_offset;
   uint num_format;
   uint exp_bias_factor_bits;
+  uint sample;
+  uint padding;
 };
 
 // XenosTextureTiledAddressCombine.
@@ -386,10 +388,14 @@ static uint XeTileResolvePack_RGB10Average4(float4 s0, float4 s1, float4 s2,
   return n.x | (n.y << 10u) | (n.z << 20u) | (n.w << 30u);
 }
 
-// The pixel's one value, or its four samples (the guest 4x sample numbering
-// matches the host one).
+// The pixel's one value or the copied sample of a 2x one, or its four samples
+// (the guest 4x sample numbering matches the host one).
 #define XE_TILE_RESOLVE_READ_PIXEL(kernel_name)                               \
-  XeTileResolvePack_##kernel_name(pixels.read(pixel_in_tile).color, constants)
+  XeTileResolvePack_##kernel_name(                                            \
+      pixels.read(pixel_in_tile, constants.sample,                            \
+                  imageblock_data_rate::sample)                               \
+          .color,                                                             \
+      constants)
 #define XE_TILE_RESOLVE_READ_4_SAMPLES(kernel_name)                           \
   XeTileResolvePack_##kernel_name(                                            \
       pixels.read(pixel_in_tile, 0, imageblock_data_rate::sample).color,      \

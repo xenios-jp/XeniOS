@@ -1095,9 +1095,13 @@ struct TileResolveConstants {
   // exponent bias factor's float bits, as XeResolveGetInfo decodes them.
   uint32_t num_format;
   uint32_t exp_bias_factor_bits;
+  // The host sample a one-sample copy reads: 0 at 1x, the guest sample's
+  // host index at 2x.
+  uint32_t sample;
+  uint32_t padding;
 };
 // The shader struct's size, a multiple of its uint2 alignment.
-static_assert(sizeof(TileResolveConstants) == 88);
+static_assert(sizeof(TileResolveConstants) == 96);
 
 const char* const kTileResolveKernelNames[] = {"8888",
                                                "16_16Float",
@@ -1284,10 +1288,32 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   if (rt_key.is_depth) {
     return "depth";
   }
-  const xenos::MsaaSamples msaa_samples =
-      four_samples ? xenos::MsaaSamples::k4X : xenos::MsaaSamples::k1X;
+  // The fast copies of a 2x render target copy one of its samples, which the
+  // bit copy kernels read at sample rate.
+  const bool fast_copy =
+      copy_shader == draw_util::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA ||
+      copy_shader == draw_util::ResolveCopyShaderIndex::kFast64bpp1x2xMSAA;
+  const bool two_samples = fast_copy && !rgba16_1x && !rgb10f_1x &&
+                           rt_key.msaa_samples == xenos::MsaaSamples::k2X;
+  const xenos::MsaaSamples msaa_samples = four_samples ? xenos::MsaaSamples::k4X
+                                          : two_samples
+                                              ? xenos::MsaaSamples::k2X
+                                              : xenos::MsaaSamples::k1X;
   if (rt_key.msaa_samples != msaa_samples) {
     return "msaa";
+  }
+  uint32_t host_sample = 0;
+  if (two_samples) {
+    const xenos::CopySampleSelect sample_select =
+        copy_shader_constants.dest_relative.dest_coordinate_info
+            .copy_sample_select;
+    if (sample_select != xenos::CopySampleSelect::k0 &&
+        sample_select != xenos::CopySampleSelect::k1) {
+      return "msaa";
+    }
+    host_sample = draw_util::GetD3D10SampleIndexForGuest2xMSAA(
+        sample_select == xenos::CopySampleSelect::k1 ? 1 : 0,
+        render_target_cache_.msaa_2x_supported_);
   }
   TileResolveKernel kernel;
   MTL::PixelFormat source_format;
@@ -1353,8 +1379,11 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
     return "kernel";
   }
   const bool is_64bpp = rt_key.Is64bpp();
+  // 2x render targets are 4x where the device has no 2x.
   const uint32_t sample_count =
-      MetalRenderTargetCache::MsaaSamplesToCount(msaa_samples);
+      two_samples && !render_target_cache_.msaa_2x_supported_
+          ? 4
+          : MetalRenderTargetCache::MsaaSamplesToCount(msaa_samples);
   MTL::Texture* source = rt->texture();
   if (!source || source->pixelFormat() != source_format ||
       source->sampleCount() != sample_count) {
@@ -1383,19 +1412,21 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       rt_key.GetNonWrappedTileIndex(edram_info.base_tiles,
                                     render_target_cache_.edram_tile_count()) -
       rt_key.base_tiles;
-  // 64bpp tiles are half as wide in pixels, and 4x ones half as wide and half
-  // as tall.
+  // 64bpp tiles are half as wide in pixels, 2x ones half as tall, and 4x ones
+  // half as wide and half as tall.
   const uint32_t edram_tile_width =
       xenos::kEdramTileWidthSamples >>
       (uint32_t(is_64bpp) + uint32_t(four_samples));
   const uint32_t edram_tile_height =
-      xenos::kEdramTileHeightSamples >> uint32_t(four_samples);
+      xenos::kEdramTileHeightSamples >>
+      uint32_t(msaa_samples != xenos::MsaaSamples::k1X);
   TileResolveConstants constants = {};
   constants.origin[0] = base_delta % edram_info.pitch_tiles * edram_tile_width +
                         coordinate_info.edram_offset_x_div_8 * 8;
   constants.origin[1] =
       base_delta / edram_info.pitch_tiles * edram_tile_height +
       coordinate_info.edram_offset_y_div_8 * 8;
+  constants.sample = host_sample;
   constants.size[0] = coordinate_info.width_div_8 * 8;
   constants.size[1] = resolve_info.height_div_8 * 8;
   if (constants.origin[0] + constants.size[0] >
