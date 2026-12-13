@@ -52,6 +52,9 @@ class DrawExtentEstimator {
   // returned: not so when that came from vertices that don't tell for sure.
   // What's claimed of the EDRAM can be a guess, what's left undrawn can't.
   bool is_last_max_y_certain() const { return is_last_max_y_certain_; }
+  // Whether nothing of the last EstimateVertexMaxY's draw can be below what it
+  // returned.
+  bool is_vertex_max_y_certain() const { return is_vertex_max_y_certain_; }
 
   // For the clear quad rule: the exported positions of the last draw whose
   // vertex shader ran on the CPU, when it had at most kMaxLastVertices

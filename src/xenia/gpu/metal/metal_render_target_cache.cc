@@ -26,6 +26,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/base/profiling.h"
+#include "xenia/base/xxhash.h"
 #include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/metal/metal_texture_cache.h"
@@ -53,6 +54,11 @@ DEFINE_bool(metal_strip_merge_constant_clears, true,
             "Clear the bands of a strip-merged render target to a constant "
             "with its load action rather than transfer the constant into "
             "each band from a render target that isn't strip-merged",
+            "Metal");
+DEFINE_bool(metal_render_area_draws_only, true,
+            "Limit a draw pass's render area to the rows its first draw "
+            "reaches, not every row its targets hold EDRAM data in, when the "
+            "pass neither clears nor transfers into them at its start",
             "Metal");
 DEFINE_bool(metal_resolve_store_dontcare, true,
             "Don't store the attachments of a render pass ended by a resolve "
@@ -1159,7 +1165,9 @@ void MetalRenderTargetCache::ConsumeRenderPassDescriptorClears(
 }
 
 void MetalRenderTargetCache::SetRenderPassArea(
-    MTL::RenderPassDescriptor* pass_descriptor, uint32_t min_height) const {
+    MTL::RenderPassDescriptor* pass_descriptor, uint32_t min_height,
+    const std::function<uint32_t()>& vertex_bottom) const {
+  restricted_render_area_key_ = 0;
   if (!pass_descriptor) {
     return;
   }
@@ -1190,6 +1198,144 @@ void MetalRenderTargetCache::SetRenderPassArea(
     }
   }
   RestrictRenderArea(pass_descriptor, keys, key_count, min_height);
+  // Passes on the same targets starting at the same rows mostly come back each
+  // frame. A later draw of such a pass in an earlier frame that reached below
+  // its area ended it (NoteRenderAreaOverflow), so it starts as tall as that
+  // draw needed, loading and storing rows it may not touch rather than again
+  // storing, loading and storing the rows above them.
+  static_assert(sizeof(RenderTargetKey) == sizeof(uint32_t));
+  // Bit 0 set: 0 stands for no restricted area.
+  auto make_area_key = [&](uint64_t area_min_height) {
+    return XXH3_64bits_withSeed(keys, sizeof(*keys) * key_count,
+                                area_min_height) |
+           1;
+  };
+  // How tall a later draw needed the pass's area in an earlier frame, or 0.
+  auto get_grown_height = [&](uint64_t area_key) {
+    auto it = render_area_grown_heights_.find(area_key);
+    return it != render_area_grown_heights_.end() ? it->second : 0u;
+  };
+  bool clear_deferred =
+      current_depth_target_ && current_depth_target_->clear_deferred();
+  for (const MetalRenderTarget* color_target : current_color_targets_) {
+    clear_deferred |= color_target && color_target->clear_deferred();
+  }
+  uint32_t width = UINT32_MAX;
+  uint32_t full_height = UINT32_MAX;
+  auto constrain = [&](MTL::Texture* texture) {
+    if (texture) {
+      width = std::min(width, uint32_t(texture->width()));
+      full_height = std::min(full_height, uint32_t(texture->height()));
+    }
+  };
+  const RenderPassTextures textures = GetRenderPassTextures(pass_descriptor);
+  for (MTL::Texture* texture : textures.color) {
+    constrain(texture);
+  }
+  constrain(textures.depth);
+  constrain(textures.stencil);
+  if (width == UINT32_MAX) {
+    return;
+  }
+  // Rows the pass leaves alone keep their contents outside the render area, so
+  // it only has to reach what the pass draws, unless it also clears at its
+  // load or rebuilds its targets with transfers at its head. A later draw
+  // reaching lower ends the pass (IssueDraw).
+  if (!cvars::metal_render_area_draws_only || !min_height ||
+      HasPendingDrawPassTransfers() || clear_deferred) {
+    // The area of the rows the targets own grows the same way, unless a clear
+    // at its load would then reach rows they don't own.
+    const uint32_t owned_area_height =
+        uint32_t(pass_descriptor->renderTargetHeight());
+    if (!owned_area_height || clear_deferred) {
+      return;
+    }
+    // Keyed apart from the areas of the rows drawn below.
+    const uint64_t area_key =
+        make_area_key(uint64_t(min_height) | (UINT64_C(1) << 32));
+    const uint32_t grown_height = get_grown_height(area_key);
+    if (grown_height > owned_area_height) {
+      if (grown_height >= full_height) {
+        pass_descriptor->setRenderTargetWidth(0);
+        pass_descriptor->setRenderTargetHeight(0);
+        return;
+      }
+      pass_descriptor->setRenderTargetHeight(grown_height);
+    }
+    restricted_render_area_key_ = area_key;
+    return;
+  }
+  // A scissor open to the bottom, as for screen-space draws, bounds nothing.
+  bool from_vertices = false;
+  if (min_height >= full_height && vertex_bottom) {
+    const uint32_t vertex_min_height = vertex_bottom();
+    if (vertex_min_height < min_height) {
+      min_height = vertex_min_height;
+      from_vertices = true;
+    }
+  }
+  // Resolves cover whole 8x8 blocks. A tile resolve of the pass's targets has
+  // to lie inside its area, so the area ends on a block row, or a resolve of
+  // the rows drawn would end the pass to resolve outside it.
+  min_height = xe::round_up(
+      min_height, xenos::kResolveAlignmentPixels * draw_resolution_scale_y());
+  // Grown as a later draw needed in an earlier frame (above).
+  const uint64_t area_key = make_area_key(min_height);
+  min_height = std::max(min_height, get_grown_height(area_key));
+  const uint32_t owned_height = uint32_t(pass_descriptor->renderTargetHeight());
+  if (owned_height ? min_height >= owned_height : !key_count) {
+    return;
+  }
+  if (min_height >= full_height) {
+    return;
+  }
+  pass_descriptor->setRenderTargetWidth(width);
+  pass_descriptor->setRenderTargetHeight(min_height);
+  restricted_render_area_key_ = area_key;
+  ++pass_stats_.render_area_draws_only;
+  if (from_vertices) {
+    ++pass_stats_.render_area_vertex_rows;
+  }
+}
+
+void MetalRenderTargetCache::NoteRenderAreaOverflow(uint32_t bottom) {
+  if (!restricted_render_area_key_) {
+    return;
+  }
+  // Passes on the same targets starting at the same rows mostly come back each
+  // frame; a bound keeps passes that don't from piling up.
+  if (render_area_grown_heights_.size() >= 4096) {
+    render_area_grown_heights_.clear();
+  }
+  uint32_t& height = render_area_grown_heights_[restricted_render_area_key_];
+  height =
+      std::max(height, xe::round_up(bottom, xenos::kResolveAlignmentPixels *
+                                                draw_resolution_scale_y()));
+  restricted_render_area_key_ = 0;
+}
+
+uint32_t MetalRenderTargetCache::GetDrawVertexBottom(
+    const Shader& vertex_shader, bool window_offset_in_edram) {
+  const RegisterFile& regs = register_file();
+  // Clipped draws are bounded by the viewport, and the estimate doesn't
+  // follow rows scaled for the draw resolution.
+  if (!cvars::metal_render_area_draws_only ||
+      !regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable ||
+      regs.Get<reg::VGT_DRAW_INITIATOR>().num_indices >
+          DrawExtentEstimator::kMaxLastVertices ||
+      draw_resolution_scale_x() != 1 || draw_resolution_scale_y() != 1) {
+    return UINT32_MAX;
+  }
+  DrawExtentEstimator& estimator = draw_extent_estimator();
+  const uint32_t max_y =
+      estimator.EstimateVertexMaxY(vertex_shader, window_offset_in_edram);
+  if (!estimator.is_vertex_max_y_certain()) {
+    return UINT32_MAX;
+  }
+  // The estimate follows the guest's fixed-point positions, pixel centers and
+  // top-left rule; one more row covers the host rasterizing the same positions
+  // in floating point.
+  return max_y + 1;
 }
 
 MetalRenderTargetCache::RenderPassTextures

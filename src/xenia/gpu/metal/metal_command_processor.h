@@ -21,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <set>
 #include <span>
@@ -519,6 +520,9 @@ class MetalCommandProcessor : public CommandProcessor,
   // The bottom of the current draw's scissor in pixels at the draw resolution
   // scale, 0 for a draw that rasterizes nothing.
   uint32_t GetDrawScissorBottom() const;
+  // MetalRenderTargetCache::GetDrawVertexBottom of the current draw, worked
+  // out once, UINT32_MAX for a draw drawn into strip bands.
+  uint32_t GetDrawVertexBottom();
   void ApplyViewportAndScissor(const RegisterFile& regs,
                                const draw_util::ViewportInfo& viewport_info);
   // Splits the command buffer when the draw samples memory a pending resolve
@@ -1102,6 +1106,9 @@ class MetalCommandProcessor : public CommandProcessor,
   // (RenderTargetCache::GetWindowOffsetTiles), 0 if it's in the viewport and
   // scissor.
   int32_t draw_window_offset_tiles_ = 0;
+  // The current draw's vertex shader and GetDrawVertexBottom, if known yet.
+  const Shader* draw_vertex_shader_ = nullptr;
+  std::optional<uint32_t> draw_vertex_bottom_;
   // Why the current draw may not use an async stand-in
   // (RenderTargetCache::GetPipelineStandInWaitReason), or null.
   const char* draw_stand_in_wait_reason_ = nullptr;

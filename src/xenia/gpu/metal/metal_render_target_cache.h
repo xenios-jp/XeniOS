@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -311,9 +312,22 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // scale. Render targets are as tall as the EDRAM, and a tile-based GPU loads,
   // clears and stores every tile of the render area. Leaves the whole
   // attachment when a target holds nothing, the area would be all of it, or
-  // the descriptor isn't the cache's draw pass descriptor.
+  // the descriptor isn't the cache's draw pass descriptor. vertex_bottom gives
+  // GetDrawVertexBottom of the first draw, asked only when its scissor reaches
+  // the bottom of the attachments.
   void SetRenderPassArea(MTL::RenderPassDescriptor* pass_descriptor,
-                         uint32_t min_height) const;
+                         uint32_t min_height,
+                         const std::function<uint32_t()>& vertex_bottom) const;
+  // A draw reaching bottom, below the restricted area of the open draw pass,
+  // ends it: the same pass in later frames starts tall enough for it.
+  void NoteRenderAreaOverflow(uint32_t bottom);
+  // Below every row the current draw can touch, from its vertices run on the
+  // CPU, for a draw without clipping of at most
+  // DrawExtentEstimator::kMaxLastVertices vertices, whose viewport bounds
+  // nothing. UINT32_MAX when not known for certain. For the render area only:
+  // what the draw claims of the EDRAM still comes from its scissor.
+  uint32_t GetDrawVertexBottom(const Shader& vertex_shader,
+                               bool window_offset_in_edram);
   // Whether the encoder the command processor may create next is for the
   // last update's draw, which it is about to encode with its own shaders.
   void SetClearQuadPassBegin(bool begin) { clear_quad_pass_begin_ = begin; }
@@ -563,6 +577,13 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   TraceWriter* trace_writer_;
 
   std::atomic<uint64_t> render_target_views_created_{0};
+
+  // Heights later draws needed in draw passes whose area SetRenderPassArea
+  // restricted, by the pass's targets and the height of its first draw.
+  mutable std::unordered_map<uint64_t, uint32_t> render_area_grown_heights_;
+  // The key of the open draw pass's restricted area, 0 when its area isn't
+  // restricted.
+  mutable uint64_t restricted_render_area_key_ = 0;
 
   // Metal device reference
   MTL::Device* device_ = nullptr;
@@ -1067,6 +1088,10 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     // Transfers into the bands of strip-merged render targets from a constant
     // render target replaced by a clear.
     uint64_t strip_merge_constant_band_clears = 0;
+    // Draw passes whose render area stops at the first draw's rows.
+    uint64_t render_area_draws_only = 0;
+    // Of those, the passes whose first draw's rows came from its vertices.
+    uint64_t render_area_vertex_rows = 0;
     // Keyed by static literal reason strings from TileResolveInOpenPass /
     // GetPostPassResolveConflict / ResolveWithInfo.
     std::unordered_map<std::string_view, uint64_t> tile_resolve_rejections;
@@ -1077,7 +1102,7 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   bool last_resolve_kept_pass() const { return last_resolve_kept_pass_; }
 
  private:
-  PassStats pass_stats_;
+  mutable PassStats pass_stats_;
   // Writes contents of host render targets within rectangles from
   // ResolveInfo::GetCopyEdramTileSpan to edram_buffer_.
   void DumpRenderTargets(uint32_t dump_base, uint32_t dump_row_length_used,

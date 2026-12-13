@@ -2918,6 +2918,8 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   draw_stand_in_wait_reason_ = nullptr;
   draw_skip_until_ready_ = false;
   draw_window_offset_tiles_ = 0;
+  draw_vertex_shader_ = vertex_shader;
+  draw_vertex_bottom_.reset();
   if (render_target_cache_) {
     auto normalized_depth_control = draw_util::GetNormalizedDepthControl(regs);
     normalized_color_mask =
@@ -3337,6 +3339,18 @@ uint32_t MetalCommandProcessor::GetDrawScissorBottom() const {
     }
   }
   return bottom * draw_resolution_scale_y;
+}
+
+uint32_t MetalCommandProcessor::GetDrawVertexBottom() {
+  if (!draw_vertex_bottom_) {
+    draw_vertex_bottom_ = UINT32_MAX;
+    if (render_target_cache_ && draw_vertex_shader_ &&
+        !strip_merge_.NeedsStripBands() && !strip_merge_replicate_draw_) {
+      draw_vertex_bottom_ = render_target_cache_->GetDrawVertexBottom(
+          *draw_vertex_shader_, draw_window_offset_tiles_ != 0);
+    }
+  }
+  return *draw_vertex_bottom_;
 }
 
 void MetalCommandProcessor::ApplyViewportAndScissor(
@@ -5288,9 +5302,20 @@ void MetalCommandProcessor::BeginCommandBuffer() {
   }
 
   // A draw reaching below the open pass's render area needs a pass covering
-  // it.
+  // it. Its vertices may keep it inside, though not with transfers into rows
+  // its scissor claims below the area, which the area would cut off.
   if (current_render_encoder_ && render_encoder_area_restricted_ &&
-      GetDrawScissorBottom() > render_encoder_height_) {
+      GetDrawScissorBottom() > render_encoder_height_ &&
+      (!render_target_cache_ ||
+       render_target_cache_->HasPendingDrawPassTransfers() ||
+       GetDrawVertexBottom() > render_encoder_height_)) {
+    if (render_target_cache_) {
+      uint32_t bottom = GetDrawScissorBottom();
+      if (!render_target_cache_->HasPendingDrawPassTransfers()) {
+        bottom = std::min(bottom, GetDrawVertexBottom());
+      }
+      render_target_cache_->NoteRenderAreaOverflow(bottom);
+    }
     EndRenderEncoder();
   }
 
@@ -5416,8 +5441,9 @@ void MetalCommandProcessor::BeginCommandBuffer() {
       texture_cache_->LoadPassSplittingTexturesBeforePass();
     }
     if (render_target_cache_) {
-      render_target_cache_->SetRenderPassArea(pass_descriptor,
-                                              GetDrawScissorBottom());
+      render_target_cache_->SetRenderPassArea(
+          pass_descriptor, GetDrawScissorBottom(),
+          [this]() { return GetDrawVertexBottom(); });
     }
     // A clear quad beginning the pass may overwrite all it would load.
     const uint32_t clear_quad_dontcare_mask =
