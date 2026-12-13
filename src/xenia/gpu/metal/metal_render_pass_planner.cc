@@ -3310,8 +3310,12 @@ void MetalRenderTargetCache::PerformDeferredClears(MTL::CommandBuffer* cmd) {
 }
 
 void MetalRenderTargetCache::PlanResolveStoreActions(
-    const draw_util::ResolveInfo& resolve_info) {
+    const draw_util::ResolveInfo& resolve_info,
+    std::vector<MetalRenderTarget*>* copied_in_tiles_out) {
   dead_store_render_targets_.clear();
+  if (copied_in_tiles_out) {
+    copied_in_tiles_out->clear();
+  }
   if (!::cvars::metal_resolve_store_dontcare || IsDrawResolutionScaled() ||
       (!resolve_info.IsClearingDepth() && !resolve_info.IsClearingColor()) ||
       HasPendingDrawPassTransfers()) {
@@ -3338,7 +3342,19 @@ void MetalRenderTargetCache::PlanResolveStoreActions(
   auto plan_dead = [&](MetalRenderTarget* rt, RenderTargetKey cleared_key,
                        uint32_t cleared_start_tiles_base_relative,
                        uint32_t cleared_length_tiles) {
-    if (!rt || !cleared_length_tiles || rt->key() != cleared_key ||
+    if (!rt) {
+      return;
+    }
+    // A clear in another format of the same size goes to the render target
+    // of that format, which then owns the tiles: this one's contents there
+    // are dead as well.
+    RenderTargetKey same_size_key = cleared_key;
+    same_size_key.resource_format = rt->key().resource_format;
+    if (!cleared_key.is_depth && same_size_key == rt->key() &&
+        rt->key().Is64bpp() == cleared_key.Is64bpp()) {
+      cleared_key = rt->key();
+    }
+    if (!cleared_length_tiles || rt->key() != cleared_key ||
         rt->clear_deferred() || !rt->texture()) {
       return;
     }
@@ -3364,7 +3380,12 @@ void MetalRenderTargetCache::PlanResolveStoreActions(
     }
     for (const ResolveCopyDumpRectangle& read : read_rectangles) {
       if (read.render_target == rt) {
-        return;
+        // A copy done in the pass's tiles has read it there already.
+        if (!copied_in_tiles_out) {
+          return;
+        }
+        copied_in_tiles_out->push_back(rt);
+        break;
       }
     }
     dead_store_render_targets_.push_back(rt);
@@ -3508,7 +3529,9 @@ bool MetalRenderTargetCache::LeaveResolveClearToPassEnd(
   if (!post_pass_resolves_.empty()) {
     dead.swap(dead_store_render_targets_);
   }
-  PlanResolveStoreActions(resolve_info);
+  // The copy has run in the pass's tiles (TileResolveInOpenPass).
+  std::vector<MetalRenderTarget*> copied_in_tiles;
+  PlanResolveStoreActions(resolve_info, &copied_in_tiles);
   for (MetalRenderTarget* rt : dead_store_render_targets_) {
     if (std::find(dead.begin(), dead.end(), rt) != dead.end()) {
       continue;
@@ -3524,6 +3547,10 @@ bool MetalRenderTargetCache::LeaveResolveClearToPassEnd(
     }
     if (!read) {
       dead.push_back(rt);
+      if (std::find(copied_in_tiles.begin(), copied_in_tiles.end(), rt) !=
+          copied_in_tiles.end()) {
+        ++pass_stats_.tile_copy_dead_stores;
+      }
     }
   }
   dead_store_render_targets_.swap(dead);
@@ -3785,7 +3812,8 @@ void MetalRenderTargetCache::LogPassStats() const {
       "store(dontcare={}, store={}) resolves(tile={}, kept_pass={}, "
       "direct={}, edram={}, depth_deferred={}) transfers(in_pass={}, "
       "standalone={}, elided={}, stencil_keep_depth={}) deferred_clears={} "
-      "band_constant_clears={} area_draws_only={} area_vertex_rows={}",
+      "band_constant_clears={} area_draws_only={} area_vertex_rows={} "
+      "tile_copy_dead_stores={}",
       s.draw_passes, s.load_action_clear, s.load_action_dontcare,
       s.load_action_load, s.store_action_dontcare, s.store_action_store,
       s.tile_resolves, s.tile_resolves_kept_pass, s.direct_resolves,
@@ -3793,7 +3821,7 @@ void MetalRenderTargetCache::LogPassStats() const {
       s.standalone_transfer_flushes, s.transfers_elided,
       s.stencil_round_trips_kept_depth, s.deferred_resolve_clears,
       s.strip_merge_constant_band_clears, s.render_area_draws_only,
-      s.render_area_vertex_rows);
+      s.render_area_vertex_rows, s.tile_copy_dead_stores);
   if (!s.tile_resolve_rejections.empty()) {
     std::vector<std::pair<std::string_view, uint64_t>> sorted(
         s.tile_resolve_rejections.begin(), s.tile_resolve_rejections.end());

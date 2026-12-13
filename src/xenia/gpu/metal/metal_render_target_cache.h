@@ -894,7 +894,12 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   void PerformDeferredClears(MTL::CommandBuffer* cmd = nullptr);
   // Before a resolve ends the guest's pass: the attachments of that pass the
   // resolve clears whole and doesn't read, for FinalizeRenderPassStoreActions.
-  void PlanResolveStoreActions(const draw_util::ResolveInfo& resolve_info);
+  // With copied_in_tiles_out, the copy has already read the attachments in
+  // the pass's tiles, so what it reads needn't be stored; those of the planned
+  // attachments that it reads go there.
+  void PlanResolveStoreActions(
+      const draw_util::ResolveInfo& resolve_info,
+      std::vector<MetalRenderTarget*>* copied_in_tiles_out = nullptr);
   std::vector<MetalRenderTarget*> dead_store_render_targets_;
 
   // Planner phase helpers for Update() (Hub 1).
@@ -1092,6 +1097,9 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     uint64_t render_area_draws_only = 0;
     // Of those, the passes whose first draw's rows came from its vertices.
     uint64_t render_area_vertex_rows = 0;
+    // Attachments not stored because the resolve that clears them whole read
+    // them only in the pass's tiles.
+    uint64_t tile_copy_dead_stores = 0;
     // Keyed by static literal reason strings from TileResolveInOpenPass /
     // GetPostPassResolveConflict / ResolveWithInfo.
     std::unordered_map<std::string_view, uint64_t> tile_resolve_rejections;
