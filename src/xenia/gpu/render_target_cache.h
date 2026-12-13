@@ -982,7 +982,8 @@ class RenderTargetCache {
       bool allow_samples_as_pixels = false,
       bool allow_full64_rgb10f_rgba16_average = false,
       bool allow_full32_1x_conversion = false,
-      bool allow_pixels_as_4x_samples = false) const;
+      bool allow_pixels_as_4x_samples = false,
+      bool allow_from_render_targets = false) const;
 
   // What a resolve clear will write, without creating render targets or
   // changing ownership: the rectangle (in the render targets' pixels) and the

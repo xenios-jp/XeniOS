@@ -11,6 +11,7 @@
 #define XENIA_GPU_METAL_METAL_RESOLVE_ENCODER_H_
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -167,6 +168,37 @@ class MetalResolveEncoder {
   // Direct render-target resolve pipelines: [kind * 2 + (refresh ? 1 : 0)].
   std::array<MTL::ComputePipelineState*, size_t(DirectResolveKind::kCount) * 2>
       direct_resolve_pipelines_{};
+  // The generic copies reading render targets rather than their dump
+  // (resolve_from_rt.slang), created on first use.
+  enum FromRenderTargetPipeline : int32_t {
+    kFromRenderTargetFull8bpp,
+    kFromRenderTargetFull16bpp,
+    kFromRenderTargetFull32bpp,
+    kFromRenderTargetFull32bppRefresh,
+    kFromRenderTargetFull64bpp,
+    kFromRenderTargetFull64bppRefresh,
+    kFromRenderTargetFull128bpp,
+    kFromRenderTargetFast32bpp1x2x,
+    kFromRenderTargetFast32bpp4x,
+    kFromRenderTargetFast64bpp1x2x,
+    kFromRenderTargetFast64bpp4x,
+    kFromRenderTargetPipelineCount,
+  };
+  static constexpr size_t kFromRenderTargetMaxSources = 4;
+  // Two each of float, integer, multisampled float and multisampled integer
+  // color, then depth and stencil, 1x and multisampled.
+  static constexpr uint32_t kFromRenderTargetTextureDepth = 8;
+  static constexpr uint32_t kFromRenderTargetTextureCount = 12;
+  // single_source: 0 for the source table, else the pipeline specialized for
+  // one source with that info dword | 1 << 16.
+  MTL::ComputePipelineState* GetFromRenderTargetPipeline(
+      size_t index, uint32_t single_source = 0);
+  // By index | single_source << 8. Those for a single source are compiled
+  // asynchronously, null until done.
+  std::unordered_map<uint32_t,
+                     std::unique_ptr<std::atomic<MTL::ComputePipelineState*>>>
+      from_render_target_pipelines_;
+  std::atomic<uint32_t> from_render_target_compiles_{0};
   // One per kResolveSpecializations entry, in its order.
   std::vector<MTL::ComputePipelineState*> resolve_specialized_pipelines_;
 

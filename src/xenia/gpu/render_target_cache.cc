@@ -2101,9 +2101,38 @@ RenderTargetCache::GetDirectResolveEligibility(
     bool allow_cross_depth_color, bool allow_full32_rgb10f_1x,
     bool allow_full64_rgba16_1x, bool allow_full64_rgb10f_rgba16_1x,
     bool allow_samples_as_pixels, bool allow_full64_rgb10f_rgba16_average,
-    bool allow_full32_1x_conversion, bool allow_pixels_as_4x_samples) const {
+    bool allow_full32_1x_conversion, bool allow_pixels_as_4x_samples,
+    bool allow_from_render_targets) const {
   if (GetPath() != Path::kHostRenderTargets) {
     return DirectResolveEligibility::kNotHostRenderTargets;
+  }
+  // The generic copies can read the samples of the render targets owning all
+  // of the source, other than 8_8_8_8_GAMMA ones, wherever the EDRAM layout
+  // places them, rather than their dump.
+  if (allow_from_render_targets) {
+    uint32_t base, row_length_used, rows, pitch;
+    resolve_info.GetCopyEdramTileSpan(base, row_length_used, rows, pitch);
+    std::vector<ResolveCopyDumpRectangle> rectangles;
+    GetResolveCopyRectanglesToDump(base, row_length_used, rows, pitch,
+                                   rectangles);
+    uint64_t owned_tiles = 0;
+    bool owned = !rectangles.empty() && rectangles.size() <= 4;
+    for (const ResolveCopyDumpRectangle& rectangle : rectangles) {
+      // A strip-merged render target's bands are past the EDRAM size, which
+      // the copies' EDRAM addresses don't reach.
+      if (!rectangle.render_target ||
+          rectangle.render_target->key().strip_merged ||
+          (!rectangle.render_target->key().is_depth &&
+           rectangle.render_target->key().GetColorFormat() ==
+               xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA)) {
+        owned = false;
+        break;
+      }
+      owned_tiles += rectangle.GetTileCount(row_length_used);
+    }
+    if (owned && owned_tiles == uint64_t(row_length_used) * rows) {
+      return DirectResolveEligibility::kEligible;
+    }
   }
   switch (copy_shader) {
     case draw_util::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA:

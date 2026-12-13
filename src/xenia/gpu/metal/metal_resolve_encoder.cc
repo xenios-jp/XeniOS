@@ -37,6 +37,17 @@
 #include "xenia/gpu/shaders/bytecode/metal/resolve_fast_64bpp_1x2xmsaa_scaled_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_fast_64bpp_4xmsaa_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_fast_64bpp_4xmsaa_scaled_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_128bpp_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_16bpp_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_32bpp_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_32bpp_refresh_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_64bpp_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_64bpp_refresh_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_8bpp_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_fast_32bpp_1x2xmsaa_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_fast_32bpp_4xmsaa_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_fast_64bpp_1x2xmsaa_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_fast_64bpp_4xmsaa_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_full_128bpp_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_full_128bpp_scaled_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_full_16bpp_cs.h"
@@ -418,6 +429,29 @@ constexpr DirectResolvePipelineEntry kDirectResolvePipelineEntries[] = {
      "resolve_full_64bpp_rgb10f_rgba16_4x_1x_direct_refresh"},
 };
 
+// Order matches MetalResolveEncoder::FromRenderTargetPipeline.
+struct FromRenderTargetPipelineEntry {
+  const uint8_t* metallib;
+  size_t metallib_size;
+  const char* name;
+};
+#define XE_FROM_RT_ENTRY(name) \
+  {name##_cs_metallib, sizeof(name##_cs_metallib), #name}
+constexpr FromRenderTargetPipelineEntry kFromRenderTargetPipelineEntries[] = {
+    XE_FROM_RT_ENTRY(resolve_from_rt_8bpp),
+    XE_FROM_RT_ENTRY(resolve_from_rt_16bpp),
+    XE_FROM_RT_ENTRY(resolve_from_rt_32bpp),
+    XE_FROM_RT_ENTRY(resolve_from_rt_32bpp_refresh),
+    XE_FROM_RT_ENTRY(resolve_from_rt_64bpp),
+    XE_FROM_RT_ENTRY(resolve_from_rt_64bpp_refresh),
+    XE_FROM_RT_ENTRY(resolve_from_rt_128bpp),
+    XE_FROM_RT_ENTRY(resolve_from_rt_fast_32bpp_1x2xmsaa),
+    XE_FROM_RT_ENTRY(resolve_from_rt_fast_32bpp_4xmsaa),
+    XE_FROM_RT_ENTRY(resolve_from_rt_fast_64bpp_1x2xmsaa),
+    XE_FROM_RT_ENTRY(resolve_from_rt_fast_64bpp_4xmsaa),
+};
+#undef XE_FROM_RT_ENTRY
+
 }  // namespace
 
 MetalResolveEncoder::MetalResolveEncoder(
@@ -432,6 +466,8 @@ bool MetalResolveEncoder::Initialize(MTL::Device* device,
                                      bool draw_resolution_scaled) {
   static_assert(std::size(kDirectResolvePipelineEntries) ==
                 size_t(DirectResolveKind::kCount));
+  static_assert(std::size(kFromRenderTargetPipelineEntries) ==
+                size_t(kFromRenderTargetPipelineCount));
   device_ = device;
   resolve_pipelines_.fill(nullptr);
   resolve_scaled_pipelines_.fill(nullptr);
@@ -505,6 +541,15 @@ void MetalResolveEncoder::Shutdown() {
   release_all(resolve_pipelines_);
   release_all(resolve_scaled_pipelines_);
   release_all(direct_resolve_pipelines_);
+  while (from_render_target_compiles_.load()) {
+    std::this_thread::yield();
+  }
+  for (auto& [key, pipeline] : from_render_target_pipelines_) {
+    if (MTL::ComputePipelineState* pso = pipeline->load()) {
+      pso->release();
+    }
+  }
+  from_render_target_pipelines_.clear();
   release_all(resolve_specialized_pipelines_);
   resolve_specialized_pipelines_.clear();
 
@@ -558,6 +603,68 @@ MTL::ComputePipelineState* MetalResolveEncoder::GetEdramResolvePipeline(
     }
   }
   return pipeline;
+}
+
+MTL::ComputePipelineState* MetalResolveEncoder::GetFromRenderTargetPipeline(
+    size_t index, uint32_t single_source) {
+  if (index >= kFromRenderTargetPipelineCount) {
+    return nullptr;
+  }
+  const FromRenderTargetPipelineEntry& entry =
+      kFromRenderTargetPipelineEntries[index];
+  auto [it, inserted] = from_render_target_pipelines_.emplace(
+      uint32_t(index) | (single_source << 8), nullptr);
+  if (!inserted) {
+    return it->second->load();
+  }
+  it->second =
+      std::make_unique<std::atomic<MTL::ComputePipelineState*>>(nullptr);
+  // Undefined, the constant selects the source table.
+  MTL::FunctionConstantValues* constant_values =
+      MTL::FunctionConstantValues::alloc()->init();
+  if (!single_source) {
+    MTL::ComputePipelineState* pipeline =
+        CreateComputePipelineFromEmbeddedLibrary(
+            device_, entry.metallib, entry.metallib_size, entry.name,
+            "entry_xe", constant_values);
+    constant_values->release();
+    if (!pipeline) {
+      // Tried again the next time.
+      from_render_target_pipelines_.erase(it);
+    } else {
+      it->second->store(pipeline);
+    }
+    return pipeline;
+  }
+  // With a single source, compiled for its format, sample count and view,
+  // without the others' branches and the source table lookup - in the
+  // background, the table pipeline doing the copies until it's ready.
+  constant_values->setConstantValue(&single_source, MTL::DataTypeUInt,
+                                    NS::UInteger(0));
+  if (MTL::Library* library = CreateLibraryFromEmbeddedMetallib(
+          device_, entry.metallib, entry.metallib_size, entry.name)) {
+    NS::Error* error = nullptr;
+    MTL::Function* function = library->newFunction(
+        NS::String::string("entry_xe", NS::UTF8StringEncoding), constant_values,
+        &error);
+    library->release();
+    if (function) {
+      std::atomic<MTL::ComputePipelineState*>* result = it->second.get();
+      from_render_target_compiles_.fetch_add(1);
+      device_->newComputePipelineState(
+          function,
+          [this, result](MTL::ComputePipelineState* pipeline, NS::Error*) {
+            if (pipeline) {
+              pipeline->retain();
+            }
+            result->store(pipeline);
+            from_render_target_compiles_.fetch_sub(1);
+          });
+      function->release();
+    }
+  }
+  constant_values->release();
+  return nullptr;
 }
 
 bool MetalResolveEncoder::DirectResolveRenderTargets(
@@ -624,9 +731,72 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
   // 64bpp copy, from the render target's integer ownership transfer view.
   const bool rgba16_1x =
       IsFull64RGBA16OneSample(copy_shader, copy_shader_constants);
-  const bool copy_from_render_target = rgb10_4x_average || rgb10f_1x ||
-                                       rgba16_1x || rgb10f_rgba16_average ||
-                                       full32_1x;
+  // The 8_8_8_8 two- and four-sample averages, which the dump shader does.
+  const bool resolve_average =
+      IsFull32RGBA8FourSampleAverage(copy_shader, copy_shader_constants) ||
+      IsFull32RGBA8TwoSampleAverage(copy_shader, copy_shader_constants);
+  // Any other generic copy of tiles render targets own reads their samples,
+  // packed as the dump packs them, where it would read the dump - whatever
+  // sample count, pitch and format the resolve reads the EDRAM with
+  // (resolve_from_rt.slang).
+  // By copy shader, in draw_util::ResolveCopyShaderIndex order; the refresh
+  // variant of a pipeline follows it.
+  static constexpr int32_t kFromRenderTargetIndex[] = {
+      kFromRenderTargetFast32bpp1x2x, kFromRenderTargetFast32bpp4x,
+      kFromRenderTargetFast64bpp1x2x, kFromRenderTargetFast64bpp4x,
+      kFromRenderTargetFull8bpp,      kFromRenderTargetFull16bpp,
+      kFromRenderTargetFull32bpp,     kFromRenderTargetFull64bpp,
+      kFromRenderTargetFull128bpp,    -1,
+  };
+  static_assert(std::size(kFromRenderTargetIndex) ==
+                size_t(draw_util::ResolveCopyShaderIndex::kCount));
+  static_assert(
+      kFromRenderTargetFull32bppRefresh == kFromRenderTargetFull32bpp + 1 &&
+      kFromRenderTargetFull64bppRefresh == kFromRenderTargetFull64bpp + 1);
+  int32_t from_rt_pipeline_index =
+      size_t(copy_shader) < std::size(kFromRenderTargetIndex)
+          ? kFromRenderTargetIndex[size_t(copy_shader)]
+          : -1;
+  if (refresh_texture &&
+      (copy_shader == draw_util::ResolveCopyShaderIndex::kFull32bpp ||
+       copy_shader == draw_util::ResolveCopyShaderIndex::kFull64bpp)) {
+    ++from_rt_pipeline_index;
+  }
+  const bool direct_kind = rgb10_4x_average || rgb10f_1x || rgba16_1x ||
+                           rgb10f_rgba16_average || full32_1x;
+  // Only where one of the kernels above doesn't take the render target - a
+  // different format or pitch, say - or the dump shader's direct resolve
+  // couldn't read the source.
+  bool from_render_target_candidate =
+      from_rt_pipeline_index >= 0 && !refresh_raw_count &&
+      !(refresh_texture &&
+        (resolve_info.IsCopyingDepth() ||
+         (from_rt_pipeline_index != kFromRenderTargetFull32bppRefresh &&
+          from_rt_pipeline_index != kFromRenderTargetFull64bppRefresh))) &&
+      rectangles.size() <= kFromRenderTargetMaxSources;
+  for (const ResolveCopyDumpRectangle& rectangle : rectangles) {
+    if (!rectangle.render_target ||
+        rectangle.render_target->key().strip_merged) {
+      from_render_target_candidate = false;
+    }
+  }
+  if (from_render_target_candidate && !direct_kind &&
+      render_target_cache_.GetDirectResolveEligibility(
+          resolve_info, copy_shader, true,
+          /*allow_cross_depth_color=*/true,
+          /*allow_full32_rgb10f_1x=*/true,
+          /*allow_full64_rgba16_1x=*/true,
+          /*allow_full64_rgb10f_rgba16_1x=*/true,
+          /*allow_samples_as_pixels=*/true,
+          /*allow_full64_rgb10f_rgba16_average=*/true,
+          /*allow_full32_1x_conversion=*/true,
+          /*allow_pixels_as_4x_samples=*/true,
+          /*allow_from_render_targets=*/false) ==
+          MetalRenderTargetCache::DirectResolveEligibility::kEligible) {
+    from_render_target_candidate = false;
+  }
+  const bool copy_from_render_target =
+      direct_kind || from_render_target_candidate;
   // Only the dump shader writes raw aliases of a depth refresh.
   if (refresh_raw_count &&
       (copy_from_render_target || !resolve_info.IsCopyingDepth() ||
@@ -635,7 +805,8 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
   }
   // The dump shader's direct resolve only copies bits.
   if (copy_shader == draw_util::ResolveCopyShaderIndex::kFull64bpp &&
-      !rgba16_1x && !rgb10f_rgba16_1x && !rgb10f_rgba16_average) {
+      !from_render_target_candidate && !rgba16_1x && !rgb10f_rgba16_1x &&
+      !rgb10f_rgba16_average) {
     return false;
   }
   MTL::ComputePipelineState* rgb10_pipeline = nullptr;
@@ -644,7 +815,151 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
   // For the 2x and 4x averages, the host sample of each guest sample in the
   // order the copy adds them, a byte each.
   uint32_t rgb10_host_samples = 0;
-  if (copy_from_render_target) {
+  // The source table and textures of resolve_from_rt.slang.
+  std::array<uint32_t, 4 + 3 * kFromRenderTargetMaxSources> from_rt_constants{};
+  std::array<MTL::Texture*, kFromRenderTargetTextureCount> from_rt_textures{};
+  auto set_up_from_render_target = [&]() -> bool {
+    rgb10_pipeline =
+        GetFromRenderTargetPipeline(size_t(from_rt_pipeline_index));
+    const uint32_t tile_count = render_target_cache_.edram_tile_count();
+    if (!rgb10_pipeline || !group_count_x || !group_count_y ||
+        tile_count > 0xFFFFu || dump_base >= tile_count) {
+      return false;
+    }
+    from_rt_constants[0] = dump_base | (tile_count << 16);
+    from_rt_constants[1] =
+        uint32_t(rectangles.size()) |
+        (uint32_t(!::cvars::depth_float24_convert_in_pixel_shader &&
+                  ::cvars::depth_float24_round)
+         << 8) |
+        (draw_util::GetD3D10SampleIndexForGuest2xMSAA(
+             0, render_target_cache_.msaa_2x_supported_)
+         << 16) |
+        (draw_util::GetD3D10SampleIndexForGuest2xMSAA(
+             1, render_target_cache_.msaa_2x_supported_)
+         << 20);
+    for (size_t i = 0; i < rectangles.size(); ++i) {
+      const ResolveCopyDumpRectangle& rectangle = rectangles[i];
+      auto* rt = static_cast<MetalRenderTargetCache::MetalRenderTarget*>(
+          rectangle.render_target);
+      const RenderTargetKey rt_key = rt->key();
+      // The packing (XE_RESOLVE_FROM_RT_PACK_*) of the view as the dump
+      // shader packs it, and the view's kind: float, integer, depth.
+      uint32_t pack;
+      enum class ViewKind { kFloat, kUint, kDepth } view_kind = ViewKind::kUint;
+      MTL::Texture* texture;
+      MTL::Texture* stencil_texture = nullptr;
+      if (rt_key.is_depth) {
+        pack =
+            rt_key.GetDepthFormat() == xenos::DepthRenderTargetFormat::kD24FS8
+                ? 8
+                : 7;
+        view_kind = ViewKind::kDepth;
+        texture = rt->texture();
+        stencil_texture = render_target_cache_.GetStencilTextureView(rt);
+        if (!stencil_texture) {
+          return false;
+        }
+      } else {
+        switch (rt_key.GetColorFormat()) {
+          case xenos::ColorRenderTargetFormat::k_8_8_8_8:
+            pack = 4;
+            view_kind = ViewKind::kFloat;
+            break;
+          case xenos::ColorRenderTargetFormat::k_2_10_10_10:
+          case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
+            pack = 5;
+            view_kind = ViewKind::kFloat;
+            break;
+          case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
+          case xenos::ColorRenderTargetFormat::
+              k_2_10_10_10_FLOAT_AS_16_16_16_16:
+            pack = 6;
+            view_kind = ViewKind::kFloat;
+            break;
+          case xenos::ColorRenderTargetFormat::k_16_16:
+          case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
+            pack = 1;
+            break;
+          case xenos::ColorRenderTargetFormat::k_16_16_16_16:
+          case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
+            pack = 2;
+            break;
+          case xenos::ColorRenderTargetFormat::k_32_FLOAT:
+            pack = 0;
+            break;
+          case xenos::ColorRenderTargetFormat::k_32_32_FLOAT:
+            pack = 3;
+            break;
+          default:
+            // 8_8_8_8_GAMMA's dump packing isn't reproduced.
+            return false;
+        }
+        texture = view_kind == ViewKind::kFloat ? rt->texture()
+                                                : rt->transfer_texture();
+      }
+      // The textures have the format and sample count the cache made them
+      // with for the key.
+      const bool multisampled = rt_key.msaa_samples != xenos::MsaaSamples::k1X;
+      if (!texture || !rt_key.GetPitchTiles() ||
+          rt_key.GetPitchTiles() > 0xFFFFu ||
+          texture->width() < rt_key.GetWidth()) {
+        return false;
+      }
+      // The tiles of the resolve's span the render target owns, from the
+      // span's first tile.
+      const uint32_t begin =
+          rectangle.row_first * dump_pitch + rectangle.row_first_start;
+      const uint32_t end =
+          (rectangle.row_first + rectangle.rows - 1) * dump_pitch +
+          rectangle.row_last_end;
+      if (!rectangle.rows || begin >= end || end > 0xFFFFu) {
+        return false;
+      }
+      // The last of them has to be in the texture.
+      const uint32_t last_tile =
+          (dump_base + end - 1 + tile_count - rt_key.base_tiles) % tile_count;
+      if (texture->height() < ((last_tile / rt_key.GetPitchTiles() + 1) *
+                               xenos::kEdramTileHeightSamples) >>
+          uint32_t(rt_key.msaa_samples >= xenos::MsaaSamples::k2X)) {
+        return false;
+      }
+      // Its texture slot: two of each color kind, one depth of each sample
+      // count, the same render target sharing one.
+      uint32_t slot;
+      if (view_kind == ViewKind::kDepth) {
+        slot = kFromRenderTargetTextureDepth + (multisampled ? 2 : 0);
+        if (from_rt_textures[slot] && from_rt_textures[slot] != texture) {
+          return false;
+        }
+        from_rt_textures[slot + 1] = stencil_texture;
+      } else {
+        slot = (view_kind == ViewKind::kUint ? 2 : 0) + (multisampled ? 4 : 0);
+        if (from_rt_textures[slot] && from_rt_textures[slot] != texture) {
+          ++slot;
+          if (from_rt_textures[slot] && from_rt_textures[slot] != texture) {
+            return false;
+          }
+        }
+      }
+      from_rt_textures[slot] = texture;
+      from_rt_constants[4 + 3 * i] = begin | (end << 16);
+      from_rt_constants[5 + 3 * i] =
+          rt_key.base_tiles | (rt_key.GetPitchTiles() << 16);
+      from_rt_constants[6 + 3 * i] =
+          pack | (uint32_t(rt_key.msaa_samples) << 8) |
+          (view_kind != ViewKind::kDepth ? (slot & 1) << 12 : 0);
+    }
+    if (rectangles.size() == 1) {
+      if (MTL::ComputePipelineState* single_source_pipeline =
+              GetFromRenderTargetPipeline(size_t(from_rt_pipeline_index),
+                                          from_rt_constants[6] | (1u << 16))) {
+        rgb10_pipeline = single_source_pipeline;
+      }
+    }
+    return true;
+  };
+  auto set_up_direct_kind = [&]() -> bool {
     const DirectResolveKind direct_kind =
         rgba16_1x               ? DirectResolveKind::kRgba16_1x
         : rgb10f_rgba16_average ? DirectResolveKind::kRgb10fRgba16_Msaa
@@ -783,14 +1098,19 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
         (rgb10_origin[1] + height) * source_scale > rgb10_source->height()) {
       return false;
     }
+    return true;
+  };
+  bool full_from_render_target = false;
+  if (copy_from_render_target && !(direct_kind && set_up_direct_kind())) {
+    if (!from_render_target_candidate || !set_up_from_render_target()) {
+      return false;
+    }
+    full_from_render_target = true;
   }
 
   // Every pipeline and source has to resolve before anything is encoded -
   // skipping a rectangle partway through would leave its part of the
   // destination stale, with nothing to say so.
-  const bool resolve_average =
-      IsFull32RGBA8FourSampleAverage(copy_shader, copy_shader_constants) ||
-      IsFull32RGBA8TwoSampleAverage(copy_shader, copy_shader_constants);
   struct Source {
     MTL::ComputePipelineState* pipeline;
     MTL::Texture* texture;
@@ -927,30 +1247,53 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
     } else {
       rgb10_constants[2] = rgb10_host_samples;
     }
+    from_rt_constants[2] = refresh_constants[0];
+    from_rt_constants[3] = refresh_constants[1];
+    const void* constants =
+        full_from_render_target
+            ? static_cast<const void*>(from_rt_constants.data())
+            : static_cast<const void*>(rgb10_constants);
+    const size_t constants_size = full_from_render_target
+                                      ? sizeof(from_rt_constants)
+                                      : sizeof(rgb10_constants);
     MTL::Buffer* origin_buffer = nullptr;
     NS::UInteger origin_offset = 0;
     if (command_processor_.AcquireSpirvArgumentBufferSlice(
-            sizeof(rgb10_constants), kInternalComputeSliceAlignment,
-            &origin_buffer, &origin_offset)) {
+            constants_size, kInternalComputeSliceAlignment, &origin_buffer,
+            &origin_offset)) {
       std::memcpy(
           static_cast<uint8_t*>(origin_buffer->contents()) + origin_offset,
-          rgb10_constants, sizeof(rgb10_constants));
+          constants, constants_size);
       encoder->setComputePipelineState(rgb10_pipeline);
       encoder->setBytes(&copy_shader_constants, sizeof(copy_shader_constants),
                         0);
       encoder->setBuffer(dest_buffer, 0, 1);
       encoder->setBuffer(origin_buffer, origin_offset, 2);
-      encoder->setTexture(rgb10_source, 0);
-      encoder->useResource(rgb10_source, MTL::ResourceUsageRead);
+      // The source textures, then the refresh ones.
+      uint32_t refresh_first_texture = 1;
+      if (full_from_render_target) {
+        for (uint32_t i = 0; i < kFromRenderTargetTextureCount; ++i) {
+          // Slots the resolve doesn't read stay unbound.
+          MTL::Texture* texture = from_rt_textures[i];
+          if (texture) {
+            encoder->useResource(texture, MTL::ResourceUsageRead);
+          }
+          encoder->setTexture(texture, i);
+        }
+        refresh_first_texture = kFromRenderTargetTextureCount;
+      } else {
+        encoder->setTexture(rgb10_source, 0);
+        encoder->useResource(rgb10_source, MTL::ResourceUsageRead);
+      }
       if (refresh_texture) {
-        encoder->setTexture(refresh_texture, 1);
+        encoder->setTexture(refresh_texture, refresh_first_texture);
         // The Slang kernels declare all slots, even when their count is zero.
         for (uint32_t i = 0;
              i < MetalTextureCache::ResolveTextureRefreshTarget::kMaxAliases;
              ++i) {
           encoder->setTexture(i < refresh_alias_count ? refresh_textures[1 + i]
                                                       : refresh_texture,
-                              2 + i);
+                              refresh_first_texture + 1 + i);
         }
       }
       encoder->dispatchThreadgroups(

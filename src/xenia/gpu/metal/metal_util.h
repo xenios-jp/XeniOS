@@ -68,7 +68,8 @@ inline MTL::Library* CreateLibraryFromEmbeddedMetallib(
 
 inline MTL::ComputePipelineState* CreateComputePipelineFromEmbeddedLibrary(
     MTL::Device* device, const void* metallib_data, size_t metallib_size,
-    const char* debug_name, const char* entry_point_name = "entry_xe") {
+    const char* debug_name, const char* entry_point_name = "entry_xe",
+    MTL::FunctionConstantValues* constant_values = nullptr) {
   MTL::Library* lib = CreateLibraryFromEmbeddedMetallib(
       device, metallib_data, metallib_size, debug_name);
   if (!lib) {
@@ -78,7 +79,9 @@ inline MTL::ComputePipelineState* CreateComputePipelineFromEmbeddedLibrary(
   NS::Error* error = nullptr;
   NS::String* entry_name =
       NS::String::string(entry_point_name, NS::UTF8StringEncoding);
-  MTL::Function* fn = lib->newFunction(entry_name);
+  MTL::Function* fn =
+      constant_values ? lib->newFunction(entry_name, constant_values, &error)
+                      : lib->newFunction(entry_name);
   if (!fn) {
     XELOGE("Metal: failed to find entry '{}' in {} library", entry_point_name,
            debug_name);
