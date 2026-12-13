@@ -2391,7 +2391,8 @@ bool MetalRenderTargetCache::TryResolveDirectly(
                                   /*allow_full64_rgb10f_rgba16_1x=*/true,
                                   /*allow_samples_as_pixels=*/true,
                                   /*allow_full64_rgb10f_rgba16_average=*/true,
-                                  /*allow_full32_1x_conversion=*/true) !=
+                                  /*allow_full32_1x_conversion=*/true,
+                                  /*allow_pixels_as_4x_samples=*/true) !=
           DirectResolveEligibility::kEligible) {
     end_tile_pass(draw_resolution_scaled ? "scaled" : "not_direct");
     return false;

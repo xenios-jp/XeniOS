@@ -2101,7 +2101,7 @@ RenderTargetCache::GetDirectResolveEligibility(
     bool allow_cross_depth_color, bool allow_full32_rgb10f_1x,
     bool allow_full64_rgba16_1x, bool allow_full64_rgb10f_rgba16_1x,
     bool allow_samples_as_pixels, bool allow_full64_rgb10f_rgba16_average,
-    bool allow_full32_1x_conversion) const {
+    bool allow_full32_1x_conversion, bool allow_pixels_as_4x_samples) const {
   if (GetPath() != Path::kHostRenderTargets) {
     return DirectResolveEligibility::kNotHostRenderTargets;
   }
@@ -2241,8 +2241,15 @@ RenderTargetCache::GetDirectResolveEligibility(
              draw_util::ResolveCopyShaderIndex::kFast64bpp1x2xMSAA) &&
         edram_info.msaa_samples == xenos::MsaaSamples::k1X &&
         rt_key.msaa_samples == xenos::MsaaSamples::k4X;
-    if ((rt_key.msaa_samples != edram_info.msaa_samples &&
-         !samples_as_pixels) ||
+    // And the 64bpp copy's 2_10_10_10_FLOAT four-sample average can read a 1x
+    // render target's pixels as the samples the layout places them at.
+    bool pixels_as_samples =
+        allow_pixels_as_4x_samples &&
+        copy_shader == draw_util::ResolveCopyShaderIndex::kFull64bpp &&
+        edram_info.msaa_samples == xenos::MsaaSamples::k4X &&
+        rt_key.msaa_samples == xenos::MsaaSamples::k1X;
+    if ((rt_key.msaa_samples != edram_info.msaa_samples && !samples_as_pixels &&
+         !pixels_as_samples) ||
         uint32_t(rt_key.Is64bpp()) != edram_info.format_is_64bpp) {
       return DirectResolveEligibility::kSourceLayoutMismatch;
     }

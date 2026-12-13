@@ -58,6 +58,8 @@
 #include "xenia/gpu/shaders/bytecode/metal/resolve_full_64bpp_rgb10f_rgba16_1x_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_full_64bpp_rgb10f_rgba16_1x_direct_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_full_64bpp_rgb10f_rgba16_1x_direct_refresh_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/resolve_full_64bpp_rgb10f_rgba16_4x_1x_direct_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/resolve_full_64bpp_rgb10f_rgba16_4x_1x_direct_refresh_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_full_64bpp_rgb10f_rgba16_msaa_direct_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_full_64bpp_rgb10f_rgba16_msaa_direct_refresh_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_full_64bpp_rgb10f_rgba16f_1x_cs.h"
@@ -408,6 +410,12 @@ constexpr DirectResolvePipelineEntry kDirectResolvePipelineEntries[] = {
      resolve_full_64bpp_rgb10f_rgba16_msaa_direct_refresh_cs_metallib,
      sizeof(resolve_full_64bpp_rgb10f_rgba16_msaa_direct_refresh_cs_metallib),
      "resolve_full_64bpp_rgb10f_rgba16_msaa_direct_refresh"},
+    {resolve_full_64bpp_rgb10f_rgba16_4x_1x_direct_cs_metallib,
+     sizeof(resolve_full_64bpp_rgb10f_rgba16_4x_1x_direct_cs_metallib),
+     "resolve_full_64bpp_rgb10f_rgba16_4x_1x_direct",
+     resolve_full_64bpp_rgb10f_rgba16_4x_1x_direct_refresh_cs_metallib,
+     sizeof(resolve_full_64bpp_rgb10f_rgba16_4x_1x_direct_refresh_cs_metallib),
+     "resolve_full_64bpp_rgb10f_rgba16_4x_1x_direct_refresh"},
 };
 
 }  // namespace
@@ -656,6 +664,20 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
     rgb10_source = rgba16_1x ? rt->transfer_texture() : rt->texture();
     const draw_util::ResolveEdramInfo& edram_info =
         resolve_info.color_edram_info;
+    // A 4x average of tiles a 1x render target owns reads the 4x view's
+    // samples as the 1x pixels the EDRAM layout places them at.
+    const bool rgb10f_rgba16_4x_from_1x =
+        rgb10f_rgba16_average &&
+        edram_info.msaa_samples == xenos::MsaaSamples::k4X &&
+        rt_key.msaa_samples == xenos::MsaaSamples::k1X;
+    if (rgb10f_rgba16_4x_from_1x) {
+      rgb10_pipeline = direct_resolve_pipelines_
+          [size_t(DirectResolveKind::kRgb10fRgba16_4xFrom1x) * 2 +
+           (refresh_texture ? 1 : 0)];
+      if (!rgb10_pipeline) {
+        return false;
+      }
+    }
     // The shader reads resolve pixel p at render target texel p + origin,
     // which holds while the resolve's rows are the render target's rows: the
     // same pitch, a base at or after the render target's, not wrapping around
@@ -663,9 +685,10 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
     // target the way the dump does, which needs the render target to hold the
     // source format, not just its layout.
     const xenos::MsaaSamples source_msaa_samples =
-        rgb10_4x_average        ? xenos::MsaaSamples::k4X
-        : rgb10f_rgba16_average ? edram_info.msaa_samples
-                                : xenos::MsaaSamples::k1X;
+        rgb10_4x_average ? xenos::MsaaSamples::k4X
+        : rgb10f_rgba16_average && !rgb10f_rgba16_4x_from_1x
+            ? edram_info.msaa_samples
+            : xenos::MsaaSamples::k1X;
     // 2x render targets are 4x where the device has no 2x.
     const NS::UInteger source_sample_count =
         source_msaa_samples == xenos::MsaaSamples::k1X ? 1
@@ -730,12 +753,17 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
     }
     // 64bpp tiles are half as wide in pixels, and so are 4x ones, which are
     // also half as tall as 1x ones, like 2x ones.
+    // The origin is in the resolve's pixels, which are the 4x view's when
+    // its samples are read from a 1x render target.
+    const xenos::MsaaSamples origin_msaa_samples = rgb10f_rgba16_4x_from_1x
+                                                       ? xenos::MsaaSamples::k4X
+                                                       : source_msaa_samples;
     const uint32_t tile_width =
         xenos::kEdramTileWidthSamples >>
-        uint32_t(source_msaa_samples >= xenos::MsaaSamples::k4X || rgba16_1x);
+        uint32_t(origin_msaa_samples >= xenos::MsaaSamples::k4X || rgba16_1x);
     const uint32_t tile_height =
         xenos::kEdramTileHeightSamples >>
-        uint32_t(source_msaa_samples >= xenos::MsaaSamples::k2X);
+        uint32_t(origin_msaa_samples >= xenos::MsaaSamples::k2X);
     // The resolve's base is below the render target's when the window offset
     // of a strip is in the render target's base.
     const uint32_t base_delta =
@@ -748,9 +776,11 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
                       resolve_info.coordinate_info.edram_offset_y_div_8 * 8;
     const uint32_t width = resolve_info.coordinate_info.width_div_8 * 8;
     const uint32_t height = resolve_info.height_div_8 * 8;
+    // A 4x view's pixel covers 2x2 1x pixels.
+    const uint32_t source_scale = rgb10f_rgba16_4x_from_1x ? 2 : 1;
     if (rgb10_origin[0] + width > edram_info.pitch_tiles * tile_width ||
-        rgb10_origin[0] + width > rgb10_source->width() ||
-        rgb10_origin[1] + height > rgb10_source->height()) {
+        (rgb10_origin[0] + width) * source_scale > rgb10_source->width() ||
+        (rgb10_origin[1] + height) * source_scale > rgb10_source->height()) {
       return false;
     }
   }
@@ -1115,7 +1145,8 @@ const char* const kTileResolveKernelNames[] = {"8888",
                                                "8888Gamma",
                                                "RGB10",
                                                "RGB10Float",
-                                               "RGB10FloatToRGB10"};
+                                               "RGB10FloatToRGB10",
+                                               "RGB10FloatAsRGB10Average4"};
 
 // The largest tile area Metal allows at each sample count (Metal feature set
 // tables) - a 4x pass with 32x32 tiles hung the GPU without validation.
@@ -1339,9 +1370,11 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       break;
     case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
     case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
-      // The bit copy of one sample, or the rgb10f-1x conversion.
-      kernel = rgb10f_1x ? TileResolveKernel::kRGB10FloatToRGB10
-                         : TileResolveKernel::kRGB10Float;
+      // The bit copy of one sample, the rgb10f-1x conversion, or the rgb10-4x
+      // average of the bits as the guest resolves them, as 2_10_10_10.
+      kernel = rgb10_4x    ? TileResolveKernel::kRGB10FloatAsRGB10Average4
+               : rgb10f_1x ? TileResolveKernel::kRGB10FloatToRGB10
+                           : TileResolveKernel::kRGB10Float;
       source_format = MTL::PixelFormatRGBA16Float;
       break;
     case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
@@ -1374,7 +1407,8 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   if ((rgba16_1x && kernel != TileResolveKernel::k16_16_16_16) ||
       (average_4x && kernel != TileResolveKernel::k8888Average4 &&
        kernel != TileResolveKernel::k8888GammaAverage4) ||
-      (rgb10_4x && kernel != TileResolveKernel::kRGB10Average4) ||
+      (rgb10_4x && kernel != TileResolveKernel::kRGB10Average4 &&
+       kernel != TileResolveKernel::kRGB10FloatAsRGB10Average4) ||
       (rgb10f_1x && kernel != TileResolveKernel::kRGB10FloatToRGB10)) {
     return "kernel";
   }
@@ -1485,7 +1519,14 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   constants.num_format = (dest_info.value >> 13) & 0x7;
   constants.exp_bias_factor_bits =
       uint32_t((int32_t(dest_info.value << 10) >> 26 << 23) + 0x3F800000);
-  if (kernel == TileResolveKernel::kRGB10Average4) {
+  // The copy of a strip-merged target goes through the EDRAM dump, whose
+  // average of these bits rounds differently.
+  if (kernel == TileResolveKernel::kRGB10FloatAsRGB10Average4 &&
+      rt_key.strip_merged) {
+    return "strip_merged";
+  }
+  if (kernel == TileResolveKernel::kRGB10Average4 ||
+      kernel == TileResolveKernel::kRGB10FloatAsRGB10Average4) {
     // The kernel's average is times 1/4 alone, and its pack the unsigned
     // fraction's.
     if (constants.exp_bias_factor_bits != 0x3F800000u || constants.num_format) {

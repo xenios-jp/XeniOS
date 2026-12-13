@@ -131,6 +131,10 @@ class MetalResolveEncoder {
     // IsFull32RGB10FloatOneSample's conversion of it into 2_10_10_10.
     kRGB10Float,
     kRGB10FloatToRGB10,
+    // IsFull32RGB10FourSampleAverage's average of a 2_10_10_10_FLOAT render
+    // target (RGBA16Float) resolved as 2_10_10_10: each sample's 7e3 bits, as
+    // the dump packs them, read as unsigned fractions.
+    kRGB10FloatAsRGB10Average4,
     kCount,
   };
 
@@ -141,6 +145,7 @@ class MetalResolveEncoder {
     kRgba16_1x,
     kRgb10fRgba16_1x,
     kRgb10fRgba16_Msaa,
+    kRgb10fRgba16_4xFrom1x,
     kCount,
   };
 

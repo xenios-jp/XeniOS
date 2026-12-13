@@ -387,6 +387,39 @@ static uint XeTileResolvePack_RGB10Average4(float4 s0, float4 s1, float4 s2,
             uint4(1023u, 1023u, 1023u, 3u);
   return n.x | (n.y << 10u) | (n.z << 20u) | (n.w << 30u);
 }
+// The same average of a 2_10_10_10_FLOAT render target (RGBA16Float) that
+// the guest resolves as 2_10_10_10: the dump packs each sample's 7e3 bits
+// (XeTileResolvePack_RGB10Float), which the copy unpacks as unsigned
+// fractions.
+static float4 XeTileResolveRGB10FloatAsRGB10Bits(
+    float4 sample, constant XeTileResolveConstants& c) {
+  uint packed = XeTileResolvePack_RGB10Float(sample, c);
+  return float4(uint4(packed, packed >> 10u, packed >> 20u, packed >> 30u) &
+                uint4(1023u, 1023u, 1023u, 3u));
+}
+static uint XeTileResolvePack_RGB10FloatAsRGB10Average4(
+    float4 s0, float4 s1, float4 s2, float4 s3,
+    constant XeTileResolveConstants& c) {
+  const float4 scale =
+      float4(as_type<float>(0x3A802008u), as_type<float>(0x3A802008u),
+             as_type<float>(0x3A802008u), as_type<float>(0x3EAAAAABu));
+  float4 sum = fma(XeTileResolveRGB10FloatAsRGB10Bits(s0, c), scale,
+                   float4(0.0f));
+  sum = fma(float4(1.0f), sum,
+            fma(XeTileResolveRGB10FloatAsRGB10Bits(s1, c), scale,
+                float4(0.0f)));
+  sum = fma(float4(1.0f), sum,
+            fma(XeTileResolveRGB10FloatAsRGB10Bits(s2, c), scale,
+                float4(0.0f)));
+  sum = fma(float4(1.0f), sum,
+            fma(XeTileResolveRGB10FloatAsRGB10Bits(s3, c), scale,
+                float4(0.0f)));
+  float4 average = sum * 0.25f;
+  uint4 n = uint4(saturate(average) * float4(1023.0f, 1023.0f, 1023.0f, 3.0f) +
+                  0.5f) &
+            uint4(1023u, 1023u, 1023u, 3u);
+  return n.x | (n.y << 10u) | (n.z << 20u) | (n.w << 30u);
+}
 
 // The pixel's one value or the copied sample of a 2x one, or its four samples
 // (the guest 4x sample numbering matches the host one).
@@ -480,3 +513,5 @@ XE_TILE_RESOLVE_ALL_INDICES(RGB10, float4, XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(RGB10Float, float4, XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(RGB10FloatToRGB10, float4,
                             XE_TILE_RESOLVE_READ_PIXEL)
+XE_TILE_RESOLVE_ALL_INDICES(RGB10FloatAsRGB10Average4, float4,
+                            XE_TILE_RESOLVE_READ_4_SAMPLES)
