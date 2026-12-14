@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -42,6 +43,12 @@ namespace metal {
 
 class MetalTraceDump : public TraceDump {
  public:
+  // replay, when given, replays the loaded trace in place of Run().
+  using ReplayFunction =
+      std::function<int(MetalCommandProcessor*, TracePlayer*)>;
+  explicit MetalTraceDump(ReplayFunction replay = nullptr)
+      : replay_(std::move(replay)) {}
+
   std::unique_ptr<gpu::GraphicsSystem> CreateGraphicsSystem() override {
     return std::unique_ptr<gpu::GraphicsSystem>(new MetalGraphicsSystem());
   }
@@ -200,7 +207,21 @@ class MetalTraceDump : public TraceDump {
            xe::strip_pii(xe::path_to_utf8(path)));
   }
 
+ protected:
+  int Replay() override {
+    if (!replay_) {
+      return Run();
+    }
+    int result = replay_(static_cast<MetalCommandProcessor*>(
+                             graphics_system_->command_processor()),
+                         player_.get());
+    player_.reset();
+    emulator_.reset();
+    return result;
+  }
+
  private:
+  ReplayFunction replay_;
   struct TimingFrame {
     int pass;
     int frame;
@@ -221,6 +242,14 @@ class MetalTraceDump : public TraceDump {
 
 int trace_dump_main(const std::vector<std::string>& args) {
   MetalTraceDump trace_dump;
+  return trace_dump.Main(args);
+}
+
+// Trace Bench's viewer drives the replay itself.
+int trace_view_main(
+    const std::vector<std::string>& args,
+    std::function<int(MetalCommandProcessor*, TracePlayer*)> replay) {
+  MetalTraceDump trace_dump(std::move(replay));
   return trace_dump.Main(args);
 }
 

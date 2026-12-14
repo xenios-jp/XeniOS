@@ -11,6 +11,7 @@ add_library(xenia-gpu-metal STATIC
   metal_graphics_system.h
   metal_heap_pool.cc
   metal_heap_pool.h
+  metal_pass_observer.h
   metal_pipeline_archive.cc
   metal_pipeline_archive.h
   metal_pipeline_cache.cc
@@ -106,7 +107,9 @@ if(XE_PLATFORM_IOS AND XENIA_BUILD_IOS_TRACE_APP)
   # traces and capture .gputrace documents on the device.
   add_executable(xenia-gpu-metal-trace-app MACOSX_BUNDLE
     ${CMAKE_CURRENT_SOURCE_DIR}/metal_trace_dump_main.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/metal_trace_viewer.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/metal_trace_dump_ios.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/metal_trace_viewer_ios.mm
   )
   target_include_directories(xenia-gpu-metal-trace-app PRIVATE
     ${PROJECT_SOURCE_DIR}/third_party/glslang

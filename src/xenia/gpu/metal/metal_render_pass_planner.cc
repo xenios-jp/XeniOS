@@ -3812,6 +3812,16 @@ void MetalRenderTargetCache::LogPassStats() const {
   }
 }
 
+bool MetalRenderTargetCache::IsStoreDead(MTL::Texture* texture) const {
+  for (MetalRenderTarget* rt : dead_store_render_targets_) {
+    if (texture && (rt->texture() == texture ||
+                    rt->stencil_attachment_texture() == texture)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void MetalRenderTargetCache::FinalizeRenderPassStoreActions(
     MTL::RenderCommandEncoder* encoder,
     MTL::RenderPassDescriptor* pass_descriptor) {
@@ -3842,17 +3852,7 @@ void MetalRenderTargetCache::FinalizeRenderPassStoreActions(
       ++pass_stats_.store_action_store;
     }
   };
-  // Returns whether the contents of the texture are dead, and if so, notes
-  // that the backing no longer holds what the round-trip records say.
-  auto is_dead = [&](MTL::Texture* texture) {
-    for (MetalRenderTarget* rt : dead_store_render_targets_) {
-      if (texture && (rt->texture() == texture ||
-                      rt->stencil_attachment_texture() == texture)) {
-        return true;
-      }
-    }
-    return false;
-  };
+  auto is_dead = [&](MTL::Texture* texture) { return IsStoreDead(texture); };
   auto* depth_attachment = pass_descriptor->depthAttachment();
   if (depth_attachment && depth_attachment->texture()) {
     count_load(depth_attachment->loadAction());

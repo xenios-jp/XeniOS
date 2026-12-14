@@ -157,7 +157,7 @@ int TraceDump::Main(const std::vector<std::string>& args) {
   // Ensure output path exists.
   xe::filesystem::CreateParentFolder(base_output_path_);
 
-  return Run();
+  return Replay();
 }
 
 bool TraceDump::Setup() {

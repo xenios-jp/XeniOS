@@ -45,6 +45,12 @@ class TraceDump {
   // with the root path for output files.
   virtual void EndFrame(int pass, int frame) {}
   virtual void EndReplay(const std::filesystem::path& base_output_path) {}
+  // Replays the loaded trace and returns the exit status. Run() by default; a
+  // tool that drives the replay itself (the Trace Bench viewer) overrides it.
+  virtual int Replay() { return Run(); }
+  // Plays every frame in order (trace_dump_passes times), writes the dumps,
+  // then releases the player and the emulator.
+  int Run();
 
   std::unique_ptr<Emulator> emulator_;
   GraphicsSystem* graphics_system_ = nullptr;
@@ -54,7 +60,6 @@ class TraceDump {
   bool Setup();
   bool CaptureToPng(const std::filesystem::path& png_path);
   bool Load(const std::filesystem::path& trace_file_path);
-  int Run();
 
   std::filesystem::path trace_file_path_;
   std::filesystem::path base_output_path_;

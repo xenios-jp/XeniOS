@@ -39,6 +39,7 @@
 #include "xenia/gpu/metal/metal_argument_binder.h"
 #include "xenia/gpu/metal/metal_buffer_hazards.h"
 #include "xenia/gpu/metal/metal_encode_queue.h"
+#include "xenia/gpu/metal/metal_pass_observer.h"
 #include "xenia/gpu/metal/metal_primitive_processor.h"
 #include "xenia/gpu/metal/metal_render_encoder_proxy.h"
 #include "xenia/gpu/metal/metal_render_target_cache.h"
@@ -95,6 +96,28 @@ class MetalCommandProcessor : public CommandProcessor,
   // order: Metal framebuffer fetch, through spirv2air.
   bool SupportsHostRenderTargetFeedback() const;
   MTL::CommandQueue* GetMetalCommandQueue() const { return command_queue_; }
+#if XE_PLATFORM_IOS
+  // GPU Lab's hooks (ui/ios/gpu_lab). Installs a watcher of the draw passes
+  // (null removes it). Only while there is none does the command processor
+  // skip every observer call.
+  void SetPassObserver(MetalPassObserver* observer) {
+    pass_observer_ = observer;
+  }
+  bool SetPassObserverIfNone(MetalPassObserver* observer) {
+    if (pass_observer_) {
+      return false;
+    }
+    pass_observer_ = observer;
+    return true;
+  }
+  // What makes the watcher of a title's frame swaps, from any thread; none
+  // (the default) makes none, and the swaps then cost a test each.
+  using SwapObserverFactory = std::unique_ptr<MetalSwapObserver> (*)(
+      MetalCommandProcessor& command_processor, uint32_t title_id);
+  static void SetSwapObserverFactory(SwapObserverFactory factory) {
+    swap_observer_factory_.store(factory, std::memory_order_relaxed);
+  }
+#endif
   // The caller may encode into it, so the draws recorded so far are encoded
   // first.
   MTL::CommandBuffer* GetCurrentCommandBuffer() const {
@@ -593,6 +616,15 @@ class MetalCommandProcessor : public CommandProcessor,
   // Metal device and command queue (from provider)
   MTL::Device* device_ = nullptr;
   MTL::CommandQueue* command_queue_ = nullptr;
+#if XE_PLATFORM_IOS
+  void UpdateSwapObserver();
+  MetalPassObserver* pass_observer_ = nullptr;
+  static inline std::atomic<SwapObserverFactory> swap_observer_factory_{
+      nullptr};
+  std::unique_ptr<MetalSwapObserver> swap_observer_;
+  uint32_t swap_observer_title_id_ = 0;
+#endif
+  double gpu_ms_per_frame_ = -1.0;
   MTL::SharedEvent* wait_shared_event_ = nullptr;
   uint64_t wait_shared_event_value_ = 0;
 

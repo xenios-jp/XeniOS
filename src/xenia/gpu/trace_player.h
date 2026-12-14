@@ -48,6 +48,15 @@ class TracePlayer : public TraceReader {
 
   void WaitOnPlayback();
 
+  // Off unless asked for, so a replay is as it always was: with it on, the
+  // EDRAM snapshot of a trace sets the command processor's EDRAM to the size
+  // it was recorded with, so a title patched for a larger picture (Fill
+  // Screen) replays on the extended EDRAM it drew on. Any thread, before the
+  // first playback.
+  void set_follow_recorded_edram(bool follow) {
+    follow_recorded_edram_ = follow;
+  }
+
  private:
   void PlayTrace(const uint8_t* trace_data, size_t trace_size,
                  TracePlaybackMode playback_mode, bool clear_caches);
@@ -58,6 +67,7 @@ class TracePlayer : public TraceReader {
   int current_frame_index_;
   int current_command_index_;
   bool playing_trace_ = false;
+  bool follow_recorded_edram_ = false;
   std::atomic<uint32_t> playback_percent_ = {0};
   std::unique_ptr<xe::threading::Event> playback_event_;
 };

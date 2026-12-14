@@ -83,6 +83,7 @@ DEFINE_bool(
 #else
 #define XE_METAL_ENCODE_THREAD_DEFAULT false
 #endif
+
 DEFINE_bool(metal_encode_thread, XE_METAL_ENCODE_THREAD_DEFAULT,
             "Encode the guest's draws into Metal on a second thread, fed in "
             "order by the GPU command thread.",
@@ -333,6 +334,27 @@ void MetalCommandProcessor::InitializeShaderStorage(
   pipeline_cache_->InitializeShaderStorage(cache_root, title_id, blocking,
                                            std::move(completion_callback));
 }
+
+#if XE_PLATFORM_IOS
+void MetalCommandProcessor::UpdateSwapObserver() {
+  const SwapObserverFactory factory =
+      swap_observer_factory_.load(std::memory_order_relaxed);
+  if (!factory) {
+    swap_observer_.reset();
+    return;
+  }
+  const uint32_t title_id = kernel_state_ ? kernel_state_->title_id() : 0;
+  if (!swap_observer_ || swap_observer_title_id_ != title_id) {
+    // The old one is gone before the next is made: one watches at a time.
+    swap_observer_.reset();
+    swap_observer_title_id_ = title_id;
+    swap_observer_ = factory(*this, title_id);
+  }
+  if (swap_observer_) {
+    swap_observer_->OnSwap(gpu_ms_per_frame_);
+  }
+}
+#endif
 
 Shader* MetalCommandProcessor::LoadShader(xenos::ShaderType shader_type,
                                           const uint32_t* host_address,
@@ -1917,12 +1939,17 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   ProcessCompletedSubmissions();
   LogFrameGpuWaits();
   pipeline_cache_->LogCompileStages();
+#if XE_PLATFORM_IOS
+  UpdateSwapObserver();
+#endif
 
   // Completion handlers land a frame or two behind, which a window this wide
   // absorbs.
   static constexpr uint32_t kGpuTimeWindowFrames = 60;
   if (++gpu_time_window_frames_ >= kGpuTimeWindowFrames) {
     uint64_t now_ns = completed_gpu_time_ns_.load(std::memory_order_relaxed);
+    gpu_ms_per_frame_ = double(now_ns - gpu_time_window_start_ns_) * 1e-6 /
+                        gpu_time_window_frames_;
     COUNT_profile_set("gpu/gpu_busy_us_per_frame",
                       int64_t((now_ns - gpu_time_window_start_ns_) /
                               (uint64_t(1000) * gpu_time_window_frames_)));
@@ -4242,6 +4269,11 @@ bool MetalCommandProcessor::IssueDraw(
       }
     });
   }
+#if XE_PLATFORM_IOS
+  if (pass_observer_) {
+    pass_observer_->Draw(primitive_processing_result.host_draw_vertex_count);
+  }
+#endif
 
   if (memexport_used) {
     for (const draw_util::MemExportRange& range : memexport_ordering_ranges_) {
@@ -5011,6 +5043,11 @@ void MetalCommandProcessor::EndRenderEncoder() {
   // Everything recorded for the pass is encoded before the pass is touched
   // here and ended.
   DrainEncodeQueue();
+#if XE_PLATFORM_IOS
+  if (pass_observer_) {
+    pass_observer_->EndPass(current_render_pass_descriptor_);
+  }
+#endif
   if (render_target_cache_) {
     render_target_cache_->FinalizeRenderPassStoreActions(
         current_render_encoder_, current_render_pass_descriptor_);
@@ -5280,6 +5317,11 @@ void MetalCommandProcessor::BeginCommandBuffer() {
     render_encoder_shared_memory_hazards_.Abandon();
     ResetMslRenderEncoderStateCache();
     DrainEncodeQueue();
+#if XE_PLATFORM_IOS
+    if (pass_observer_) {
+      pass_observer_->BeginPass(pass_descriptor);
+    }
+#endif
     // Note: renderCommandEncoder() returns an autoreleased object, we must
     // retain it.
     current_render_encoder_ =

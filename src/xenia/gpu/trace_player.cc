@@ -209,6 +209,16 @@ void TracePlayer::PlayTraceOnThread(const uint8_t* trace_data,
         DecompressMemory(cmd->encoding_format, trace_ptr, cmd->encoded_length,
                          edram_snapshot.get(), edram_snapshot_size);
         trace_ptr += cmd->encoded_length;
+        // The snapshot is the whole EDRAM of the recording: a title patched
+        // for a larger picture ran with the extended one, and its frames
+        // wrap around a standard one. This is on the command processor's
+        // thread, and nothing has drawn yet.
+        if (follow_recorded_edram_ &&
+            command_processor->SupportsExtendedEdram()) {
+          command_processor->SetExtendedEdram(edram_snapshot_size >
+                                              size_t(xenos::kEdramTileCount) *
+                                                  xenos::kEdramTileSizeBytes);
+        }
         command_processor->RestoreEdramSnapshot(edram_snapshot.get(),
                                                 edram_snapshot_size);
         break;
