@@ -2900,6 +2900,13 @@ MTL::Texture* MetalTextureCache::CreateCacheTexture(
   descriptor->setSwizzle(swizzle);
 
   if (!ValidateTextureDescriptorBeforeCreation(descriptor)) {
+    XELOGE(
+        "Metal texture cache: Rejecting {} texture descriptor {}x{}x{} "
+        "(arr {}, format {}, mips {}, type {}, usage {}, storage {})",
+        debug_label, width, height, depth, array_length,
+        static_cast<uint32_t>(format), mip_levels, static_cast<uint32_t>(type),
+        static_cast<uint32_t>(usage),
+        static_cast<uint32_t>(descriptor->storageMode()));
     descriptor->release();
     return nullptr;
   }
@@ -2912,11 +2919,16 @@ MTL::Texture* MetalTextureCache::CreateCacheTexture(
   if (!texture) {
     texture = device->newTexture(descriptor);
   }
+  const MTL::StorageMode storage_mode = descriptor->storageMode();
   descriptor->release();
 
   if (!texture) {
-    XELOGE("Metal texture cache: Failed to create {} texture {}x{}x{} (arr {})",
-           debug_label, width, height, depth, array_length);
+    XELOGE(
+        "Metal texture cache: Failed to create {} texture {}x{}x{} (arr {}, "
+        "format {}, mips {}, type {}, usage {}, storage {})",
+        debug_label, width, height, depth, array_length,
+        static_cast<uint32_t>(format), mip_levels, static_cast<uint32_t>(type),
+        static_cast<uint32_t>(usage), static_cast<uint32_t>(storage_mode));
   }
   return texture;
 }
@@ -3962,8 +3974,12 @@ std::unique_ptr<TextureCache::Texture> MetalTextureCache::CreateTexture(
 
   MTL::PixelFormat metal_format = GetPixelFormatForKey(key);
   if (metal_format == MTL::PixelFormatInvalid) {
-    XELOGE("CreateTexture: Unsupported texture format {}",
-           static_cast<uint32_t>(key.format));
+    XELOGE(
+        "CreateTexture: Unsupported texture descriptor {}x{}, depth or array "
+        "{}, Xenos format {}, dimension {}, mips {}",
+        key.GetWidth(), key.GetHeight(), key.GetDepthOrArraySize(),
+        static_cast<uint32_t>(key.format), static_cast<uint32_t>(key.dimension),
+        key.mip_max_level + 1);
     return nullptr;
   }
 
@@ -4027,8 +4043,12 @@ std::unique_ptr<TextureCache::Texture> MetalTextureCache::CreateTexture(
       break;
     }
     default: {
-      XELOGE("CreateTexture: Unsupported texture dimension {}",
-             static_cast<uint32_t>(key.dimension));
+      XELOGE(
+          "CreateTexture: Unsupported texture descriptor {}x{}, depth or "
+          "array {}, Metal format {}, dimension {}, mips {}",
+          width, height, key.GetDepthOrArraySize(),
+          static_cast<uint32_t>(metal_format),
+          static_cast<uint32_t>(key.dimension), key.mip_max_level + 1);
       return nullptr;
     }
   }
