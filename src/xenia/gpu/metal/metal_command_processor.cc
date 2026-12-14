@@ -1989,6 +1989,7 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     primitive_processor_->EndFrame();
     closed_frames_.push_back({frame_current_, submission_current_});
     ++frame_current_;
+    frame_draw_index_ = 0;
     frame_open_ = false;
   }
   if (shared_memory_ && ::cvars::clear_memory_page_state) {
@@ -4231,6 +4232,7 @@ bool MetalCommandProcessor::IssueDraw(
     render_target_cache_->NoteDrawWrites();
   }
   ++current_draw_index_;
+  ++frame_draw_index_;
   // The encode thread starts on this draw while the next one is prepared.
   if (MetalEncodeQueue* queue = render_enc_.queue()) {
     queue->Publish();
@@ -5237,6 +5239,9 @@ void MetalCommandProcessor::BeginCommandBuffer() {
   }
 
   if (!current_render_encoder_) {
+    if (texture_cache_) {
+      texture_cache_->LoadPassSplittingTexturesBeforePass();
+    }
     if (render_target_cache_) {
       render_target_cache_->SetRenderPassArea(pass_descriptor,
                                               GetDrawScissorBottom());
@@ -5256,6 +5261,7 @@ void MetalCommandProcessor::BeginCommandBuffer() {
     // retain it.
     current_render_encoder_ =
         current_command_buffer_->renderCommandEncoder(pass_descriptor);
+    render_encoder_frame_draw_index_ = frame_draw_index_;
     if (!current_render_encoder_) {
       if (clear_quad_dontcare_mask) {
         render_target_cache_->RestoreClearQuadLoadActions(

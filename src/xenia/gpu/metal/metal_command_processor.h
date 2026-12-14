@@ -144,6 +144,12 @@ class MetalCommandProcessor : public CommandProcessor,
     }
   }
   uint32_t current_draw_index() const { return current_draw_index_; }
+  // The draws issued in the current frame, and how many there were when the
+  // open render pass began.
+  uint32_t frame_draw_index() const { return frame_draw_index_; }
+  uint32_t render_encoder_frame_draw_index() const {
+    return render_encoder_frame_draw_index_;
+  }
   uint64_t GetCurrentSubmission() const;
   uint64_t GetCompletedSubmission() const override;
   // The frame being recorded, or the next one between frames.
@@ -968,6 +974,8 @@ class MetalCommandProcessor : public CommandProcessor,
   // Each draw uses a different region of the descriptor heap to avoid
   // overwriting previous draws' descriptors before GPU execution
   uint32_t current_draw_index_ = 0;
+  uint32_t frame_draw_index_ = 0;
+  uint32_t render_encoder_frame_draw_index_ = 0;
   // Resolve or memexport output written by the open submission.
   bool copy_resolve_writes_pending_ = false;
   // The last submission a resolve wrote guest RAM in, with zero-copy.

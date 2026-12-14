@@ -56,6 +56,11 @@ class MetalTextureCache : public TextureCache {
     FlushDeferredLoads();
     AbortUploadCommandBufferBatch();
   }
+  // Loads, into the current command buffer before a render pass opens there,
+  // the outdated textures whose load ended the same pass in an earlier frame.
+  // Their data was written earlier in the command buffer (a resolve) and is
+  // read there now, as it would be inside the pass, which no load then ends.
+  void LoadPassSplittingTexturesBeforePass();
   // Commits the loads recorded to run ahead of the current command buffer in
   // a command buffer of their own. The command processor calls it right
   // before committing the current command buffer.
@@ -436,7 +441,15 @@ class MetalTextureCache : public TextureCache {
     uint64_t used_submission_ = 0;
     // The loads_ahead_generation_ in which a load ahead was recorded.
     uint64_t loads_ahead_generation_ = 0;
+    // Loaded by LoadPassSplittingTexturesBeforePass and not bound since.
+    bool loaded_before_pass_unused_ = false;
   };
+  // Textures whose load ended an open render pass, for
+  // LoadPassSplittingTexturesBeforePass, with the draw of the frame that began
+  // the pass: the same pass in a later frame begins at the same draw, unlike
+  // passes later in the frame, which fewer pass ends shift.
+  std::unordered_map<MetalTexture*, uint32_t> pass_splitting_textures_;
+  bool loading_pass_splitting_textures_ = false;
 
  private:
   // Metal texture creation helpers

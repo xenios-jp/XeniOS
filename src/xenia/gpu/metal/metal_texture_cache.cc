@@ -784,6 +784,12 @@ void MetalTextureCache::PrepareDirectResolveTextureRefresh(
   target_out.ForEachTexture(
       [&](const ResolveTextureRefreshTarget::Alias& refreshed) {
         auto* texture = static_cast<MetalTexture*>(refreshed.cache_texture);
+        // A resolve refreshes it after its load before a pass: that load was
+        // not needed.
+        if (texture->loaded_before_pass_unused_) {
+          texture->loaded_before_pass_unused_ = false;
+          pass_splitting_textures_.erase(texture);
+        }
         texture->MarkAsUsed();
         texture->used_submission_ = command_processor_->GetCurrentSubmission();
       });
@@ -1365,6 +1371,64 @@ void MetalTextureCache::EncodeLoadCommandsAlone(LoadCommands& commands) {
     }
     commands = LoadCommands();
   }
+}
+
+void MetalTextureCache::LoadPassSplittingTexturesBeforePass() {
+  if (pass_splitting_textures_.empty() || !command_processor_ ||
+      command_processor_->HasActiveRenderEncoder()) {
+    return;
+  }
+  const uint32_t pass_draw_index = command_processor_->frame_draw_index();
+  Texture* outdated[64];
+  uint32_t outdated_count = 0;
+  for (auto it = pass_splitting_textures_.begin();
+       it != pass_splitting_textures_.end();) {
+    MetalTexture* texture = it->first;
+    if (it->second != pass_draw_index) {
+      ++it;
+      continue;
+    }
+    // Not bound since its last load here: the pass doesn't read it anymore.
+    if (texture->loaded_before_pass_unused_) {
+      texture->loaded_before_pass_unused_ = false;
+      it = pass_splitting_textures_.erase(it);
+      continue;
+    }
+    if (!texture->metal_texture()) {
+      XELOGE(
+          "MetalTextureCache: dropping pass-splitting texture without a "
+          "Metal texture");
+      it = pass_splitting_textures_.erase(it);
+      continue;
+    }
+    ++it;
+    // Only data the GPU wrote; a load of guest memory the CPU wrote runs ahead
+    // of the command buffer anyway, and the texture may go unused.
+    const TextureKey& key = texture->key();
+    const bool base_gpu_written =
+        texture->base_outdated_lockless() &&
+        !shared_memory().IsRangeValid(key.base_page << 12,
+                                      texture->GetGuestBaseSize(), true);
+    const bool mips_gpu_written =
+        texture->mips_outdated_lockless() &&
+        !shared_memory().IsRangeValid(key.mip_page << 12,
+                                      texture->GetGuestMipsSize(), true);
+    if (base_gpu_written || mips_gpu_written) {
+      texture->loaded_before_pass_unused_ = true;
+      // The loads upload guest memory, which ensures a command buffer, which
+      // processes completed submissions and destroys unused textures over the
+      // memory limit. A texture used in the current submission is kept, so
+      // none in this batch is destroyed under its pointer.
+      texture->MarkAsUsed();
+      outdated[outdated_count++] = texture;
+      if (outdated_count == xe::countof(outdated)) {
+        break;
+      }
+    }
+  }
+  loading_pass_splitting_textures_ = true;
+  LoadTexturesData(outdated, outdated_count);
+  loading_pass_splitting_textures_ = false;
 }
 
 void MetalTextureCache::CommitLoadsAhead() {
@@ -2029,6 +2093,19 @@ bool MetalTextureCache::TryGpuLoadTexture(Texture& texture, bool load_base,
     if ((part ? load_mips : load_base) && !snapshot_length[part]) {
       load_ahead = false;
     }
+  }
+  // A load of data the GPU wrote earlier in the command buffer ending an open
+  // pass is done before the same pass in later frames instead; a texture
+  // loaded without ending one doesn't need that anymore.
+  if (!load_ahead && use_current_command_buffer &&
+      command_processor_->HasActiveRenderEncoder()) {
+    if ((load_base && !snapshot_length[0]) ||
+        (load_mips && !snapshot_length[1])) {
+      pass_splitting_textures_[metal_texture] =
+          command_processor_->render_encoder_frame_draw_index();
+    }
+  } else if (!loading_pass_splitting_textures_) {
+    pass_splitting_textures_.erase(metal_texture);
   }
   if (load_ahead) {
     metal_texture->loads_ahead_generation_ = loads_ahead_generation_;
@@ -3177,6 +3254,7 @@ MTL::Texture* MetalTextureCache::GetTextureForBinding(
   texture->MarkAsUsed();
   auto* metal_texture = static_cast<MetalTexture*>(texture);
   metal_texture->used_submission_ = command_processor_->GetCurrentSubmission();
+  metal_texture->loaded_before_pass_unused_ = false;
   MTL::Texture* result = nullptr;
   const bool use_3d_as_2d =
       binding->key.dimension == xenos::DataDimension::k3D &&
@@ -4135,6 +4213,7 @@ void MetalTextureCache::MetalTexture::DropResolveRefreshCover(
 }
 
 MetalTextureCache::MetalTexture::~MetalTexture() {
+  texture_cache_.pass_splitting_textures_.erase(this);
   DropResolveRefreshCover(xe::global_critical_region::Acquire());
   if (resolve_refresh_registered_) {
     if (resolve_refresh_previous_) {
