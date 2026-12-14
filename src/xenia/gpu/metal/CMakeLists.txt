@@ -118,8 +118,9 @@ if(XE_PLATFORM_IOS AND XENIA_BUILD_IOS_TRACE_APP)
     capstone dxbc fmt glslang-spirv imgui libavcodec libavformat libavutil
     mspack snappy xxhash
     "-framework AVFoundation" "-framework AudioToolbox"
-    "-framework CoreGraphics" "-framework Foundation" "-framework Metal"
-    "-framework MetalKit" "-framework QuartzCore" "-framework UIKit"
+    "-framework CoreGraphics" "-framework Foundation" "-framework GameController"
+    "-framework Metal" "-framework MetalKit" "-framework QuartzCore"
+    "-framework UIKit"
   )
   target_link_options(xenia-gpu-metal-trace-app PRIVATE
     "-Wl,-u,___clear_cache"
