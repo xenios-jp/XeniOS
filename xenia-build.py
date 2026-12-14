@@ -538,9 +538,13 @@ def fetch_data_repos():
     # Define data repos
     data_repos = [
         {
+            # XeniOS's fork of xenia-canary/game-patches, at a pinned commit so
+            # a build's patches don't change with the repository. To update, put
+            # the fork's main commit here.
             "name": "game-patches",
-            "url": "https://github.com/xenia-canary/game-patches.git",
+            "url": "https://github.com/xenios-jp/game-patches.git",
             "branch": "main",
+            "commit": "2edf58685cd5e22ad983e122b44151282b04c439",
         },
         {
             "name": "x360db",
@@ -561,7 +565,13 @@ def fetch_data_repos():
         repo_path = os.path.join(data_dir, repo["name"])
         print(f"  - cloning {repo['name']}...")
         sparse_paths = repo.get("sparse_paths")
-        if sparse_paths:
+        if repo.get("commit"):
+            shell_call(["git", "init", "--quiet", repo_path])
+            shell_call(["git", "-C", repo_path, "remote", "add", "origin", repo["url"]])
+            shell_call(["git", "-C", repo_path, "fetch", "--quiet", "--depth=1",
+                        "origin", repo["commit"]])
+            shell_call(["git", "-C", repo_path, "checkout", "--quiet", "FETCH_HEAD"])
+        elif sparse_paths:
             shell_call([
                 "git", "clone",
                 "--depth=1",

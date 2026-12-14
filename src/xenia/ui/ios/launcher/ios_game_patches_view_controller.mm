@@ -142,8 +142,7 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
   empty.image = [UIImage systemImageNamed:@"puzzlepiece.extension"];
   empty.text = NSLocalizedString(@"No Patches", @"game patches view controller: empty title");
   NSString* folder = ToNSString(discovery_summary_.directory_path);
-  if (!discovery_summary_.directory_exists ||
-      (discovery_summary_.candidate_files == 0 && discovery_summary_.bundled_files == 0)) {
+  if (!discovery_summary_.directory_exists || discovery_summary_.files == 0) {
     empty.secondaryText = [NSString
         stringWithFormat:NSLocalizedString(@"Add .patch.toml files for this game to %@.",
                                            @"game patches view controller: empty detail; %@ is "
@@ -180,6 +179,14 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
 }
 
 - (NSString*)tableView:(UITableView* __unused)tableView titleForFooterInSection:(NSInteger)section {
+  const auto& file = patch_files_[static_cast<size_t>(section)];
+  if (file.from_patches_folder) {
+    return [NSString stringWithFormat:NSLocalizedString(@"Uses %@ from the patches folder, not the "
+                                                        @"built-in file.",
+                                                        @"game patches view controller: footer; "
+                                                        @"%@ is the file's name"),
+                                      ToNSString(file.filename)];
+  }
   if (section == static_cast<NSInteger>(patch_files_.size()) - 1) {
     return NSLocalizedString(@"Patch changes are saved immediately and take effect the next time "
                              @"the game launches.",

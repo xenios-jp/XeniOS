@@ -26,6 +26,7 @@
 
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
+#include "xenia/patcher/patch_db.h"
 
 namespace xe {
 namespace patcher {
@@ -70,9 +71,10 @@ PatchFileEditor::PatchFileEditor(std::string_view source_text,
     if (auto v = (*tbl)["author"].value<std::string>()) {
       info.author = *v;
     }
-    if (auto v = (*tbl)["is_enabled"].value<bool>()) {
-      info.is_enabled = *v;
-    }
+    // A patch that turns on by itself (aspect_auto) shows as on until the
+    // user turns it off.
+    info.is_enabled = (*tbl)["is_enabled"].value_or(false) ||
+                      (*tbl)["aspect_auto"].value_or(false);
     patches_.push_back(std::move(info));
   }
 }
@@ -141,12 +143,11 @@ bool PatchFileEditor::SetEnabled(size_t index, bool value) {
     XELOGE("PatchFileEditor: no storage path; cannot save");
     return false;
   }
-  if (!UpdateEnabledLine(index, value)) {
-    XELOGE("PatchFileEditor: failed to flip is_enabled for patch #{}",
-           index + 1);
-    return false;
-  }
-  if (!Save()) {
+  // The switch is the user's (switches.toml), not the file's.
+  if (index >= patches_.size() ||
+      !SaveSwitch(storage_path_.parent_path(),
+                  xe::path_to_utf8(storage_path_.filename()),
+                  patches_[index].name, value)) {
     return false;
   }
   if (index < patches_.size()) {

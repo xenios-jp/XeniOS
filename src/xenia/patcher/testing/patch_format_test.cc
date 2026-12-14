@@ -1,0 +1,686 @@
+/**
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Copyright 2026 Ben Vanik. All rights reserved.                             *
+ * Released under the BSD license - see LICENSE in the root for more details. *
+ ******************************************************************************
+ */
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "xenia/memory.h"
+#include "xenia/patcher/patch_code.h"
+#include "xenia/patcher/patch_db.h"
+#include "xenia/patcher/patcher.h"
+
+#include "third_party/catch/include/catch.hpp"
+
+namespace {
+
+using namespace xe::patcher;
+
+constexpr std::string_view kGame = R"(
+title_name = "Test Game"
+title_ids = ["ABCD0001", "ABCD0002"]
+
+[builds]
+god = { hash = "0123456789ABCDEF" }
+mythic = { hash = "FEDCBA9876543210" }
+
+[symbols]
+start = { pattern = "7C 08 02 A6" }
+later = { pattern = "4E 80 00 20", god = 0x90010030, mythic = 0x90010040 }
+gone = { pattern = "DE AD BE EF" }
+
+[[patch]]
+name = "Pair"
+is_enabled = true
+    [[patch.be32]]
+    address = "start"
+    value = 0x11111111
+    [[patch.be32]]
+    address = "start+0x10"
+    value = 0x22222222
+    expect = 0x60000000
+
+[[patch]]
+name = "Bad expect"
+is_enabled = true
+    [[patch.be32]]
+    address = "later"
+    value = 0x33333333
+    [[patch.be32]]
+    address = "start+4"
+    value = 0x33333333
+    expect = 0xFFFFFFFF
+
+[[patch]]
+name = "Off"
+is_enabled = false
+    [[patch.be32]]
+    address = "start+0x40"
+    value = 0x66666666
+
+[[patch]]
+name = "Missing"
+is_enabled = true
+    [[patch.be32]]
+    address = "gone"
+    value = 1
+
+[[patch]]
+name = "Variant"
+is_enabled = true
+builds = ["god"]
+    [[patch.be32]]
+    address = "start+0x2C"
+    value = 0x77777777
+
+[[patch]]
+name = "Variant"
+is_enabled = true
+builds = ["mythic"]
+    [[patch.be32]]
+    address = "start+0x2C"
+    value = 0x88888888
+
+[[patch]]
+name = "Per build"
+is_enabled = true
+    [[patch.be32]]
+    address = "start+0x34"
+    value = 0x99
+    builds = ["god"]
+    [[patch.be32]]
+    address = "start+0x34"
+    value = 0xAA
+    builds = ["mythic"]
+
+[[patch]]
+name = "God only"
+is_enabled = true
+builds = ["god"]
+    [[patch.be32]]
+    address = "start+0x38"
+    value = 1
+)";
+
+PatchFileEntry Read(std::string_view text) {
+  return PatchDB(std::filesystem::path())
+      .ReadPatchFromString("ABCD0001 - Test Game.patch.toml", text);
+}
+
+TEST_CASE("Patch files of the new format", "[patcher]") {
+  const PatchFileEntry file = Read(kGame);
+  REQUIRE(file.title_id == 0xABCD0001u);
+  CHECK(file.title_ids == std::vector<uint32_t>{0xABCD0001u, 0xABCD0002u});
+  REQUIRE(file.builds.size() == 2);
+  CHECK(file.builds.at("god") == std::vector<uint64_t>{0x0123456789ABCDEFull});
+  CHECK(file.BuildName(0xFEDCBA9876543210ull) == "mythic");
+  CHECK(file.BuildName(1).empty());
+  // The hashes of the builds are the file's hashes.
+  CHECK(file.hashes.size() == 2);
+  // An address for a build, and a pattern that finds it too.
+  const auto later =
+      std::ranges::find(file.symbols, "later", &PatchSymbolDef::name);
+  REQUIRE(later != file.symbols.end());
+  CHECK(later->per_build.at("god") == 0x90010030u);
+  CHECK(later->per_build.at("mythic") == 0x90010040u);
+  // An entry for each build.
+  size_t per_build_entries = 0;
+  for (const PatchInfoEntry& patch : file.patch_info) {
+    if (patch.patch_name != "Per build") {
+      continue;
+    }
+    REQUIRE(patch.patch_data.size() == 2);
+    for (const PatchDataEntry& entry : patch.patch_data) {
+      REQUIRE(entry.builds.size() == 1);
+      ++per_build_entries;
+      CHECK(entry.data.patch_data.back() ==
+            (entry.builds[0] == "god" ? 0x99 : 0xAA));
+    }
+  }
+  CHECK(per_build_entries == 2);
+  // The entry keys.
+  for (const PatchInfoEntry& patch : file.patch_info) {
+    if (patch.patch_name == "Pair") {
+      REQUIRE(patch.patch_data.size() == 2);
+      CHECK(patch.patch_data[1].expect == std::vector<uint8_t>{0x60, 0, 0, 0});
+    }
+  }
+  // A symbol with neither pattern, base nor any address is not one.
+  CHECK(Read("title_name = \"T\"\ntitle_ids = [\"12345678\"]\n"
+             "[symbols]\nbad = { at = 4 }\n")
+            .title_id == uint32_t(-1));
+  // A file needs a title id, one way or the other.
+  CHECK(Read("title_name = \"T\"\nhash = \"0123456789ABCDEF\"\n").title_id ==
+        uint32_t(-1));
+  // A bad expect is not an entry.
+  CHECK(Read("title_name = \"T\"\ntitle_id = \"12345678\"\n"
+             "hash = \"0123456789ABCDEF\"\n[[patch]]\nname = \"A\"\n"
+             "[[patch.be32]]\naddress = 0x82000000\nvalue = 1\nexpect = 2.5\n")
+            .patch_info[0]
+            .patch_data.empty());
+}
+
+TEST_CASE("Patch symbols with an address per build", "[patcher]") {
+  std::vector<uint8_t> bytes(0x40, 0);
+  bytes[0x10] = 0x7C;
+  bytes[0x11] = 0x08;
+  bytes[0x12] = 0x02;
+  bytes[0x13] = 0xA6;
+  bytes[0x30] = 0x4E;
+  bytes[0x31] = 0x80;
+  bytes[0x33] = 0x20;
+  const PatchImage image{bytes.data(), 0x90010000, uint32_t(bytes.size())};
+  const PatchFileEntry file = Read(kGame);
+  PatchSymbols symbols;
+  // The address for the build is the symbol where a pattern isn't needed to
+  // find it...
+  auto failures = ResolveSymbols(image, file.symbols, symbols, "god");
+  CHECK(symbols["later"] == 0x90010030u);
+  // ...and a pattern has to agree with it: there is none at the mythic one.
+  symbols.clear();
+  failures = ResolveSymbols(image, file.symbols, symbols, "mythic");
+  CHECK(failures.count("later") == 1);
+  CHECK(symbols.count("later") == 0);
+  CHECK(symbols["start"] == 0x90010010u);
+  // Without a name of a build, the pattern decides.
+  symbols.clear();
+  failures = ResolveSymbols(image, file.symbols, symbols);
+  CHECK(failures.count("later") == 0);
+  CHECK(symbols["later"] == 0x90010030u);
+  // A symbol with an address only, for a build that isn't in it.
+  std::vector<PatchSymbolDef> defs(1);
+  defs[0].name = "only";
+  defs[0].per_build["god"] = 0x90010020;
+  symbols.clear();
+  CHECK(ResolveSymbols(image, defs, symbols, "god").empty());
+  CHECK(symbols["only"] == 0x90010020u);
+  symbols.clear();
+  CHECK(ResolveSymbols(image, defs, symbols, "mythic")["only"].why ==
+        "no address for this build");
+}
+
+struct Run {
+  std::vector<PatchApplyState> states;
+  std::vector<uint32_t> words;  // The image after patching, by word.
+};
+
+// Writes the game's file into a folder, starts "Test Game" with the module
+// of |hash| (the title's executable, or another of its modules) and gives what
+// the patcher did.
+Run Start(std::string_view text, uint64_t hash, bool title_module = true) {
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / "xenia-patch-format-test";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  {
+    std::FILE* out = std::fopen(
+        (dir / "ABCD0001 - Test Game.patch.toml").string().c_str(), "wb");
+    REQUIRE(out);
+    std::fwrite(text.data(), 1, text.size(), out);
+    std::fclose(out);
+  }
+  xe::Memory memory;
+  REQUIRE(memory.Initialize());
+  constexpr uint32_t base = 0x90010000;
+  auto* heap = memory.LookupHeap(base);
+  REQUIRE(heap != nullptr);
+  REQUIRE(heap->AllocFixed(
+      base, 0x1000, 0x1000,
+      xe::kMemoryAllocationReserve | xe::kMemoryAllocationCommit,
+      xe::kMemoryProtectRead | xe::kMemoryProtectWrite));
+  auto* image = memory.TranslateVirtual<uint8_t*>(base);
+  std::fill(image, image + 0x1000, uint8_t(0));
+  const uint32_t mflr = 0x7C0802A6, nop = 0x60000000, blr = 0x4E800020;
+  const uint32_t words[][2] = {{0x10, mflr}, {0x20, nop}, {0x30, blr}};
+  for (const auto& [offset, word] : words) {
+    for (int i = 0; i < 4; ++i) {
+      image[offset + i] = uint8_t(word >> (24 - i * 8));
+    }
+  }
+  Patcher patcher(dir);
+  patcher.ApplyPatchesForTitle(&memory, 0xABCD0002, hash, title_module, base,
+                               0x100);
+  Run run;
+  run.states = patcher.PatchStates();
+  for (uint32_t offset = 0; offset < 0x100; offset += 4) {
+    run.words.push_back(uint32_t(image[offset]) << 24 |
+                        image[offset + 1] << 16 | image[offset + 2] << 8 |
+                        image[offset + 3]);
+  }
+  std::filesystem::remove_all(dir);
+  return run;
+}
+
+const PatchApplyState& StateOf(const Run& run, std::string_view name) {
+  for (const PatchApplyState& state : run.states) {
+    if (state.patch_name == name) {
+      return state;
+    }
+  }
+  FAIL("no state for " << name);
+  return run.states[0];
+}
+
+TEST_CASE("Patches apply whole or not at all, per build", "[patcher]") {
+  // The god build: the file's pattern finds mflr at 0x10.
+  const Run god = Start(kGame, 0x0123456789ABCDEFull);
+  auto at = [&](uint32_t offset) { return god.words[offset / 4]; };
+  CHECK(StateOf(god, "Pair").status == PatchStatus::kApplied);
+  CHECK(StateOf(god, "Pair").build == "god");
+  CHECK(at(0x10) == 0x11111111u);
+  CHECK(at(0x20) == 0x22222222u);
+
+  // One entry's expect doesn't match: the patch writes nothing at all.
+  const PatchApplyState& bad = StateOf(god, "Bad expect");
+  CHECK(bad.status == PatchStatus::kNeedsUpdate);
+  CHECK(bad.failure == PatchFailure::kExpect);
+  CHECK(bad.wanted);
+  CHECK(at(0x30) == 0x4E800020u);
+  CHECK(at(0x14) == 0u);
+
+  // A required entry that can't be found.
+  const PatchApplyState& missing = StateOf(god, "Missing");
+  CHECK(missing.status == PatchStatus::kNeedsUpdate);
+  CHECK(missing.failure == PatchFailure::kSymbol);
+  CHECK_FALSE(missing.reason.empty());
+
+  // A patch that is off writes nothing.
+  CHECK(StateOf(god, "Off").status == PatchStatus::kOff);
+  CHECK(at(0x50) == 0u);
+
+  // Patches of one name for different builds are one switch, the build's.
+  CHECK(std::ranges::count(god.states, "Variant",
+                           &PatchApplyState::patch_name) == 1);
+  CHECK(StateOf(god, "Variant").status == PatchStatus::kApplied);
+  CHECK(at(0x3C) == 0x77777777u);
+  CHECK(at(0x44) == 0x99u);
+  CHECK(at(0x48) == 1u);
+
+  // The mythic build has its own value and its own address of "later", which
+  // isn't where the pattern is: what uses it needs an update, nothing else
+  // changes.
+  const Run mythic = Start(kGame, 0xFEDCBA9876543210ull);
+  CHECK(mythic.words[0x3C / 4] == 0x88888888u);
+  CHECK(mythic.words[0x44 / 4] == 0xAAu);
+  CHECK(mythic.words[0x48 / 4] == 0u);
+  CHECK(StateOf(mythic, "Bad expect").failure == PatchFailure::kSymbol);
+  CHECK(StateOf(mythic, "Variant").status == PatchStatus::kApplied);
+  const PatchApplyState& god_only = StateOf(mythic, "God only");
+  CHECK(god_only.status == PatchStatus::kNeedsUpdate);
+  CHECK(god_only.failure == PatchFailure::kBuild);
+
+  // A module the file doesn't know: what is at fixed places can't apply, and
+  // nor can a patch that doesn't say what it expects at every place ("Pair"'s
+  // first entry): such a module's code may differ there.
+  const Run other = Start(kGame, 0x1111111111111111ull);
+  CHECK(StateOf(other, "Pair").status == PatchStatus::kNeedsUpdate);
+  CHECK(other.words[0x10 / 4] == 0x7C0802A6u);
+  CHECK(other.words[0x3C / 4] == 0u);
+  CHECK(StateOf(other, "Variant").status == PatchStatus::kNeedsUpdate);
+}
+
+TEST_CASE("A patch with an entry that can't be read isn't applied",
+          "[patcher]") {
+  constexpr std::string_view kHeader = R"(
+title_name = "Test Game"
+title_ids = ["ABCD0001", "ABCD0002"]
+[builds]
+god = { hash = "0123456789ABCDEF" }
+[symbols]
+start = { pattern = "7C 08 02 A6" }
+)";
+  // The first entry is right, the one after it isn't.
+  const std::string_view bad_entries[] = {
+      "[[patch.f32]]\naddress = \"start+4\"\nvalue = 2.0\nexpect = 1.5\n",
+      "[[patch.be32]]\naddress = \"start+4\"\n",
+      "[[patch.be32]]\naddress = \"start+4\"\nvalue = \"1\"\n",
+      "[[patch.be32]]\nvalue = 1\n",
+      "[patch.be16]\naddress = \"start+4\"\nvalue = 1\n",
+      "[[patch.edits]]\nat = \"start+4\"\n",
+      "[[patch.asm]]\nat = \"start+4\"\ncode = \"nop\\nfrob\"\n",
+  };
+  for (const std::string_view bad : bad_entries) {
+    for (const uint64_t hash : {0x0123456789ABCDEFull, 0x1111111111111111ull}) {
+      INFO(bad << " on " << hash);
+      const std::string text =
+          std::string(kHeader) +
+          "[[patch]]\nname = \"Bad\"\nis_enabled = true\n"
+          "[[patch.be32]]\naddress = \"start\"\nvalue = 0x11111111\n"
+          "expect = 0x7C0802A6\n" +
+          std::string(bad) +
+          "[[patch]]\nname = \"Good\"\nis_enabled = true\n"
+          "[[patch.be32]]\naddress = \"start+0x20\"\nvalue = 0x22222222\n"
+          "expect = 0x4E800020\n";
+      const Run run = Start(text, hash);
+      // Nothing of it is written, and the user is told.
+      CHECK(run.words[0x10 / 4] == 0x7C0802A6u);
+      CHECK(run.words[0x14 / 4] == 0u);
+      const PatchApplyState& state = StateOf(run, "Bad");
+      CHECK(state.status == PatchStatus::kNeedsUpdate);
+      CHECK(state.failure == PatchFailure::kEntry);
+      CHECK(state.wanted);
+      CHECK_FALSE(state.reason.empty());
+      // The file's others still are.
+      CHECK(StateOf(run, "Good").status == PatchStatus::kApplied);
+      CHECK(run.words[0x30 / 4] == 0x22222222u);
+    }
+  }
+}
+
+}  // namespace
+
+TEST_CASE("Engine patches merge into a game's use stub", "[patcher][engine]") {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "xe_engine_test";
+  fs::remove_all(dir);
+  fs::create_directories(dir / "engines");
+  {
+    std::ofstream(dir / "engines" / "eng.patch.toml") << R"(
+engine = "eng"
+[symbols]
+aniso = { pattern = "7C 08 02 A6" }
+unused = { pattern = "DE AD BE EF" }
+[[patch]]
+name = "16x"
+desc = "from engine"
+is_enabled = false
+    [[patch.be32]]
+    address = "aniso+4"
+    value = 0x10
+)";
+    std::ofstream(dir / "ABCD0003.patch.toml") << R"(
+title_name = "Eng Game"
+title_id = "ABCD0003"
+hash = "0123456789ABCDEF"
+[[patch]]
+name = "Sharper"
+use = "eng:16x"
+is_enabled = true
+)";
+  }
+  const auto files = EnumeratePatchesForTitle(dir, 0xABCD0003);
+  REQUIRE(files.size() == 1);
+  const auto& file = files[0].entry;
+  REQUIRE(file.patch_info.size() == 1);
+  CHECK(file.patch_info[0].patch_name == "Sharper");
+  CHECK(file.patch_info[0].patch_desc == "from engine");
+  CHECK(file.patch_info[0].is_enabled);
+  CHECK(file.patch_info[0].patch_data.size() == 1);
+  // Only the symbol the patch reaches comes along.
+  REQUIRE(file.symbols.size() == 1);
+  CHECK(file.symbols[0].name == "aniso");
+  fs::remove_all(dir);
+}
+
+TEST_CASE("A file is found by any of its title ids, whatever its name",
+          "[patcher][format]") {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "xe_titleids_test";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  std::ofstream(dir / "ABCD0010.patch.toml") << R"(
+title_name = "Two Ids"
+title_ids = ["ABCD0011", "ABCD0012"]
+hash = "0123456789ABCDEF"
+[[patch]]
+name = "P"
+    [[patch.be32]]
+    address = 0x82000000
+    value = 1
+)";
+  for (uint32_t id : {0xABCD0011u, 0xABCD0012u}) {
+    const auto files = EnumeratePatchesForTitle(dir, id);
+    REQUIRE(files.size() == 1);
+    CHECK(files[0].entry.title_name == "Two Ids");
+  }
+  CHECK(EnumeratePatchesForTitle(dir, 0xABCD0010u).empty());
+  fs::remove_all(dir);
+}
+
+TEST_CASE("A module other than the executable gets its own build's patches",
+          "[patcher][format]") {
+  // A game of several modules is one file, each module's patches limited to
+  // its build; a DLL's build says which module it is. Its patches' symbols
+  // are found in the DLL, and what they expect is checked there.
+  constexpr std::string_view kModules = R"(
+title_name = "Modules"
+title_ids = ["ABCD0002"]
+
+[builds]
+exe = { hash = "0123456789ABCDEF" }
+dll = { hash = "FEDCBA9876543210", module = "thing.dll" }
+
+[symbols]
+dll_ret = { pattern = "4E 80 00 20" }
+everywhere = { pattern = "7C 08 02 A6" }
+
+[[patch]]
+name = "Exe"
+is_enabled = true
+builds = ["exe"]
+    [[patch.be32]]
+    address = 0x90010040
+    value = 0x11111111
+
+[[patch]]
+name = "Exe pattern"
+is_enabled = true
+builds = ["exe"]
+    [[patch.be32]]
+    address = "everywhere+4"
+    value = 0x55555555
+    expect = 0
+
+[[patch]]
+name = "Dll"
+is_enabled = true
+builds = ["dll"]
+    [[patch.be32]]
+    address = "dll_ret+4"
+    value = 0x22222222
+    expect = 0
+
+[[patch]]
+name = "Dll bad expect"
+is_enabled = true
+builds = ["dll"]
+    [[patch.be32]]
+    address = "dll_ret+8"
+    value = 0x33333333
+    expect = 0x12345678
+
+[[patch]]
+name = "Dll fixed"
+is_enabled = true
+builds = ["dll"]
+    [[patch.be32]]
+    address = 0x90010044
+    value = 0x44444444
+)";
+  const Run dll = Start(kModules, 0xFEDCBA9876543210ull, false);
+  CHECK(dll.words[0x34 / 4] == 0x22222222u);
+  CHECK(dll.words[0x38 / 4] == 0u);
+  CHECK(dll.words[0x44 / 4] == 0x44444444u);
+  CHECK(dll.words[0x40 / 4] == 0u);
+  CHECK(dll.words[0x14 / 4] == 0u);
+  const Run exe = Start(kModules, 0x0123456789ABCDEFull);
+  CHECK(exe.words[0x40 / 4] == 0x11111111u);
+  CHECK(exe.words[0x14 / 4] == 0x55555555u);
+  CHECK(exe.words[0x34 / 4] == 0u);
+  CHECK(exe.words[0x44 / 4] == 0u);
+  // The DLL's patches aren't the executable's to report.
+  for (const PatchApplyState& state : exe.states) {
+    CHECK(state.patch_name.rfind("Dll", 0) != 0);
+  }
+  // A version of the executable the file doesn't know: the DLL's fixed patch
+  // isn't counted missing from it either.
+  const Run other = Start(kModules, 0x1111111111111111ull);
+  for (const PatchApplyState& state : other.states) {
+    CHECK(state.patch_name.rfind("Dll", 0) != 0);
+  }
+}
+
+TEST_CASE("A file of a DLL alone leaves the executable alone",
+          "[patcher][format]") {
+  // The game's code is a DLL the executable loads; the file knows only it.
+  constexpr std::string_view kDllOnly = R"(
+title_name = "Dll Only"
+title_ids = ["ABCD0002"]
+
+[builds]
+stock = { hash = "FEDCBA9876543210", module = "Main.xex" }
+
+[[patch]]
+name = "Fixed"
+is_enabled = true
+    [[patch.be32]]
+    address = 0x90010044
+    value = 0x44444444
+)";
+  const Run exe = Start(kDllOnly, 0x0123456789ABCDEFull);
+  CHECK(exe.words[0x44 / 4] == 0u);
+  CHECK(exe.states.empty());
+  const Run dll = Start(kDllOnly, 0xFEDCBA9876543210ull, false);
+  CHECK(dll.words[0x44 / 4] == 0x44444444u);
+}
+
+TEST_CASE("Games are one file each, and other files still load",
+          "[patcher][format]") {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "xe_game_files_test";
+  fs::remove_all(dir);
+  fs::create_directories(dir / "old_folder");
+  std::ofstream(dir / "my_game.patch.toml") << R"(
+title_name = "My Game: Deluxe"
+title_ids = ["ABCD0020"]
+[builds]
+stock = { hash = "0123456789ABCDEF" }
+[[patch]]
+name = "P"
+replaces = ["Canary's P"]
+    [[patch.be32]]
+    address = 0x82000000
+    value = 1
+)";
+  std::ofstream(dir / "ABCD0021 - Dropped.patch.toml") << R"(
+title_name = "Dropped"
+title_id = "ABCD0021"
+hash = "0123456789ABCDEF"
+[[patch]]
+name = "Q"
+    [[patch.be32]]
+    address = 0x82000000
+    value = 2
+)";
+  std::ofstream(dir / "notes.toml") << "title_name = \"not a patch file\"";
+  // A folder is not a game any more.
+  std::ofstream(dir / "old_folder" / "patch.toml") << R"(
+title_name = "Old"
+title_ids = ["ABCD0020"]
+)";
+
+  const auto game = EnumeratePatchesForTitle(dir, 0xABCD0020);
+  REQUIRE(game.size() == 1);
+  CHECK(game[0].filename == "my_game.patch.toml");
+  CHECK(PatchDisplayName(game[0]) == "My Game: Deluxe");
+  REQUIRE(game[0].entry.patch_info.size() == 1);
+
+  const auto loose = EnumeratePatchesForTitle(dir, 0xABCD0021);
+  REQUIRE(loose.size() == 1);
+  CHECK(loose[0].filename == "ABCD0021 - Dropped.patch.toml");
+  CHECK(PatchDisplayName(loose[0]) == "Dropped");
+  fs::remove_all(dir);
+}
+
+TEST_CASE("A file's scene and effects are kept for the GPU", "[patcher]") {
+  const PatchFileEntry file = Read(R"(
+title_name = "Test Game"
+title_id = "ABCD0001"
+hash = "0123456789ABCDEF"
+[scene]
+camera = [4, 8]
+near = 0.5
+[[picture]]
+name = "depth"
+from = "depth"
+[[effect]]
+name = "glow"
+source = "kernel void glow() {}"
+[[patch]]
+name = "Glow"
+effect = "glow"
+    [[patch.be32]]
+    address = 0x82000000
+    value = 1
+)");
+  REQUIRE(file.title_id == 0xABCD0001u);
+  CHECK(file.scene_toml.find("camera") != std::string::npos);
+  CHECK(file.scene_toml.find("[scene]") == std::string::npos);
+  CHECK(file.effects_toml.find("[[effect]]") != std::string::npos);
+  CHECK(file.effects_toml.find("[[picture]]") != std::string::npos);
+  CHECK(file.effects_toml.find("kernel void glow") != std::string::npos);
+  CHECK(file.effects_toml.find("[[patch]]") == std::string::npos);
+  REQUIRE(file.patch_info.size() == 1);
+  CHECK(file.patch_info[0].effects == std::vector<std::string>{"glow"});
+  // Most files have neither.
+  CHECK(Read(kGame).scene_toml.empty());
+  CHECK(Read(kGame).effects_toml.empty());
+}
+
+TEST_CASE("Copies a 2.3.5 build saved are left alone, not read",
+          "[patcher][format]") {
+  namespace fs = std::filesystem;
+  // 2.3.5 (Edge's scheme) saved a copy of the game's file when a patch was
+  // switched, as "<title id> - <title>.patch.toml". 2.4 carries its own file
+  // for the game: the copy is not read (no patch twice, nothing old in use)
+  // and stays where it is; the user's switches start from the defaults.
+  const auto halo3 = EnumeratePatchesForTitle({}, 0x4D5307E6);
+  REQUIRE(halo3.size() == 1);
+  const fs::path dir = fs::temp_directory_path() / "xe_old_copy_test";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const fs::path old = dir / "4D5307E6 - Halo 3.patch.toml";
+  std::ofstream(old) << "title_name = \"Halo 3\"\ntitle_id = \"4D5307E6\"\n"
+                        "hash = \"0123456789ABCDEF\"\n\n[[patch]]\n"
+                        "name = \"No motion blur\"\nis_enabled = true\n"
+                        "    [[patch.be32]]\n    address = 0x82000000\n"
+                        "    value = 1\n";
+  const auto files = EnumeratePatchesForTitle(dir, 0x4D5307E6);
+  CHECK(fs::exists(old));
+  fs::remove_all(dir);
+  REQUIRE(merged.size() == 1);
+  CHECK(merged[0].filename == halo3[0].filename);
+  const auto& patches = merged[0].entry.patch_info;
+  CHECK(patches.size() == halo3[0].entry.patch_info.size() + 1);
+  CHECK(IsPatchSwitchOn(patches.front()) != was_on);
+  CHECK(patches.back().patch_name == "Mine");
+}
+
+TEST_CASE("Asking for a version's support fills in the issue, nothing else",
+          "[patcher][format]") {
+  const std::string url = VersionSupportURL(
+      "Halo 3", 0x4D5307E6, 0x0123456789ABCDEFull, "", {"Fill Screen", "A&B"});
+  CHECK(
+      url.starts_with("https://github.com/xenios-jp/game-patches/issues/new?"
+                      "template=version_support.yml&title="));
+  CHECK(url.find("&title_name=Halo%203&") != std::string::npos);
+  CHECK(url.find("&title_id=4D5307E6&") != std::string::npos);
+  CHECK(url.find("&module_hash=0123456789ABCDEF&") != std::string::npos);
+  CHECK(url.find("&build=unknown&") != std::string::npos);
+  CHECK(url.find("&patches=-%20Fill%20Screen%0A-%20A%26B%0A&") !=
+        std::string::npos);
+  CHECK(url.find(' ') == std::string::npos);
+  CHECK(VersionSupportURL("G", 1, 2, "tu3", {}).find("&build=tu3&") !=
+        std::string::npos);
+}

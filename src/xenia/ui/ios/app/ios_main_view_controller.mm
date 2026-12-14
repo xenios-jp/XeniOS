@@ -946,8 +946,10 @@ static bool XeJITUsable();
 - (void)handleAppDidBecomeActive:(NSNotification* __unused)note {
   [XeniaIOSBuiltInJIT adoptPlacedPairingFile];
   [self updateMemoryEntitlementStatusUI];
-  if (!self.gameRunning) {
-    [self noteJITTurnedOff];
+  // A trip to the background can cost the built-in helper its connection to the device; attach
+  // again before a game is picked.
+  if (!self.gameRunning && [self noteJITTurnedOff] && [XeniaIOSBuiltInJIT isReadyToUse]) {
+    [self requestBuiltInJITForPendingLaunchPath:nullptr];
   }
   if (!self.jitAcquired && !self.jitPollTimer) {
     [self startJITPoll];
@@ -5825,6 +5827,10 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   }
   const CGFloat guest_aspect = [self currentGuestDisplayAspectRatio];
   const CGFloat parent_aspect = parent.size.width / MAX(parent.size.height, 1.0);
+  if (self.appContext) {
+    // Screen-fill patches fit the game to this area.
+    self.appContext->NotifyDisplayAspect(double(parent_aspect));
+  }
   const XeniaIOSWindowScalingMode mode = [self currentWindowScalingMode];
   if (mode == XeniaIOSWindowScalingModeStretch && [self isPresentLetterboxEnabled]) {
     [self setPresentLetterboxEnabled:NO];

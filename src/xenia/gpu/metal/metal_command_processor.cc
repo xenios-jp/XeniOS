@@ -46,6 +46,7 @@
 #include "xenia/base/profiling.h"
 #include "xenia/base/threading.h"
 #include "xenia/base/xxhash.h"
+#include "xenia/emulator.h"
 #include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/graphics_system.h"
@@ -585,6 +586,22 @@ void MetalCommandProcessor::RestoreEdramSnapshot(const void* snapshot,
     return;
   }
   render_target_cache_->RestoreEdramSnapshot(snapshot, size_bytes);
+}
+
+void MetalCommandProcessor::SetExtendedEdram(bool extended) {
+  if (!render_target_cache_ ||
+      extended ==
+          (render_target_cache_->edram_tile_count() > xenos::kEdramTileCount)) {
+    return;
+  }
+  AwaitAllQueueOperationsCompletion();
+  if (!render_target_cache_->SetExtendedEdram(extended)) {
+    XELOGE("Metal: unable to make the {} EDRAM",
+           extended ? "extended" : "standard");
+    return;
+  }
+  XELOGI("Metal: EDRAM is now {} MB",
+         render_target_cache_->edram_size_bytes() >> 20);
 }
 
 void MetalCommandProcessor::ClearCaches() {
@@ -2087,6 +2104,13 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
       return;
     }
 
+    auto aspect = graphics_system_->GetScaledAspectRatio();
+    if (source_texture &&
+        !graphics_system_->ShowSwappedFrame(output_width, output_height)) {
+      // A frame from a change of screen shape: the one shown stays up.
+      return;
+    }
+
     if (source_texture) {
       ui::metal::MetalPresenter* metal_presenter = presenter;
       uint32_t source_width = output_width;
@@ -2094,7 +2118,6 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
       bool force_swap_rb_copy = force_swap_rb;
       bool use_pwl_gamma_ramp_copy = use_pwl_gamma_ramp;
       uint32_t color_space = swap_color_space_;
-      auto aspect = graphics_system_->GetScaledAspectRatio();
       guest_frames_presented.fetch_add(1, std::memory_order_relaxed);
       presenter->RefreshGuestOutput(
           output_width, output_height, aspect.first, aspect.second,

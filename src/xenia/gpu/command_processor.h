@@ -167,6 +167,12 @@ class CommandProcessor {
 
   virtual void ClearCaches();
   virtual void InvalidateGpuMemory();
+
+  // The extended EDRAM (cvar edram_tile_count), for titles patched to draw
+  // frames larger than 10 MB holds. Switching drops what the EDRAM holds, so
+  // it's for before the title draws anything.
+  virtual bool SupportsExtendedEdram() const { return false; }
+  virtual void SetExtendedEdram(bool extended) {}
   virtual void ClearReadbackBuffers();
 
   TraceWriter& trace_writer() { return trace_writer_; }

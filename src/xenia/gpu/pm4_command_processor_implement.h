@@ -877,6 +877,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_XE_SWAP(uint32_t packet,
   // 63 words here, but only the first has any data.
   uint32_t magic = reader_.ReadAndSwap<fourcc_t>();
   assert_true(magic == kSwapSignature);
+  graphics_system_->NoteSwapProcessed();
 
   // TODO(benvanik): only swap frontbuffer ptr.
   uint32_t frontbuffer_ptr = reader_.ReadAndSwap<uint32_t>();
@@ -1125,7 +1126,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
       // Wait using the duration specified by the guest.
       if (wait >= 0x100) {
         PrepareForWait();
-        if (cvars::guest_display_refresh_cap) {
+        if (IsGuestDisplayRefreshCapped()) {
           // Fixed rate vblank mode - sleep since counter updates at 50/60Hz
 #if XE_PLATFORM_WIN32
           // Accurate timing: 90% sleep, 10% spin
@@ -1164,7 +1165,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
       // performance core busy, the one the writer could run on, so a poll that
       // doesn't sleep above sleeps between checks after a brief spin.
       if (kApplePollPacing && ++polls > 64 &&
-          (wait < 0x100 || !cvars::guest_display_refresh_cap)) {
+          (wait < 0x100 || !IsGuestDisplayRefreshCapped())) {
         xe::threading::DeadlineSleep(std::chrono::microseconds(100));
       }
     }

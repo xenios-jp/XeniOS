@@ -256,9 +256,11 @@ DEFINE_bool(
     "both host targets live and bound.",
     "GPU.Debug");
 DEFINE_string(
-    edram_tile_count, "standard",
+    edram_tile_count, "auto",
     "EDRAM size the guest renders into.\n"
-    " standard: 10 MB in 2048 tiles like real hardware (default).\n"
+    " auto: standard, or extended for a title with a patch that asks for it "
+    "(default).\n"
+    " standard: 10 MB in 2048 tiles like real hardware.\n"
     " extended: 40 MB in 8192 tiles, room for patches that render at "
     "resolutions 10 MB can't hold without resolution scaling. Unpatched titles "
     "may use more host memory for render targets and the EDRAM buffer. Metal "
@@ -624,6 +626,18 @@ void RenderTargetCache::DestroyAllRenderTargets(bool shutting_down) {
 }
 
 void RenderTargetCache::ShutdownCommon() { DestroyAllRenderTargets(true); }
+
+void RenderTargetCache::SetEdramTileCount(uint32_t edram_tile_count) {
+  edram_tile_count_ = edram_tile_count;
+  ResetAccumulatedRenderTargets();
+  depth_clear_retarget_last_ = RenderTargetKey();
+  depth_clear_retarget_stay_.clear();
+  DropStripMergeCarries();
+  DestroyAllRenderTargets(false);
+  if (strip_merge_) {
+    strip_merge_->set_edram_tile_count(edram_tile_count);
+  }
+}
 
 void RenderTargetCache::ClearCache() {
   depth_clear_retarget_last_ = RenderTargetKey();

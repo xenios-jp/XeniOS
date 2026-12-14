@@ -5949,6 +5949,9 @@
 /* system software view controller: the version games use */
 "Used for Games" = "Used for Games";
 
+/* game patches view controller: footer; %@ is the file's name */
+"Uses %@ from the patches folder, not the built-in file." = "Uses %@ from the patches folder, not the built-in file.";
+
 /* zar conversion coordinator: user-visible text */
 "Uses about %@ more" = "Uses about %@ more";
 

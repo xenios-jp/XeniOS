@@ -7,8 +7,11 @@
  ******************************************************************************
  */
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -173,6 +176,41 @@ TEST_CASE("Patch file merging", "[patcher]") {
   SECTION("A saved copy that doesn't parse doesn't merge") {
     REQUIRE_FALSE(MergePatchFiles(bundled, "[[patch", true));
   }
+}
+
+using xe::patcher::IsPatchSwitchOn;
+
+bool SwitchOf(const std::filesystem::path& dir, std::string_view patch) {
+  for (const auto& file :
+       xe::patcher::EnumeratePatchesForTitle(dir, 0x4D5307E6)) {
+    for (const auto& info : file.entry.patch_info) {
+      if (info.patch_name == patch) {
+        return IsPatchSwitchOn(info);
+      }
+    }
+  }
+  FAIL("no patch " << patch);
+  return false;
+}
+
+TEST_CASE("A newer shipped file wins over an older saved copy", "[patcher]") {
+  // The copy a build saved when the user flipped HDR on: the shipped file of
+  // that day, with HDR's switch changed.
+  const std::string saved = std::string(kHeader) +
+                            Patch("Fill Screen", true, 1) +
+                            Patch("HDR", true, 1);
+  // The next release ships new code for both patches and a new patch.
+  const std::string shipped =
+      std::string(kHeader) + Patch("Fill Screen", true, 2) +
+      Patch("HDR", false, 2) + Patch("Boot Logos", true, 2);
+  const std::string merged = Merge(shipped, saved, true);
+  // The shipped code and patches, in the shipped order, with the user's HDR
+  // choice.
+  CHECK(Patches(merged) ==
+        Enabled{{"Fill Screen", true}, {"HDR", true}, {"Boot Logos", true}});
+  CHECK(Value(merged, "Fill Screen") == 2);
+  CHECK(Value(merged, "HDR") == 2);
+  CHECK(Value(merged, "Boot Logos") == 2);
 }
 
 }  // namespace

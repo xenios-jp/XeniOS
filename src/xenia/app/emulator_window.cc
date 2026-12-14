@@ -134,6 +134,7 @@
 #include "xenia/cpu/processor.h"
 #include "xenia/emulator.h"
 #include "xenia/gpu/command_processor.h"
+#include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/hid/input_system.h"
 #include "xenia/hid/keyboard/keyboard_input_driver.h"
@@ -219,23 +220,6 @@ DEFINE_bool(fullscreen, false, "Whether to launch the emulator in fullscreen.",
 DEFINE_bool(guide_button, true,
             "Toggle the context menu with the guide button.", "UI");
 
-DEFINE_string(
-    postprocess_antialiasing, "",
-    "Post-processing anti-aliasing effect to apply to the image output of the "
-    "game.\n"
-    "Using post-process anti-aliasing is heavily recommended when AMD "
-    "FidelityFX Contrast Adaptive Sharpening or Super Resolution 1.0 is "
-    "active.\n"
-    "Use: [none, fxaa, fxaa_extreme]\n"
-    " none (or any value not listed here):\n"
-    "  Don't alter the original image.\n"
-    " fxaa:\n"
-    "  NVIDIA Fast Approximate Anti-Aliasing 3.11, normal quality preset (12)."
-    "\n"
-    " fxaa_extreme:\n"
-    "  NVIDIA Fast Approximate Anti-Aliasing 3.11, extreme quality preset "
-    "(39).",
-    "Display");
 DEFINE_string(
     postprocess_scaling_and_sharpening, "",
     "Post-processing effect to use for resampling and/or sharpening of the "
@@ -1210,6 +1194,16 @@ void EmulatorWindow::EmulatorWindowListener::OnFileDrop(ui::FileDropEvent& e) {
 void EmulatorWindow::EmulatorWindowListener::OnResize(ui::UISetupEvent& e) {
   // Window size persistence is handled by wxWidgets' wxPersistenceManager in
   // window_wx.cc — no per-resize bookkeeping needed here.
+  emulator_window_.UpdateHostAspect();
+}
+
+void EmulatorWindow::UpdateHostAspect() {
+  // Screen-fill patches widen the next title to the window's ratio.
+  const uint32_t width = window_->GetActualPhysicalWidth();
+  const uint32_t height = window_->GetActualPhysicalHeight();
+  if (width && height) {
+    emulator_->SetDisplayAspect(double(width) / double(height));
+  }
 }
 
 void EmulatorWindow::EmulatorWindowListener::OnKeyDown(ui::KeyEvent& e) {
@@ -1435,6 +1429,7 @@ bool EmulatorWindow::Initialize() {
     XELOGE("Failed to open the platform window");
     return false;
   }
+  UpdateHostAspect();
 
   if (auto* wx_window = dynamic_cast<ui::WxWindow*>(window_.get())) {
     auto* frame = wx_window->frame();
@@ -1786,8 +1781,7 @@ void EmulatorWindow::UpdateAntiAliasingCvar(
     gpu::CommandProcessor::SwapPostEffect effect) {
   if (GetSwapPostEffectForCvarValue(cvars::postprocess_antialiasing) !=
       effect) {
-    OVERRIDE_PERSIST_string(postprocess_antialiasing,
-                            GetCvarValueForSwapPostEffect(effect));
+    SavePostprocessAntialiasing(GetCvarValueForSwapPostEffect(effect));
   }
 }
 
@@ -2174,10 +2168,6 @@ void EmulatorWindow::CaptureScriptBurst(uint32_t count) {
   std::vector<std::pair<uint32_t, xe::ui::RawImage>> frames;
   while ((!changed || frames.size() < before + count) &&
          clock::now() - start < std::chrono::seconds(4)) {
-    if (!changed && fill() != fill_before) {
-      changed = true;
-      before = frames.size();
-    }
     xe::ui::RawImage image;
     auto* presenter = GetGraphicsSystemPresenter();
     if (presenter && presenter->CaptureGuestOutput(image) &&
@@ -2198,6 +2188,12 @@ void EmulatorWindow::CaptureScriptBurst(uint32_t count) {
         before = frames.size();
       }
       frames.emplace_back(ms, std::move(image));
+    }
+    // After the capture: the frame up at the moment of the change is still one
+    // from before it, shown at its own ratio.
+    if (!changed && fill() != fill_before) {
+      changed = true;
+      before = frames.size();
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
@@ -4360,6 +4356,16 @@ void EmulatorWindow::PollGamepads() {
         app_context_.CallInUIThread([this, width, height]() {
           if (auto* wx_window = dynamic_cast<ui::WxWindow*>(window_.get())) {
             wx_window->frame()->SetClientSize(wxSize(int(width), int(height)));
+          }
+        });
+      }
+
+      if (std::string size = hid::keyboard::TakeScriptPictureSizeRequest();
+          !size.empty()) {
+        app_context_.CallInUIThread([this, size]() {
+          cvars::screen_fill_detail = size;
+          if (auto* patcher = emulator_->patcher()) {
+            patcher->UpdatePictureSize();
           }
         });
       }

@@ -9,6 +9,8 @@
 
 #include "xenia/gpu/gpu_flags.h"
 
+#include <atomic>
+
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
 #include "xenia/ui/renderdoc_api.h"
@@ -74,7 +76,22 @@ DEFINE_uint32(
     "Guest vblanks are controlled by use_50Hz_mode (50Hz PAL, 60Hz NTSC).",
     "GPU");
 
+static std::atomic<bool> is_refresh_cap_lifted = false;
+
+bool IsGuestDisplayRefreshCapped() {
+  return cvars::guest_display_refresh_cap && !IsGuestDisplayRefreshCapLifted();
+}
+
+bool IsGuestDisplayRefreshCapLifted() {
+  return is_refresh_cap_lifted.load(std::memory_order_relaxed);
+}
+
+void LiftGuestDisplayRefreshCap(bool lift) {
+  is_refresh_cap_lifted.store(lift, std::memory_order_relaxed);
+}
+
 void SetGuestDisplayRefreshCap(bool value) {
+  LiftGuestDisplayRefreshCap(false);
   OVERRIDE_bool(guest_display_refresh_cap, value);
 }
 
@@ -264,6 +281,28 @@ DEFINE_int32(anisotropic_override, -1,
              "  4 = Force 8x anisotropic filtering\n"
              "  5 = Force 16x anisotropic filtering",
              "GPU");
+
+DEFINE_string(
+    postprocess_antialiasing, "",
+    "Post-processing anti-aliasing effect to apply to the image output of the "
+    "game.\n"
+    "Using post-process anti-aliasing is heavily recommended when AMD "
+    "FidelityFX Contrast Adaptive Sharpening or Super Resolution 1.0 is "
+    "active.\n"
+    "Use: [none, fxaa, fxaa_extreme]\n"
+    " none (or any value not listed here):\n"
+    "  Don't alter the original image.\n"
+    " fxaa:\n"
+    "  NVIDIA Fast Approximate Anti-Aliasing 3.11, normal quality preset (12)."
+    "\n"
+    " fxaa_extreme:\n"
+    "  NVIDIA Fast Approximate Anti-Aliasing 3.11, extreme quality preset "
+    "(39).",
+    "Display");
+
+void SavePostprocessAntialiasing(const std::string& value) {
+  OVERRIDE_PERSIST_string(postprocess_antialiasing, value);
+}
 
 DEFINE_bool(use_fuzzy_alpha_epsilon, false,
             "Use approximate compare for alpha values to prevent flickering on "

@@ -103,9 +103,8 @@ class Emulator {
 
   // Folder of the user's .patch.toml files, including saved copies of bundled
   // ones.
-  std::filesystem::path patches_path() const {
-    return storage_root_ / "patches";
-  }
+  // The folder of loose patch files: cvar patches_dir, else storage/patches.
+  std::filesystem::path patches_path() const;
 
   // Folder XeFu and its xbox.xex are in, shown to them as the system partition
   // Compatibility folder.
@@ -255,6 +254,10 @@ class Emulator {
   kernel::KernelState* kernel_state() const { return kernel_state_.get(); }
 
   patcher::Patcher* patcher() const { return patcher_.get(); }
+
+  // Width / height of the area the game is shown in (window, screen or view).
+  // Call it whenever that changes; screen-fill patches follow it.
+  void SetDisplayAspect(double aspect);
 
   patcher::PluginLoader* plugin_loader() const { return plugin_loader_.get(); }
 
@@ -576,6 +579,9 @@ class Emulator {
   xe::Delegate<bool> on_shader_storage_initialization;
   xe::Delegate<bool> on_shader_compilation;
   xe::Delegate<> on_patch_apply;
+  // The ratio the running title now draws at (0 = its own), after a
+  // screen-fill patch or a display ratio change.
+  xe::Delegate<double> on_fill_aspect_changed;
   xe::Delegate<> on_title_name_change;
   // A user signed in or out, or moved between signed in locally and to Live.
   xe::Delegate<> on_signin_changed;
@@ -712,7 +718,11 @@ class Emulator {
 
   std::unique_ptr<cpu::ExportResolver> export_resolver_;
   std::unique_ptr<vfs::VirtualFileSystem> file_system_;
+  // Before patcher_, which uses it until it is gone.
+  class PatcherDelegate;
+  std::unique_ptr<patcher::Patcher::Delegate> patcher_delegate_;
   std::unique_ptr<patcher::Patcher> patcher_;
+  double display_aspect_ = 0.0;
   std::unique_ptr<patcher::PluginLoader> plugin_loader_;
 
   std::unique_ptr<kernel::KernelState> kernel_state_;

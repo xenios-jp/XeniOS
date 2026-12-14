@@ -324,6 +324,8 @@ class MetalCommandProcessor : public CommandProcessor,
   bool HasSeenSwap() const { return saw_swap_; }
   // Commits the open submission, then blocks until every submission completes.
   void AwaitAllQueueOperationsCompletion();
+  bool SupportsExtendedEdram() const override { return true; }
+  void SetExtendedEdram(bool extended) override;
   // While the guest is held waiting for a shader rebuild, the compile threads
   // may use every core; off returns to the configured count once the extra
   // threads finish what they hold. Any thread.

@@ -17,10 +17,10 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <regex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -35,6 +35,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
 #include "xenia/base/threading.h"
+#include "xenia/base/xxhash.h"
 #include "xenia/config.h"
 #include "xenia/cpu/backend/code_cache.h"
 #include "xenia/cpu/backend/jit_memory_ios.h"
@@ -134,295 +135,60 @@ std::filesystem::path IOSPatchesDirectory(const std::filesystem::path& storage_r
   return storage_root / "patches";
 }
 
-std::filesystem::path IOSPatchStoragePath(const std::filesystem::path& storage_root,
-                                          const patcher::PatchSourceFile& patch_file) {
-  return IOSPatchesDirectory(storage_root) / patch_file.filename;
-}
-
-std::string ReadTextFile(const std::filesystem::path& path) {
-  std::ifstream file(path, std::ios::binary);
-  if (!file.is_open()) {
-    return {};
-  }
-  std::stringstream contents;
-  contents << file.rdbuf();
-  return contents.str();
-}
-
 std::string DisplayNameForPatchFile(const patcher::PatchSourceFile& bundled) {
-  std::string display_name = bundled.filename;
-  constexpr std::string_view kPatchSuffix = ".patch.toml";
-  if (display_name.ends_with(kPatchSuffix)) {
-    display_name.resize(display_name.size() - kPatchSuffix.size());
-  }
-  size_t separator = display_name.find(" - ");
-  if (separator != std::string::npos) {
-    display_name = display_name.substr(separator + 3);
-  }
-  return display_name;
+  return patcher::PatchDisplayName(bundled);
 }
 
-bool IsPatchFileName(const std::string& filename) {
-  static const std::regex patch_filename_regex("^[A-Fa-f0-9]{8}.*\\.patch\\.toml$");
-  return std::regex_match(filename, patch_filename_regex);
-}
 
-void EnsureIOSPatchesDirectoryExposed(const std::filesystem::path& storage_root,
-                                      uint32_t title_id = 0) {
-  const std::filesystem::path patches_dir = IOSPatchesDirectory(storage_root);
+// The Documents patches folder, where Files shows the user's own patch files and the patch
+// switches write theirs, in the bundle's layout (<game>.patch.toml). A copy of a bundled game, or
+// any other *.patch.toml of the same game, is merged over it as the files are read
+// (patcher::EnumeratePatchesForTitle): the code is always this build's, the switches the user's.
+// The patch files of builds before 2.4 are all different, so a folder from then is set aside once,
+// untouched, and a new one started.
+void PrepareIOSPatchesDirectory(const std::filesystem::path& storage_root) {
   std::error_code ec;
+  if (std::filesystem::exists(patches_dir, ec) && !std::filesystem::exists(marker, ec)) {
+    const std::filesystem::path old_dir = patches_dir.parent_path() / "patches (before 2.4)";
+    std::filesystem::rename(patches_dir, old_dir, ec);
+    XELOGI("iOS patches: set aside the patches folder of an earlier build{}",
+           ec ? fmt::format(" failed: {}", ec.message()) : "");
+  }
+  ec.clear();
   std::filesystem::create_directories(patches_dir, ec);
   if (ec) {
-    XELOGW("iOS patches: failed creating Documents patches folder {}: {}", xe::strip_pii(xe::path_to_utf8(patches_dir)),
-           ec.message());
+    XELOGW("iOS patches: failed creating the Documents patches folder: {}", ec.message());
     return;
   }
-
-  size_t copied_files = 0;
-  size_t existing_files = 0;
-  size_t failed_files = 0;
-  for (const patcher::PatchSourceFile& bundled :
-       patcher::EnumeratePatchesForTitle({}, title_id)) {
-    const std::filesystem::path storage_path = IOSPatchStoragePath(storage_root, bundled);
-    ec.clear();
-    if (std::filesystem::exists(storage_path, ec)) {
-      ++existing_files;
-      continue;
-    }
-    if (ec) {
-      ++failed_files;
-      XELOGW("iOS patches: failed checking {}: {}", xe::strip_pii(xe::path_to_utf8(storage_path)), ec.message());
-      continue;
-    }
-
-    std::ofstream file(storage_path, std::ios::binary | std::ios::trunc);
-    if (!file.is_open()) {
-      ++failed_files;
-      XELOGW("iOS patches: failed opening {} for write", xe::strip_pii(xe::path_to_utf8(storage_path)));
-      continue;
-    }
-    file.write(bundled.toml_content.data(),
-               static_cast<std::streamsize>(bundled.toml_content.size()));
-    if (!file.good()) {
-      ++failed_files;
-      XELOGW("iOS patches: failed writing {}", xe::strip_pii(xe::path_to_utf8(storage_path)));
-      continue;
-    }
-    ++copied_files;
-  }
-
-  XELOGI("iOS patches: exposed Documents patches folder {} (copied={}, "
-         "existing={}, failed={})",
-         xe::strip_pii(xe::path_to_utf8(patches_dir)), copied_files, existing_files, failed_files);
 }
 
 std::vector<patcher::PatchSourceFile> EnumerateIOSPatchFilesForTitle(
     const std::filesystem::path& storage_root, uint32_t title_id,
     ui::IOSPatchDiscoverySummary* summary_out = nullptr) {
-  EnsureIOSPatchesDirectoryExposed(storage_root, title_id);
-  // No folder: the bundled files only. The Documents folder is read below.
-  std::vector<patcher::PatchSourceFile> patch_files =
-      patcher::EnumeratePatchesForTitle({}, title_id);
-  if (summary_out) {
-    summary_out->directory_path =
-        xe::path_to_utf8(IOSPatchesDirectory(storage_root).lexically_normal());
-    summary_out->bundled_files = patch_files.size();
-  }
-  if (!title_id) {
-    return patch_files;
-  }
-
   const std::filesystem::path patches_dir = IOSPatchesDirectory(storage_root);
-  if (!std::filesystem::exists(patches_dir) || !std::filesystem::is_directory(patches_dir)) {
-    return patch_files;
-  }
+  std::vector<patcher::PatchSourceFile> patch_files =
+      patcher::EnumeratePatchesForTitle(title_id ? patches_dir : std::filesystem::path(), title_id);
   if (summary_out) {
-    summary_out->directory_exists = true;
+    std::error_code ec;
+    summary_out->directory_path = xe::path_to_utf8(patches_dir.lexically_normal());
+    summary_out->directory_exists = std::filesystem::is_directory(patches_dir, ec);
+    summary_out->bundled_files = patcher::EnumeratePatchesForTitle({}, title_id).size();
+    summary_out->files = patch_files.size();
   }
-
-  patcher::PatchDB scratch{std::filesystem::path()};
-  for (const auto& file_info : xe::filesystem::ListFiles(patches_dir)) {
-    if (file_info.type != xe::filesystem::FileInfo::Type::kFile) {
-      continue;
-    }
-    if (summary_out) {
-      ++summary_out->scanned_files;
-    }
-
-    const std::string filename = xe::path_to_utf8(file_info.name);
-    if (!IsPatchFileName(filename)) {
-      continue;
-    }
-    if (summary_out) {
-      ++summary_out->candidate_files;
-    }
-
-    const std::filesystem::path path = file_info.path / file_info.name;
-    const std::string toml_content = ReadTextFile(path);
-    patcher::PatchFileEntry entry = scratch.ReadPatchFromString(filename, toml_content);
-    if (entry.title_id == static_cast<uint32_t>(-1)) {
-      if (summary_out) {
-        ++summary_out->parse_failures;
-      }
-      continue;
-    }
-    if (entry.title_id != title_id) {
-      if (summary_out) {
-        ++summary_out->title_mismatches;
-      }
-      continue;
-    }
-    entry.filename = filename;
-    if (summary_out) {
-      ++summary_out->matching_files;
-    }
-
-    patcher::PatchSourceFile local_patch_file;
-    local_patch_file.filename = filename;
-    local_patch_file.toml_content = toml_content;
-    local_patch_file.entry = std::move(entry);
-
-    auto existing = std::find_if(patch_files.begin(), patch_files.end(),
-                                 [&](const patcher::PatchSourceFile& candidate) {
-                                   return candidate.filename == local_patch_file.filename;
-                                 });
-    if (existing != patch_files.end()) {
-      *existing = std::move(local_patch_file);
-    } else {
-      patch_files.push_back(std::move(local_patch_file));
-    }
-  }
-
   return patch_files;
 }
 
-std::vector<std::string> SplitPatchLines(const std::string& source_text) {
-  std::vector<std::string> lines;
-  std::stringstream stream(source_text);
-  std::string line;
-  while (std::getline(stream, line)) {
-    lines.push_back(std::move(line));
-  }
-  if (!source_text.empty() && source_text.back() == '\n') {
-    lines.emplace_back();
-  }
-  return lines;
-}
-
-bool UpdatePatchEnabledLine(std::vector<std::string>* lines, size_t patch_index, bool new_value) {
-  if (!lines) {
-    return false;
-  }
-
-  static const std::regex patch_header(R"(^\s*\[\[patch\]\]\s*$)");
-  static const std::regex section_header(R"(^\s*\[([^\[\]]+)\]\s*$)");
-  static const std::regex is_enabled(R"(^\s*is_enabled\s*=\s*(.+))");
-  static const std::regex comment_line(R"(^\s*#.*)");
-  static const std::regex value_regex(R"((^\s*is_enabled\s*=\s*)(true|false)(.*)$)");
-
-  std::vector<size_t> enabled_lines;
-  bool in_patch = false;
-  for (size_t i = 0; i < lines->size(); ++i) {
-    const std::string& line = (*lines)[i];
-    if (std::regex_match(line, comment_line)) {
-      continue;
-    }
-    if (std::regex_match(line, patch_header)) {
-      in_patch = true;
-      continue;
-    }
-    if (std::regex_match(line, section_header)) {
-      in_patch = false;
-      continue;
-    }
-    if (in_patch && std::regex_search(line, is_enabled)) {
-      enabled_lines.push_back(i);
-    }
-  }
-  if (patch_index >= enabled_lines.size()) {
-    return false;
-  }
-
-  std::smatch match;
-  std::string& line = (*lines)[enabled_lines[patch_index]];
-  if (!std::regex_match(line, match, value_regex)) {
-    return false;
-  }
-  line = match[1].str() + (new_value ? "true" : "false") + match[3].str();
-  return true;
-}
-
-std::string JoinPatchLines(const std::vector<std::string>& lines) {
-  std::stringstream stream;
-  for (size_t i = 0; i < lines.size(); ++i) {
-    stream << lines[i];
-    if (i + 1 < lines.size()) {
-      stream << '\n';
-    }
-  }
-  return stream.str();
-}
-
-bool WritePatchTextAtomically(const std::filesystem::path& path, const std::string& text,
-                              std::string* status) {
-  std::error_code ec;
-  std::filesystem::create_directories(path.parent_path(), ec);
-  if (ec) {
-    if (status) {
-      *status = "Failed creating patch directory: " + ec.message();
-    }
-    return false;
-  }
-
-  std::filesystem::path temp_path = path;
-  temp_path += ".tmp";
-  {
-    std::ofstream out(temp_path, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) {
-      if (status) {
-        *status = "Failed opening patch file for writing.";
-      }
-      return false;
-    }
-    out << text;
-    out.close();
-    if (!out) {
-      std::filesystem::remove(temp_path, ec);
-      if (status) {
-        *status = "Failed writing patch file.";
-      }
-      return false;
-    }
-  }
-
-  std::filesystem::rename(temp_path, path, ec);
-  if (ec) {
-    std::filesystem::remove(temp_path, ec);
-    if (status) {
-      *status = "Failed replacing patch file: " + ec.message();
-    }
-    return false;
-  }
-  if (status) {
-    *status = "Saved. Takes effect on next launch.";
-  }
-  return true;
-}
-
-ui::IOSPatchFileSummary BuildIOSPatchFileSummary(const patcher::PatchSourceFile& bundled,
-                                                 const std::filesystem::path& storage_root) {
+ui::IOSPatchFileSummary BuildIOSPatchFileSummary(const patcher::PatchSourceFile& bundled) {
   ui::IOSPatchFileSummary summary;
   summary.title_id = bundled.entry.title_id;
   summary.filename = bundled.filename;
   summary.display_name = DisplayNameForPatchFile(bundled);
   summary.title_name = bundled.entry.title_name;
 
-  const std::filesystem::path storage_path = IOSPatchStoragePath(storage_root, bundled);
-  std::string source_text =
-      std::filesystem::exists(storage_path) ? ReadTextFile(storage_path) : bundled.toml_content;
+  // With the user's switches (EnumerateIOSPatchFilesForTitle).
   toml::table root;
   try {
-    root = toml::parse(source_text);
+    root = toml::parse(bundled.toml_content);
   } catch (const std::exception& e) {
     XELOGE("iOS patches: failed to parse {}: {}", xe::strip_pii(bundled.filename),
            xe::strip_pii(e.what()));
@@ -452,9 +218,9 @@ ui::IOSPatchFileSummary BuildIOSPatchFileSummary(const patcher::PatchSourceFile&
     if (auto value = (*table)["author"].value<std::string>()) {
       patch.author = *value;
     }
-    if (auto value = (*table)["is_enabled"].value<bool>()) {
-      patch.is_enabled = *value;
-    }
+    // A patch that turns on by itself (aspect_auto) shows as on until the user turns it off.
+    patch.is_enabled =
+        (*table)["is_enabled"].value_or(false) || (*table)["aspect_auto"].value_or(false);
     summary.patches.push_back(std::move(patch));
   }
   return summary;
@@ -671,6 +437,8 @@ class EmulatorAppIOS final : public xe::ui::WindowedApp {
   static std::vector<std::unique_ptr<hid::InputDriver>> CreateInputDrivers(ui::Window* window);
 
   std::unique_ptr<Emulator> emulator_;
+  // Width / height of the area the game is shown in, from the view's layout.
+  double display_aspect_ = 0.0;
   std::optional<std::vector<kernel::xam::GamerPicture>> gamer_pictures_;
   std::filesystem::path storage_root_;
   std::unique_ptr<ui::Window> window_;
@@ -799,7 +567,7 @@ bool EmulatorAppIOS::OnInitialize() {
 
   // Create storage directories if they don't exist.
   std::filesystem::create_directories(storage_root);
-  EnsureIOSPatchesDirectoryExposed(storage_root);
+  PrepareIOSPatchesDirectory(storage_root);
   XELOGI("iOS: Storage root: {}", xe::strip_pii(xe::path_to_utf8(storage_root)));
 
   config::SetupConfig(storage_root);
@@ -834,6 +602,11 @@ bool EmulatorAppIOS::OnInitialize() {
 
   // Create the emulator instance.
   emulator_ = std::make_unique<Emulator>("", storage_root, content_root, cache_root);
+  emulator_->SetDisplayAspect(display_aspect_);
+  emulator_->on_fill_aspect_changed.AddListener([this](double) {
+    // The view's frame follows the ratio the title draws at.
+    static_cast<ui::IOSWindowedAppContext&>(app_context()).NotifyGuestDisplayAspectRatioChanged();
+  });
 
   emulator_->set_on_exit_to_dashboard([this]() {
     // A game the dashboard started goes back to it, as on a console, and so
@@ -1050,6 +823,12 @@ bool EmulatorAppIOS::OnInitialize() {
     config::SaveGameConfigSetting(emulator_.get(), "Display", "present_letterbox", enabled);
   });
 
+  ios_context.set_display_aspect_callback([this](double aspect) {
+    display_aspect_ = aspect;
+    if (emulator_) {
+      emulator_->SetDisplayAspect(aspect);
+    }
+  });
   ios_context.set_guest_display_aspect_ratio_callback([this]() {
     auto* graphics_system = emulator_ ? emulator_->graphics_system() : nullptr;
     return graphics_system ? graphics_system->GetScaledAspectRatio()
@@ -1757,7 +1536,7 @@ bool EmulatorAppIOS::OnInitialize() {
     auto patch_files = EnumerateIOSPatchFilesForTitle(storage_root, title_id);
     summaries.reserve(patch_files.size());
     for (const auto& patch_file : patch_files) {
-      summaries.push_back(BuildIOSPatchFileSummary(patch_file, storage_root));
+      summaries.push_back(BuildIOSPatchFileSummary(patch_file));
     }
     std::sort(summaries.begin(), summaries.end(),
               [](const ui::IOSPatchFileSummary& a, const ui::IOSPatchFileSummary& b) {
@@ -1806,15 +1585,18 @@ bool EmulatorAppIOS::OnInitialize() {
       return false;
     }
 
-    const std::filesystem::path storage_path = IOSPatchStoragePath(storage_root, *patch_file_it);
-    std::string source_text = std::filesystem::exists(storage_path) ? ReadTextFile(storage_path)
-                                                                    : patch_file_it->toml_content;
-    std::vector<std::string> lines = SplitPatchLines(source_text);
-    if (!UpdatePatchEnabledLine(&lines, patch_index, enabled)) {
+    // The switch is the user's, saved apart from the file (switches.toml), so a newer file keeps
+    // it.
+    const auto& patches = patch_file_it->entry.patch_info;
+    if (patch_index >= patches.size() ||
+        !patcher::SaveSwitch(IOSPatchesDirectory(storage_root),
+                             xe::path_to_utf8(xe::to_path(filename).filename()),
+                             patches[patch_index].patch_name, enabled)) {
       set_status("Failed updating patch state.");
       return false;
     }
-    return WritePatchTextAtomically(storage_path, JoinPatchLines(lines), status_out);
+    set_status("Saved. Takes effect on next launch.");
+    return true;
   });
 
   XELOGI("iOS: EmulatorAppIOS initialized successfully");

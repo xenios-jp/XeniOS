@@ -21,6 +21,12 @@ DECLARE_bool(guest_display_refresh_cap);
 
 DECLARE_uint32(framerate_limit);
 
+// Whether guest vblanks come at the console's rate: guest_display_refresh_cap,
+// unless the running title's patches lift it (refresh_cap = false in a patch).
+bool IsGuestDisplayRefreshCapped();
+bool IsGuestDisplayRefreshCapLifted();
+void LiftGuestDisplayRefreshCap(bool lift);
+// The user's choice, which also ends a patch's.
 void SetGuestDisplayRefreshCap(bool value);
 void SetFramerateLimit(uint32_t value);
 
@@ -55,6 +61,10 @@ DECLARE_bool(occlusion_query_viz);
 uint32_t GetGuestVblankRateHz();
 
 DECLARE_int32(anisotropic_override);
+
+DECLARE_string(postprocess_antialiasing);
+// Writes it into the global config. Only the file defining a setting can.
+void SavePostprocessAntialiasing(const std::string& value);
 
 DECLARE_bool(disassemble_pm4);
 

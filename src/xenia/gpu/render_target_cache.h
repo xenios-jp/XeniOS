@@ -395,6 +395,11 @@ class RenderTargetCache {
     assert_not_zero(draw_resolution_scale_y);
   }
 
+  // Changes the EDRAM size, dropping every render target and what the EDRAM
+  // holds. Nothing may still use them, and the implementation replaces its own
+  // EDRAM storage.
+  void SetEdramTileCount(uint32_t edram_tile_count);
+
   const RegisterFile& register_file() const { return register_file_; }
   // The CPU-evaluated positions and extent of the draw being updated, for
   // recognizing full-target clear quads.

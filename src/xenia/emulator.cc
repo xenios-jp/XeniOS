@@ -36,8 +36,10 @@
 #include "xenia/cpu/backend/code_cache.h"
 #include "xenia/cpu/backend/null_backend.h"
 #include "xenia/cpu/cpu_flags.h"
+#include "xenia/cpu/raw_module.h"
 #include "xenia/cpu/thread_state.h"
 #include "xenia/gpu/command_processor.h"
+#include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/hid/input_driver.h"
 #include "xenia/hid/input_system.h"
@@ -68,6 +70,7 @@
 #include "xenia/ui/file_picker.h"
 #include "xenia/ui/imgui_dialog.h"
 #include "xenia/ui/imgui_drawer.h"
+#include "xenia/ui/presenter.h"
 #include "xenia/ui/window.h"
 #include "xenia/ui/windowed_app_context.h"
 #include "xenia/vfs/device.h"
@@ -204,6 +207,8 @@ DEFINE_int32(priority_class, 0,
 DECLARE_int32(console_type);
 DECLARE_bool(xam_dialogs_auto_answer);
 
+DECLARE_path(patches_dir);
+
 namespace xe {
 using namespace xe::literals;
 
@@ -268,6 +273,20 @@ Emulator::Emulator(const std::filesystem::path& command_line,
 #endif
 }
 
+void Emulator::SetDisplayAspect(double aspect) {
+  display_aspect_ = aspect;
+  if (patcher_) {
+    patcher_->SetDisplayAspect(aspect);
+  }
+}
+
+std::filesystem::path Emulator::patches_path() const {
+  if (!cvars::patches_dir.empty()) {
+    return cvars::patches_dir;
+  }
+  return storage_root_ / "patches";
+}
+
 Emulator::~Emulator() { Shutdown(); }
 
 void Emulator::Shutdown() {
@@ -325,6 +344,50 @@ void Emulator::Shutdown() {
 uint32_t Emulator::main_thread_id() {
   return main_thread_ ? main_thread_->thread_id() : 0;
 }
+
+// When the screen's shape changes while a game with a screen-fill patch runs,
+// the frames the game had already drawn are not shown, nor this many after
+// them (the last good frame stays up): they were drawn for the old shape or
+// half-way through the change.
+constexpr uint32_t kScreenFillHoldFrames = 8;
+
+class Emulator::PatcherDelegate : public patcher::Patcher::Delegate {
+ public:
+  explicit PatcherDelegate(Emulator* emulator) : emulator_(*emulator) {}
+
+  bool SetUpExtendedEdram(bool needed) override {
+    return emulator_.graphics_system_ &&
+           emulator_.graphics_system_->SetUpTitleEdram(needed);
+  }
+  void OnFillAspect(double aspect) override {
+    if (emulator_.graphics_system_) {
+      emulator_.graphics_system_->SetFillAspect(aspect, kScreenFillHoldFrames);
+    }
+    emulator_.on_fill_aspect_changed(aspect);
+  }
+  uint32_t AllocateCode(uint32_t near, uint32_t size,
+                        const std::string& name) override {
+    // Patch code runs like the game's: it has to be in a module.
+    BaseHeap* heap = emulator_.memory_->LookupHeap(near);
+    uint32_t address = 0;
+    if (!heap ||
+        !heap->AllocRange(near, near + 0x1000000, size, heap->page_size(),
+                          kMemoryAllocationReserve | kMemoryAllocationCommit,
+                          kMemoryProtectRead | kMemoryProtectWrite, false,
+                          &address)) {
+      return 0;
+    }
+    auto module = std::make_unique<cpu::RawModule>(emulator_.processor_.get());
+    module->set_name(name);
+    module->set_executable(true);
+    module->SetAddressRange(address, size);
+    emulator_.processor_->AddModule(std::move(module));
+    return address;
+  }
+
+ private:
+  Emulator& emulator_;
+};
 
 X_STATUS Emulator::Setup(
     ui::Window* display_window, ui::ImGuiDrawer* imgui_drawer,
@@ -444,6 +507,9 @@ X_STATUS Emulator::Setup(
   file_system_ = std::make_unique<xe::vfs::VirtualFileSystem>();
 
   patcher_ = std::make_unique<xe::patcher::Patcher>(patches_path());
+  patcher_delegate_ = std::make_unique<PatcherDelegate>(this);
+  patcher_->SetDelegate(patcher_delegate_.get());
+  patcher_->SetDisplayAspect(display_aspect_);
 
   XELOGI("{}: Initializing Kernel...", __func__);
   // Shared kernel state.

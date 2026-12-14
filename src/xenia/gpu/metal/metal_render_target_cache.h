@@ -379,6 +379,9 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // Restore EDRAM contents from snapshot (for trace playback), matching
   // D3D12RenderTargetCache::RestoreEdramSnapshot.
   void RestoreEdramSnapshot(const void* snapshot, size_t size_bytes);
+  // Changes the EDRAM size (RenderTargetCache::SetEdramTileCount). All GPU work
+  // has completed. False if the new buffer couldn't be made.
+  bool SetExtendedEdram(bool extended);
 
   MTL::Buffer* GetEdramBuffer() const { return edram_buffer_; }
 
@@ -811,6 +814,7 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
       xenos::DepthRenderTargetFormat format) const;
 
   // EDRAM compute shader setup
+  bool CreateEdramBuffer();
   bool InitializeEdramComputeShaders();
   void ShutdownEdramComputeShaders();
 

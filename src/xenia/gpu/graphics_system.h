@@ -10,6 +10,7 @@
 #ifndef XENIA_GPU_GRAPHICS_SYSTEM_H_
 #define XENIA_GPU_GRAPHICS_SYSTEM_H_
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -123,8 +124,71 @@ class GraphicsSystem {
   static std::pair<uint16_t, uint16_t> GetInternalDisplayResolution();
 
   std::pair<uint32_t, uint32_t> GetScaledAspectRatio() const {
+    // A screen-fill patch makes the title draw its 16:9 frame for a wider
+    // screen; the frame is shown at that ratio.
+    const uint32_t fill_x = fill_aspect_x_.load(std::memory_order_acquire);
+    if (fill_x) {
+      return {fill_x, kFillAspectY};
+    }
     return {scaled_aspect_x_, scaled_aspect_y_};
   };
+  // The ratio screen-fill patches widened the title to, or 0 for none.
+  // |settle_frames|: how many of the title's frames are kept back after the
+  // ones it had already drawn when the ratio changed (see ShowSwappedFrame).
+  void SetFillAspect(double aspect, uint32_t settle_frames = 0) {
+    const uint32_t fill_x =
+        aspect > 0.0 ? uint32_t(aspect * kFillAspectY + 0.5) : 0;
+    // Held back first: a swap that sees the new ratio then also sees the hold.
+    if (fill_aspect_x_.load(std::memory_order_relaxed) != fill_x &&
+        settle_frames) {
+      const uint64_t swap = swaps_requested_.load(std::memory_order_relaxed);
+      HoldFramesUntil(swap + settle_frames);
+      fill_watch_until_.store(swap + kFillWatchFrames,
+                              std::memory_order_relaxed);
+    }
+    fill_aspect_x_.store(fill_x, std::memory_order_release);
+  }
+  // Sets up the EDRAM for a title about to start, of which |needs_extended|
+  // says whether one of its patches draws frames larger than the console's
+  // 10 MB hold. Returns whether it gets the 40 MB one (cvar edram_tile_count;
+  // not every backend has it).
+  bool SetUpTitleEdram(bool needs_extended);
+  // The title asked for a swap (VdSwap): every frame up to this one was drawn
+  // with what guest memory held until now.
+  void NoteSwapRequested() {
+    swaps_requested_.fetch_add(1, std::memory_order_relaxed);
+  }
+  // The title set its display up again (a device reset). After a change of
+  // ratio that is the title rebuilding its frame at a new size: the frame it
+  // is drawing and the next ones are not shown.
+  void NoteDisplayReset() {
+    const uint64_t swap = swaps_requested_.load(std::memory_order_relaxed);
+    if (swap < fill_watch_until_.load(std::memory_order_relaxed)) {
+      HoldFramesUntil(swap + 1 + kFillResizeSettle);
+    }
+  }
+  // The command processor reached a swap; in the same order.
+  void NoteSwapProcessed() { ++swaps_processed_; }
+  // Whether the frame being swapped is to be shown (command processor, after
+  // NoteSwapProcessed, and after GetScaledAspectRatio for the same frame, so
+  // that no old frame gets the new ratio). Not shown after the screen-fill
+  // ratio changed: the frames the title drew before the change (they would be
+  // stretched to the new shape), the next few, and, for a while after the
+  // change, the frames around a device reset or a change of frame size, when a
+  // title rebuilds its render targets and its exposure and blur history start
+  // again (Halo 3: a garbage frame, a bright one, then two with the pause
+  // screen's blur not yet rebuilt). The last good frame stays up, at its own
+  // ratio.
+  bool ShowSwappedFrame(uint32_t width, uint32_t height) {
+    const uint64_t swap = swaps_processed_;
+    const bool resized = width != seen_width_ || height != seen_height_;
+    seen_width_ = width;
+    seen_height_ = height;
+    if (resized && swap < fill_watch_until_.load(std::memory_order_relaxed)) {
+      HoldFramesUntil(swap + kFillResizeSettle);
+    }
+    return swap > fill_hold_until_.load(std::memory_order_relaxed);
+  }
   void SetScaledAspectRatio(uint32_t x, uint32_t y) {
     scaled_aspect_x_ = x;
     scaled_aspect_y_ = y;
@@ -177,6 +241,27 @@ class GraphicsSystem {
 
   bool paused_ = false;
 
+  static constexpr uint32_t kFillAspectY = 9000;
+  // Frames kept back after a frame of a new size or a device reset, and for
+  // how many frames after a change of ratio those are looked for.
+  static constexpr uint64_t kFillResizeSettle = 3;
+  static constexpr uint64_t kFillWatchFrames = 60;
+  void HoldFramesUntil(uint64_t swap) {
+    uint64_t held = fill_hold_until_.load(std::memory_order_relaxed);
+    while (held < swap && !fill_hold_until_.compare_exchange_weak(
+                              held, swap, std::memory_order_relaxed)) {
+    }
+  }
+  std::atomic<uint32_t> fill_aspect_x_{0};
+  // Swaps the title has asked for, the number of the last one kept back after
+  // a change of ratio, and the one the watch for resets and new sizes ends at.
+  std::atomic<uint64_t> swaps_requested_{0};
+  std::atomic<uint64_t> fill_hold_until_{0};
+  std::atomic<uint64_t> fill_watch_until_{0};
+  // Command processor thread only.
+  uint64_t swaps_processed_ = 0;
+  uint32_t seen_width_ = 0;
+  uint32_t seen_height_ = 0;
   uint32_t scaled_aspect_x_ = 0;
   uint32_t scaled_aspect_y_ = 0;
 

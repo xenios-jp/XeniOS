@@ -75,6 +75,11 @@ DECLARE_string(apu);
 DECLARE_string(gpu);
 
 #define HID_OPTIONS "[sdl, nop]"
+DEFINE_string(window_size, "",
+              "Size of the game window's picture area, as WxH (such as "
+              "1311x603). Empty: the internal display resolution.",
+              "Display");
+
 DEFINE_string(hid, "sdl", "Input system. Use: " HID_OPTIONS, "HID");
 
 DEFINE_path(
@@ -659,8 +664,18 @@ bool EmulatorApp::OnInitialize() {
 #endif
 
   auto res = xe::gpu::GraphicsSystem::GetInternalDisplayResolution();
-  emulator_window_ = EmulatorWindow::Create(emulator_.get(), app_context(),
-                                            res.first, res.second);
+  std::pair<uint32_t, uint32_t> window_size(res.first, res.second);
+  if (!cvars::window_size.empty()) {
+    uint32_t w = 0, h = 0;
+    if (std::sscanf(cvars::window_size.c_str(), "%ux%u", &w, &h) == 2 && w &&
+        h) {
+      window_size = {w, h};
+    } else {
+      XELOGW("window_size \"{}\" is not WxH", cvars::window_size);
+    }
+  }
+  emulator_window_ = EmulatorWindow::Create(
+      emulator_.get(), app_context(), window_size.first, window_size.second);
   if (!emulator_window_) {
     XELOGE("Failed to create the main emulator window");
     return false;

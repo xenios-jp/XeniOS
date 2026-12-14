@@ -162,8 +162,23 @@ bool MetalRenderTargetCache::Initialize() {
          : gamma_render_target_as_unorm16_ ? "16-bit linear"
                                            : "8-bit gamma");
 
-  // Create the EDRAM buffer.
-  //
+  if (!CreateEdramBuffer()) {
+    return false;
+  }
+  // Initialize EDRAM compute shaders
+  if (!InitializeEdramComputeShaders()) {
+    XELOGE(
+        "MetalRenderTargetCache: Failed to initialize EDRAM compute shaders");
+    return false;
+  }
+
+  // Initialize base class
+  InitializeCommon();
+
+  return true;
+}
+
+bool MetalRenderTargetCache::CreateEdramBuffer() {
   // The guest has 10 MiB of EDRAM for samples, but with host resolution
   // scaling enabled the compute path addresses a scaled EDRAM layout (the
   // shaders multiply the tile dimensions by resolution_scale_x/y). The buffer
@@ -211,17 +226,23 @@ bool MetalRenderTargetCache::Initialize() {
       }
     }
   }
-  // Initialize EDRAM compute shaders
-  if (!InitializeEdramComputeShaders()) {
-    XELOGE(
-        "MetalRenderTargetCache: Failed to initialize EDRAM compute shaders");
-    return false;
-  }
-
-  // Initialize base class
-  InitializeCommon();
-
   return true;
+}
+
+bool MetalRenderTargetCache::SetExtendedEdram(bool extended) {
+  ClearCache();
+  SetEdramTileCount(extended ? xenos::kEdramTileCountMax
+                             : xenos::kEdramTileCount);
+  tile_transfer_records_.assign(edram_tile_count(), TileTransferRecord());
+  if (edram_snapshot_download_buffer_) {
+    edram_snapshot_download_buffer_->release();
+    edram_snapshot_download_buffer_ = nullptr;
+  }
+  if (edram_buffer_) {
+    edram_buffer_->release();
+    edram_buffer_ = nullptr;
+  }
+  return CreateEdramBuffer();
 }
 
 void MetalRenderTargetCache::Shutdown(bool from_destructor) {

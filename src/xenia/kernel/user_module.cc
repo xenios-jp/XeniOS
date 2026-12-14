@@ -346,6 +346,12 @@ X_STATUS UserModule::Unload() {
     return X_STATUS_SUCCESS;
   }
 
+  if (module_format_ == kModuleFormatXex && processor_module_) {
+    if (patcher::Patcher* patcher = kernel_state()->emulator()->patcher()) {
+      patcher->ForgetFillPatches(xex_module()->base_address(),
+                                 xex_module()->image_size());
+    }
+  }
   if (module_format_ == kModuleFormatXex && processor_module_ &&
       xex_module()->Unload()) {
     OnUnload();

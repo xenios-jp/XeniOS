@@ -363,6 +363,9 @@ dword_result_t VdInitializeScalerCommandBuffer_entry(
                         // sources from.
     dword_t dest_count  // Count in words.
 ) {
+  if (auto graphics_system = kernel_state()->emulator()->graphics_system()) {
+    graphics_system->NoteDisplayReset();
+  }
   // The console fills this with scaler register writes the title submits to the
   // GPU, so the source rect travels the same way.
   namespace xenos = xe::gpu::xenos;
@@ -508,6 +511,9 @@ void VdSwap_entry(
   // that we could simulate it, though due to TCR I bet all games need to
   // use this method.
   buffer_ptr.Zero(64 * 4);
+  if (auto graphics_system = kernel_state()->emulator()->graphics_system()) {
+    graphics_system->NoteSwapRequested();
+  }
 
   uint32_t offset = 0;
   auto dwords = buffer_ptr.as_array<uint32_t>();

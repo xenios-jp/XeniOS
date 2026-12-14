@@ -22,6 +22,7 @@
 #include "xenia/config.h"
 #include "xenia/gpu/command_processor.h"
 #include "xenia/gpu/gpu_flags.h"
+#include "xenia/gpu/render_target_cache.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/ui/graphics_provider.h"
 #include "xenia/ui/window.h"
@@ -216,7 +217,7 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
               // false: Fire vblanks limited by framerate_limit or 1ms
               // Note: framerate_limit is handled separately at IssueSwap for
               // host presentation throttling
-              bool refresh_cap_enabled = cvars::guest_display_refresh_cap;
+              bool refresh_cap_enabled = IsGuestDisplayRefreshCapped();
 
               if (refresh_cap_enabled) {
                 const uint32_t vblank_hz = GetGuestVblankRateHz();
@@ -514,6 +515,16 @@ float GraphicsSystem::GetFramesPerSecond() const {
 void GraphicsSystem::ClearCaches() {
   command_processor_->CallInThread(
       [&]() { command_processor_->ClearCaches(); });
+}
+
+bool GraphicsSystem::SetUpTitleEdram(bool needs_extended) {
+  const bool extended =
+      command_processor_->SupportsExtendedEdram() &&
+      (cvars::edram_tile_count == "extended" ||
+       (cvars::edram_tile_count != "standard" && needs_extended));
+  command_processor_->CallInThread(
+      [this, extended]() { command_processor_->SetExtendedEdram(extended); });
+  return extended;
 }
 
 void GraphicsSystem::InvalidateGpuMemory() {

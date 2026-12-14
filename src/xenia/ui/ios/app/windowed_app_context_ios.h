@@ -99,11 +99,8 @@ struct IOSPatchDiscoverySummary {
   std::string directory_path;
   bool directory_exists = false;
   size_t bundled_files = 0;
-  size_t scanned_files = 0;
-  size_t candidate_files = 0;
-  size_t matching_files = 0;
-  size_t parse_failures = 0;
-  size_t title_mismatches = 0;
+  // The title's files: the bundled ones and the user's.
+  size_t files = 0;
 };
 
 class IOSWindowedAppContext final : public WindowedAppContext {
@@ -170,6 +167,7 @@ class IOSWindowedAppContext final : public WindowedAppContext {
       const std::string&, const std::string&, const std::string&, size_t, std::string*, bool*)>;
   using GameplayInputBlockedCallback = std::function<void(bool)>;
   using GuestDisplayAspectRatioCallback = std::function<std::pair<uint32_t, uint32_t>()>;
+  using DisplayAspectCallback = std::function<void(double aspect)>;
   using GuestDisplayRefreshCapGetter = std::function<bool()>;
   using GuestDisplayRefreshCapSetter = std::function<void(bool)>;
   using PresentLetterboxGetter = std::function<bool()>;
@@ -484,6 +482,16 @@ class IOSWindowedAppContext final : public WindowedAppContext {
     return guest_display_aspect_ratio_callback_();
   }
   void NotifyGuestDisplayAspectRatioChanged() const;
+  // The view controller reports the width / height of the area the game is
+  // shown in on every layout (rotation, Split View, external display).
+  void set_display_aspect_callback(DisplayAspectCallback callback) {
+    display_aspect_callback_ = std::move(callback);
+  }
+  void NotifyDisplayAspect(double aspect) const {
+    if (display_aspect_callback_) {
+      display_aspect_callback_(aspect);
+    }
+  }
 
   // Callback invoked when the view layout changes (rotation, resize, etc.).
   using LayoutChangedCallback = std::function<void()>;
@@ -614,6 +622,7 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   PresentLetterboxGetter present_letterbox_getter_;
   PresentLetterboxSetter present_letterbox_setter_;
   GuestDisplayAspectRatioCallback guest_display_aspect_ratio_callback_;
+  DisplayAspectCallback display_aspect_callback_;
   LayoutChangedCallback layout_changed_callback_;
   EmulationPauseCallback emulation_pause_callback_;
   LiveSettingsApplyCallback live_settings_apply_callback_;

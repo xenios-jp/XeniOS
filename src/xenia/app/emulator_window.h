@@ -90,6 +90,8 @@ class EmulatorWindow {
   GameLibrary* game_library() const { return game_library_.get(); }
   ui::WindowedAppContext& app_context() const { return app_context_; }
   ui::Window* window() const { return window_.get(); }
+  // Tells screen-fill patches the window's width / height.
+  void UpdateHostAspect();
   ui::ImGuiDrawer* imgui_drawer() const { return imgui_drawer_.get(); }
 
   ui::Presenter* GetGraphicsSystemPresenter() const;
