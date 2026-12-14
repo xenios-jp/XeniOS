@@ -923,11 +923,11 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
                   : NSLocalizedString(@"Public Lobby", @"game page: System Link row");
     }
     case XeniaIOSGameActionLaunchDisc:
-      return disc_labels_.count
-                 ? [NSString localizedStringWithFormat:NSLocalizedString(
-                                                           @"%lu Discs",
-                                                           @"game page: Launch Disc row"),
-                                                       (unsigned long)disc_labels_.count]
+      return self.discCount > 1
+                 ? [NSString
+                       localizedStringWithFormat:NSLocalizedString(@"%lu Discs",
+                                                                   @"game page: Launch Disc row"),
+                                                 (unsigned long)self.discCount]
                  : nil;
     default:
       return nil;

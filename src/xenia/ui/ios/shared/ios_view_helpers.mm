@@ -13,6 +13,7 @@
 
 #include <cmath>
 
+#include "xenia/app/game_title_db.h"
 #import "xenia/ui/ios/shared/ios_art_wash.h"
 #import "xenia/ui/ios/shared/ios_glass_card.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
@@ -29,6 +30,11 @@ NSString* XEFormatTitleIDHexUpper(uint32_t title_id) {
 
 NSString* XEFormatTitleIDHexLower(uint32_t title_id) {
   return [NSString stringWithFormat:@"%08x", title_id];
+}
+
+NSString* xe_ios_public_game_name(uint32_t title_id) {
+  const xe::app::GameTitleInfo* info = title_id ? xe::app::GetGameTitleInfo(title_id) : nullptr;
+  return info && !info->name.empty() ? ToNSString(info->name) : nil;
 }
 
 UIColor* XEColorFromHexRGB(uint32_t rgb) {

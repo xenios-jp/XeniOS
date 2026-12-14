@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "third_party/fmt/include/fmt/format.h"
+#include "xenia/app/game_title_db.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/filesystem_mac.h"
 #include "xenia/base/logging.h"
@@ -268,8 +269,14 @@ std::string DescribeErrorForLog(NSError* error) {
     }
     text += [error.domain UTF8String];
     text += " " + std::to_string(error.code);
+    // Foundation's descriptions quote the file or folder by name.
     if (error.localizedDescription) {
-      text += " '" + xe::strip_pii([error.localizedDescription UTF8String]) + "'";
+      NSString* description = [error.localizedDescription
+          stringByReplacingOccurrencesOfString:@"\u201c[^\u201d]*\u201d"
+                                    withString:@"\u201c<name>\u201d"
+                                       options:NSRegularExpressionSearch
+                                         range:NSMakeRange(0, error.localizedDescription.length)];
+      text += " '" + xe::strip_pii([description UTF8String]) + "'";
     }
     error = error.userInfo[NSUnderlyingErrorKey];
   }
@@ -1322,7 +1329,9 @@ namespace {
 NSString* const kScanCacheVersionKey = @"version";
 NSString* const kScanCacheGamesKey = @"games";
 // 2: games carry original_xbox, and same-numbered discs their own labels.
-constexpr int kScanCacheVersion = 2;
+// 4: names ranked by where they come from, discs counted once.
+// 5: games' own names, from their executables.
+constexpr int kScanCacheVersion = 5;
 
 NSString* ScanCachePath() {
   NSString* caches =
@@ -1343,6 +1352,7 @@ NSDictionary* CacheDictionaryForDisc(const IOSDiscoveredGame::Disc& disc) {
     @"mid" : @(disc.media_id),
     @"dn" : @(disc.disc_number),
     @"dc" : @(disc.disc_count),
+    @"install" : @(disc.install_disc),
   };
 }
 
@@ -1354,6 +1364,8 @@ NSDictionary* CacheDictionaryForGame(const IOSDiscoveredGame& game) {
   NSMutableDictionary* dictionary = [NSMutableDictionary dictionaryWithDictionary:@{
     @"path" : StringOrEmpty(game.path.string()),
     @"title" : StringOrEmpty(game.title),
+    @"titlesrc" : @(static_cast<uint8_t>(game.title_source)),
+    @"install" : @(game.install_disc),
     @"system" : @(static_cast<uint8_t>(game.system)),
     @"xb" : @(game.original_xbox),
     @"ct" : @(static_cast<uint32_t>(game.content_type)),
@@ -1387,6 +1399,9 @@ bool GameFromCacheDictionary(NSDictionary* dictionary, IOSDiscoveredGame* game) 
     return false;
   }
   game->title = StdString(dictionary[@"title"]);
+  game->title_source =
+      static_cast<xe::app::GameTitleSource>(UInt8FromObject(dictionary[@"titlesrc"]));
+  game->install_disc = [dictionary[@"install"] boolValue];
   game->system = static_cast<IOSGameSystem>(UInt8FromObject(dictionary[@"system"]));
   game->original_xbox = [dictionary[@"xb"] boolValue];
   game->content_type = static_cast<XContentType>(UInt32FromObject(dictionary[@"ct"]));
@@ -1419,6 +1434,7 @@ bool GameFromCacheDictionary(NSDictionary* dictionary, IOSDiscoveredGame* game) 
       disc.media_id = UInt32FromObject(disc_dictionary[@"mid"]);
       disc.disc_number = UInt8FromObject(disc_dictionary[@"dn"]);
       disc.disc_count = UInt8FromObject(disc_dictionary[@"dc"]);
+      disc.install_disc = [disc_dictionary[@"install"] boolValue];
       game->discs.push_back(std::move(disc));
     }
   }
@@ -1601,8 +1617,7 @@ std::error_code ListLinkedFolder(const std::filesystem::path& folder, bool log,
       if (++shown > 5) {
         break;
       }
-      XELOGI("iOS library scan: entry '{}' is a {}{}; {}",
-             xe::strip_pii(entry.path.filename().string()),
+      XELOGI("iOS library scan: entry {} is a {}{}; {}", shown,
              entry.type == Type::kFolder ? "folder"
              : entry.type == Type::kFile ? "file"
                                          : "thing of unknown type",
@@ -1698,9 +1713,7 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
         [[[XeniaIOSExternalLibraryAccess alloc] initWithURL:url] autorelease];
     [external_accesses addObject:access];
     NSString* name = ExternalLibraryRecordName(record, url);
-    XELOGD("iOS library scan: linked external root name='{}' path='{}' "
-           "stale={}",
-           name ? xe::strip_pii([name UTF8String]) : "",
+    XELOGD("iOS library scan: linked external root path='{}' stale={}",
            url.path ? xe::strip_pii([url.path UTF8String]) : "", BoolForLog(stale));
     const std::string path([url.path UTF8String]);
     scan_roots.push_back({path, true, IsNetworkSharePath(path), url,
@@ -1708,8 +1721,14 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
   }
 
   std::set<std::filesystem::path> seen_paths;
+  // Keyed by the game, not by one of its title IDs: a disc, its installed
+  // package and a re-release each carry their own, which the title database
+  // lists as one game.
+  const auto game_key = [](uint32_t title_id) {
+    const std::vector<uint32_t>* group = xe::app::GetTitleIdGroup(title_id);
+    return group && !group->empty() ? group->front() : title_id;
+  };
   std::map<uint32_t, size_t> title_id_to_index;
-  auto last_progress = std::chrono::steady_clock::now();
   for (const auto& root : scan_roots) {
     if (stop) {
       break;
@@ -1737,11 +1756,9 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
     const bool is_documents_fallback_root =
         !root.is_external && WeaklyCanonicalOrAbsolute(root.path) == normalized_documents_root &&
         normalized_documents_root != normalized_library_root;
-    XELOGD("iOS library scan: scanning root path='{}' external={} "
-           "documents_fallback={} name='{}'",
+    XELOGD("iOS library scan: scanning root path='{}' external={} documents_fallback={}",
            xe::strip_pii(root.path.string()), BoolForLog(root.is_external),
-           BoolForLog(is_documents_fallback_root),
-           xe::strip_pii(root.external_location_name));
+           BoolForLog(is_documents_fallback_root));
 #if TARGET_OS_SIMULATOR
     // UI work in the simulator links games from the Mac into Documents.
     constexpr bool kFollowFolderSymlinks = true;
@@ -1779,8 +1796,8 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
                                                          : &described_other;
       if (root.is_network_share && !*described) {
         *described = true;
-        XELOGI("iOS library scan: network game file '{}': {}",
-               xe::strip_pii(path.filename().string()), DescribePathAccessForLog(path));
+        XELOGI("iOS library scan: network game file ({}): {}", LibraryCandidateKindForLog(path),
+               DescribePathAccessForLog(path));
       }
       const std::filesystem::path canonical_path = std::filesystem::weakly_canonical(path, ec);
       const std::filesystem::path unique_path =
@@ -1815,21 +1832,23 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
           return;
         }
         ApplyScanRootSourceToGame(&game, root);
-        if (game.title_id && title_name_cache) {
+        // An original Xbox game's run reports its certificate's name.
+        if (game.title_id && !game.original_xbox && title_name_cache) {
           NSString* key = XEFormatTitleIDHexLower(game.title_id);
           NSString* cached = [title_name_cache objectForKey:key];
           if (cached.length > 0) {
-            game.title = NormalizeGameTitleForUI(std::string([cached UTF8String]));
+            ImproveIOSGameTitle(&game, std::string([cached UTF8String]),
+                                xe::app::GameTitleSource::kGame);
           }
         }
-        XELOGD("iOS library scan: discovered title='{}' title_id={:08X} "
+        XELOGD("iOS library scan: discovered title_id={:08X} "
                "media_id={:08X} disc={}/{} content_type='{}' kind={} "
                "external={} path='{}'",
-               game.title, game.title_id, game.media_id, game.disc_number, game.disc_count,
+               game.title_id, game.media_id, game.disc_number, game.disc_count,
                game.content_type_name, LibraryCandidateKindForLog(unique_path),
                BoolForLog(game.is_external), xe::strip_pii(unique_path.string()));
         if (game.title_id) {
-          auto existing = title_id_to_index.find(game.title_id);
+          auto existing = title_id_to_index.find(game_key(game.title_id));
           if (existing != title_id_to_index.end()) {
             IOSDiscoveredGame& existing_game = games[existing->second];
             int old_priority = IOSDiscFormatPriority(existing_game.path);
@@ -1849,15 +1868,14 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
             }
             return;
           }
-          title_id_to_index[game.title_id] = games.size();
+          title_id_to_index[game_key(game.title_id)] = games.size();
         }
         ++added_games;
         games.push_back(std::move(game));
-        const auto now = std::chrono::steady_clock::now();
-        if (root.is_network_share && now - last_progress > std::chrono::seconds(1)) {
-          last_progress = now;
-          progress(games);
-        }
+        // No partial list is published: a game's name and its merge with its other
+        // copies (a disc, its package, a re-release) are only final once every
+        // folder has been read, and a list that gains, loses and renames games
+        // while it is on screen flickers. The saved list stays until this one is done.
       } else {
         ++duplicate_paths;
         XELOGD("iOS library scan: skipping duplicate path='{}'",
@@ -1906,11 +1924,11 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
       const auto ms = [](std::chrono::steady_clock::duration duration) {
         return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
       };
-      XELOGI("iOS library scan: linked folder '{}' listed {} folders in {} ms ({} ms listing, {} "
+      XELOGI("iOS library scan: linked folder ({}) listed {} folders in {} ms ({} ms listing, {} "
              "ms reading games): {} entries ({} folders, {} files), {} folders skipped, {} game "
              "folders, {} candidates, {} games, {} duplicates, {} hidden, {} not a game, {} "
              "unreadable folders, last error '{}'",
-             xe::strip_pii(root.external_location_name), walk.folders_listed,
+             root.is_network_share ? "network" : "local", walk.folders_listed,
              ms(std::chrono::steady_clock::now() - walk_start), ms(listing_time), ms(reading_time),
              walk.entries_seen, walk.folders_seen, walk.files_seen, walk.folders_pruned,
              walk.game_folders, candidate_files, added_games + merged_games, duplicate_paths,
@@ -1982,6 +2000,11 @@ std::vector<IOSDiscoveredGame> ScanIOSGameLibrary(
   @autoreleasepool {
     bool share_failed = false;
     games = ScanIOSGameLibraryImpl(title_name_cache, stop, &share_failed, progress);
+    // Show what was found, then read the names games give themselves.
+    if (progress && !stop) {
+      progress(games);
+    }
+    ReadIOSGameOwnNames(&games, stop);
     // Refresh the cached folder availability while still off the main thread.
     ListIOSExternalLibraryLocations();
     const bool stopped = stop;
@@ -2058,7 +2081,9 @@ void ApplyIOSCompatibilityDataToDiscoveredGames(
     }
     NSString* title = xe_string_from_object(info[@"title"]);
     if (title.length > 0) {
-      game.title = NormalizeGameTitleForUI(std::string([title UTF8String]));
+      // The list's names come from reports: only for games nothing else names.
+      ImproveIOSGameTitle(&game, std::string([title UTF8String]),
+                          xe::app::GameTitleSource::kCompatList);
     }
     NSDictionary* summary = xe_preferred_summary_from_compat_info(info);
     NSDictionary* source = summary ?: info;

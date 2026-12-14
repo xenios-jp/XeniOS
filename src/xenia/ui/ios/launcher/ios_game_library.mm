@@ -11,12 +11,21 @@
 
 #include "xenia/ui/ios/launcher/ios_game_library.h"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
+#include <mutex>
 #include <optional>
 #include <utility>
 
+#include "xenia/app/game_title.h"
+#include "xenia/app/game_title_db.h"
+#include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
@@ -28,6 +37,8 @@
 #include "xenia/vfs/xex_metadata.h"
 #include "xenia/vfs/zar_metadata.h"
 #include "xenia/xbox.h"
+
+DECLARE_int32(user_language);
 
 namespace xe {
 namespace ui {
@@ -186,33 +197,96 @@ NSString* NormalizeGameTitleForUI(NSString* title) {
   return [title localizedCapitalizedString];
 }
 
-bool IsUnhelpfulMetadataTitle(const std::string& title) {
-  const std::string title_lower = ToLowerAsciiCopy(title);
-  if (title_lower.empty() || title_lower == "default" || title_lower == "unknown" ||
-      title_lower == "unknown title") {
-    return true;
-  }
-  // XEX/PE metadata "module_name" is usually the raw executable filename
-  // (e.g. "default.xex", "default.pe", "nhlzf.exe") rather than a real title, so
-  // reject any executable/module-style name and fall back to the file name.
-  static const std::string kExecutableSuffixes[] = {".xex", ".xbe", ".exe", ".pe", ".elf", ".dll"};
-  for (const std::string& suffix : kExecutableSuffixes) {
-    if (title_lower.size() >= suffix.size() &&
-        title_lower.compare(title_lower.size() - suffix.size(), suffix.size(), suffix) == 0) {
-      return true;
-    }
-  }
-  return false;
+void ImproveIOSGameTitle(IOSDiscoveredGame* game, const std::string& title,
+                         xe::app::GameTitleSource source) {
+  xe::app::ImproveGameTitle(game->title, game->title_source, NormalizeGameTitleForUI(title),
+                            source);
 }
 
-std::string DisplayNameFromXexMetadata(const std::filesystem::path& path,
-                                       const std::optional<xe::vfs::XexMetadata>& metadata) {
-  if (metadata.has_value() && !IsDefaultXexPath(path) &&
-      !IsUnhelpfulMetadataTitle(metadata->module_name)) {
-    return metadata->module_name;
+uint32_t IOSDiscCount(const IOSDiscoveredGame& game) {
+  std::vector<xe::app::GameDiscCopy> copies;
+  for (const IOSDiscoveredGame::Disc& disc : game.discs) {
+    copies.push_back({disc.media_id, disc.disc_number, disc.disc_count,
+                      IsLikelyGodContainerFile(disc.path), disc.install_disc});
   }
-  return LibraryFallbackTitleFromPath(path);
+  return xe::app::CountGameDiscs(copies);
 }
+
+namespace {
+
+// The title database's name for the title ID, then the folder's or file's.
+// Reading a game's own name decodes its whole executable, so the scan doesn't:
+// ReadIOSGameOwnNames reads each file once per version of it and console
+// language, after the games are shown; the names are kept in Caches.
+std::mutex g_own_names_mutex;
+NSMutableDictionary<NSString*, NSString*>* g_own_names = nil;
+
+NSString* OwnNamesPath() {
+  NSString* caches =
+      NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+  return [caches stringByAppendingPathComponent:@"game-own-names.plist"];
+}
+
+NSMutableDictionary<NSString*, NSString*>* OwnNames() {
+  if (!g_own_names) {
+    NSDictionary* saved = [NSDictionary dictionaryWithContentsOfFile:OwnNamesPath()];
+    g_own_names = [saved isKindOfClass:[NSDictionary class]] ? [saved mutableCopy]
+                                                             : [[NSMutableDictionary alloc] init];
+  }
+  return g_own_names;
+}
+
+// What a game's own name is kept under: its file as it is now, and the console
+// language. Network shares refuse stat but not fstat, so the file is opened.
+NSString* OwnNameKey(const std::filesystem::path& path, xe::XLanguage language) {
+  const int fd = open(path.c_str(), O_RDONLY);
+  if (fd < 0) {
+    return nil;
+  }
+  struct stat info = {};
+  const bool ok = fstat(fd, &info) == 0;
+  close(fd);
+  if (!ok) {
+    return nil;
+  }
+  return [NSString stringWithFormat:@"%u|%lld|%ld.%09ld|%s", static_cast<unsigned>(language),
+                                    static_cast<long long>(info.st_size),
+                                    static_cast<long>(info.st_mtimespec.tv_sec),
+                                    static_cast<long>(info.st_mtimespec.tv_nsec),
+                                    xe::path_to_utf8(path).c_str()];
+}
+
+xe::XLanguage ConsoleLanguage() { return static_cast<xe::XLanguage>(cvars::user_language); }
+
+bool CanHaveOwnName(const IOSDiscoveredGame& game) {
+  return game.system == IOSGameSystem::kXbox360 && !game.original_xbox && !game.install_disc;
+}
+
+// The name the game gave itself, if ReadIOSGameOwnNames has read it.
+void NameGameFromItsExecutable(IOSDiscoveredGame* game) {
+  if (!CanHaveOwnName(*game)) {
+    return;
+  }
+  @autoreleasepool {
+    NSString* key = OwnNameKey(game->path, ConsoleLanguage());
+    std::lock_guard<std::mutex> lock(g_own_names_mutex);
+    if (NSString* known = key ? OwnNames()[key] : nil) {
+      ImproveIOSGameTitle(game, std::string(known.UTF8String), xe::app::GameTitleSource::kGame);
+    }
+  }
+}
+
+void NameGameFromTitleID(IOSDiscoveredGame* game) {
+  if (game->title_id) {
+    if (const xe::app::GameTitleInfo* info = xe::app::GetGameTitleInfo(game->title_id)) {
+      ImproveIOSGameTitle(game, info->name, xe::app::GameTitleSource::kTitleDatabase);
+    }
+  }
+  ImproveIOSGameTitle(game, LibraryFallbackTitleFromPath(game->path),
+                      xe::app::GameTitleSource::kFileName);
+}
+
+}  // namespace
 
 void SortDiscoveredGames(std::vector<IOSDiscoveredGame>* games) {
   if (!games) {
@@ -283,13 +357,16 @@ std::string DiscLabelForGame(const IOSDiscoveredGame& game) {
 // file's name says nothing (a GOD package's is a hash).
 void LabelDiscs(IOSDiscoveredGame* game) {
   for (IOSDiscoveredGame::Disc& disc : game->discs) {
+    if (disc.install_disc) {
+      continue;
+    }
     const bool number_shared =
-        disc.disc_number &&
-        std::any_of(game->discs.begin(), game->discs.end(),
-                    [&](const IOSDiscoveredGame::Disc& other) {
-                      return other.disc_number == disc.disc_number &&
-                             other.media_id != disc.media_id;
-                    });
+        disc.disc_number && std::any_of(game->discs.begin(), game->discs.end(),
+                                        [&](const IOSDiscoveredGame::Disc& other) {
+                                          return !other.install_disc &&
+                                                 other.disc_number == disc.disc_number &&
+                                                 other.media_id != disc.media_id;
+                                        });
     if (!number_shared) {
       disc.label = DiscLabel(disc.path, disc.disc_number, disc.disc_count);
       continue;
@@ -337,10 +414,17 @@ IOSDiscoveredGame::Disc DiscFromGame(const IOSDiscoveredGame& game) {
   disc.media_id = game.media_id;
   disc.disc_number = game.disc_number;
   disc.disc_count = game.disc_count;
+  disc.install_disc = game.install_disc;
+  if (disc.install_disc) {
+    disc.label = "Install Disc - " + DiscFormatTag(game.path);
+  }
   return disc;
 }
 
 bool DiscSortLess(const IOSDiscoveredGame::Disc& a, const IOSDiscoveredGame::Disc& b) {
+  if (a.install_disc != b.install_disc) {
+    return b.install_disc;
+  }
   const bool a_numbered = a.disc_number > 0;
   const bool b_numbered = b.disc_number > 0;
   if (a_numbered != b_numbered) {
@@ -359,6 +443,10 @@ bool DiscSortLess(const IOSDiscoveredGame::Disc& a, const IOSDiscoveredGame::Dis
 }
 
 bool DiscLaunchLess(const IOSDiscoveredGame::Disc& a, const IOSDiscoveredGame::Disc& b) {
+  // The game is what starts, not the disc that installs its expansions.
+  if (a.install_disc != b.install_disc) {
+    return b.install_disc;
+  }
   if (a.disc_number && b.disc_number && a.disc_number != b.disc_number) {
     return a.disc_number < b.disc_number;
   }
@@ -385,6 +473,7 @@ void ApplyPreferredLaunchDiscToGame(IOSDiscoveredGame* game) {
   game->media_id = preferred->media_id;
   game->disc_number = preferred->disc_number;
   game->disc_count = preferred->disc_count;
+  game->install_disc = preferred->install_disc;
   game->is_external = preferred->is_external;
 }
 
@@ -429,6 +518,7 @@ void MergeDiscoveredGameDisc(IOSDiscoveredGame* game, const IOSDiscoveredGame& d
     return;
   }
   EnsureDiscoveredGameDiscList(game);
+  ImproveIOSGameTitle(game, disc_game.title, disc_game.title_source);
   std::vector<IOSDiscoveredGame::Disc> incoming = disc_game.discs;
   if (incoming.empty()) {
     incoming.push_back(DiscFromGame(disc_game));
@@ -471,21 +561,23 @@ bool BuildDiscoveredGameFromPath(const std::filesystem::path& path, IOSDiscovere
       game.media_id = metadata->media_id;
       game.disc_number = metadata->disc_number;
       game.disc_count = metadata->disc_count;
-      game.title = NormalizeGameTitleForUI(DisplayNameFromXexMetadata(path, metadata));
+      NameGameFromItsExecutable(&game);
+      NameGameFromTitleID(&game);
       EnsureDiscoveredGameDiscList(&game);
       *game_out = std::move(game);
       return true;
     }
 
     game.system = IOSGameSystem::kXbox360;
-    game.title = NormalizeGameTitleForUI(LibraryFallbackTitleFromPath(path));
     // An original Xbox disc has no default.xex: its title ID is in default.xbe.
     // With it the game gets its cover, compatibility and saved data like the rest.
     if (auto xbe = xe::vfs::ExtractXbeMetadata(path); xbe.has_value() && xbe->title_id) {
       game.original_xbox = true;
       game.title_id = xbe->title_id;
       game.disc_number = xbe->disc_number;
+      ImproveIOSGameTitle(&game, xbe->title_name, xe::app::GameTitleSource::kCertificate);
     }
+    NameGameFromTitleID(&game);
     EnsureDiscoveredGameDiscList(&game);
     *game_out = std::move(game);
     return true;
@@ -499,20 +591,22 @@ bool BuildDiscoveredGameFromPath(const std::filesystem::path& path, IOSDiscovere
       game.media_id = metadata->media_id;
       game.disc_number = metadata->disc_number;
       game.disc_count = metadata->disc_count;
-      game.title = NormalizeGameTitleForUI(DisplayNameFromXexMetadata(path, metadata));
+      NameGameFromItsExecutable(&game);
+      NameGameFromTitleID(&game);
       EnsureDiscoveredGameDiscList(&game);
       *game_out = std::move(game);
       return true;
     }
 
     game.system = IOSGameSystem::kXbox360;
-    game.title = NormalizeGameTitleForUI(LibraryFallbackTitleFromPath(path));
     // An archive of an original Xbox disc, as for a disc image above.
     if (auto xbe = xe::vfs::ExtractXbeMetadata(path); xbe.has_value() && xbe->title_id) {
       game.original_xbox = true;
       game.title_id = xbe->title_id;
       game.disc_number = xbe->disc_number;
+      ImproveIOSGameTitle(&game, xbe->title_name, xe::app::GameTitleSource::kCertificate);
     }
+    NameGameFromTitleID(&game);
     EnsureDiscoveredGameDiscList(&game);
     *game_out = std::move(game);
     return true;
@@ -527,7 +621,13 @@ bool BuildDiscoveredGameFromPath(const std::filesystem::path& path, IOSDiscovere
       game.disc_number = metadata->disc_number;
       game.disc_count = metadata->disc_count;
     }
-    game.title = NormalizeGameTitleForUI(DisplayNameFromXexMetadata(path, metadata));
+    if (const uint32_t installs = xe::app::FindInstallDiscTitleId(path, game.title_id)) {
+      game.title_id = installs;
+      game.install_disc = true;
+    } else {
+      NameGameFromItsExecutable(&game);
+    }
+    NameGameFromTitleID(&game);
     EnsureDiscoveredGameDiscList(&game);
     *game_out = std::move(game);
     return true;
@@ -542,9 +642,10 @@ bool BuildDiscoveredGameFromPath(const std::filesystem::path& path, IOSDiscovere
       game.title_id = xbe->title_id;
       game.disc_number = xbe->disc_number;
     }
-    game.title = NormalizeGameTitleForUI(xbe.has_value() && !xbe->title_name.empty()
-                                             ? xbe->title_name
-                                             : LibraryFallbackTitleFromPath(path));
+    if (xbe.has_value()) {
+      ImproveIOSGameTitle(&game, xbe->title_name, xe::app::GameTitleSource::kCertificate);
+    }
+    NameGameFromTitleID(&game);
     EnsureDiscoveredGameDiscList(&game);
     *game_out = std::move(game);
     return true;
@@ -576,22 +677,54 @@ bool BuildDiscoveredGameFromPath(const std::filesystem::path& path, IOSDiscovere
   game.media_id = metadata->media_id;
   game.disc_number = metadata->disc_number;
   game.disc_count = metadata->disc_count;
-  std::string display_name = metadata->display_name;
-  if (display_name.empty()) {
-    display_name = metadata->title_name;
-  }
-  if (display_name.empty()) {
-    game.title = LibraryFallbackTitleFromPath(path);
-  } else {
-    game.title = display_name;
-  }
-  game.title = NormalizeGameTitleForUI(game.title);
+  // The game's name, not the package's own: an expansion disc's differs.
+  ImproveIOSGameTitle(&game,
+                      metadata->title_name.empty() ? metadata->display_name : metadata->title_name,
+                      xe::app::GameTitleSource::kPackage);
+  NameGameFromItsExecutable(&game);
+  NameGameFromTitleID(&game);
 
   game.icon_data = metadata->icon_data;
 
   EnsureDiscoveredGameDiscList(&game);
   *game_out = std::move(game);
   return true;
+}
+
+void ReadIOSGameOwnNames(std::vector<IOSDiscoveredGame>* games, const std::atomic<bool>& stop) {
+  const xe::XLanguage language = ConsoleLanguage();
+  bool changed = false;
+  for (IOSDiscoveredGame& game : *games) {
+    if (stop) {
+      break;
+    }
+    if (!CanHaveOwnName(game) || game.title_source == xe::app::GameTitleSource::kGame) {
+      continue;
+    }
+    @autoreleasepool {
+      NSString* key = OwnNameKey(game.path, language);
+      if (!key) {
+        continue;
+      }
+      NSString* known = nil;
+      {
+        std::lock_guard<std::mutex> lock(g_own_names_mutex);
+        known = [[OwnNames()[key] retain] autorelease];
+      }
+      if (!known) {
+        const std::string name = xe::app::ReadGameTitle(game.path, language);
+        known = [NSString stringWithUTF8String:name.c_str()] ?: @"";
+        std::lock_guard<std::mutex> lock(g_own_names_mutex);
+        OwnNames()[key] = known;
+        changed = true;
+      }
+      ImproveIOSGameTitle(&game, std::string(known.UTF8String), xe::app::GameTitleSource::kGame);
+    }
+  }
+  if (changed) {
+    std::lock_guard<std::mutex> lock(g_own_names_mutex);
+    [OwnNames() writeToFile:OwnNamesPath() atomically:YES];
+  }
 }
 
 }  // namespace ui

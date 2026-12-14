@@ -688,11 +688,10 @@ bool XEZarAddConversionRequest(const std::filesystem::path& source_path,
   request.output_in_place = output_in_place;
   reserved_paths->push_back(request.output_path);
   XELOGI("iOS ZAR: planned request kind={} external={} in_place={} "
-         "display='{}' source='{}' output='{}'",
+         "source='{}' output='{}'",
          XEZarSourceKindForLog(request.source_path),
          XEZarBoolString(request.likely_source_external), XEZarBoolString(request.output_in_place),
-         request.display_name, xe::strip_pii(request.source_path.string()),
-         xe::strip_pii(request.output_path.string()));
+         xe::strip_pii(request.source_path.string()), xe::strip_pii(request.output_path.string()));
   requests->push_back(std::move(request));
   return true;
 }
@@ -702,14 +701,16 @@ bool XEZarAddConversionRequest(const std::filesystem::path& source_path,
 // an image keeps its own file's name, which is all that tells them apart.
 std::string XEZarDiscBaseName(const IOSDiscoveredGame& game, const IOSDiscoveredGame::Disc& disc,
                               const std::string& display_name) {
+  if (disc.install_disc) {
+    return display_name + " Install Disc";
+  }
   const bool multi_disc = game.discs.size() > 1 || disc.disc_count > 1;
   if (multi_disc && disc.disc_number) {
-    const bool number_shared =
-        std::any_of(game.discs.begin(), game.discs.end(),
-                    [&](const IOSDiscoveredGame::Disc& other) {
-                      return other.disc_number == disc.disc_number &&
-                             other.media_id != disc.media_id;
-                    });
+    const bool number_shared = std::any_of(
+        game.discs.begin(), game.discs.end(), [&](const IOSDiscoveredGame::Disc& other) {
+          return !other.install_disc && other.disc_number == disc.disc_number &&
+                 other.media_id != disc.media_id;
+        });
     if (number_shared && xe::ui::IsISOPath(disc.path)) {
       return disc.path.stem().string();
     }
@@ -723,10 +724,9 @@ std::string XEZarDiscBaseName(const IOSDiscoveredGame& game, const IOSDiscovered
 
 std::vector<XeniaIOSZarConversionRequest> XEZarSingleConversionRequest(
     const IOSDiscoveredGame& game, bool output_in_place = false) {
-  XELOGI("iOS ZAR: planning single conversion title='{}' title_id={:08X} "
+  XELOGI("iOS ZAR: planning single conversion title_id={:08X} "
          "path='{}' kind={} external={} discs={} in_place={}",
-         game.title, game.title_id, xe::strip_pii(game.path.string()),
-         XEZarSourceKindForLog(game.path),
+         game.title_id, xe::strip_pii(game.path.string()), XEZarSourceKindForLog(game.path),
          XEZarBoolString(game.is_external), game.discs.size(), XEZarBoolString(output_in_place));
   std::vector<XeniaIOSZarConversionRequest> requests;
   std::vector<std::filesystem::path> reserved_paths;
@@ -2855,7 +2855,7 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
   const IOSDiscoveredGame game = discovered_games_[game_index];
   std::vector<XeniaIOSZarConversionRequest> requests = XEZarSingleConversionRequest(game);
   if (requests.empty()) {
-    XELOGI("iOS ZAR: no single conversion requests title='{}' path='{}'", game.title,
+    XELOGI("iOS ZAR: no single conversion requests title_id={:08X} path='{}'", game.title_id,
            xe::strip_pii(game.path.string()));
     XEPresentOKAlert(
         [self topPresentedControllerForModalPresentation],

@@ -693,7 +693,9 @@ bool EmulatorAppIOS::OnInitialize() {
         }
         xe::ui::EnsureDiscoveredGameDiscList(&game);
         for (const auto& disc : game.discs) {
-          discs.push_back({disc.label, disc.path, disc.disc_number});
+          // A game asking for disc 1 means the game, not its install disc.
+          discs.push_back(
+              {disc.label, disc.path, disc.install_disc ? uint8_t(0) : disc.disc_number});
         }
       }
     }

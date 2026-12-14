@@ -82,9 +82,13 @@ UIImage* xe_sanitized_report_screenshot(UIImage* image) {
   NSString* device_machine = xe_device_machine();
   NSString* device_display = xe_device_display_name();
   NSDictionary* build_info = xe_current_compat_report_build_info();
+  // The report is public. It names the game by its title ID and the database's
+  // name, never the name the user's copy goes by here.
+  title = xe_ios_public_game_name(title_id)
+              ?: [NSString stringWithFormat:@"Title %@", XEFormatTitleIDHexUpper(title_id)];
   NSDictionary* payload = @{
     @"titleId" : XEFormatTitleIDHexUpper(title_id),
-    @"title" : title ?: @"",
+    @"title" : title,
     @"status" : status ?: @"",
     @"perf" : perf ?: @"",
     @"platform" : @"ios",

@@ -374,6 +374,9 @@
 /* Online panel: add-friend, bad code */
 "A friend code is 8 letters and numbers." = "A friend code is 8 letters and numbers.";
 
+/* Invite text: a game with no name of its own */
+"a game" = "a game";
+
 /* game library store: user-visible text */
 "A game folder's default.xex needs the rest of its folder. Put the game in its own folder, then import or link that folder." = "A game folder's default.xex needs the rest of its folder. Put the game in its own folder, then import or link that folder.";
 

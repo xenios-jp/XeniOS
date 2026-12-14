@@ -2070,7 +2070,7 @@ static bool XeJITUsable() {
     snapshot.supportsManageContent =
         game.title_id != 0 && xe_game_system_supports_manage_content(game.system);
     snapshot.supportsDiscSelection = game.discs.size() > 1;
-    snapshot.discCount = game.discs.size();
+    snapshot.discCount = xe::ui::IOSDiscCount(game);
     snapshot.supportsPatches = self.appContext && game.title_id != 0;
     snapshot.supportsZarConversion = xe_game_supports_zar_conversion(game);
     snapshot.supportsRemoteArt = xe_game_system_supports_remote_art(game.system);
@@ -5013,6 +5013,7 @@ static bool XeJITUsable() {
       supportsDiscSelection:game.discs.size() > 1
             supportsPatches:self.appContext && game.title_id != 0
       supportsZarConversion:xe_game_supports_zar_conversion(game)];
+  actions_controller.discCount = xe::ui::IOSDiscCount(game);
   if (game.has_compat_info) {
     NSString* status = ToNSString(game.compat_status);
     actions_controller.statusText = xe_compat_status_label(status);

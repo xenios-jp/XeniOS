@@ -549,7 +549,10 @@ void xe_ios_share_system_link_invite(UIViewController* presenter, uint32_t title
                                          @"code: %2$@",
                                          @"System Link invite text; %1$@ is the game, %2$@ the "
                                          @"room code"),
-                       game_title.length ? game_title : @"", code];
+                       xe_ios_public_game_name(title_id)
+                           ?: NSLocalizedString(@"a game",
+                                                @"Invite text: a game with no name of its own"),
+                       code];
   UIActivityViewController* share = [[[UIActivityViewController alloc]
       initWithActivityItems:@[ text, xe_ios_system_link_share_url(title_id, code) ]
       applicationActivities:nil] autorelease];
@@ -1139,7 +1142,10 @@ constexpr size_t kMaxStatusOtherGames = 10;
                                          @"code: %2$@",
                                          @"System Link invite text; %1$@ is the game, %2$@ the "
                                          @"room code"),
-                       [self nameForTitleID:snapshot_.title_id], code];
+                       xe_ios_public_game_name(snapshot_.title_id)
+                           ?: NSLocalizedString(@"a game",
+                                                @"Invite text: a game with no name of its own"),
+                       code];
   UIActivityViewController* share = [[[UIActivityViewController alloc]
       initWithActivityItems:@[ text, xe_ios_system_link_share_url(snapshot_.title_id, code) ]
       applicationActivities:nil] autorelease];

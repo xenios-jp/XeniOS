@@ -83,6 +83,9 @@ typedef NS_ENUM(NSInteger, XeniaIOSGameAction) {
                   supportsPatches:(BOOL)supportsPatches
             supportsZarConversion:(BOOL)supportsZarConversion;
 
+// The discs the game has; the Launch Disc row lists every copy of them.
+@property(nonatomic, assign) NSUInteger discCount;
+
 @end
 
 #endif  // __OBJC__

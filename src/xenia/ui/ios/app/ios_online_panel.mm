@@ -2767,10 +2767,12 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
   if (!owner) {
     return;
   }
-  NSString* text =
-      [NSString stringWithFormat:NSLocalizedString(@"Join me in %@ on XeniOS",
-                                                   @"Shared text with a join link; %@ is the game"),
-                                 [[XeniaLiveSocial shared] nameForTitle:[self runningTitle]]];
+  NSString* text = [NSString
+      stringWithFormat:NSLocalizedString(@"Join me in %@ on XeniOS",
+                                         @"Shared text with a join link; %@ is the game"),
+                       xe_ios_public_game_name([self runningTitle])
+                           ?: NSLocalizedString(@"a game",
+                                                @"Invite text: a game with no name of its own")];
   UIActivityViewController* share =
       [[[UIActivityViewController alloc] initWithActivityItems:@[
         [[[XeniaShareTextItem alloc] initWithText:text url:url] autorelease],

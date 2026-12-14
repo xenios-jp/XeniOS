@@ -15,6 +15,7 @@
 
 #include "third_party/fmt/include/fmt/format.h"
 #include "third_party/tomlplusplus/toml.hpp"
+#include "xenia/app/game_identity.h"
 #include "xenia/app/game_title_db.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/filesystem.h"
@@ -78,25 +79,29 @@ static void NormalizeDefault(LibraryEntry& entry) {
 std::string NameNewRelease(uint32_t title_id, const GameFileInfo* info,
                            std::string_view hint, std::string_view sibling,
                            const std::filesystem::path& path) {
+  // A file's or executable's name is not a game's.
+  const auto usable = [](std::string_view name) {
+    return !app::IsFileLikeGameTitle(name);
+  };
   // An original Xbox executable's certificate can hold a shortened title.
   const bool xbox = info && info->content_type == XContentType::kXboxTitle;
-  if (info && !xbox && !info->title_name.empty()) {
+  if (info && !xbox && usable(info->title_name)) {
     return info->title_name;
   }
-  if (info && !xbox && !info->display_name.empty()) {
+  if (info && !xbox && usable(info->display_name)) {
     return info->display_name;
   }
   if (const GameTitleInfo* known = GetGameTitleInfo(title_id);
       known && !known->name.empty()) {
     return known->name;
   }
-  if (!hint.empty()) {
+  if (usable(hint)) {
     return std::string(hint);
   }
-  if (xbox && !info->title_name.empty()) {
+  if (xbox && usable(info->title_name)) {
     return info->title_name;
   }
-  if (!sibling.empty()) {
+  if (usable(sibling)) {
     return std::string(sibling);
   }
   // A file named default says nothing, and a drive's root has no folder name.

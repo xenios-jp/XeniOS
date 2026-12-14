@@ -307,15 +307,22 @@ static size_t RewriteUserPath(const std::string& text, size_t pos,
   }
 }
 
-// Replaces the user's folder and file names after "~/Documents/" and after the
-// placeholders StripIOSPaths leaves for cloud and external roots.
+// Replaces the user's folder and file names after "~/Documents/", after the
+// placeholders StripIOSPaths leaves for cloud and external roots, and under
+// Files' mounts.
 static std::string StripUserNames(const std::string& text) {
   struct Marker {
     std::string_view text;
     bool app_root;
   };
   static constexpr Marker kMarkers[] = {
-      {"~/Documents/", true}, {"/<cloud>/", false}, {"/<volume>/", false}};
+      {"~/Documents/", true},
+      {"/<cloud>/", false},
+      {"/<volume>/", false},
+      // A folder of a server or of another app, opened through Files: the
+      // share's name is the first of the user's names there.
+      {"/com.apple.filesystems.smbclientd/", false},
+      {"/File Provider Storage/", false}};
   std::string out;
   out.reserve(text.size());
   size_t i = 0;

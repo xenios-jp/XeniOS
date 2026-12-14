@@ -10,11 +10,13 @@
 #ifndef XENIA_UI_IOS_GAME_LIBRARY_H_
 #define XENIA_UI_IOS_GAME_LIBRARY_H_
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
 
+#include "xenia/app/game_identity.h"
 #include "xenia/ui/ios/app/windowed_app_context_ios.h"
 #include "xenia/xbox.h"
 
@@ -24,6 +26,7 @@ namespace ui {
 struct IOSDiscoveredGame {
   std::filesystem::path path;
   std::string title;
+  xe::app::GameTitleSource title_source = xe::app::GameTitleSource::kFileName;
   IOSGameSystem system = IOSGameSystem::kXbox360;
   // An original Xbox game, which the console's own Xbox emulator runs: found by
   // its default.xbe.
@@ -34,6 +37,7 @@ struct IOSDiscoveredGame {
   uint32_t media_id = 0;
   uint8_t disc_number = 0;
   uint8_t disc_count = 0;
+  bool install_disc = false;
   std::vector<uint8_t> icon_data;
   bool has_compat_info = false;
   std::string compat_status;
@@ -52,6 +56,7 @@ struct IOSDiscoveredGame {
     uint32_t media_id = 0;
     uint8_t disc_number = 0;
     uint8_t disc_count = 0;
+    bool install_disc = false;
   };
   std::vector<Disc> discs;
 };
@@ -71,9 +76,20 @@ std::string IOSContentTypeDisplayName(XContentType content_type);
 void SortDiscoveredGames(std::vector<IOSDiscoveredGame>* games);
 std::string FormatTitleID(uint32_t title_id);
 std::string NormalizeGameTitleForUI(const std::string& title);
+// The discs the game has, however many copies of each.
+uint32_t IOSDiscCount(const IOSDiscoveredGame& game);
+// Takes a better name than the game has (see ImproveGameTitle).
+void ImproveIOSGameTitle(IOSDiscoveredGame* game, const std::string& title,
+                         xe::app::GameTitleSource source);
 void EnsureDiscoveredGameDiscList(IOSDiscoveredGame* game);
 void MergeDiscoveredGameDisc(IOSDiscoveredGame* game,
                              const IOSDiscoveredGame& disc_game);
+// Names the games by the titles in their own executables, reading those not
+// read before (slow on a network share) and keeping them for
+// BuildDiscoveredGameFromPath. Stops early when |stop| is set.
+void ReadIOSGameOwnNames(std::vector<IOSDiscoveredGame>* games,
+                         const std::atomic<bool>& stop);
+
 bool BuildDiscoveredGameFromPath(const std::filesystem::path& path,
                                  IOSDiscoveredGame* game_out);
 

@@ -1048,8 +1048,7 @@ std::string OfficialResetLayoutIDForRuntimeLayout(
   if ([suggested_name.lowercaseString hasSuffix:@".touchlayout"]) {
     suggested_name = [suggested_name stringByDeletingPathExtension];
   }
-  XELOGD("iOS: Touch layout sniff matched; stashing install for {}",
-         suggested_name.length ? suggested_name.UTF8String : "<unnamed>");
+  XELOGD("iOS: Touch layout sniff matched; stashing install");
 
   [_pendingInstallBytes release];
   _pendingInstallBytes = [file_bytes retain];

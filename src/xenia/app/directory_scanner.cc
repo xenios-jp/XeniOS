@@ -17,6 +17,7 @@
 
 #include "third_party/fmt/include/fmt/format.h"
 #include "third_party/stb/stb_image.h"
+#include "xenia/app/game_identity.h"
 #include "xenia/app/game_library.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
@@ -460,7 +461,14 @@ void DirectoryScanner::ScanDirectory(const std::filesystem::path& dir) {
         if (auto m = vfs::ExtractXexMetadata(path)) {
           XELOGD("DirectoryScanner:     -> xex hit, title_id={:08X}",
                  m->title_id);
-          RecordGame(MakeFromXex(path, "xex", *m));
+          DiscoveredGame game = MakeFromXex(path, "xex", *m);
+          // An install disc belongs with the game it installs.
+          if (const uint32_t installs =
+                  app::FindInstallDiscTitleId(path, m->title_id)) {
+            game.title_id = installs;
+            game.title_id_hex = fmt::format("{:08X}", installs);
+          }
+          RecordGame(std::move(game));
           found_xex = true;
           phase1_hits++;
           continue;

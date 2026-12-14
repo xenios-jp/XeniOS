@@ -26,6 +26,9 @@ NSString* ToNSString(const std::string& value);
 // Title ID → 8-digit hex NSString (zero-padded), uppercase or lowercase.
 NSString* XEFormatTitleIDHexUpper(uint32_t title_id);
 NSString* XEFormatTitleIDHexLower(uint32_t title_id);
+// The title database's name for a game, or nil. For anything that leaves the
+// device: a library name may be the name of the user's own file or folder.
+NSString* xe_ios_public_game_name(uint32_t title_id);
 
 // Builds a fully opaque UIColor from a 0xRRGGBB packed value.
 UIColor* XEColorFromHexRGB(uint32_t rgb);
