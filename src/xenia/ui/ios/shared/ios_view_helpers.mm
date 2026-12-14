@@ -300,9 +300,13 @@ void XEPresentOKAlert(UIViewController* presenter, NSString* title, NSString* me
 
 static char kXESheetCloseKey;
 static char kXESheetActionsKey;
+static char kXESafeCloseActiveKey;
 
 static void XELayoutSheetHeader(UIViewController* view_controller) {
   UIBarButtonItem* close = objc_getAssociatedObject(view_controller, &kXESheetCloseKey);
+  if ([objc_getAssociatedObject(view_controller, &kXESafeCloseActiveKey) boolValue]) {
+    close = nil;  // The page's own ✕ inside the safe area stands in for it.
+  }
   NSArray<UIBarButtonItem*>* actions =
       objc_getAssociatedObject(view_controller, &kXESheetActionsKey);
   // UIKit lays rightBarButtonItems out from the trailing edge in.
@@ -315,6 +319,71 @@ static void XELayoutSheetHeader(UIViewController* view_controller) {
   }
   if (![view_controller.navigationItem.rightBarButtonItems isEqualToArray:items]) {
     view_controller.navigationItem.rightBarButtonItems = items;
+  }
+}
+
+// The ✕ of a sheet or page. UIKit puts a bar button where the screen's side status column is (the
+// Duo's, down the right in portrait), under the column. With a side inset the bar's ✕ gives way to
+// one pinned to the navigation view's safe area, top and trailing, so nothing to tap is under it.
+static const NSInteger kXESafeCloseTag = 0x5AFE;
+
+static void XEUpdateSafeAreaClose(UIViewController* view_controller) {
+  UINavigationController* navigation = view_controller.navigationController;
+  if (!navigation || navigation.topViewController != view_controller ||
+      navigation.view.window == nil) {
+    return;
+  }
+  UIBarButtonItem* close = objc_getAssociatedObject(view_controller, &kXESheetCloseKey);
+  const UIEdgeInsets safe = navigation.view.safeAreaInsets;
+  const BOOL wanted = close != nil && (safe.right > 0.0 || safe.left > 0.0);
+  UIButton* button = (UIButton*)[navigation.view viewWithTag:kXESafeCloseTag];
+  const BOOL active = [objc_getAssociatedObject(view_controller, &kXESafeCloseActiveKey) boolValue];
+  if (!wanted) {
+    [button removeFromSuperview];
+    if (active) {
+      objc_setAssociatedObject(view_controller, &kXESafeCloseActiveKey, nil,
+                               OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+      XELayoutSheetHeader(view_controller);
+    }
+    return;
+  }
+  if (!button) {
+    UIButtonConfiguration* config = [UIButtonConfiguration glassButtonConfiguration];
+    config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    config.image =
+        [UIImage systemImageNamed:@"xmark"
+                withConfiguration:[UIImageSymbolConfiguration
+                                      configurationWithPointSize:15.0
+                                                          weight:UIImageSymbolWeightSemibold]];
+    config.baseForegroundColor = [XeniaTheme textPrimary];
+    button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+    button.tag = kXESafeCloseTag;
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    button.accessibilityLabel = NSLocalizedString(@"Close", @"sheet close button");
+    [navigation.view addSubview:button];
+    UILayoutGuide* guide = navigation.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+      [button.topAnchor constraintEqualToAnchor:guide.topAnchor constant:8.0],
+      [button.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-16.0],
+      [button.widthAnchor constraintEqualToConstant:44.0],
+      [button.heightAnchor constraintEqualToConstant:44.0],
+    ]];
+  }
+  // Whichever page is on top owns the button: its close, its target.
+  [button removeTarget:nil action:NULL forControlEvents:UIControlEventAllEvents];
+  __unsafe_unretained UIBarButtonItem* item = close;
+  [button addAction:[UIAction actionWithHandler:^(UIAction* __unused action) {
+            [UIApplication.sharedApplication sendAction:item.action
+                                                     to:item.target
+                                                   from:item
+                                               forEvent:nil];
+          }]
+      forControlEvents:UIControlEventTouchUpInside];
+  [navigation.view bringSubviewToFront:button];
+  if (!active) {
+    objc_setAssociatedObject(view_controller, &kXESafeCloseActiveKey, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    XELayoutSheetHeader(view_controller);
   }
 }
 
@@ -563,6 +632,7 @@ void XEFormCommitWillDisappear(UIViewController* view_controller) {
 
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
+  XEUpdateSafeAreaClose(self);
   XEFitGlassCardToTable(self);
 }
 
@@ -628,6 +698,11 @@ forRowAtIndexPath:(NSIndexPath* __unused)indexPath {
   XEApplySheetHeader(self);
   XEAttachFormCommit(self);
   XEInstallArtWashIfNeeded(self);
+}
+
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  XEUpdateSafeAreaClose(self);
 }
 
 - (void)viewWillDisappear:(BOOL)animated {

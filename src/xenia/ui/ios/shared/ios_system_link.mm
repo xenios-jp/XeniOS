@@ -1079,6 +1079,8 @@ NSString* const XeniaIOSSystemLinkOnlineDidChangeNotification =
 
 // The library's Online button, which keeps its count current.
 @interface XeniaIOSSystemLinkOnlineButton : UIButton
+// The symbol alone, for a header too narrow for the word (the accessibility label stays).
+@property(nonatomic, assign) BOOL iconOnly;
 @end
 
 @implementation XeniaIOSSystemLinkOnlineLabel
@@ -1803,6 +1805,9 @@ void xe_ios_system_link_set_social_counts(NSInteger friends_online, NSInteger at
 @implementation XeniaIOSSystemLinkOnlineButton {
   // Invites waiting (blue), or friends online (mint), on the capsule's top trailing corner.
   XECountBadge* badge_;
+  // The circle the symbol alone gets: without a word the button would shrink to the symbol's
+  // width, a narrow pill beside the header's round controls.
+  NSLayoutConstraint* icon_only_width_;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -1813,14 +1818,25 @@ void xe_ios_system_link_set_social_counts(NSInteger friends_online, NSInteger at
                                                  name:XeniaIOSSystemLinkOnlineDidChangeNotification
                                                object:nil];
     [self addTarget:self action:@selector(tapped:) forControlEvents:UIControlEventTouchUpInside];
+    icon_only_width_ = [[self.widthAnchor constraintEqualToConstant:44.0] retain];
   }
   return self;
 }
 
 - (void)dealloc {
   [[NSNotificationCenter defaultCenter] removeObserver:self];
+  [icon_only_width_ release];
   [badge_ release];
   [super dealloc];
+}
+
+- (void)setIconOnly:(BOOL)iconOnly {
+  if (_iconOnly == iconOnly) {
+    return;
+  }
+  _iconOnly = iconOnly;
+  icon_only_width_.active = iconOnly;
+  [self setNeedsUpdateConfiguration];
 }
 
 - (void)updateBadge {
@@ -1859,12 +1875,25 @@ void xe_ios_system_link_set_social_counts(NSInteger friends_online, NSInteger at
 
 - (void)updateConfiguration {
   UIButtonConfiguration* configuration = self.configuration;
-  configuration.image = [UIImage
-       systemImageNamed:@"person.2.fill"
-      withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13.0
-                                                                        weight:UIImageSymbolWeightSemibold]];
+  // The symbol alone matches the rail's other outline controls; beside the word the filled
+  // people reads as the header's one live control.
+  configuration.image =
+      [UIImage systemImageNamed:self.iconOnly ? @"person.2" : @"person.2.fill"
+              withConfiguration:[UIImageSymbolConfiguration
+                                    configurationWithPointSize:self.iconOnly ? 19.0 : 13.0
+                                                        weight:UIImageSymbolWeightSemibold]];
   configuration.baseForegroundColor = [XeniaTheme textPrimary];
-  configuration.title = NSLocalizedString(@"Friends", @"Game library: Friends button");
+  if (self.iconOnly) {
+    configuration.title = nil;
+    configuration.imagePadding = 0.0;
+    configuration.contentInsets = NSDirectionalEdgeInsetsZero;
+  } else {
+    configuration.title = NSLocalizedString(@"Friends", @"Game library: Friends button");
+    // One line: short of room the header drops the word, rather than break it mid-word.
+    configuration.titleLineBreakMode = NSLineBreakByClipping;
+    configuration.imagePadding = 7.0;
+    configuration.contentInsets = NSDirectionalEdgeInsetsMake(0.0, 13.0, 0.0, 14.0);
+  }
   self.configuration = configuration;
   [self updateBadge];
   NSMutableArray<NSString*>* social = [NSMutableArray array];
@@ -1888,6 +1917,29 @@ void xe_ios_system_link_set_social_counts(NSInteger friends_online, NSInteger at
 }
 
 @end
+
+CGFloat xe_ios_system_link_online_button_full_width(void) {
+  UIFont* font = xe_scaled_system_font(UIFontTextStyleSubheadline, 15.0, UIFontWeightSemibold);
+  UIImage* symbol =
+      [UIImage systemImageNamed:@"person.2.fill"
+              withConfiguration:[UIImageSymbolConfiguration
+                                    configurationWithPointSize:13.0
+                                                        weight:UIImageSymbolWeightSemibold]];
+  const CGFloat word = [NSLocalizedString(@"Friends", @"Game library: Friends button")
+                           sizeWithAttributes:@{NSFontAttributeName : font}]
+                           .width;
+  return ceil(13.0 + symbol.size.width + 7.0 + word + 14.0);
+}
+
+void xe_ios_system_link_online_button_set_icon_only(UIButton* button, BOOL icon_only) {
+  XeniaIOSSystemLinkOnlineButton* online = (XeniaIOSSystemLinkOnlineButton*)button;
+  if (![online isKindOfClass:[XeniaIOSSystemLinkOnlineButton class]] ||
+      online.iconOnly == icon_only) {
+    return;
+  }
+  online.iconOnly = icon_only;
+  [online setNeedsUpdateConfiguration];
+}
 
 UIButton* xe_ios_new_system_link_online_button(void) {
   // Glass, like the Library header's other buttons.

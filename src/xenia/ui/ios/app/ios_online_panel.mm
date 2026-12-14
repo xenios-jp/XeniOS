@@ -3383,8 +3383,8 @@ NSString* JoinedNames(NSArray<NSString*>* names, NSUInteger shown) {
   UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
   [NSLayoutConstraint activateConstraints:@[
     [_scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
-    [_scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-    [_scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+    [_scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+    [_scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
     [_scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
     [_content.topAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.topAnchor constant:2],
     [_content.bottomAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.bottomAnchor

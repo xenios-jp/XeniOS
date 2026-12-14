@@ -147,6 +147,10 @@ NSInteger xe_ios_system_link_online_total(void);
 // The library's Online button, "Online" with how many players are online, which
 // calls what xe_ios_system_link_set_online_menu set. Autoreleased.
 UIButton* xe_ios_new_system_link_online_button(void);
+// The button's width with its word, for working out whether the header has room for it.
+CGFloat xe_ios_system_link_online_button_full_width(void);
+// Drops the word, keeping the symbol (and the VoiceOver label), when the header is short of room.
+void xe_ios_system_link_online_button_set_icon_only(UIButton* button, BOOL icon_only);
 void xe_ios_system_link_set_online_menu(void (^open)(void));
 // The Online button's frame in window coordinates when it was last tapped, or CGRectNull.
 CGRect xe_ios_system_link_online_button_rect(void);

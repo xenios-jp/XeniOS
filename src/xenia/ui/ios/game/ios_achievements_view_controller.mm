@@ -192,8 +192,10 @@ UIImage* ImageForAchievement(const xe::ui::IOSAchievementEntry& entry, BOOL reve
 
   [NSLayoutConstraint activateConstraints:@[
     [card.topAnchor constraintEqualToAnchor:container.topAnchor constant:8.0],
-    [card.leadingAnchor constraintEqualToAnchor:container.leadingAnchor constant:16.0],
-    [card.trailingAnchor constraintEqualToAnchor:container.trailingAnchor constant:-16.0],
+    [card.leadingAnchor constraintEqualToAnchor:container.safeAreaLayoutGuide.leadingAnchor
+                                       constant:16.0],
+    [card.trailingAnchor constraintEqualToAnchor:container.safeAreaLayoutGuide.trailingAnchor
+                                        constant:-16.0],
     [card.bottomAnchor constraintEqualToAnchor:container.bottomAnchor constant:-8.0],
 
     [title.topAnchor constraintEqualToAnchor:card.topAnchor constant:14.0],

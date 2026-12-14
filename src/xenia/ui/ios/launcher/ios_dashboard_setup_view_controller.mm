@@ -149,8 +149,8 @@ constexpr CGFloat kContentWidth = 440.0;
   [NSLayoutConstraint activateConstraints:@[
     [scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor],
     [scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-    [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-    [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+    [scroll.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor],
+    [scroll.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor],
     [stack.topAnchor constraintGreaterThanOrEqualToAnchor:content.topAnchor constant:24.0],
     [stack.bottomAnchor constraintLessThanOrEqualToAnchor:content.bottomAnchor constant:-24.0],
     [content.heightAnchor constraintGreaterThanOrEqualToAnchor:frame.heightAnchor],

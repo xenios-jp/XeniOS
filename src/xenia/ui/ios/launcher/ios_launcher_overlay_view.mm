@@ -161,6 +161,10 @@ void XEPlaceSlidingView(UIView* view, CGRect frame) {
 }
 // Side margin of the library: the title, the notices and the tiles' edges all line up on it.
 constexpr CGFloat kLibraryMargin = 16.0;
+// The search field in the header beside the actions (landscape): the width it likes, the least it
+// is squeezed to.
+constexpr CGFloat kSearchPreferredWidth = 210.0;
+constexpr CGFloat kSearchMinWidth = 120.0;
 // Height over width of a tile's art: a box cover (300 x 219).
 constexpr CGFloat kCoverAspect = 300.0 / 219.0;
 // Space above the notices and between the Library row and the first games.
@@ -414,7 +418,9 @@ UIView* xe_new_notice_card(UIImageView* icon, UILabel* title, UILabel* detail, U
   // One slim line: the title, then the detail beside it, a little dimmer.
   title.textColor = [XeniaTheme textPrimary];
   xe_apply_label_font(title, UIFontTextStyleSubheadline, 15.0, UIFontWeightSemibold);
-  title.numberOfLines = 1;
+  // Never truncated: beside the detail it fits one line by construction (xe_fit_notice_card);
+  // otherwise it wraps.
+  title.numberOfLines = 0;
   title.accessibilityTraits = UIAccessibilityTraitHeader;
   [title setContentCompressionResistancePriority:UILayoutPriorityRequired
                                          forAxis:UILayoutConstraintAxisHorizontal];
@@ -423,8 +429,9 @@ UIView* xe_new_notice_card(UIImageView* icon, UILabel* title, UILabel* detail, U
   // Not textSecondary: this row sits on the library's coloured backdrop, where that grey fades.
   detail.textColor = [[XeniaTheme textPrimary] colorWithAlphaComponent:0.85];
   xe_apply_label_font(detail, UIFontTextStyleSubheadline, 15.0, UIFontWeightRegular);
-  detail.numberOfLines = 1;
-  detail.lineBreakMode = NSLineBreakByTruncatingTail;
+  // The detail wraps onto as many lines as it needs, never truncates.
+  detail.numberOfLines = 0;
+  detail.lineBreakMode = NSLineBreakByWordWrapping;
   [detail setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
                                           forAxis:UILayoutConstraintAxisHorizontal];
 
@@ -479,11 +486,6 @@ void xe_set_notice_card_stacked(UIView* card, bool stacked) {
   row.alignment = stacked ? UIStackViewAlignmentTop : UIStackViewAlignmentCenter;
   text.axis = stacked ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
   text.alignment = stacked ? UIStackViewAlignmentLeading : UIStackViewAlignmentFirstBaseline;
-  for (UIView* view in text.arrangedSubviews) {
-    if ([view isKindOfClass:[UILabel class]]) {
-      ((UILabel*)view).numberOfLines = stacked ? 0 : 1;
-    }
-  }
   if (!action || (action.superview == text) == stacked) {
     return;
   }
@@ -496,6 +498,72 @@ void xe_set_notice_card_stacked(UIView* card, bool stacked) {
     [row insertArrangedSubview:action atIndex:2];
   }
   [action release];
+}
+
+// Beside the title when the whole detail fits on the row's one line; under it, wrapping, when it
+// doesn't. |width| is the card's width. The title and the action keep their size; only the detail
+// gives way. At accessibility sizes xe_set_notice_card_stacked has already stacked everything.
+void xe_fit_notice_card(UIView* card, CGFloat width, bool accessibility_text) {
+  UIStackView* row = (UIStackView*)card.subviews.firstObject;
+  if (![row isKindOfClass:[UIStackView class]] || row.arrangedSubviews.count < 2 || width <= 0.0) {
+    return;
+  }
+  UIStackView* text = (UIStackView*)row.arrangedSubviews[1];
+  if (![text isKindOfClass:[UIStackView class]] || text.arrangedSubviews.count < 2) {
+    return;
+  }
+  // What the row uses besides the text: its padding, the icon, an action that stays on the row
+  // and the gaps.
+  CGFloat row_taken = 14.0 + 7.0;
+  CGFloat action_taken = 0.0;
+  for (UIView* view in row.arrangedSubviews) {
+    if (view != text && !view.hidden) {
+      const CGFloat view_width =
+          view == row.arrangedSubviews.firstObject
+              ? 22.0
+              : [view systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].width;
+      row_taken += view_width + row.spacing;
+      if ([view isKindOfClass:[UIButton class]]) {
+        action_taken = view_width + row.spacing;
+      }
+    }
+  }
+  // The labels' width is not the same in the two layouts: with the action still on the row they
+  // share the text area with it, and only with the action moved under the detail (accessibility
+  // sizes) do they get it all. Measure the width the text stack really has, or the card is a line
+  // short and clips its last line (seen on the Duo's narrow cover display).
+  const CGFloat with_action = MAX(width - row_taken, 1.0);
+  const CGFloat without_action = MAX(width - row_taken + action_taken, 1.0);
+  BOOL vertical = !accessibility_text;
+  if (!accessibility_text) {
+    CGFloat one_line = text.spacing * (text.arrangedSubviews.count - 1);
+    for (UIView* view in text.arrangedSubviews) {
+      if ([view isKindOfClass:[UILabel class]]) {
+        UILabel* label = (UILabel*)view;
+        one_line +=
+            [label.text ?: @"" sizeWithAttributes:@{NSFontAttributeName : label.font}].width;
+      }
+    }
+    vertical = ceil(one_line) > with_action;
+  }
+  // Set every pass: laid out once before the card had its width, a wrapping label keeps that
+  // first (tiny) width through the text-size change that stacked it, and draws one character
+  // per line.
+  const CGFloat text_width = accessibility_text ? without_action : with_action;
+  for (UIView* view in text.arrangedSubviews) {
+    if ([view isKindOfClass:[UILabel class]]) {
+      ((UILabel*)view).preferredMaxLayoutWidth = text_width;
+    }
+  }
+  if (accessibility_text) {
+    return;
+  }
+  const UILayoutConstraintAxis axis =
+      vertical ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
+  if (text.axis != axis) {
+    text.axis = axis;
+    text.alignment = vertical ? UIStackViewAlignmentLeading : UIStackViewAlignmentFirstBaseline;
+  }
 }
 
 // The notices in one rounded group, a hairline between rows, like an inset grouped list.
@@ -606,6 +674,16 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   XeniaLauncherHeaderView* _headerView;
   UIVisualEffectView* _headerBackdrop;
   UIStackView* _headerActions;
+  // The +, settings and profile capsule, stored so the Duo's side band can lend its buttons.
+  UIVisualEffectView* _headerCapsule;
+  UIStackView* _headerCapsuleStack;
+  NSLayoutConstraint* _headerCapsuleHeight;
+  // Public Games, which sits after the search field or in the side band.
+  UIButton* _publicGamesButton;
+  // The Duo's status column: its icon-only header controls stand at the band's foot as separate
+  // circles, away from the clock and the island at the top. Empty and hidden elsewhere.
+  UIStackView* _sideRail;
+  BOOL _railActive;
   UILabel* _libraryLabel;
   UIButton* _settingsButton;
   UIButton* _profileButton;
@@ -632,6 +710,13 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   UISearchTextField* _searchField;
   UIButton* _sortButton;
   NSLayoutConstraint* _searchWidth;
+  NSLayoutConstraint* _searchMinWidth;
+  // Upright, the grid, its search row and the notices stay inside the safe area at the sides (the
+  // Duo has a status column down the right); the art above them still runs to the edges.
+  UIEdgeInsets _gridSideInsets;
+  NSLayoutConstraint* _topInfoLeading;
+  NSLayoutConstraint* _topInfoTrailing;
+  NSLayoutConstraint* _heroTextTrailing;
   // Continue Playing: the last game played, as full-bleed art with Play.
   UIView* _heroView;
   UIImageView* _heroArt;
@@ -714,23 +799,47 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   return button;
 }
 
-- (UIButton*)newHeaderIconButton:(NSString*)symbol action:(SEL)action {
+// A header icon at a fixed size: bar controls keep their symbol at every text size (the text
+// controls around them grow), and 44 pt is the system's least comfortable tap target.
+- (UIButtonConfiguration*)headerIconConfiguration:(NSString*)symbol {
   UIButtonConfiguration* config = [UIButtonConfiguration plainButtonConfiguration];
-  config.image = [UIImage
-      systemImageNamed:symbol
-      withConfiguration:[UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleBody
-                                                                         scale:
-                                                                             UIImageSymbolScaleLarge]];
+  config.image =
+      [UIImage systemImageNamed:symbol
+              withConfiguration:[UIImageSymbolConfiguration
+                                    configurationWithPointSize:19.0
+                                                        weight:UIImageSymbolWeightSemibold]];
   config.baseForegroundColor = [XeniaTheme textPrimary];
   config.contentInsets = NSDirectionalEdgeInsetsZero;
-  UIButton* button = [[UIButton buttonWithConfiguration:config primaryAction:nil] retain];
+  return config;
+}
+
+// The Duo's side band circles: glass with one symbol, the page's primary action (+ opening Add
+// Games) filled in the accent at the foot, as the system apps stack their side controls.
+- (UIButtonConfiguration*)railButtonConfiguration:(NSString*)symbol filled:(BOOL)filled {
+  UIButtonConfiguration* config = filled ? [UIButtonConfiguration filledButtonConfiguration]
+                                         : [UIButtonConfiguration glassButtonConfiguration];
+  config.image =
+      [UIImage systemImageNamed:symbol
+              withConfiguration:[UIImageSymbolConfiguration
+                                    configurationWithPointSize:filled ? 21.0 : 19.0
+                                                        weight:UIImageSymbolWeightSemibold]];
+  config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+  config.contentInsets = NSDirectionalEdgeInsetsZero;
+  config.baseBackgroundColor = filled ? [XeniaTheme accent] : nil;
+  config.baseForegroundColor = filled ? [XeniaTheme accentFg] : [XeniaTheme textPrimary];
+  return config;
+}
+
+- (UIButton*)newHeaderIconButton:(NSString*)symbol action:(SEL)action {
+  UIButton* button = [[UIButton buttonWithConfiguration:[self headerIconConfiguration:symbol]
+                                          primaryAction:nil] retain];
   button.translatesAutoresizingMaskIntoConstraints = NO;
   if (action) {
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
   }
   [NSLayoutConstraint activateConstraints:@[
-    [button.widthAnchor constraintEqualToConstant:40.0],
-    [button.heightAnchor constraintEqualToConstant:40.0],
+    [button.widthAnchor constraintEqualToConstant:44.0],
+    [button.heightAnchor constraintEqualToConstant:44.0],
   ]];
   return button;
 }
@@ -889,11 +998,13 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                                                               constant:hPad] retain];
   _heroTextBottom = [[_heroText.bottomAnchor constraintEqualToAnchor:_heroView.bottomAnchor
                                                             constant:-20.0] retain];
+  _heroTextTrailing =
+      [[_heroText.trailingAnchor constraintLessThanOrEqualToAnchor:_heroView.trailingAnchor
+                                                          constant:-hPad] retain];
   [NSLayoutConstraint activateConstraints:@[
     _heroTextLeading,
     _heroTextBottom,
-    [_heroText.trailingAnchor constraintLessThanOrEqualToAnchor:_heroView.trailingAnchor
-                                                       constant:-hPad],
+    _heroTextTrailing,
     [_heroPlayButton.heightAnchor constraintGreaterThanOrEqualToConstant:kMinTapTarget],
     [_heroMoreButton.widthAnchor constraintEqualToConstant:kMinTapTarget],
     [_heroMoreButton.heightAnchor constraintEqualToConstant:kMinTapTarget],
@@ -922,7 +1033,9 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _libraryLabel.layer.shadowOpacity = 0.35f;
   _libraryLabel.layer.shadowRadius = 6.0f;
   _libraryLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);
-  [_libraryLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+  // The title gives way only after the search field has shrunk to its least: it is the page's
+  // name, and a clipped "Li..." reads worse than a shorter field.
+  [_libraryLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh
                                                  forAxis:UILayoutConstraintAxisHorizontal];
   [_headerView addSubview:_libraryLabel];
 
@@ -947,25 +1060,29 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
       NSLocalizedString(@"Opens profile management.", @"launcher overlay view: user-visible text"),
       UIAccessibilityTraitButton);
 
-  // +, settings and the profile share one glass capsule.
-  UIVisualEffectView* capsule =
-      [[[UIVisualEffectView alloc] initWithEffect:xe_make_chrome_visual_effect(NO)] autorelease];
-  capsule.translatesAutoresizingMaskIntoConstraints = NO;
+  // +, settings and the profile share one glass capsule. The Duo's side band takes the three
+  // buttons out into its own circles (updateSideRail).
+  _headerCapsule = [[UIVisualEffectView alloc] initWithEffect:xe_make_chrome_visual_effect(NO)];
+  _headerCapsule.translatesAutoresizingMaskIntoConstraints = NO;
   // The glass's own shape: a layer corner radius is lost when the + menu folds back into it.
-  capsule.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
-  UIStackView* capsuleStack = [[[UIStackView alloc]
-      initWithArrangedSubviews:@[ _openGameButton, _settingsButton, _profileButton ]] autorelease];
-  capsuleStack.translatesAutoresizingMaskIntoConstraints = NO;
-  capsuleStack.spacing = 2.0;
-  capsuleStack.alignment = UIStackViewAlignmentCenter;
-  [capsule.contentView addSubview:capsuleStack];
+  _headerCapsule.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
+  _headerCapsuleStack = [[UIStackView alloc]
+      initWithArrangedSubviews:@[ _openGameButton, _settingsButton, _profileButton ]];
+  _headerCapsuleStack.translatesAutoresizingMaskIntoConstraints = NO;
+  _headerCapsuleStack.spacing = 2.0;
+  _headerCapsuleStack.alignment = UIStackViewAlignmentCenter;
+  [_headerCapsule.contentView addSubview:_headerCapsuleStack];
+  _headerCapsuleHeight = [[_headerCapsule.heightAnchor constraintEqualToConstant:44.0] retain];
   [NSLayoutConstraint activateConstraints:@[
-    [capsule.heightAnchor constraintEqualToConstant:44.0],
-    [capsuleStack.leadingAnchor constraintEqualToAnchor:capsule.contentView.leadingAnchor
-                                               constant:4.0],
-    [capsuleStack.trailingAnchor constraintEqualToAnchor:capsule.contentView.trailingAnchor
-                                                constant:-4.0],
-    [capsuleStack.centerYAnchor constraintEqualToAnchor:capsule.contentView.centerYAnchor],
+    _headerCapsuleHeight,
+    [_headerCapsuleStack.leadingAnchor
+        constraintEqualToAnchor:_headerCapsule.contentView.leadingAnchor
+                       constant:4.0],
+    [_headerCapsuleStack.trailingAnchor
+        constraintEqualToAnchor:_headerCapsule.contentView.trailingAnchor
+                       constant:-4.0],
+    [_headerCapsuleStack.centerYAnchor
+        constraintEqualToAnchor:_headerCapsule.contentView.centerYAnchor],
   ]];
 
   // ── Search and sort ────────────────────────────────────────────────────
@@ -1023,13 +1140,21 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                                                forAxis:UILayoutConstraintAxisHorizontal];
   [self updateSortMenu];
 
-  // Search, the globe (Public Games, with the players online on XeniOS) and sort.
+  // Search, the globe (Public Games, with the players online on XeniOS) and sort. The Duo's side
+  // band takes the globe into its rail, leaving the field the room the count needs.
+  _publicGamesButton = [xe_ios_new_system_link_globe_button() retain];
   _searchRow = [[UIStackView alloc]
-      initWithArrangedSubviews:@[ _searchField, xe_ios_new_system_link_globe_button(), _sortButton ]];
+      initWithArrangedSubviews:@[ _searchField, _publicGamesButton, _sortButton ]];
   _searchRow.spacing = 10.0;
   _searchRow.alignment = UIStackViewAlignmentFill;
   _searchRow.hidden = YES;  // Until there are games.
-  _searchWidth = [[_searchField.widthAnchor constraintEqualToConstant:210.0] retain];
+  // 210 when there's room; in the header the field is what gives way, down to a stub, before
+  // anything else is cut (and Friends drops its word first, updateHeaderActionsFit).
+  _searchWidth =
+      [[_searchField.widthAnchor constraintEqualToConstant:kSearchPreferredWidth] retain];
+  _searchWidth.priority = UILayoutPriorityDefaultHigh - 1;
+  _searchMinWidth =
+      [[_searchField.widthAnchor constraintGreaterThanOrEqualToConstant:kSearchMinWidth] retain];
   [NSLayoutConstraint activateConstraints:@[
     [_searchField.heightAnchor constraintEqualToConstant:44.0],
     [_sortButton.heightAnchor constraintEqualToConstant:44.0],
@@ -1041,7 +1166,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [online setContentHuggingPriority:UILayoutPriorityRequired
                             forAxis:UILayoutConstraintAxisHorizontal];
   [online.heightAnchor constraintEqualToConstant:44.0].active = YES;
-  _headerActions = [[UIStackView alloc] initWithArrangedSubviews:@[ online, capsule ]];
+  _headerActions = [[UIStackView alloc] initWithArrangedSubviews:@[ online, _headerCapsule ]];
   _headerActions.translatesAutoresizingMaskIntoConstraints = NO;
   _headerActions.alignment = UIStackViewAlignmentCenter;
   _headerActions.spacing = 8.0;
@@ -1204,24 +1329,27 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   // The header, the art and the grid have frames from -layoutSubviews; what is
   // inside them uses constraints.
 
+  _topInfoLeading = [[_topInfoStack.leadingAnchor
+      constraintEqualToAnchor:_gamesCollectionView.frameLayoutGuide.leadingAnchor
+                     constant:hPad] retain];
+  _topInfoTrailing = [[_topInfoStack.trailingAnchor
+      constraintEqualToAnchor:_gamesCollectionView.frameLayoutGuide.trailingAnchor
+                     constant:-hPad] retain];
   [NSLayoutConstraint activateConstraints:@[
     [_libraryLabel.leadingAnchor constraintEqualToAnchor:_headerView.leadingAnchor],
     [_libraryLabel.centerYAnchor constraintEqualToAnchor:_headerView.centerYAnchor],
     [_libraryLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_headerActions.leadingAnchor
                                                            constant:-8.0],
     [_headerActions.trailingAnchor constraintEqualToAnchor:_headerView.trailingAnchor],
+    [_headerActions.leadingAnchor constraintGreaterThanOrEqualToAnchor:_headerView.leadingAnchor],
     [_headerActions.centerYAnchor constraintEqualToAnchor:_headerView.centerYAnchor],
 
     // Notices and search, above the grid's content.
     [_topInfoStack.bottomAnchor
         constraintEqualToAnchor:_gamesCollectionView.contentLayoutGuide.topAnchor
                        constant:-kLibraryHeaderGap],
-    [_topInfoStack.leadingAnchor
-        constraintEqualToAnchor:_gamesCollectionView.frameLayoutGuide.leadingAnchor
-                       constant:hPad],
-    [_topInfoStack.trailingAnchor
-        constraintEqualToAnchor:_gamesCollectionView.frameLayoutGuide.trailingAnchor
-                       constant:-hPad],
+    _topInfoLeading,
+    _topInfoTrailing,
   ]];
 
   [gridLayout release];
@@ -1253,6 +1381,26 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
              selector:@selector(coverDidArrive:)
                  name:XeniaGameArtCoverDidArriveNotification
                object:nil];
+  // Long tile names scroll; with Reduce Motion on or VoiceOver running they wrap instead, so a
+  // change in either redraws the tiles on screen.
+  [center addObserver:self
+             selector:@selector(accessibilityMotionChanged:)
+                 name:UIAccessibilityReduceMotionStatusDidChangeNotification
+               object:nil];
+  [center addObserver:self
+             selector:@selector(accessibilityMotionChanged:)
+                 name:UIAccessibilityVoiceOverStatusDidChangeNotification
+               object:nil];
+
+  // The Duo's side band (its status column) takes the icon-only header controls: see
+  // -updateSideRail. Hidden everywhere else; the buttons live in the header there.
+  _sideRail = [[UIStackView alloc] initWithArrangedSubviews:@[]];
+  _sideRail.axis = UILayoutConstraintAxisVertical;
+  _sideRail.alignment = UIStackViewAlignmentCenter;
+  _sideRail.spacing = 10.0;
+  _sideRail.hidden = YES;
+  [self addSubview:_sideRail];
+
   [self applyLibraryBackground];
   return self;
 }
@@ -1316,9 +1464,89 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                                           UIFontWeightHeavy);
 }
 
+// Friends keeps its word while the header has room for it; short of room (a large text size, a
+// narrow window, a side inset) it shows the symbol alone, so no button is ever cut short.
+- (void)updateHeaderActionsFitForWidth:(CGFloat)header_width {
+  // In the Duo's band the controls are out of the header; there is no word to drop.
+  if (_railActive) {
+    return;
+  }
+  const CGFloat spacing = _headerActions.spacing;
+  const CGFloat capsule_width =
+      [_headerCapsule systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].width;
+  CGFloat search_least = 0.0;
+  if (_searchRow.superview == _headerActions) {
+    const CGFloat natural =
+        [_searchRow systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].width;
+    search_least = natural - (kSearchPreferredWidth - kSearchMinWidth) + spacing;
+  }
+  // The title keeps its room: beside the actions it keeps its full width, and upright it shrinks
+  // to 0.6 of itself first, before the Friends word goes.
+  const CGFloat title_width = ceil([_libraryLabel sizeThatFits:CGSizeMake(10000.0, 10000.0)].width);
+  const CGFloat label_least = _sideLayout ? title_width + 12.0 : ceil(0.6 * title_width) + 12.0;
+  const CGFloat needed = label_least + search_least + capsule_width + spacing +
+                         xe_ios_system_link_online_button_full_width();
+  xe_ios_system_link_online_button_set_icon_only(_onlineButton, needed > header_width);
+}
+
+// The Duo keeps a status column in a side band (84 pt; a wide side safe-area inset tells it
+// apart from an ordinary phone). Apple's layout gives that band the bar's controls, so the
+// icon-only header controls stand there as a rail at the band's foot, clear of the clock and the
+// camera at its top, while the text controls (the Library title, search, Sort, Friends' word)
+// keep the content area whole. Other displays never see the rail.
+- (void)updateSideRailForSafeInsets:(UIEdgeInsets)safe {
+  const BOOL active = MAX(safe.left, safe.right) >= 72.0;
+  if (active == _railActive) {
+    return;
+  }
+  _railActive = active;
+  // A stack drops an arranged subview the moment it leaves the hierarchy, so every control is
+  // taken out first and placed again in the layout this display uses.
+  for (UIView* view in @[
+         _publicGamesButton, _onlineButton, _settingsButton, _profileButton, _openGameButton,
+         _headerCapsule
+       ]) {
+    [view removeFromSuperview];
+  }
+  if (active) {
+    // Down the band's foot, one glass circle per control, the + in the accent at the bottom.
+    // The clock, the camera and the island keep the top of the column.
+    _sideRail.hidden = NO;
+    _sideRail.spacing = 10.0;
+    [_sideRail addArrangedSubview:_publicGamesButton];
+    [_sideRail addArrangedSubview:_onlineButton];
+    [_sideRail addArrangedSubview:_settingsButton];
+    [_sideRail addArrangedSubview:_profileButton];
+    [_sideRail addArrangedSubview:_openGameButton];
+    _settingsButton.configuration = [self railButtonConfiguration:@"gearshape" filled:NO];
+    _profileButton.configuration = [self railButtonConfiguration:@"person.crop.circle" filled:NO];
+    _openGameButton.configuration = [self railButtonConfiguration:@"plus" filled:YES];
+    xe_ios_system_link_online_button_set_icon_only(_onlineButton, YES);
+  } else {
+    _sideRail.hidden = YES;
+    // The header's order and look: the globe after the search field, then Friends, and the +,
+    // settings and profile sharing their glass capsule.
+    [_searchRow insertArrangedSubview:_publicGamesButton atIndex:1];
+    [_headerActions addArrangedSubview:_onlineButton];
+    [_headerActions addArrangedSubview:_headerCapsule];
+    [_headerCapsuleStack addArrangedSubview:_openGameButton];
+    [_headerCapsuleStack addArrangedSubview:_settingsButton];
+    [_headerCapsuleStack addArrangedSubview:_profileButton];
+    _openGameButton.configuration = [self headerIconConfiguration:@"plus"];
+    _settingsButton.configuration = [self headerIconConfiguration:@"gearshape"];
+    _profileButton.configuration = [self headerIconConfiguration:@"person.crop.circle"];
+    _headerCapsuleStack.axis = UILayoutConstraintAxisHorizontal;
+    _headerCapsuleStack.spacing = 2.0;
+    _headerCapsuleHeight.constant = 44.0;
+    xe_ios_system_link_online_button_set_icon_only(_onlineButton, NO);
+  }
+  [self setNeedsLayout];
+}
+
 // Search and sort sit in the header with the side layout, and above the grid otherwise.
 - (void)placeSearchRow {
   _searchWidth.active = _sideLayout;
+  _searchMinWidth.active = _sideLayout;
   [self updateSearchPlaceholder];
   if (_sideLayout) {
     if (_searchRow.superview != _headerActions) {
@@ -1406,6 +1634,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [super layoutSubviews];
   const CGRect bounds = self.bounds;
   const UIEdgeInsets safe = self.safeAreaInsets;
+  [self updateSideRailForSafeInsets:safe];
   const BOOL side = bounds.size.width > bounds.size.height;
   if (side != _sideLayout) {
     _sideLayout = side;
@@ -1427,8 +1656,23 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   const CGFloat header_top = side ? MAX(safe.top, 10.0) : safe.top;
   _headerView.frame =
       CGRectMake(left, header_top, bounds.size.width - left - right, header_height);
+  [self updateHeaderActionsFitForWidth:CGRectGetWidth(_headerView.frame)];
   const CGFloat header_bottom = CGRectGetMaxY(_headerView.frame);
   _headerBackdrop.frame = CGRectMake(0.0, 0.0, bounds.size.width, header_bottom);
+
+  // The rail at the band's foot: centred across the band's width and clear of the home
+  // indicator, so the clock, the camera and the island keep the top of the column.
+  if (_railActive) {
+    const CGSize rail_size = [_sideRail systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
+    const BOOL band_right = safe.right >= safe.left;
+    const CGFloat band_width = band_right ? safe.right : safe.left;
+    const CGFloat rail_x =
+        band_right ? bounds.size.width - safe.right + (band_width - rail_size.width) * 0.5
+                   : (band_width - rail_size.width) * 0.5;
+    _sideRail.frame =
+        CGRectMake(rail_x, bounds.size.height - MAX(safe.bottom, 12.0) - rail_size.height,
+                   rail_size.width, rail_size.height);
+  }
 
   // The notices and search sit in the grid's top inset, so the inset needs their height at the
   // width they will have, not their last frame: after a text-size change they wrap onto more
@@ -1436,12 +1680,24 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   const CGFloat grid_width =
       side ? bounds.size.width - (hero ? floor(bounds.size.width * 0.42) : safe.left) - safe.right
            : bounds.size.width;
+  // Upright, the rows of games, the search and the notices keep clear of the side insets.
+  const UIEdgeInsets grid_sides =
+      side ? UIEdgeInsetsZero : UIEdgeInsetsMake(0, safe.left, 0, safe.right);
+  if (!UIEdgeInsetsEqualToEdgeInsets(grid_sides, _gridSideInsets)) {
+    _gridSideInsets = grid_sides;
+    [_gamesCollectionView.collectionViewLayout invalidateLayout];
+  }
+  _topInfoLeading.constant = kLibraryMargin + grid_sides.left;
+  _topInfoTrailing.constant = -(kLibraryMargin + grid_sides.right);
+  _heroTextTrailing.constant = side ? -kLibraryMargin : -right;
+  const CGFloat info_width =
+      MAX(grid_width - 2.0 * kLibraryMargin - grid_sides.left - grid_sides.right, 0.0);
+  [self fitNoticeCardsToWidth:info_width];
   const CGFloat stack_height =
       _topInfoStack.hidden
           ? 0.0
           : [_topInfoStack
-                  systemLayoutSizeFittingSize:CGSizeMake(MAX(grid_width - 2.0 * kLibraryMargin,
-                                                             0.0),
+                  systemLayoutSizeFittingSize:CGSizeMake(info_width,
                                                          UILayoutFittingCompressedSize.height)
                 withHorizontalFittingPriority:UILayoutPriorityRequired
                       verticalFittingPriority:UILayoutPriorityFittingSizeLevel]
@@ -1880,6 +2136,8 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _headerActions.transform = detail ? CGAffineTransformMakeTranslation(-24.0, 0.0)
                                     : CGAffineTransformIdentity;
   _headerActions.userInteractionEnabled = !detail;
+  _sideRail.alpha = detail ? 0.0 : 1.0;
+  _sideRail.userInteractionEnabled = !detail;
   _headerView.passesTouchesThrough = detail;
   _detailCloseButton.alpha = detail ? 1.0 : 0.0;
   _detailCloseButton.transform =
@@ -2291,10 +2549,19 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [_headerView release];
   [_headerBackdrop release];
   [_headerActions release];
+  [_headerCapsule release];
+  [_headerCapsuleStack release];
+  [_headerCapsuleHeight release];
+  [_publicGamesButton release];
+  [_sideRail release];
   [_searchRow release];
   [_searchField release];
   [_sortButton release];
   [_searchWidth release];
+  [_searchMinWidth release];
+  [_topInfoLeading release];
+  [_topInfoTrailing release];
+  [_heroTextTrailing release];
   [_heroView release];
   [_heroArt release];
   [self removeHeroFadeSnapshot];
@@ -3091,12 +3358,26 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   const bool stacked = xe_uses_accessibility_text(self.traitCollection);
   xe_set_notice_card_stacked(_jitWarningCard, stacked);
   xe_set_notice_card_stacked(_memoryWarningCard, stacked);
+  xe_set_notice_card_stacked(_zarSuggestionCard, stacked);
+}
+
+// Each notice puts its detail beside the title or under it, from the width it has now.
+- (void)fitNoticeCardsToWidth:(CGFloat)width {
+  const bool accessibility = xe_uses_accessibility_text(self.traitCollection);
+  for (UIView* card in @[ _jitWarningCard, _memoryWarningCard, _zarSuggestionCard ]) {
+    xe_fit_notice_card(card, width, accessibility);
+  }
 }
 
 - (void)layoutTraitsChanged {
   [self updateNoticeCardsForTextSize];
   [self setNeedsLayout];  // The grid's top inset follows the notices' new height.
   [_gamesCollectionView.collectionViewLayout invalidateLayout];
+  [self reconfigureVisibleGames];
+}
+
+// Reduce Motion or VoiceOver turned on or off: the tiles' names scroll or wrap.
+- (void)accessibilityMotionChanged:(NSNotification*)__unused notification {
   [self reconfigureVisibleGames];
 }
 
@@ -3164,7 +3445,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 }
 
 - (NSInteger)columnCountForContentSize:(CGSize)contentSize {
-  CGFloat contentWidth = contentSize.width;
+  CGFloat contentWidth = contentSize.width - _gridSideInsets.left - _gridSideInsets.right;
   BOOL compactLandscape = [self usesCompactLandscapeLayoutForContentSize:contentSize];
   CGFloat gridSpacing = 12.0f;
   // Phones in portrait show three covers across, like Photos' and Files' grids.
@@ -3214,7 +3495,8 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 - (CGFloat)tileWidthForCollectionView:(UICollectionView*)collectionView
                               columns:(NSInteger)columns
                      interitemSpacing:(CGFloat)spacing {
-  CGFloat contentWidth = collectionView.bounds.size.width;
+  CGFloat contentWidth =
+      collectionView.bounds.size.width - _gridSideInsets.left - _gridSideInsets.right;
   CGFloat totalSpacing = spacing * MAX(columns - 1, 0);
   CGFloat availableWidth = MAX(contentWidth - totalSpacing - 2.0 * kLibraryMargin, 0.0f);
   CGFloat tileWidth = availableWidth / MAX(columns, 1);
@@ -3589,12 +3871,15 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                                                columns:columns
                                       interitemSpacing:spacing];
   CGFloat consumedWidth = tileWidth * columns + spacing * MAX(columns - 1, 0);
-  CGFloat remainder = MAX(collectionView.bounds.size.width - consumedWidth, 0.0f);
+  CGFloat remainder = MAX(collectionView.bounds.size.width - _gridSideInsets.left -
+                              _gridSideInsets.right - consumedWidth,
+                          0.0f);
   CGFloat screenScale =
       collectionView.window.screen ? collectionView.window.screen.scale : UIScreen.mainScreen.scale;
   CGFloat leftInset = floor((remainder * 0.5f) * screenScale) / screenScale;
   CGFloat rightInset = MAX(remainder - leftInset, 0.0f);
-  return UIEdgeInsetsMake(0.0f, leftInset, 0.0f, rightInset);
+  return UIEdgeInsetsMake(0.0f, leftInset + _gridSideInsets.left, 0.0f,
+                          rightInset + _gridSideInsets.right);
 }
 
 @end

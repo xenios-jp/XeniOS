@@ -76,12 +76,21 @@ xe::hid::touch::IOSTouchLayoutSpace TouchLayoutSpaceForView(UIView* view) {
   };
 }
 
+// The safe area with equal side margins, the larger of the two. A camera cut-out on one side
+// only (the Duo's outer screen) would otherwise push the controls off centre.
+static UIEdgeInsets EvenSideInsets(UIEdgeInsets insets) {
+  const CGFloat side = MAX(insets.left, insets.right);
+  insets.left = side;
+  insets.right = side;
+  return insets;
+}
+
 xe::hid::touch::IOSTouchLayoutSpace TouchSafeAreaSpaceForView(UIView* view) {
   if (!view) {
     return {};
   }
 
-  UIEdgeInsets insets = view.safeAreaInsets;
+  UIEdgeInsets insets = EvenSideInsets(view.safeAreaInsets);
   CGRect bounds = view.bounds;
   return xe::hid::touch::IOSTouchLayoutSpace{
       static_cast<float>(insets.left),
@@ -180,7 +189,8 @@ bool TouchAnchoredSpaceForView(UIView* view, xe::hid::touch::IOSTouchControlType
     return false;
   }
   if (space) {
-    *space = TouchAnchoredSpaceFor(view.bounds, view.safeAreaInsets, [provider xeniaTouchPictureFrame],
+    *space = TouchAnchoredSpaceFor(view.bounds, EvenSideInsets(view.safeAreaInsets),
+                                   [provider xeniaTouchPictureFrame],
                                    TouchOverlayIsPortraitForView(view));
   }
   return true;

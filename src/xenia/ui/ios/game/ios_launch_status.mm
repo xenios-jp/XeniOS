@@ -343,9 +343,17 @@ NSString* ElapsedString(CFTimeInterval seconds) {
   UILayoutGuide* safe = self.safeAreaLayoutGuide;
   NSLayoutConstraint* preferred_width = [stack_.widthAnchor constraintEqualToConstant:kMaxContentWidth];
   preferred_width.priority = UILayoutPriorityDefaultHigh;
+  NSLayoutConstraint* centre_x = [stack_.centerXAnchor constraintEqualToAnchor:self.centerXAnchor];
+  NSLayoutConstraint* centre_y = [stack_.centerYAnchor constraintEqualToAnchor:self.centerYAnchor];
+  centre_x.priority = UILayoutPriorityDefaultHigh + 1;
+  centre_y.priority = UILayoutPriorityDefaultHigh + 1;
   [NSLayoutConstraint activateConstraints:@[
-    [stack_.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-    [stack_.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
+    // Centred on the screen, not the safe area: a camera cut-out on one side only (the Duo's
+    // outer screen) would push the text off centre. The safe area still bounds it.
+    centre_x,
+    centre_y,
+    [stack_.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor],
+    [stack_.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor],
     [stack_.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor
                                                       constant:kSideMargin],
     [stack_.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor

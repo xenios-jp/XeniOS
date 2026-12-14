@@ -2550,22 +2550,27 @@ titleForFooterInSection:(NSInteger)section {
   content.textProperties.numberOfLines = 0;
   content.textProperties.font = xe_scaled_system_font(UIFontTextStyleBody, 17.0,
                                                       UIFontWeightRegular);
-  // At the larger text sizes a value on the trailing edge leaves the title a word or two per
-  // line; it goes under the path instead.
-  const BOOL value_below =
-      search_result && item.valueText.length &&
-      UIContentSizeCategoryCompareToCategory(tableView.traitCollection.preferredContentSizeCategory,
-                                             UIContentSizeCategoryExtraLarge) != NSOrderedAscending;
+  // Beside the title while the title keeps its whole line and the value has room to show;
+  // under it otherwise, so neither a word of the title is broken nor the value squeezed to a stub.
+  const XeniaConfigValuePlacement placement =
+      XeniaConfigValuePlacementForRow(tableView, item.title, item.valueText, 29.0 + 14.0);
+  const BOOL value_below = item.valueText.length && placement.below;
   content.secondaryText =
-      !search_result ? nil
-      : value_below  ? [NSString stringWithFormat:@"%@\n%@", item.subtitle ?: @"", item.valueText]
-                     : item.subtitle;
+      value_below && search_result
+          ? [NSString stringWithFormat:@"%@\n%@", item.subtitle ?: @"", item.valueText]
+      : value_below   ? item.valueText
+      : search_result ? item.subtitle
+                      : nil;
   content.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(
       search_result ? 10.0 : 11.5, 16.0, search_result ? 10.0 : 11.5, 16.0);
-  content.secondaryTextProperties.color = [XeniaTheme textSecondary];
+  content.secondaryTextProperties.color = (value_below && !search_result && item.valueColor)
+                                              ? item.valueColor
+                                              : [XeniaTheme textSecondary];
   content.secondaryTextProperties.numberOfLines = 0;
-  content.secondaryTextProperties.font = xe_scaled_system_font(UIFontTextStyleFootnote, 13.0,
-                                                               UIFontWeightRegular);
+  content.secondaryTextProperties.font =
+      (value_below && !search_result)
+          ? xe_scaled_system_font(UIFontTextStyleSubheadline, 15.0, UIFontWeightRegular)
+          : xe_scaled_system_font(UIFontTextStyleFootnote, 13.0, UIFontWeightRegular);
   content.prefersSideBySideTextAndSecondaryText = NO;
   content.image = XERowSymbolImage(item.symbolName, item.tintColor);
   content.imageProperties.cornerRadius = 8.0;
@@ -2578,8 +2583,8 @@ titleForFooterInSection:(NSInteger)section {
   if (item.valueText.length && !value_below) {
     // The current value, on the trailing edge like in Settings.
     cell.accessoryType = UITableViewCellAccessoryNone;
-    cell.accessoryView = XeniaConfigMakeValueAccessoryView(
-        item.valueText, CGRectGetWidth(tableView.bounds) * 0.4, YES);
+    cell.accessoryView =
+        XeniaConfigMakeValueAccessoryView(item.valueText, placement.max_width, YES);
     if (item.valueColor) {
       for (UIView* view in ((UIStackView*)cell.accessoryView).arrangedSubviews) {
         if ([view isKindOfClass:[UILabel class]]) {

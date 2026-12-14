@@ -60,4 +60,15 @@
 // VoiceOver element.
 UIView* XeniaConfigMakeValueAccessoryView(NSString* value, CGFloat max_width, BOOL with_chevron);
 
+// Where a settings row puts its current value. On the trailing edge when the title keeps its
+// whole line (so a word is never broken across lines) and the value has a usable width, which is
+// |max_width|, so the value is what truncates; otherwise |below|: under the title, as in iOS
+// Settings at large text sizes. |leading_extra| is the room an icon takes before the title.
+struct XeniaConfigValuePlacement {
+  BOOL below;
+  CGFloat max_width;
+};
+XeniaConfigValuePlacement XeniaConfigValuePlacementForRow(UITableView* table, NSString* title,
+                                                          NSString* value, CGFloat leading_extra);
+
 #endif  // XENIA_UI_IOS_CONFIG_VIEW_CONTROLLER_H_

@@ -196,6 +196,46 @@ void ApplyLiveOverrideValue(const IOSConfigItem& item) {
 
 }  // namespace
 
+XeniaConfigValuePlacement XeniaConfigValuePlacementForRow(UITableView* table, NSString* title,
+                                                          NSString* value, CGFloat leading_extra) {
+  XeniaConfigValuePlacement placement = {NO, 0.0};
+  if (value.length == 0) {
+    return placement;
+  }
+  // From Extra Large up the value goes under the title, as in Settings.
+  if (UIContentSizeCategoryCompareToCategory(table.traitCollection.preferredContentSizeCategory,
+                                             UIContentSizeCategoryExtraLarge) !=
+      NSOrderedAscending) {
+    placement.below = YES;
+    return placement;
+  }
+  // The row's width less the table's side safe area and the inset-grouped margins.
+  CGFloat width = CGRectGetWidth(table.bounds);
+  if (width <= 0.0) {
+    width = CGRectGetWidth(table.superview.bounds);
+  }
+  if (width <= 0.0) {
+    width = CGRectGetWidth(UIScreen.mainScreen.bounds);
+  }
+  const CGFloat row_width = width - table.safeAreaInsets.left - table.safeAreaInsets.right - 40.0;
+  UIFont* title_font = xe_scaled_system_font(UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+  UIFont* value_font = xe_scaled_system_font(UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+  const CGFloat title_width =
+      ceil([title ?: @"" sizeWithAttributes:@{NSFontAttributeName : title_font}].width);
+  const CGFloat value_width =
+      ceil([value sizeWithAttributes:@{NSFontAttributeName : value_font}].width);
+  // 16 leading, the icon, a 24 gap, the value, 8 and the chevron, 16 trailing.
+  const CGFloat chrome = 16.0 + leading_extra + 24.0 + 8.0 + 9.0 + 16.0;
+  const CGFloat room = row_width - chrome - title_width;
+  const CGFloat least = MIN(value_width, 96.0);
+  if (room < least) {
+    placement.below = YES;
+    return placement;
+  }
+  placement.max_width = MIN(room, value_width + 1.0);
+  return placement;
+}
+
 UIView* XeniaConfigMakeValueAccessoryView(NSString* value, CGFloat max_width, BOOL with_chevron) {
   UILabel* label = [[[UILabel alloc] init] autorelease];
   label.text = value;
@@ -495,16 +535,17 @@ static bool IsSliderItem(const IOSConfigItem* item) {
 
   [NSLayoutConstraint activateConstraints:@[
     [card.topAnchor constraintEqualToAnchor:container.topAnchor constant:8.0],
-    [card.leadingAnchor constraintEqualToAnchor:container.leadingAnchor constant:16.0],
-    [card.trailingAnchor constraintEqualToAnchor:container.trailingAnchor constant:-16.0],
+    [card.leadingAnchor constraintEqualToAnchor:container.safeAreaLayoutGuide.leadingAnchor
+                                       constant:16.0],
+    [card.trailingAnchor constraintEqualToAnchor:container.safeAreaLayoutGuide.trailingAnchor
+                                        constant:-16.0],
     [card.bottomAnchor constraintEqualToAnchor:container.bottomAnchor constant:-4.0],
 
     [title.topAnchor constraintEqualToAnchor:card.topAnchor constant:4.0],
     [title.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
     [title.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
 
-    [body.topAnchor constraintEqualToAnchor:title.bottomAnchor
-                                   constant:game_title_id_ ? 4.0 : 0.0],
+    [body.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:game_title_id_ ? 4.0 : 0.0],
     [body.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
     [body.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
     [body.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-4.0],
@@ -539,8 +580,10 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   [NSLayoutConstraint activateConstraints:@[
     [label.topAnchor constraintEqualToAnchor:container.topAnchor constant:14.0],
     [label.bottomAnchor constraintEqualToAnchor:container.bottomAnchor constant:-14.0],
-    [label.leadingAnchor constraintEqualToAnchor:container.leadingAnchor constant:16.0],
-    [label.trailingAnchor constraintEqualToAnchor:container.trailingAnchor constant:-16.0],
+    [label.leadingAnchor constraintEqualToAnchor:container.safeAreaLayoutGuide.leadingAnchor
+                                        constant:16.0],
+    [label.trailingAnchor constraintEqualToAnchor:container.safeAreaLayoutGuide.trailingAnchor
+                                         constant:-16.0],
   ]];
 
   return container;
@@ -1265,11 +1308,9 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     content.secondaryText = [self secondaryTextForItem:*item];
     // At large text sizes the value gets its own line under the title, as in Settings, so the
     // title isn't squeezed against it.
-    const BOOL value_below =
-        !value_title.empty() &&
-        UIContentSizeCategoryCompareToCategory(self.traitCollection.preferredContentSizeCategory,
-                                               UIContentSizeCategoryExtraLarge) !=
-            NSOrderedAscending;
+    const XeniaConfigValuePlacement placement = XeniaConfigValuePlacementForRow(
+        self.tableView, ToNSString(item->title), ToNSString(value_title), 0.0);
+    const BOOL value_below = !value_title.empty() && placement.below;
     if (value_below) {
       NSMutableAttributedString* secondary = [[[NSMutableAttributedString alloc]
           initWithString:ToNSString(value_title)
@@ -1292,8 +1333,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     cell.contentConfiguration = content;
     cell.accessoryType = UITableViewCellAccessoryNone;
     cell.accessoryView = XeniaConfigMakeValueAccessoryView(
-        value_below ? @"" : ToNSString(value_title), [self estimatedTableAccessoryWidth] * 0.5,
-        YES);
+        value_below ? @"" : ToNSString(value_title), value_below ? 44.0 : placement.max_width, YES);
     cell.isAccessibilityElement = YES;
     cell.accessibilityLabel = ToNSString(item->title);
     cell.accessibilityValue = value_title.empty() ? nil : ToNSString(value_title);

@@ -12,6 +12,25 @@
 @interface XeniaGameTileCell ()
 @property(nonatomic, strong) UIView* footerView;
 @property(nonatomic, strong) UIStackView* metadataStackView;
+// The title's box: a fixed tile width, its height the lines it shows. A name longer than the box
+// scrolls inside it (see -updateTitleMarquee) instead of ending in "..." or growing the tile.
+@property(nonatomic, strong) UIView* titleClipView;
+// The title's trailing edge: pinned in the wrapped modes, free (the label keeps its full width)
+// while the name scrolls.
+@property(nonatomic, strong) NSLayoutConstraint* titleWrapTrailing;
+// The title's last size, as a share of its text size, so -layoutSubviews only resets the font
+// when the room, the name or the text size changed.
+@property(nonatomic, assign) CGFloat appliedTitleScale;
+// The text size the last scale was measured at; a Dynamic Type change invalidates it even when
+// the line count stays the same.
+@property(nonatomic, assign) CGFloat appliedTitleBaseSize;
+// The width the scrolling label has to travel, so a layout pass that changes nothing does not
+// restart the scroll.
+@property(nonatomic, assign) CGFloat marqueeDistance;
+// How the label is set now: one line that scrolls, or two (three at accessibility sizes) that
+// wrap. A trait or width change makes -layoutSubviews set it again.
+@property(nonatomic, assign) BOOL titleLabelScrolls;
+@property(nonatomic, assign) NSInteger titleLabelLineCount;
 @end
 
 namespace {
@@ -80,13 +99,19 @@ constexpr CGFloat kCoverRadius = 8.0;
   xe_apply_label_font(self.titleLabel, UIFontTextStyleFootnote, 13.5, UIFontWeightSemibold);
   self.titleLabel.textColor = [XeniaTheme textPrimary];
   self.titleLabel.textAlignment = NSTextAlignmentLeft;
-  // Two lines, as on Apple TV, so "Call of Duty: Black Ops" reads whole.
+  // Two lines, as on Apple TV, so "Call of Duty: Black Ops" reads whole. A name too long for
+  // those lines scrolls in one line instead (updateTitleMarquee), never truncating.
   self.titleLabel.numberOfLines = 2;
   self.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
   self.titleLabel.allowsDefaultTighteningForTruncation = YES;
   [self.titleLabel setContentCompressionResistancePriority:UILayoutPriorityRequired
                                                    forAxis:UILayoutConstraintAxisVertical];
-  [self.contentView addSubview:self.titleLabel];
+  self.titleClipView = [[UIView alloc] init];
+  self.titleClipView.translatesAutoresizingMaskIntoConstraints = NO;
+  self.titleClipView.clipsToBounds = YES;
+  self.titleClipView.userInteractionEnabled = NO;
+  [self.titleClipView addSubview:self.titleLabel];
+  [self.contentView addSubview:self.titleClipView];
 
   self.compatPill = [[XeniaPaddedLabel alloc] init];
   self.compatPill.translatesAutoresizingMaskIntoConstraints = NO;
@@ -139,6 +164,11 @@ constexpr CGFloat kCoverRadius = 8.0;
 
   [self updateConfigurationUsingState:self.configurationState];
 
+  // The title scrolls or wraps inside its clip box; the clip is the tile's width, and its height
+  // is the label's own (one line while scrolling, two or three when wrapped).
+  self.titleWrapTrailing =
+      [self.titleLabel.trailingAnchor constraintEqualToAnchor:self.titleClipView.trailingAnchor];
+  self.titleWrapTrailing.active = YES;
   [NSLayoutConstraint activateConstraints:@[
     [self.cardView.topAnchor constraintEqualToAnchor:self.contentView.topAnchor],
     [self.cardView.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor],
@@ -153,10 +183,13 @@ constexpr CGFloat kCoverRadius = 8.0;
     [self.footerView.leadingAnchor constraintEqualToAnchor:self.cardView.leadingAnchor],
     [self.footerView.trailingAnchor constraintEqualToAnchor:self.cardView.trailingAnchor],
     [self.footerView.bottomAnchor constraintEqualToAnchor:self.cardView.bottomAnchor],
-    [self.titleLabel.topAnchor constraintEqualToAnchor:self.cardView.bottomAnchor constant:7.0],
-    [self.titleLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor],
-    [self.titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.contentView.trailingAnchor],
-    [self.metadataStackView.topAnchor constraintEqualToAnchor:self.titleLabel.bottomAnchor
+    [self.titleClipView.topAnchor constraintEqualToAnchor:self.cardView.bottomAnchor constant:7.0],
+    [self.titleClipView.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor],
+    [self.titleClipView.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor],
+    [self.titleLabel.topAnchor constraintEqualToAnchor:self.titleClipView.topAnchor],
+    [self.titleLabel.bottomAnchor constraintEqualToAnchor:self.titleClipView.bottomAnchor],
+    [self.titleLabel.leadingAnchor constraintEqualToAnchor:self.titleClipView.leadingAnchor],
+    [self.metadataStackView.topAnchor constraintEqualToAnchor:self.titleClipView.bottomAnchor
                                                      constant:1.0],
     [self.metadataStackView.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor],
     [self.metadataStackView.trailingAnchor
@@ -170,6 +203,9 @@ constexpr CGFloat kCoverRadius = 8.0;
 
 - (void)prepareForReuse {
   [super prepareForReuse];
+  [self.titleLabel.layer removeAnimationForKey:@"marquee"];
+  self.titleLabel.transform = CGAffineTransformIdentity;
+  self.marqueeDistance = 0.0;
   self.iconView.image = nil;
   self.titleLabel.text = @"";
   self.contentTypePill.text = @"";
@@ -183,6 +219,10 @@ constexpr CGFloat kCoverRadius = 8.0;
   self.networkMark.hidden = YES;
   self.discBadge.text = @"";
   self.discBadge.hidden = YES;
+  self.titleLabelScrolls = NO;
+  self.titleLabelLineCount = 0;
+  self.appliedTitleScale = 0.0;
+  self.appliedTitleBaseSize = 0.0;
   self.transform = CGAffineTransformIdentity;
   self.contentView.transform = CGAffineTransformIdentity;
   self.accessibilityLabel = nil;
@@ -195,8 +235,142 @@ constexpr CGFloat kCoverRadius = 8.0;
   [self setNeedsUpdateConfiguration];
 }
 
+// Long names scroll under the cover in one line; names that read whole in the two lines the tile
+// has keep wrapping, so the library does not become a wall of moving text. The two lines are a
+// name that needs a third wrapped line at this width.
+- (BOOL)titleNeedsToScroll {
+  if (UIContentSizeCategoryIsAccessibilityCategory(
+          self.traitCollection.preferredContentSizeCategory)) {
+    return NO;
+  }
+  // A moving line is hard to read for motion sensitivity and impossible to point at with
+  // VoiceOver; there the name wraps, as many lines as the tile has.
+  if (UIAccessibilityIsReduceMotionEnabled() || UIAccessibilityIsVoiceOverRunning()) {
+    return NO;
+  }
+  const CGFloat width = CGRectGetWidth(self.titleClipView.bounds);
+  NSString* title = self.titleLabel.text;
+  if (width <= 0.0 || title.length == 0) {
+    return NO;
+  }
+  UIFont* base = xe_scaled_system_font(UIFontTextStyleFootnote, 13.5, UIFontWeightSemibold);
+  const CGRect box = [title boundingRectWithSize:CGSizeMake(width, CGFLOAT_MAX)
+                                         options:NSStringDrawingUsesLineFragmentOrigin
+                                      attributes:@{NSFontAttributeName : base}
+                                         context:nil];
+  return ceil(box.size.height) > ceil(base.lineHeight) * 2.0 + 1.0;
+}
+
+// A name is never broken mid-word: when its longest word is wider than the tile, the title's
+// text size comes down (to 0.7 of itself) until that word fits on one line. The rest of the
+// name still wraps at its spaces. A name that scrolls keeps its full size: it is the movement
+// that reveals it, not a smaller face.
+- (void)fitTitleToWidth {
+  const CGFloat width = CGRectGetWidth(self.titleClipView.bounds);
+  NSString* title = self.titleLabel.text;
+  if (width <= 0.0 || title.length == 0) {
+    return;
+  }
+  UIFont* base = xe_scaled_system_font(UIFontTextStyleFootnote, 13.5, UIFontWeightSemibold);
+  CGFloat scale = 1.0;
+  if (!self.titleLabelScrolls) {
+    CGFloat widest = 0.0;
+    NSCharacterSet* breaks = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    for (NSString* word in [title componentsSeparatedByCharactersInSet:breaks]) {
+      if (word.length) {
+        widest = MAX(widest, ceil([word sizeWithAttributes:@{NSFontAttributeName : base}].width));
+      }
+    }
+    scale = widest > 0.0 ? MIN(1.0, width / widest) : 1.0;
+    scale = floor(MAX(scale, 0.7) * 20.0) / 20.0;
+  }
+  if (fabs(scale - self.appliedTitleScale) < 0.001) {
+    return;
+  }
+  self.appliedTitleScale = scale;
+  self.titleLabel.font = [base fontWithSize:floor(base.pointSize * scale * 2.0) / 2.0];
+}
+
+// A long name travels left until its end has been read, waits, and comes back: the tile keeps
+// its one-line height and the name stays whole.
+- (void)updateTitleMarquee {
+  CALayer* layer = self.titleLabel.layer;
+  const CGFloat clip_width = CGRectGetWidth(self.titleClipView.bounds);
+  const CGFloat text_width =
+      self.titleLabelScrolls
+          ? ceil([self.titleLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)].width)
+          : 0.0;
+  const CGFloat distance = text_width - clip_width;
+  if (!self.titleLabelScrolls || clip_width <= 0.0 || distance <= 1.0) {
+    if (self.marqueeDistance != 0.0 || [layer animationForKey:@"marquee"]) {
+      [layer removeAnimationForKey:@"marquee"];
+      self.titleLabel.transform = CGAffineTransformIdentity;
+      self.marqueeDistance = 0.0;
+    }
+    return;
+  }
+  if ([layer animationForKey:@"marquee"] && fabs(distance - self.marqueeDistance) < 0.5) {
+    return;
+  }
+  self.marqueeDistance = distance;
+  [layer removeAnimationForKey:@"marquee"];
+  const CGFloat speed = 30.0;  // points a second: slow enough to read at a glance.
+  const CGFloat travel = distance / speed;
+  const CGFloat hold = 1.6;
+  const CGFloat total = 2.0 * (hold + travel);
+  CAKeyframeAnimation* marquee =
+      [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
+  marquee.values = @[ @0.0, @0.0, @(-distance), @(-distance), @0.0 ];
+  marquee.keyTimes = @[
+    @0.0, @(hold / total), @((hold + travel) / total), @((hold + travel + hold) / total), @1.0
+  ];
+  marquee.timingFunctions = @[
+    [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear],
+    [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut],
+    [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear],
+    [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut]
+  ];
+  marquee.duration = total;
+  marquee.repeatCount = HUGE_VALF;
+  [layer addAnimation:marquee forKey:@"marquee"];
+}
+
+// The line count is decided from what this name needs at this width, so it follows the layout
+// rather than the configuration alone.
+- (void)updateTitleTextView {
+  const BOOL accessibility = UIContentSizeCategoryIsAccessibilityCategory(
+      self.traitCollection.preferredContentSizeCategory);
+  // The system raises the base font with Dynamic Type even when the label's own font was set
+  // here, so a new base invalidates the scale that was applied for the old one.
+  const CGFloat base_size =
+      xe_scaled_system_font(UIFontTextStyleFootnote, 13.5, UIFontWeightSemibold).pointSize;
+  if (fabs(base_size - self.appliedTitleBaseSize) > 0.01) {
+    self.appliedTitleBaseSize = base_size;
+    self.appliedTitleScale = 0.0;
+  }
+  const BOOL scrolls = [self titleNeedsToScroll];
+  const NSInteger lines = scrolls ? 1 : (accessibility ? 3 : 2);
+  if (scrolls == self.titleLabelScrolls && lines == self.titleLabelLineCount) {
+    return;
+  }
+  self.titleLabelScrolls = scrolls;
+  self.titleLabelLineCount = lines;
+  self.titleWrapTrailing.active = !scrolls;
+  self.titleLabel.numberOfLines = lines;
+  self.titleLabel.lineBreakMode = scrolls ? NSLineBreakByClipping : NSLineBreakByWordWrapping;
+  self.appliedTitleScale = 0.0;
+}
+
 - (void)layoutSubviews {
   [super layoutSubviews];
+  // The clip's width comes from this pass; the title's mode (wrap or scroll) then follows it, and
+  // a reused cell may be switching from the other mode, so lay the label out again before the
+  // scroll is measured. Without the second pass a reused cell keeps the old mode's label width.
+  [self.contentView layoutIfNeeded];
+  [self updateTitleTextView];
+  [self fitTitleToWidth];
+  [self.contentView layoutIfNeeded];
+  [self updateTitleMarquee];
   // One line under the title: the status when there is one, otherwise the tag.
   const BOOL show_tag = self.contentTypePill.text.length && self.compatPill.hidden;
   if (self.contentTypePill.hidden == show_tag) {
@@ -226,7 +400,10 @@ constexpr CGFloat kCoverRadius = 8.0;
   // Accessibility text sizes: a three-line title and stacked metadata.
   BOOL accessibilityText =
       UIContentSizeCategoryIsAccessibilityCategory(traits.preferredContentSizeCategory);
-  self.titleLabel.numberOfLines = accessibilityText ? 3 : 2;
+  // The title's line count follows the name's width at this size; the next layout sets it from
+  // the new bounds and text size.
+  self.titleLabelLineCount = 0;
+  [self setNeedsLayout];
   self.metadataStackView.axis =
       accessibilityText ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
   self.metadataStackView.alignment =
