@@ -73,6 +73,10 @@ class MetalArgumentBinder {
     const void* data = nullptr;
     uint32_t size = 0;
     uint64_t revision = 0;
+    // If set, writes the size bytes straight into the upload slice in place
+    // of copying them from data.
+    void (*fill)(const void* context, uint8_t* out, uint32_t size) = nullptr;
+    const void* fill_context = nullptr;
   };
   // The guest constant buffers. The runtime data buffer is not here: the guest
   // shaders never read it, so it gets a zeroed placeholder.
@@ -100,6 +104,21 @@ class MetalArgumentBinder {
   void ResetUploadCaches();
 
  private:
+  // Resource IDs of the textures and samplers gathered, held until
+  // ResetUploadCaches. Each entry retains its object, so its address can't be
+  // reused by another one while the entry stays.
+  struct ResourceIdEntry {
+    NS::Object* object = nullptr;
+    uint64_t id = 0;
+  };
+  static constexpr uint32_t kResourceIdEntryCountLog2 = 9;
+  static constexpr uint32_t kResourceIdEntryCount =
+      uint32_t(1) << kResourceIdEntryCountLog2;
+  std::array<ResourceIdEntry, kResourceIdEntryCount> resource_ids_;
+  template <typename T>
+  uint64_t GetResourceId(T* object);
+  void ReleaseResourceIds();
+
   static constexpr uint32_t kStageVertex = 0;
   static constexpr uint32_t kStagePixel = 1;
   static constexpr uint32_t kStageCount = 2;
@@ -158,6 +177,7 @@ class MetalArgumentBinder {
   // Copies size bytes into a fresh transient slice, zero filling when there is
   // nothing to copy so the slot still points at readable memory.
   bool Upload(const void* data, uint32_t size, Slice& slice_out);
+  bool Upload(const ConstantBlock& block, Slice& slice_out);
   // Appends a stage's textures and samplers to the heap entries.
   bool GatherStage(const SpirvShader* shader, StageRange& range_out);
 

@@ -365,6 +365,12 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
                MTL::LoadActionClear;
   }
 
+  // Counts the descriptors GetRenderPassDescriptor has built: a new one may
+  // reuse a released one's address.
+  uint64_t render_pass_descriptor_builds() const {
+    return render_pass_descriptor_builds_;
+  }
+
   // Something other than the title's draws wrote it.
   void NoteContentChanged(MetalRenderTarget* render_target) {
     MarkContentChanged(render_target);
@@ -777,6 +783,7 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   MTL::RenderPassDescriptor* cached_render_pass_descriptor_ = nullptr;
   bool render_pass_descriptor_dirty_ = true;
   uint32_t cached_render_pass_descriptor_sample_count_ = 0;
+  uint64_t render_pass_descriptor_builds_ = 0;
   // First-use clears are not consumed until an encoder has actually been
   // created from the cached descriptor. Index 0 is depth, 1 + i are colors.
   std::array<MetalRenderTarget*, 1 + xenos::kMaxColorRenderTargets>

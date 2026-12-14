@@ -582,6 +582,16 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
   bool queueing_storage_requests_ = false;
 
   std::unordered_map<uint64_t, MTL::RenderPipelineState*> async_pipeline_cache_;
+  // The last pipeline the command thread found or put in async_pipeline_cache_,
+  // whose entries are only added (never replaced or removed) until shutdown:
+  // a draw with the same key takes it without the lock and the lookups.
+  uint64_t last_built_pipeline_key_ = 0;
+  MTL::RenderPipelineState* last_built_pipeline_ = nullptr;
+  // Command thread only.
+  void NoteBuiltPipeline(uint64_t key, MTL::RenderPipelineState* pipeline) {
+    last_built_pipeline_key_ = key;
+    last_built_pipeline_ = pipeline;
+  }
   MTL::Library* exact_float_depth_bias_library_ = nullptr;
 };
 

@@ -3429,6 +3429,56 @@ bool MetalCommandProcessor::PrepareDrawTextures(uint32_t used_texture_mask,
   return true;
 }
 
+void MetalCommandProcessor::PackFloatConstants(const Shader* shader,
+                                               const RegisterFile& regs,
+                                               uint32_t regs_base, uint8_t* out,
+                                               uint32_t size) {
+  // Bind only the shader's declared packed constants.
+  const uint32_t float_count =
+      shader ? shader->constant_register_map().float_count : 0;
+  uint32_t bound_bytes =
+      std::min({float_count * 16u, uint32_t(kCbvSizeBytes), size});
+  uint8_t* const end = out + bound_bytes;
+  if (shader && float_count) {
+    const Shader::ConstantRegisterMap& map = shader->constant_register_map();
+    for (uint32_t i = 0; i < 4; ++i) {
+      uint64_t bits = map.float_bitmap[i];
+      uint32_t constant_index;
+      while (out != end && xe::bit_scan_forward(bits, &constant_index)) {
+        // A run of used constants is contiguous in the registers and in
+        // the packed buffer alike, so it is copied at once.
+        uint32_t run_length;
+        if (!xe::bit_scan_forward(~(bits >> constant_index), &run_length)) {
+          run_length = 64;
+        }
+        run_length = std::min(
+            run_length, uint32_t(size_t(end - out) / (4 * sizeof(uint32_t))));
+        bits = constant_index + run_length < 64
+                   ? bits & (~uint64_t(0) << (constant_index + run_length))
+                   : 0;
+        std::memcpy(out,
+                    &regs.values[regs_base + (i << 8) + (constant_index << 2)],
+                    run_length * 4 * sizeof(uint32_t));
+        out += run_length * 4 * sizeof(uint32_t);
+      }
+    }
+  }
+  // Every gathered value replaces its previous contents. Only padding
+  // visible to this shader needs clearing after the gather.
+  std::memset(out, 0, size_t(end - out));
+}
+
+void MetalCommandProcessor::FillFloatConstants(const void* context,
+                                               uint8_t* out, uint32_t size) {
+  const auto& packing = *static_cast<const FloatConstantPacking*>(context);
+  MetalCommandProcessor& command_processor = *packing.command_processor;
+  PackFloatConstants(command_processor.float_constant_shaders_[packing.stage],
+                     *command_processor.register_file_,
+                     packing.stage ? XE_GPU_REG_SHADER_CONSTANT_256_X
+                                   : XE_GPU_REG_SHADER_CONSTANT_000_X,
+                     out, size);
+}
+
 void MetalCommandProcessor::UpdateGuestConstantCaches(
     const Shader* vertex_shader, const Shader* pixel_shader,
     const RegisterFile& regs) {
@@ -3465,53 +3515,20 @@ void MetalCommandProcessor::UpdateGuestConstantCaches(
     }
   }
 
-  auto rebuild_packed_float_constants = [&](std::array<uint8_t, kCbvSizeBytes>&
-                                                dst,
-                                            const Shader* shader,
-                                            uint32_t regs_base) {
-    // Bind only the shader's declared packed constants.
-    const uint32_t float_count =
-        shader ? shader->constant_register_map().float_count : 0;
-    uint32_t bound_bytes = std::min(float_count * 16u, uint32_t(kCbvSizeBytes));
-    uint8_t* out = dst.data();
-    uint8_t* const end = dst.data() + bound_bytes;
-    if (shader && shader->constant_register_map().float_count) {
-      const Shader::ConstantRegisterMap& map = shader->constant_register_map();
-      for (uint32_t i = 0; i < 4; ++i) {
-        uint64_t bits = map.float_bitmap[i];
-        uint32_t constant_index;
-        while (out != end && xe::bit_scan_forward(bits, &constant_index)) {
-          // A run of used constants is contiguous in the registers and in
-          // the packed buffer alike, so it is copied at once.
-          uint32_t run_length;
-          if (!xe::bit_scan_forward(~(bits >> constant_index), &run_length)) {
-            run_length = 64;
-          }
-          run_length = std::min(
-              run_length, uint32_t(size_t(end - out) / (4 * sizeof(uint32_t))));
-          bits = constant_index + run_length < 64
-                     ? bits & (~uint64_t(0) << (constant_index + run_length))
-                     : 0;
-          std::memcpy(
-              out, &regs.values[regs_base + (i << 8) + (constant_index << 2)],
-              run_length * 4 * sizeof(uint32_t));
-          out += run_length * 4 * sizeof(uint32_t);
-        }
-      }
-    }
-    // Every gathered value replaces its previous contents. Only padding
-    // visible to this shader needs clearing after the gather.
-    std::memset(out, 0, size_t(end - out));
-  };
   if (packed_jitter_ != scene_upscale_.draw_jitter()) {
     packed_jitter_ = scene_upscale_.draw_jitter();
     msl_float_constants_dirty_vertex_ = true;
   }
+  float_constant_shaders_[0] = vertex_shader;
+  float_constant_shaders_[1] = pixel_shader;
+  // A new version is packed when the binder uploads it, straight into the
+  // upload slice (FillFloatConstants), except while the camera is jittered.
   if (msl_float_constants_dirty_vertex_) {
-    rebuild_packed_float_constants(msl_cached_float_constants_vertex_,
-                                   vertex_shader,
-                                   XE_GPU_REG_SHADER_CONSTANT_000_X);
-    if (packed_jitter_) {
+    float_constants_in_cache_[0] = bool(packed_jitter_);
+    if (float_constants_in_cache_[0]) {
+      PackFloatConstants(vertex_shader, regs, XE_GPU_REG_SHADER_CONSTANT_000_X,
+                         msl_cached_float_constants_vertex_.data(),
+                         uint32_t(kCbvSizeBytes));
       scene_upscale_.JitterPackedCamera(
           *vertex_shader, regs,
           reinterpret_cast<float*>(msl_cached_float_constants_vertex_.data()),
@@ -3521,9 +3538,6 @@ void MetalCommandProcessor::UpdateGuestConstantCaches(
     msl_float_constants_dirty_vertex_ = false;
   }
   if (msl_float_constants_dirty_pixel_) {
-    rebuild_packed_float_constants(msl_cached_float_constants_pixel_,
-                                   pixel_shader,
-                                   XE_GPU_REG_SHADER_CONSTANT_256_X);
     ++guest_constant_versions_[1];
     msl_float_constants_dirty_pixel_ = false;
   }
@@ -4267,10 +4281,14 @@ bool MetalCommandProcessor::IssueDraw(
   constants.float_vertex = {msl_cached_float_constants_vertex_.data(),
                             declared_float_bytes(metal_vertex_shader),
                             guest_constant_versions_[0]};
+  if (!float_constants_in_cache_[0]) {
+    constants.float_vertex.fill = FillFloatConstants;
+    constants.float_vertex.fill_context = &float_constant_packing_[0];
+  }
   // The placeholder binds no pixel stage, so it declares no float constants.
-  constants.float_pixel = {msl_cached_float_constants_pixel_.data(),
-                           declared_float_bytes(bind_pixel_shader),
-                           guest_constant_versions_[1]};
+  constants.float_pixel = {nullptr, declared_float_bytes(bind_pixel_shader),
+                           guest_constant_versions_[1], FillFloatConstants,
+                           &float_constant_packing_[1]};
   constants.bool_loop = {msl_cached_bool_loop_constants_.data(),
                          uint32_t(kBoolLoopConstantsSize),
                          guest_constant_versions_[2]};
@@ -5147,6 +5165,7 @@ void MetalCommandProcessor::ResetRenderEncoderResourceUsage() {
   render_encoder_resource_usage_.clear();
   ++render_encoder_resource_epoch_;
   render_encoder_textures_.clear();
+  render_encoder_texture_roots_.clear();
 }
 
 void MetalCommandProcessor::UseRenderEncoderResource(MTL::Texture* texture,
@@ -5166,12 +5185,18 @@ bool MetalCommandProcessor::RenderEncoderUsesAnyTexture(
     }
     return texture;
   };
-  for (MTL::Texture* used : render_encoder_textures_) {
-    MTL::Texture* used_root = root_texture(used);
-    for (MTL::Texture* texture : textures) {
-      if (texture && root_texture(texture) == used_root) {
-        return true;
-      }
+  // The roots of the pass's textures are found once each, when first asked.
+  for (size_t i = render_encoder_texture_roots_.size();
+       i < render_encoder_textures_.size(); ++i) {
+    render_encoder_texture_roots_.push_back(
+        root_texture(render_encoder_textures_[i]));
+  }
+  for (MTL::Texture* texture : textures) {
+    if (texture && std::find(render_encoder_texture_roots_.cbegin(),
+                             render_encoder_texture_roots_.cend(),
+                             root_texture(texture)) !=
+                       render_encoder_texture_roots_.cend()) {
+      return true;
     }
   }
   return false;
@@ -5315,11 +5340,32 @@ void MetalCommandProcessor::BeginCommandBuffer() {
     }
   }
 
+  const uint64_t pass_descriptor_builds =
+      render_target_cache_
+          ? render_target_cache_->render_pass_descriptor_builds()
+          : 0;
+  if (pass_settings_descriptor_ != pass_descriptor ||
+      pass_settings_descriptor_builds_ != pass_descriptor_builds) {
+    pass_settings_descriptor_ = pass_descriptor;
+    pass_settings_descriptor_builds_ = pass_descriptor_builds;
+    pass_settings_clear_depth_valid_ = false;
+    pass_settings_visibility_valid_ = false;
+  }
+  auto set_visibility_buffer = [&](MTL::Buffer* buffer) {
+    // The descriptor retains the buffer it has, so an equal pointer is the
+    // same buffer.
+    if (pass_settings_visibility_valid_ &&
+        pass_settings_visibility_buffer_ == buffer) {
+      return;
+    }
+    pass_descriptor->setVisibilityResultBuffer(buffer);
+    pass_settings_visibility_valid_ = true;
+    pass_settings_visibility_buffer_ = buffer;
+  };
   // Only passes that host a query need the buffer. A segment pending later
   // restarts the encoder above to pick it up.
   if (zpd_segment_pending && IsQueryPoolReady()) {
-    pass_descriptor->setVisibilityResultBuffer(
-        zpd_visibility_pool_->visibility_buffer());
+    set_visibility_buffer(zpd_visibility_pool_->visibility_buffer());
     // Slots from earlier passes may still await CPU readback. The accumulate
     // result type keeps them across passes; otherwise the pool copies each
     // pass's slots to readback storage when EndRenderEncoder ends the pass.
@@ -5330,7 +5376,7 @@ void MetalCommandProcessor::BeginCommandBuffer() {
               : MTL::VisibilityResultTypeReset);
     }
   } else {
-    pass_descriptor->setVisibilityResultBuffer(nullptr);
+    set_visibility_buffer(nullptr);
   }
 
   // Detect Reverse-Z usage and update clear depth.
@@ -5343,12 +5389,14 @@ void MetalCommandProcessor::BeginCommandBuffer() {
         depth_control.z_enable &&
         (depth_control.zfunc == xenos::CompareFunction::kGreater ||
          depth_control.zfunc == xenos::CompareFunction::kGreaterEqual);
-    if (auto* da = pass_descriptor->depthAttachment()) {
-      if (reverse_z) {
-        da->setClearDepth(0.0);
-      } else {
-        da->setClearDepth(1.0);
+    const double clear_depth = reverse_z ? 0.0 : 1.0;
+    if (!pass_settings_clear_depth_valid_ ||
+        pass_settings_clear_depth_ != clear_depth) {
+      if (auto* da = pass_descriptor->depthAttachment()) {
+        da->setClearDepth(clear_depth);
       }
+      pass_settings_clear_depth_valid_ = true;
+      pass_settings_clear_depth_ = clear_depth;
     }
   }
 
@@ -5421,6 +5469,14 @@ void MetalCommandProcessor::BeginCommandBuffer() {
     ff_blend_factor_valid_ = false;
     current_render_pass_descriptor_ = pass_descriptor;
     current_render_pass_descriptor_->retain();
+    {
+      auto* depth_attachment = pass_descriptor->depthAttachment();
+      current_render_pass_has_depth_ =
+          depth_attachment && depth_attachment->texture() != nullptr;
+      auto* stencil_attachment = pass_descriptor->stencilAttachment();
+      current_render_pass_has_stencil_ =
+          stencil_attachment && stencil_attachment->texture() != nullptr;
+    }
     {
       RenderPassPipelineFormats& formats =
           current_render_pass_pipeline_formats_;
@@ -5707,18 +5763,10 @@ void MetalCommandProcessor::ApplyDepthStencilState(
       regs.Get<reg::RB_STENCILREFMASK>(XE_GPU_REG_RB_STENCILREFMASK_BF);
   auto depth_control = normalized_depth_control;
 
-  bool has_depth_attachment = false;
-  bool has_stencil_attachment = false;
-  if (current_render_pass_descriptor_) {
-    if (auto* depth_attachment =
-            current_render_pass_descriptor_->depthAttachment()) {
-      has_depth_attachment = depth_attachment->texture() != nullptr;
-    }
-    if (auto* stencil_attachment =
-            current_render_pass_descriptor_->stencilAttachment()) {
-      has_stencil_attachment = stencil_attachment->texture() != nullptr;
-    }
-  }
+  bool has_depth_attachment =
+      current_render_pass_descriptor_ && current_render_pass_has_depth_;
+  bool has_stencil_attachment =
+      current_render_pass_descriptor_ && current_render_pass_has_stencil_;
 
   // Without a depth attachment, the depth test passes and nothing is written
   // either way, but Metal rejects a state that enables either.

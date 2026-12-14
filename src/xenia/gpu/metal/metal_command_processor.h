@@ -533,6 +533,30 @@ class MetalCommandProcessor : public CommandProcessor,
   void UpdateGuestConstantCaches(const Shader* vertex_shader,
                                  const Shader* pixel_shader,
                                  const RegisterFile& regs);
+  // Writes size bytes of a stage's packed float constants: the constants the
+  // shader uses, in register order, from the guest registers, zero padded.
+  static void PackFloatConstants(const Shader* shader, const RegisterFile& regs,
+                                 uint32_t regs_base, uint8_t* out,
+                                 uint32_t size);
+  // MetalArgumentBinder::ConstantBlock::fill for the float constant blocks:
+  // context is one of float_constant_packing_.
+  static void FillFloatConstants(const void* context, uint8_t* out,
+                                 uint32_t size);
+  struct FloatConstantPacking {
+    MetalCommandProcessor* command_processor;
+    // 0 vertex, 1 pixel.
+    uint32_t stage;
+  };
+  FloatConstantPacking float_constant_packing_[2] = {{this, 0}, {this, 1}};
+  // The shaders of the last UpdateGuestConstantCaches. While a stage's
+  // constant version is unchanged, its packing is a function of the shader's
+  // used-constant map, which is then unchanged too, and of registers in that
+  // map, which are then unwritten.
+  const Shader* float_constant_shaders_[2] = {};
+  // Whether a stage's version was packed into msl_cached_float_constants_*
+  // rather than left to FillFloatConstants (the vertex stage while the camera
+  // is jittered, since the jitter is applied after packing).
+  bool float_constants_in_cache_[2] = {};
   // What to feed the draw call: the host primitive type, and either an index
   // buffer or a plain vertex range.
   struct DrawIndexBuffer {
@@ -651,6 +675,19 @@ class MetalCommandProcessor : public CommandProcessor,
   // Retained for the lifetime of current_render_encoder_. The render target
   // cache may rebuild and release its cached descriptor between draws.
   MTL::RenderPassDescriptor* current_render_pass_descriptor_ = nullptr;
+  // Whether current_render_pass_descriptor_ has depth and stencil textures.
+  // A descriptor's attachments are set only while it is built.
+  bool current_render_pass_has_depth_ = false;
+  bool current_render_pass_has_stencil_ = false;
+  // The clear depth and visibility buffer BeginCommandBuffer last set on a
+  // pass descriptor; nothing else sets them on the descriptors it uses after
+  // they're built, so an equal value needs no call.
+  MTL::RenderPassDescriptor* pass_settings_descriptor_ = nullptr;
+  uint64_t pass_settings_descriptor_builds_ = 0;
+  bool pass_settings_clear_depth_valid_ = false;
+  double pass_settings_clear_depth_ = 0.0;
+  bool pass_settings_visibility_valid_ = false;
+  MTL::Buffer* pass_settings_visibility_buffer_ = nullptr;
   // The attachment formats every pipeline of the current encoder must match,
   // read from current_render_pass_descriptor_ when the encoder is created.
   struct RenderPassPipelineFormats {
@@ -761,6 +798,8 @@ class MetalCommandProcessor : public CommandProcessor,
   uint64_t render_encoder_resource_epoch_ = 0;
   // The textures among them.
   std::vector<MTL::Texture*> render_encoder_textures_;
+  // Their root textures, filled in by RenderEncoderUsesAnyTexture.
+  mutable std::vector<MTL::Texture*> render_encoder_texture_roots_;
 
   // Shared memory for Xbox 360 memory access
   std::unique_ptr<MetalSharedMemory> shared_memory_;
@@ -868,8 +907,8 @@ class MetalCommandProcessor : public CommandProcessor,
   bool msl_float_constants_dirty_pixel_ = true;
   bool msl_bool_loop_constants_dirty_ = true;
   bool msl_fetch_constants_dirty_ = true;
+  // Only while float_constants_in_cache_[0].
   std::array<uint8_t, kCbvSizeBytes> msl_cached_float_constants_vertex_{};
-  std::array<uint8_t, kCbvSizeBytes> msl_cached_float_constants_pixel_{};
   std::array<uint8_t, kCbvSizeBytes> msl_cached_bool_loop_constants_{};
   std::array<uint8_t, kCbvSizeBytes> msl_cached_fetch_constants_{};
   MTL::RenderPipelineState* msl_bound_pipeline_state_ = nullptr;

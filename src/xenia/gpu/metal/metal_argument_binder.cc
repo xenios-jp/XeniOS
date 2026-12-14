@@ -28,9 +28,35 @@ MetalArgumentBinder::MetalArgumentBinder(
     MetalCommandProcessor& command_processor)
     : command_processor_(command_processor) {}
 
-MetalArgumentBinder::~MetalArgumentBinder() = default;
+MetalArgumentBinder::~MetalArgumentBinder() { ReleaseResourceIds(); }
+
+template <typename T>
+uint64_t MetalArgumentBinder::GetResourceId(T* object) {
+  ResourceIdEntry& entry =
+      resource_ids_[(uint64_t(uintptr_t(object)) * 0x9E3779B97F4A7C15ull) >>
+                    (64 - kResourceIdEntryCountLog2)];
+  if (entry.object != object) {
+    if (entry.object) {
+      entry.object->release();
+    }
+    object->retain();
+    entry.object = object;
+    entry.id = object->gpuResourceID()._impl;
+  }
+  return entry.id;
+}
+
+void MetalArgumentBinder::ReleaseResourceIds() {
+  for (ResourceIdEntry& entry : resource_ids_) {
+    if (entry.object) {
+      entry.object->release();
+      entry = {};
+    }
+  }
+}
 
 void MetalArgumentBinder::ResetUploadCaches() {
+  ReleaseResourceIds();
   gather_cache_valid_ = false;
   for (auto& cache : constant_slices_) {
     cache.Reset();
@@ -58,6 +84,20 @@ bool MetalArgumentBinder::Upload(const void* data, uint32_t size,
   } else {
     std::memset(mapping, 0, bytes);
   }
+  return true;
+}
+
+bool MetalArgumentBinder::Upload(const ConstantBlock& block, Slice& slice_out) {
+  if (!block.fill || !block.size) {
+    return Upload(block.data, block.size, slice_out);
+  }
+  uint8_t* mapping;
+  if (!command_processor_.AcquireSpirvArgumentBufferSlice(
+          block.size, kSliceAlignment, &slice_out.buffer, &slice_out.offset,
+          /*gpu_written=*/false, &mapping, &slice_out.gpu_address)) {
+    return false;
+  }
+  block.fill(block.fill_context, mapping, block.size);
   return true;
 }
 
@@ -107,7 +147,7 @@ bool MetalArgumentBinder::GatherStage(const SpirvShader* shader,
       return false;
     }
     DescriptorEntry entry = {};
-    entry.texture_view_id = texture->gpuResourceID()._impl;
+    entry.texture_view_id = GetResourceId(texture);
     texture_heap_entries_.push_back(entry);
     resident_textures_.push_back(texture);
   }
@@ -127,7 +167,7 @@ bool MetalArgumentBinder::GatherStage(const SpirvShader* shader,
       return false;
     }
     DescriptorEntry entry = {};
-    entry.gpu_va = sampler->gpuResourceID()._impl;
+    entry.gpu_va = GetResourceId(sampler);
     sampler_heap_entries_.push_back(entry);
   }
   range_out.sampler_count =
@@ -298,9 +338,7 @@ bool MetalArgumentBinder::Bind(MTL::RenderCommandEncoder* encoder,
   Slice constant_slices[kConstantCount];
   for (size_t i = 0; i < kConstantCount; ++i) {
     const ConstantBlock& block = constant_bindings[i].block;
-    auto upload = [&](Slice& out) {
-      return Upload(block.data, block.size, out);
-    };
+    auto upload = [&](Slice& out) { return Upload(block, out); };
     if (!constant_slices_[i].GetOrUpload({block.size, block.revision}, upload,
                                          constant_slices[i])) {
       XELOGE("MetalArgumentBinder: failed to allocate a constant buffer");

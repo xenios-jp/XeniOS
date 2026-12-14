@@ -1430,6 +1430,9 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
           // render pass anyway, no much need to try to re-enable previously
           // disabled render targets in other slots as well, even though that
           // would be valid.
+          // TODO(xenios-jp): bind the render targets a pass grew into from
+          // its start the next frame, once each draw's
+          // pipeline variant with them attached compiles with its own.
           are_accumulated_render_targets_valid_ = false;
           break;
         }

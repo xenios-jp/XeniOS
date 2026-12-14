@@ -849,6 +849,7 @@ MTL::RenderPassDescriptor* MetalRenderTargetCache::GetRenderPassDescriptor(
     return nullptr;
   }
   cached_render_pass_descriptor_->retain();
+  ++render_pass_descriptor_builds_;
   cached_render_pass_descriptor_sample_count_ = expected_sample_count;
   cached_render_pass_descriptor_pending_clears_.fill(nullptr);
 

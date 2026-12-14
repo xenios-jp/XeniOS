@@ -28,6 +28,11 @@
 #include <utility>
 #include <vector>
 
+#include "xenia/base/platform.h"
+#if XE_ARCH_ARM64
+#include <arm_neon.h>
+#endif
+
 #include "spirv2air.h"
 
 #include "third_party/fmt/include/fmt/format.h"
@@ -470,6 +475,7 @@ void MetalPipelineCache::Shutdown() {
     }
   }
   async_pipeline_cache_.clear();
+  last_built_pipeline_ = nullptr;
   {
     std::lock_guard<std::mutex> lock(specialized_functions_mutex_);
     for (auto& [key, function] : specialized_functions_) {
@@ -1554,6 +1560,24 @@ void MetalPipelineCache::GetFiniteMultiplyState(
                        ? XE_GPU_REG_SHADER_CONSTANT_256_X
                        : XE_GPU_REG_SHADER_CONSTANT_000_X];
 
+#if XE_ARCH_ARM64
+  // All four components of a constant at once, with no early exit: the result
+  // is the same either way, and most draws have no non-finite constant.
+  const uint32x4_t exponent = vdupq_n_u32(UINT32_C(0x7F800000));
+  uint32x4_t non_finite = vdupq_n_u32(0);
+  for (uint32_t word = 0; word < 4; ++word) {
+    uint64_t used = info.direct_constants[word];
+    while (xe::bit_scan_forward(used, &index)) {
+      used &= used - 1;
+      const uint32x4_t constant = vld1q_u32(&values[(word * 64 + index) * 4]);
+      non_finite = vorrq_u32(
+          non_finite, vceqq_u32(vandq_u32(constant, exponent), exponent));
+    }
+  }
+  if (vmaxvq_u32(non_finite)) {
+    state[1] = 1;
+  }
+#else
   for (uint32_t word = 0; word < 4; ++word) {
     uint64_t used = info.direct_constants[word];
     while (xe::bit_scan_forward(used, &index)) {
@@ -1567,6 +1591,7 @@ void MetalPipelineCache::GetFiniteMultiplyState(
       }
     }
   }
+#endif  // XE_ARCH_ARM64
 }
 
 bool MetalPipelineCache::HasFiniteMultiplyRequirements(
@@ -1609,9 +1634,16 @@ bool MetalPipelineCache::SetGeneralFiniteMultiplyState(
 
 MTL::RenderPipelineState* MetalPipelineCache::FindBuiltPipelineState(
     uint64_t key) {
+  if (last_built_pipeline_ && key == last_built_pipeline_key_) {
+    return last_built_pipeline_;
+  }
   std::lock_guard<std::mutex> lock(async_compile_mutex_);
   auto it = async_pipeline_cache_.find(key);
-  return it != async_pipeline_cache_.end() ? it->second : nullptr;
+  if (it == async_pipeline_cache_.end()) {
+    return nullptr;
+  }
+  NoteBuiltPipeline(key, it->second);
+  return it->second;
 }
 
 void MetalPipelineCache::SetPipelineFunctionConstants(
@@ -3057,6 +3089,13 @@ MTL::RenderPipelineState* MetalPipelineCache::AcquirePipelineState(
     *compile_status_out = PipelineCompileStatus::kFailed;
   }
   const uint64_t key = request.pipeline_key;
+  // Built: the locked path below would find it and do nothing else.
+  if (last_built_pipeline_ && key == last_built_pipeline_key_) {
+    if (compile_status_out) {
+      *compile_status_out = PipelineCompileStatus::kReady;
+    }
+    return last_built_pipeline_;
+  }
 
   {
     std::lock_guard<std::mutex> lock(async_compile_mutex_);
@@ -3089,6 +3128,7 @@ MTL::RenderPipelineState* MetalPipelineCache::AcquirePipelineState(
       if (compile_status_out) {
         *compile_status_out = PipelineCompileStatus::kReady;
       }
+      NoteBuiltPipeline(key, it->second);
       return it->second;
     }
     // Most likely queued by the storage load, behind the rest of the rebuild.
@@ -3116,6 +3156,7 @@ MTL::RenderPipelineState* MetalPipelineCache::AcquirePipelineState(
         if (compile_status_out) {
           *compile_status_out = PipelineCompileStatus::kReady;
         }
+        NoteBuiltPipeline(key, it->second);
         return it->second;
       }
       if (async_pipeline_failed_.find(key) != async_pipeline_failed_.end()) {
@@ -3155,6 +3196,7 @@ MTL::RenderPipelineState* MetalPipelineCache::AcquirePipelineState(
       pipeline = it->second;
     }
     async_pipeline_failed_.erase(key);
+    NoteBuiltPipeline(key, pipeline);
   }
   if (compile_status_out) {
     *compile_status_out = PipelineCompileStatus::kReady;
