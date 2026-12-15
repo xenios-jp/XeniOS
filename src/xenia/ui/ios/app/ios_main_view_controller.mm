@@ -18,6 +18,7 @@
 #include "xenia/ui/ios/shared/ios_edge_adapter.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <cmath>
@@ -164,11 +165,14 @@ static BOOL xe_game_system_supports_remote_art(xe::ui::IOSGameSystem system) {
 }
 
 static bool xe_game_supports_zar_conversion(const IOSDiscoveredGame& game) {
+  const auto supports = [](const std::filesystem::path& path) {
+    return !IsZarPath(path) && !xe::ui::IsIOSNetworkSharePath(path);
+  };
   if (game.discs.empty()) {
-    return !IsZarPath(game.path);
+    return supports(game.path);
   }
   for (const IOSDiscoveredGame::Disc& disc : game.discs) {
-    if (!IsZarPath(disc.path)) {
+    if (supports(disc.path)) {
       return true;
     }
   }
@@ -497,7 +501,8 @@ static bool XeJITUsable();
   NSMutableDictionary<NSString*, NSData*>* launcher_icon_cache_;
   NSArray<NSString*>* launcher_snapshot_signature_;
   CGSize last_collection_layout_size_;
-  uint64_t library_refresh_generation_;
+  // Ends the library scans asked for so far early.
+  std::shared_ptr<std::atomic<bool>> library_scan_stop_;
   BOOL pruned_game_art_;
   BOOL compat_fetch_started_;
   BOOL update_check_started_;
@@ -779,6 +784,7 @@ static bool XeJITUsable();
   // rescan in the background.
   discovered_games_ = xe::ui::LoadCachedIOSGameLibrary();
   [self finishImportedGamesRefresh];
+  xe::ui::InstallIOSNetworkFileRecovery();
   [self refreshImportedGamesAsync];
 
   // Start polling for JIT.
@@ -1703,6 +1709,17 @@ static bool XeJITUsable();
 // On the TXM path the JIT tool prepares the code region when the first game starts, so it must
 // still be attached then. CS_DEBUGGED stays set after it detaches, which
 // xe_check_jit_available can't tell apart.
+// The launch screen's note for a game at |path|: a game read from a network folder loads more
+// slowly than one on the device.
+static NSString* XeniaLaunchNoteForGamePath(const std::filesystem::path& path) {
+  if (path.empty() || !xe::ui::IsIOSNetworkSharePath(path)) {
+    return nil;
+  }
+  return NSLocalizedString(@"This game is on a network folder, so it may take a little longer "
+                           @"to load.",
+                           @"Launch screen note: the game is read over the network");
+}
+
 static bool XeJITUsable() {
   using xe::cpu::backend::IOSJitMemory;
   return xe_check_jit_available() &&
@@ -2020,7 +2037,16 @@ static bool XeJITUsable() {
     } else {
       has_imported_source = true;
     }
-    if (has_imported_source && has_external_source) {
+    snapshot.onNetworkFolder =
+        !has_imported_source &&
+        (game.discs.empty() ? xe::ui::IsIOSNetworkSharePath(game.path)
+                            : std::all_of(game.discs.begin(), game.discs.end(),
+                                          [](const IOSDiscoveredGame::Disc& disc) {
+                                            return xe::ui::IsIOSNetworkSharePath(disc.path);
+                                          }));
+    if (snapshot.onNetworkFolder) {
+      // The tile's network mark says so.
+    } else if (has_imported_source && has_external_source) {
       [detail_parts
           addObject:NSLocalizedString(@"Imported + External",
                                       @"Game source label: file is both imported and external")];
@@ -3455,6 +3481,10 @@ static bool XeJITUsable() {
 }
 
 - (void)refreshImportedGamesAsyncWithCompletion:(void (^)(void))completion {
+  if (!completion) {
+    [self refreshImportedGamesAsyncWithScannedGamesCompletion:nil];
+    return;
+  }
   void (^completion_copy)(void) = [completion copy];
   [self refreshImportedGamesAsyncWithScannedGamesCompletion:^(
             const std::vector<IOSDiscoveredGame>& games) {
@@ -3468,7 +3498,20 @@ static bool XeJITUsable() {
 
 - (void)refreshImportedGamesAsyncWithScannedGamesCompletion:
     (void (^)(const std::vector<IOSDiscoveredGame>& games))completion {
-  const uint64_t refresh_generation = ++library_refresh_generation_;
+  if (self.gameRunning && !completion) {
+    // It would take the network link from the game. One runs when the game ends.
+    return;
+  }
+  static std::atomic<uint64_t> newest_refresh = 0;
+  const uint64_t refresh = ++newest_refresh;
+  if (!library_scan_stop_ || *library_scan_stop_) {
+    library_scan_stop_ = std::make_shared<std::atomic<bool>>(false);
+  }
+  const std::shared_ptr<std::atomic<bool>> stop = library_scan_stop_;
+  // One scan at a time: two take twice as long on a network folder.
+  static dispatch_queue_t scan_queue = dispatch_queue_create(
+      "jp.xenios.library-scan",
+      dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
   NSString* caches_dir =
       NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
   NSString* names_path = [caches_dir stringByAppendingPathComponent:@"title-names.plist"];
@@ -3477,39 +3520,50 @@ static bool XeJITUsable() {
   void (^completion_copy)(const std::vector<IOSDiscoveredGame>&) = [completion copy];
 
   __unsafe_unretained XeniaViewController* unsafe_self = self;
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+  dispatch_async(scan_queue, ^{
+    if (refresh != newest_refresh && !completion_copy) {
+      // The refresh asked for after this one, while another scan ran, covers it.
+      [names_path_copy release];
+      return;
+    }
     NSDictionary* title_name_cache =
         [[NSDictionary dictionaryWithContentsOfFile:names_path_copy] retain];
     [names_path_copy release];
-    auto* scanned_games = new std::vector<IOSDiscoveredGame>(ScanIOSGameLibrary(title_name_cache));
-    [title_name_cache release];
-    dispatch_async(dispatch_get_main_queue(), ^{
-      std::unique_ptr<std::vector<IOSDiscoveredGame>> scanned_games_owner(scanned_games);
-      if (refresh_generation == unsafe_self->library_refresh_generation_) {
-        unsafe_self->discovered_games_ = std::move(*scanned_games_owner);
+    const auto progress = [unsafe_self](const std::vector<IOSDiscoveredGame>& games) {
+      auto* found_games = new std::vector<IOSDiscoveredGame>(games);
+      dispatch_async(dispatch_get_main_queue(), ^{
+        std::unique_ptr<std::vector<IOSDiscoveredGame>> found_games_owner(found_games);
+        xe::ui::AddMissingIOSGames(unsafe_self->discovered_games_, found_games);
+        unsafe_self->discovered_games_ = std::move(*found_games);
         [unsafe_self finishImportedGamesRefresh];
-        // The Storage screen reads the saved list, which the scan updated.
-        [[NSNotificationCenter defaultCenter] postNotificationName:XeniaStorageDidChangeNotification
-                                                            object:nil];
-        // Prune covers against a finished scan only. The saved list shown at launch can be
-        // missing games, and their covers would be deleted.
-        if (!unsafe_self->pruned_game_art_) {
-          unsafe_self->pruned_game_art_ = YES;
-          NSMutableSet<NSNumber*>* keep = [NSMutableSet set];
-          for (const IOSDiscoveredGame& game : unsafe_self->discovered_games_) {
-            [keep addObject:@(game.title_id)];
-          }
-          xe_prune_game_art_cache(keep);
+      });
+    };
+    bool complete = false;
+    auto* scanned_games = new std::vector<IOSDiscoveredGame>(
+        ScanIOSGameLibrary(title_name_cache, *stop, &complete, progress));
+    [title_name_cache release];
+    // Scans end in the order they were asked for, so each is the newest result.
+    dispatch_async(dispatch_get_main_queue(), ^{
+      unsafe_self->discovered_games_ = std::move(*scanned_games);
+      delete scanned_games;
+      [unsafe_self finishImportedGamesRefresh];
+      XELOGI("iOS library: showing {} games", unsafe_self->discovered_games_.size());
+      // The Storage screen reads the saved list, which the scan updated.
+      [[NSNotificationCenter defaultCenter] postNotificationName:XeniaStorageDidChangeNotification
+                                                          object:nil];
+      // Prune covers against a finished scan only. The saved list shown at launch can be
+      // missing games, and their covers would be deleted.
+      if (!unsafe_self->pruned_game_art_ && complete) {
+        unsafe_self->pruned_game_art_ = YES;
+        NSMutableSet<NSNumber*>* keep = [NSMutableSet set];
+        for (const IOSDiscoveredGame& game : unsafe_self->discovered_games_) {
+          [keep addObject:@(game.title_id)];
         }
-        if (completion_copy) {
-          completion_copy(unsafe_self->discovered_games_);
-        }
-      } else if (completion_copy) {
-        completion_copy(*scanned_games_owner);
+        xe_prune_game_art_cache(keep);
       }
-      // Run the completion even when a newer refresh superseded this scan:
-      // callers (e.g. the ZAR conversion flow presenting its results sheet)
-      // rely on it for flow continuation, not for library consistency.
+      if (completion_copy) {
+        completion_copy(unsafe_self->discovered_games_);
+      }
       [completion_copy release];
     });
   });
@@ -4723,8 +4777,8 @@ static bool XeJITUsable() {
   // launchable file alone orphaned it from its companion data and broke booting.
   // The library scan already covers Documents, so in-place launch just works.
 
-  std::error_code path_exists_ec;
-  if (!std::filesystem::exists(launch_path, path_exists_ec)) {
+  if (!xe::filesystem::PathExists(launch_path)) {
+    XELOGW("iOS: Game file can't be found: errno {}", errno);
     preparation->problem = [NSLocalizedString(@"Game file is no longer available.",
                                               @"Alert message: the game file is gone") retain];
     preparation->refresh_library = true;
@@ -4829,6 +4883,10 @@ static bool XeJITUsable() {
   [launched_accesses_ release];
   launched_accesses_ = [launch_external_accesses copy];
   dashboard_session_ = launches_dashboard;
+  if (library_scan_stop_ && !*library_scan_stop_) {
+    // Its connection is the game's now. No harm if the scan is already done.
+    *library_scan_stop_ = true;
+  }
   dashboard_session_path_ = launches_dashboard ? launch_path : std::filesystem::path();
   self.inGameMenuOverlay.exitsToDashboard = NO;
 
@@ -4842,7 +4900,8 @@ static bool XeJITUsable() {
         [self setEmulationPausedByUser:NO];
       }
       self.gameRunning = YES;
-      [self.launchStatusView beginLaunchWithTitle:display_name];
+      [self.launchStatusView beginLaunchWithTitle:display_name
+                                             note:XeniaLaunchNoteForGamePath(launch_path)];
       if (self.gameStopInProgress) {
         [self dismissStatusToast];
       }
@@ -4874,7 +4933,8 @@ static bool XeJITUsable() {
   }
 
   self.gameRunning = YES;
-  [self.launchStatusView beginLaunchWithTitle:display_name];
+  [self.launchStatusView beginLaunchWithTitle:display_name
+                                         note:XeniaLaunchNoteForGamePath(launch_path)];
   active_game_title_id_ = launch_title_id;
   xe_ios_system_link_set_playing(active_game_title_id_);
   [self applyTouchLayoutModelForTitleID:active_game_title_id_];
@@ -6585,8 +6645,8 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
             ? entry.linked_source_path
             : std::filesystem::path(std::string([access_root_path UTF8String])) / relative_path;
 
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(current_source_path, ec) || ec) {
+    if (!xe::filesystem::PathExists(current_source_path) ||
+        xe::filesystem::IsDirectory(current_source_path)) {
       if (errorMessage) {
         *errorMessage = NSLocalizedString(@"Linked content source file is no longer available.",
                                           @"Error text: linked content source is gone");
@@ -6677,10 +6737,6 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 - (std::filesystem::path)documentImportCoordinatorImportGameAtURL:(NSURL*)sourceURL
                                                             error:(NSError**)error {
   return [self importGameIntoLibrary:sourceURL error:error];
-}
-
-- (BOOL)documentImportCoordinatorLinkExternalLibraryAtURL:(NSURL*)folderURL error:(NSError**)error {
-  return xe::ui::SaveIOSExternalLibraryLocation(folderURL, error);
 }
 
 - (void)documentImportCoordinatorRefreshImportedGames {

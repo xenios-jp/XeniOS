@@ -55,6 +55,8 @@ typedef NS_ENUM(NSInteger, XeniaIOSLauncherFocusTarget) {
 @property(nonatomic, assign) BOOL supportsZarConversion;
 @property(nonatomic, assign) BOOL supportsRemoteArt;
 @property(nonatomic, assign) NSUInteger discCount;
+// Every copy of the game is on a linked network folder.
+@property(nonatomic, assign) BOOL onNetworkFolder;
 @property(nonatomic, strong) NSData* iconData;
 // Filled in by the launcher view: the decoded `iconData`, decoded once off the
 // main thread and carried across refreshes. The root controller leaves it nil.

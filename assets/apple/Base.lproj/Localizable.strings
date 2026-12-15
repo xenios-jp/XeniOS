@@ -341,6 +341,9 @@
 /* JIT sheet: how to pair this device with XeniOS */
 "1. Tap Open Settings, then Privacy & Security, then Developer Mode.\n2. Scroll to the bottom and tap Pair with XeniOS.\n3. Settings asks for a code. XeniOS sends it as a notification; if you don't see one, come back here, where it is shown too.\n\nIf iOS asks, allow XeniOS to use the local network and to send notifications." = "1. Tap Open Settings, then Privacy & Security, then Developer Mode.\n2. Scroll to the bottom and tap Pair with XeniOS.\n3. Settings asks for a code. XeniOS sends it as a notification; if you don't see one, come back here, where it is shown too.\n\nIf iOS asks, allow XeniOS to use the local network and to send notifications.";
 
+/* external folders view controller: message */
+"\"%@\" is on a server that isn't connected. Open the Files app, tap the server once, then come back. If it still says Not connected, pick the folder again to re-link it." = "\"%@\" is on a server that isn't connected. Open the Files app, tap the server once, then come back. If it still says Not connected, pick the folder again to re-link it.";
+
 /* Control tooltip line; the first %s is the trigger, the second the action */
 "\n2nd: %1$s, %2$s" = "\n2nd: %1$s, %2$s";
 
@@ -2987,6 +2990,9 @@
 /* game content view controller: title */
 "Linked" = "Linked";
 
+/* document import coordinator: label text */
+"Linked %@. Looking for games…" = "Linked %@. Looking for games…";
+
 /* Error text: linked content cannot be reached */
 "Linked content external folder is unavailable." = "Linked content external folder is unavailable.";
 
@@ -3005,9 +3011,6 @@
 /* game library store: user-visible text */
 "Linked external game was not found." = "Linked external game was not found.";
 
-/* document import coordinator: label text */
-"Linked external library: %@" = "Linked external library: %@";
-
 /* storage: disc row detail; %@ is a file name */
 "Linked folder · %@" = "Linked folder · %@";
 
@@ -3019,6 +3022,9 @@
 
 /* storage: game page row value; %@ is the size in the linked folder */
 "Linked · %@" = "Linked · %@";
+
+/* document import coordinator: label text */
+"Linking folder…" = "Linking folder…";
 
 /* Online account: a device with no name */
 "Linux PC" = "Linux PC";
@@ -3416,6 +3422,9 @@
 /* system link status view controller: row */
 "Not Connected Yet" = "Not Connected Yet";
 
+/* external folders view controller: detail text */
+"Not connected. Open the Files app, tap the server once, then come back. If that doesn't help, tap here to re-link." = "Not connected. Open the Files app, tap the server once, then come back. If that doesn't help, tap here to re-link.";
+
 /* file transfer: user-visible text */
 "Not enough storage: need %1$@, have %2$@. Free up space on this device, or use Link Folder to play from the original location without copying." = "Not enough storage: need %1$@, have %2$@. Free up space on this device, or use Link Folder to play from the original location without copying.";
 
@@ -3556,6 +3565,9 @@
 
 /* Microphone status: voice is on, no game is using it */
 "On in games with voice chat." = "On in games with voice chat.";
+
+/* launcher overlay view: accessibility value of a game */
+"On network folder" = "On network folder";
 
 /* profile view controller: section */
 "On this iPad" = "On this iPad";
@@ -5313,6 +5325,9 @@
 /* acknowledgements: fallback text shown when the license file is missing */
 "The license notices could not be loaded from this build.\n\nXeniOS is based on Xenia (BSD license) and includes third-party libraries. Their licenses are in the source repository: https://github.com/xenios-jp/XeniOS" = "The license notices could not be loaded from this build.\n\nXeniOS is based on Xenia (BSD license) and includes third-party libraries. Their licenses are in the source repository: https://github.com/xenios-jp/XeniOS";
 
+/* game library store: user-visible text */
+"The network folder isn't connected. Open the Files app, tap the server once, then come back. If that doesn't help, link the folder again." = "The network folder isn't connected. Open the Files app, tap the server once, then come back. If that doesn't help, link the folder again.";
+
 /* Delete profile: message; %@ is the device's kind */
 "The online account stays, with its gamertag, and this %@ may stay listed on it, as online play is off for this profile. To delete the account, turn on online play first." = "The online account stays, with its gamertag, and this %@ may stay listed on it, as online play is off for this profile. To delete the account, turn on online play first.";
 
@@ -5501,6 +5516,9 @@
 
 /* zar conversion coordinator: user-visible text */
 "This game is already a .zar archive and does not need conversion." = "This game is already a .zar archive and does not need conversion.";
+
+/* Launch screen note: the game is read over the network */
+"This game is on a network folder, so it may take a little longer to load." = "This game is on a network folder, so it may take a little longer to load.";
 
 /* Alert message: a game looked for a network while System Link is off */
 "This game looks for a network, and some games stop with an error without one. System Link gives it one." = "This game looks for a network, and some games stop with an error without one. System Link gives it one.";

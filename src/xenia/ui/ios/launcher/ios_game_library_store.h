@@ -12,7 +12,9 @@
 
 #import <Foundation/Foundation.h>
 
+#include <atomic>
 #include <filesystem>
+#include <functional>
 #include <vector>
 
 #include "xenia/ui/ios/launcher/ios_file_transfer.h"
@@ -22,7 +24,6 @@
 
 @interface XeniaIOSExternalLibraryAccess : NSObject
 @property(nonatomic, readonly) NSURL* url;
-@property(nonatomic, readonly, getter=isAccessGranted) BOOL accessGranted;
 - (instancetype)initWithURL:(NSURL*)url;
 @end
 
@@ -59,6 +60,7 @@ struct IOSExternalLibraryLocation {
   std::string name;            // Display name (folder name, or stored name).
   std::filesystem::path path;  // Folder path (resolved bookmark, or stored path).
   bool available = false;      // Bookmark resolved without going stale.
+  bool network_share = false;  // On a server connected in the Files app.
 };
 // Resolves every saved bookmark, which can block on an unreachable share or
 // drive: call it off the main thread.
@@ -68,9 +70,16 @@ std::vector<IOSExternalLibraryLocation> ListIOSExternalLibraryLocations();
 // False, and nothing written, until there is one or after the locations change.
 bool CachedIOSExternalLibraryLocations(std::vector<IOSExternalLibraryLocation>* locations_out);
 
+// Whether a path is on a server connected in the Files app.
+bool IsIOSNetworkSharePath(const std::filesystem::path& path);
+
 #ifdef __OBJC__
 
-BOOL SaveIOSExternalLibraryLocation(NSURL* folder_url, NSError** error);
+// Call on the main thread, where completion runs too; a server may be slow, so
+// the rest happens in the background. Keeps the folder open until it is
+// unlinked or the app quits.
+void LinkIOSExternalLibraryLocation(NSURL* folder_url,
+                                    void (^completion)(BOOL linked, NSError* error));
 BOOL HideIOSExternalLibraryGameAtPath(const std::filesystem::path& path, NSString** hiddenName,
                                       NSError** error);
 BOOL RemoveIOSExternalLibraryLocationForPath(const std::filesystem::path& path,
@@ -97,7 +106,22 @@ NSArray<XeniaIOSExternalLibraryAccess*>* StartIOSExternalLibraryAccessForAllLoca
 // calling thread, and shares only NSUserDefaults. Also writes the cache below,
 // sweeps stale ".part" files from the games folder and keeps the games and
 // installed-content folders excluded from iCloud backup.
-std::vector<IOSDiscoveredGame> ScanIOSGameLibrary(NSDictionary* title_name_cache);
+//
+// Once stop is set the scan ends early. Games it didn't get to, then or because
+// a network folder couldn't be read, are taken from the last result, and
+// complete is false. progress gets the games found so far, every second or so
+// while a network folder is scanned.
+std::vector<IOSDiscoveredGame> ScanIOSGameLibrary(
+    NSDictionary* title_name_cache, const std::atomic<bool>& stop, bool* complete,
+    const std::function<void(const std::vector<IOSDiscoveredGame>&)>& progress);
+
+// Adds the games of from that games doesn't have.
+void AddMissingIOSGames(const std::vector<IOSDiscoveredGame>& from,
+                        std::vector<IOSDiscoveredGame>* games);
+
+// Lets a game go on reading from a linked network folder after the connection
+// to the server was lost and came back.
+void InstallIOSNetworkFileRecovery();
 
 // The result of the last completed scan, read from disk (cheap, no folder
 // walk). For showing the library at once while the real scan runs; entries

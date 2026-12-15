@@ -40,6 +40,7 @@ NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
 }
 
 - (void)dealloc {
+  [[NSNotificationCenter defaultCenter] removeObserver:self];
   [super dealloc];
 }
 
@@ -57,6 +58,11 @@ NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
     XESetSheetClose(self, self, @selector(doneTapped:));
   }
 
+  // A share or drive may have been connected while the app was in the background.
+  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(reloadFolders)
+                                               name:UIApplicationDidBecomeActiveNotification
+                                             object:nil];
   [self reloadFolders];
 }
 
@@ -157,29 +163,32 @@ NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
   const std::filesystem::path old_root = relink_old_root_;
   relinking_ = NO;
   relink_old_root_.clear();
-  NSError* error = nil;
+  [self retain];
   // Linking first means a failed pick never loses the old entry.
-  if (!xe::ui::SaveIOSExternalLibraryLocation(url, &error)) {
-    XEPresentOKAlert(
-        self,
-        relinking ? NSLocalizedString(@"Re-link Failed",
-                                      @"external folders view controller: user-visible text")
-                  : NSLocalizedString(@"Link Failed",
-                                      @"external folders view controller: user-visible text"),
-        error.localizedDescription
-            ?: NSLocalizedString(@"Could not link the selected folder.",
-                                 @"external folders view controller: user-visible text"));
-    return;
-  }
-  if (relinking && !old_root.empty() &&
-      xe::ui::NormalizedIOSLibraryPath(old_root) !=
-          xe::ui::NormalizedIOSLibraryPath(std::filesystem::path([url.path UTF8String]))) {
-    xe::ui::RemoveIOSExternalLibraryLocationAtRoot(old_root, nullptr, nullptr);
-  }
-  XELOGI("iOS external folders: {} '{}'", relinking ? "re-linked" : "linked",
-         xe::strip_pii(url.path ? [url.path UTF8String] : ""));
-  [self notifyExternalLibraryChanged];
-  [self reloadFolders];
+  xe::ui::LinkIOSExternalLibraryLocation(url, ^(BOOL linked, NSError* error) {
+    if (!linked) {
+      XEPresentOKAlert(
+          self,
+          relinking ? NSLocalizedString(@"Re-link Failed",
+                                        @"external folders view controller: user-visible text")
+                    : NSLocalizedString(@"Link Failed",
+                                        @"external folders view controller: user-visible text"),
+          error.localizedDescription
+              ?: NSLocalizedString(@"Could not link the selected folder.",
+                                   @"external folders view controller: user-visible text"));
+      [self release];
+      return;
+    }
+    if (relinking && !old_root.empty() &&
+        old_root != std::filesystem::path(std::string([url.path UTF8String]))) {
+      xe::ui::RemoveIOSExternalLibraryLocationAtRoot(old_root, nullptr, nullptr);
+    }
+    XELOGI("iOS external folders: {} '{}'", relinking ? "re-linked" : "linked",
+           xe::strip_pii(url.path ? [url.path UTF8String] : ""));
+    [self notifyExternalLibraryChanged];
+    [self reloadFolders];
+    [self release];
+  });
 }
 
 - (void)documentPickerWasCancelled:(__unused UIDocumentPickerViewController*)controller {
@@ -204,16 +213,21 @@ NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
                        ? NSLocalizedString(@"this folder",
                                            @"external folders view controller: user-visible text")
                        : ToNSString(folder.name);
+  NSString* message =
+      folder.network_share
+          ? NSLocalizedString(
+                @"\"%@\" is on a server that isn't connected. Open the Files app, tap "
+                @"the server once, then come back. If it still says Not connected, "
+                @"pick the folder again to re-link it.",
+                @"external folders view controller: message")
+          : NSLocalizedString(@"XeniOS can't reach \"%@\". If the "
+                              @"drive or share is connected, pick the "
+                              @"folder again to re-link it.",
+                              @"external folders view controller: message");
   UIAlertController* alert = [UIAlertController
       alertControllerWithTitle:NSLocalizedString(@"Folder Unavailable",
                                                  @"external folders view controller: title")
-                       message:[NSString stringWithFormat:
-                                             NSLocalizedString(
-                                                 @"XeniOS can't reach \"%@\". If the "
-                                                 @"drive or share is connected, pick the "
-                                                 @"folder again to re-link it.",
-                                                 @"external folders view controller: message"),
-                                             name]
+                       message:[NSString stringWithFormat:message, name]
                 preferredStyle:UIAlertControllerStyleAlert];
   [alert addAction:[UIAlertAction
                        actionWithTitle:NSLocalizedString(@"Cancel",
@@ -265,9 +279,9 @@ NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kFolderCellId] autorelease];
     cell.textLabel.numberOfLines = 0;
-    cell.detailTextLabel.numberOfLines = 1;
-    cell.detailTextLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
   }
+  cell.detailTextLabel.numberOfLines = 1;
+  cell.detailTextLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
   cell.accessoryType = UITableViewCellAccessoryNone;
 
   if ([self isAddRow:indexPath]) {
@@ -287,11 +301,19 @@ NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
           ? NSLocalizedString(@"External Library", @"external folders view controller: label text")
           : ToNSString(folder.name);
   cell.textLabel.textColor = [XeniaTheme textPrimary];
-  cell.detailTextLabel.text =
-      folder.available
-          ? ToNSString(folder.path.string())
-          : NSLocalizedString(@"Unavailable · Tap to Re-link",
-                              @"external folders view controller: detail text");
+  if (folder.available) {
+    cell.detailTextLabel.text = ToNSString(folder.path.string());
+  } else if (folder.network_share) {
+    cell.detailTextLabel.text = NSLocalizedString(
+        @"Not connected. Open the Files app, tap the server once, then come back. "
+        @"If that doesn't help, tap here to re-link.",
+        @"external folders view controller: detail text");
+    cell.detailTextLabel.numberOfLines = 0;
+    cell.detailTextLabel.lineBreakMode = NSLineBreakByWordWrapping;
+  } else {
+    cell.detailTextLabel.text = NSLocalizedString(@"Unavailable · Tap to Re-link",
+                                                  @"external folders view controller: detail text");
+  }
   cell.detailTextLabel.textColor =
       folder.available ? [XeniaTheme textSecondary] : [XeniaTheme statusWarning];
   cell.imageView.image =

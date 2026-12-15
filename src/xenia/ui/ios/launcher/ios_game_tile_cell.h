@@ -24,6 +24,8 @@
 @property(nonatomic, strong) UIView* cardView;
 @property(nonatomic, strong) UIImageView* iconView;
 @property(nonatomic, strong) UILabel* titleLabel;
+// Before the line under the title, for a game on a network folder.
+@property(nonatomic, strong) UIImageView* networkMark;
 @property(nonatomic, strong) XeniaPaddedLabel* contentTypePill;
 @property(nonatomic, strong) XeniaPaddedLabel* compatPill;
 // "2 Discs" in the cover's top corner; hidden for single-disc games.

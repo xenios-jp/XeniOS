@@ -20,6 +20,7 @@
 #include <string_view>
 #include <system_error>
 
+#include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #include "xenia/vfs/stfs_metadata.h"
@@ -373,8 +374,7 @@ void ResumeNestedDlcMigration(const std::filesystem::path& root,
 bool HasContentSidecarDataDirectory(const std::filesystem::path& path) {
   std::filesystem::path sidecar_path = path;
   sidecar_path += ".data";
-  std::error_code ec;
-  return std::filesystem::is_directory(sidecar_path, ec) && !ec;
+  return xe::filesystem::IsDirectory(sidecar_path);
 }
 
 std::filesystem::path xe_title_content_root(uint32_t title_id) {

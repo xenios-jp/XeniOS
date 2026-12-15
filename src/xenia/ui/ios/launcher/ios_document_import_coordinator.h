@@ -29,7 +29,6 @@
 - (void)documentImportCoordinatorSetStatusText:(NSString*)text;
 - (std::filesystem::path)documentImportCoordinatorImportGameAtURL:(NSURL*)sourceURL
                                                             error:(NSError**)error;
-- (BOOL)documentImportCoordinatorLinkExternalLibraryAtURL:(NSURL*)folderURL error:(NSError**)error;
 - (void)documentImportCoordinatorRefreshImportedGames;
 - (void)documentImportCoordinatorRefreshImportedGamesWithCompletion:(void (^)(void))completion;
 - (void)documentImportCoordinatorRefreshImportedGamesWithScannedGamesCompletion:

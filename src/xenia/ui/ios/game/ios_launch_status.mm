@@ -214,6 +214,8 @@ NSString* ElapsedString(CFTimeInterval seconds) {
 
   // The name from -beginLaunchWithTitle:, for the launch that starts next.
   NSString* pending_title_;
+  // The note from -beginLaunchWithTitle:note:, shown while no other note is.
+  NSString* launch_note_;
   // The launch on screen. While |awaiting_|, the UI has begun one the emulator
   // thread hasn't started yet, and stages of |generation_| belong to the last one.
   uint64_t generation_;
@@ -375,6 +377,7 @@ NSString* ElapsedString(CFTimeInterval seconds) {
   [play_button_ release];
   [button_row_ release];
   [pending_title_ release];
+  [launch_note_ release];
   [_cancelHandler release];
   [super dealloc];
 }
@@ -410,6 +413,12 @@ NSString* ElapsedString(CFTimeInterval seconds) {
 }
 
 - (void)beginLaunchWithTitle:(NSString*)title {
+  [self beginLaunchWithTitle:title note:nil];
+}
+
+- (void)beginLaunchWithTitle:(NSString*)title note:(NSString*)note {
+  [launch_note_ release];
+  launch_note_ = [note copy];
   [pending_title_ release];
   pending_title_ = [title copy];
   // The emulator thread starts the launch a moment later, as a new generation.
@@ -437,6 +446,8 @@ NSString* ElapsedString(CFTimeInterval seconds) {
     if (!awaiting_) {
       launch_since_ = now;
       [self applyTitle:nil];
+      [launch_note_ release];
+      launch_note_ = nil;
     } else if (pending_title_) {
       [self applyTitle:pending_title_];
     }
@@ -587,9 +598,12 @@ NSString* ElapsedString(CFTimeInterval seconds) {
                : NSLocalizedString(@"This is taking longer than usual.",
                                    @"Launch screen note: a launch step is slow");
   }
+  if (!hint) {
+    hint = launch_note_;
+  }
   hint_label_.text = hint;
   [self setArranged:elapsed_label_ hidden:!show_elapsed];
-  [self setArranged:hint_label_ hidden:!slow];
+  [self setArranged:hint_label_ hidden:hint.length == 0];
   const BOOL show_cancel = slow && self.cancelHandler;
   [self setArranged:cancel_button_ hidden:!show_cancel];
   [self setArranged:play_button_ hidden:!shader_choice_];

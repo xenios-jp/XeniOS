@@ -553,8 +553,18 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
 - (void)linkExternalLibraryAtURL:(NSURL*)url {
   XELOGI("iOS library action: linking external folder path='{}'",
          xe::strip_pii(url.path ? [url.path UTF8String] : ""));
-  NSError* error = nil;
-  if (![_host documentImportCoordinatorLinkExternalLibraryAtURL:url error:&error]) {
+  [_host documentImportCoordinatorSetStatusText:NSLocalizedString(
+                                                    @"Linking folder…",
+                                                    @"document import coordinator: label text")];
+  [self retain];
+  xe::ui::LinkIOSExternalLibraryLocation(url, ^(BOOL linked, NSError* error) {
+    [self finishLinkingExternalLibraryAtURL:url linked:linked error:error];
+    [self release];
+  });
+}
+
+- (void)finishLinkingExternalLibraryAtURL:(NSURL*)url linked:(BOOL)linked error:(NSError*)error {
+  if (!linked) {
     XELOGI("iOS library action: external folder link failed path='{}' error='{}'",
            xe::strip_pii(url.path ? [url.path UTF8String] : ""),
            error.localizedDescription ? xe::strip_pii([error.localizedDescription UTF8String])
@@ -574,12 +584,16 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
   NSString* folder_name = url.lastPathComponent.length > 0 ? url.lastPathComponent : url.path;
   [_host
       documentImportCoordinatorSetStatusText:
-          [NSString stringWithFormat:NSLocalizedString(@"Linked external library: %@",
+          [NSString stringWithFormat:NSLocalizedString(@"Linked %@. Looking for games…",
                                                        @"document import coordinator: label text"),
                                      folder_name]];
   const std::filesystem::path linked_path(url.path ? [url.path UTF8String] : "");
   [self refreshImportedGamesWithScannedGamesCompletion:^(
             const std::vector<xe::ui::IOSDiscoveredGame>& scanned_games) {
+    // Estimating a conversion reads every game, too much for a server.
+    if (xe::ui::IsIOSNetworkSharePath(linked_path)) {
+      return;
+    }
     [self promptForZarConversionAfterAddingPath:linked_path
                                           games:scanned_games
                                 externalLibrary:YES

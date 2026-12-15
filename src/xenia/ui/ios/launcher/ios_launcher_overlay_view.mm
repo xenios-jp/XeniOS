@@ -591,7 +591,8 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
       a.supportsDiscSelection != b.supportsDiscSelection ||
       a.supportsPatches != b.supportsPatches ||
       a.supportsZarConversion != b.supportsZarConversion ||
-      a.supportsRemoteArt != b.supportsRemoteArt || a.discCount != b.discCount) {
+      a.supportsRemoteArt != b.supportsRemoteArt || a.discCount != b.discCount ||
+      a.onNetworkFolder != b.onNetworkFolder) {
     return false;
   }
   return a.iconData == b.iconData || (a.iconData.length == 0 && b.iconData.length == 0) ||
@@ -3242,6 +3243,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   }
   XeniaIOSLauncherGameSnapshot* game = [self gameAtItem:indexPath.item];
   if (!game) {
+    cell.networkMark.hidden = YES;
     cell.titleLabel.text = @"";
     cell.iconView.image = nil;
     cell.contentTypePill.text = @"";
@@ -3264,6 +3266,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                                        (unsigned long)game.discCount]
           : @"";
   cell.discBadge.hidden = game.discCount <= 1;
+  cell.networkMark.hidden = !game.onNetworkFolder;
   cell.contentTypePill.text = game.contentTypeName ?: @"";
   // One line under the title: the status when there is one, otherwise the tag. A reused cell
   // doesn't always lay out again, so this is decided here rather than left to -layoutSubviews.
@@ -3286,6 +3289,11 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   cell.controllerFocused =
       _controllerNavigationEnabled && _libraryFocusActive && _focusedGameIndex == indexPath.item;
   NSMutableArray<NSString*>* accessibility_values = [NSMutableArray array];
+  if (game.onNetworkFolder) {
+    [accessibility_values
+        addObject:NSLocalizedString(@"On network folder",
+                                    @"launcher overlay view: accessibility value of a game")];
+  }
   if (game.contentTypeName.length) {
     [accessibility_values addObject:game.contentTypeName];
   }

@@ -108,6 +108,7 @@ target_sources(xenia-ui-ios PRIVATE
   launcher/ios_game_library.h
   launcher/ios_game_library.mm
   launcher/ios_game_library_store.h
+  launcher/ios_library_walk.h
   launcher/ios_game_library_store.mm
   launcher/ios_game_patches_view_controller.h
   launcher/ios_game_patches_view_controller.mm

@@ -100,12 +100,26 @@ constexpr CGFloat kCoverRadius = 8.0;
   [self.compatPill setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh + 10
                                                    forAxis:UILayoutConstraintAxisHorizontal];
 
-  self.metadataStackView =
-      [[UIStackView alloc] initWithArrangedSubviews:@[ self.compatPill, self.contentTypePill ]];
+  self.networkMark = [[UIImageView alloc]
+      initWithImage:[UIImage
+                         systemImageNamed:@"network"
+                        withConfiguration:[UIImageSymbolConfiguration
+                                              configurationWithTextStyle:UIFontTextStyleCaption1
+                                                                   scale:UIImageSymbolScaleSmall]]];
+  self.networkMark.tintColor = [UIColor secondaryLabelColor];
+  self.networkMark.hidden = YES;
+  [self.networkMark setContentHuggingPriority:UILayoutPriorityRequired
+                                      forAxis:UILayoutConstraintAxisHorizontal];
+  [self.networkMark setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                                    forAxis:UILayoutConstraintAxisHorizontal];
+
+  self.metadataStackView = [[UIStackView alloc]
+      initWithArrangedSubviews:@[ self.networkMark, self.compatPill, self.contentTypePill ]];
   self.metadataStackView.translatesAutoresizingMaskIntoConstraints = NO;
   self.metadataStackView.axis = UILayoutConstraintAxisHorizontal;
   self.metadataStackView.alignment = UIStackViewAlignmentCenter;
   self.metadataStackView.spacing = 8.0;
+  [self.metadataStackView setCustomSpacing:4.0 afterView:self.networkMark];
   [self.metadataStackView setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
                                                           forAxis:UILayoutConstraintAxisHorizontal];
   [self.contentView addSubview:self.metadataStackView];
@@ -166,6 +180,7 @@ constexpr CGFloat kCoverRadius = 8.0;
   self.compatPill.hidden = YES;
   self.compatPill.backgroundColor = [UIColor clearColor];
   self.compatPill.layer.borderColor = [UIColor clearColor].CGColor;
+  self.networkMark.hidden = YES;
   self.discBadge.text = @"";
   self.discBadge.hidden = YES;
   self.transform = CGAffineTransformIdentity;

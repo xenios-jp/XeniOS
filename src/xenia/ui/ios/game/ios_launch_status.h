@@ -61,6 +61,9 @@ void EndLaunchStatus();
 
 // Shows the screen at once for a launch the user just started, named |title|.
 - (void)beginLaunchWithTitle:(NSString*)title;
+// The same, with |note| shown under the status from the start (nil for none), such as that a
+// game read from a network folder may load slowly.
+- (void)beginLaunchWithTitle:(NSString*)title note:(NSString*)note;
 
 @end
 
