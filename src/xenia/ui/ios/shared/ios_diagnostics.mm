@@ -691,6 +691,11 @@ void xe_ios_diagnostics_start(NSDictionary* previous_marker) {
   });
 }
 
+namespace {
+// Set once by the app (GPU Lab's metrics), never released.
+std::atomic<void (^)(void)> g_session_end_handler{nullptr};
+}  // namespace
+
 NSString* xe_ios_diagnostics_launch_id(void) { return g_launch_id; }
 
 void xe_ios_diagnostics_note_game_running(BOOL running) {
@@ -713,6 +718,14 @@ void xe_ios_diagnostics_note_game_running(BOOL running) {
   if (NSDictionary* session = xe_ios_session_stats_end()) {
     xe_ios_diagnostics_enqueue(@"session", session);
   }
+  if (void (^handler)(void) = g_session_end_handler.load(std::memory_order_acquire)) {
+    handler();
+  }
+}
+
+void xe_ios_diagnostics_set_session_end_handler(void (^handler)(void)) {
+  // Kept for the life of the app.
+  g_session_end_handler.store(Block_copy(handler), std::memory_order_release);
 }
 
 void xe_ios_diagnostics_note_title(uint32_t title_id, uint64_t jit_base, uint64_t jit_size) {

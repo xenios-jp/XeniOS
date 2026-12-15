@@ -32,6 +32,18 @@ target_sources(xenia-app PRIVATE "${_xe_ios_entitlements}")
 # Edge's title databases, for the library's cover art (GetBoxArtUrls): x360db
 # for the 360 and its indie games, xdb for the original Xbox.
 target_sources(xenia-app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/game_title_db.cc)
+# GPU Lab: Trace Bench's replay viewer for frames captured in games, and the
+# per-pass metrics.
+target_sources(xenia-app PRIVATE
+  ${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/gpu_lab/gpu_lab_ios.mm
+  ${PROJECT_SOURCE_DIR}/src/xenia/gpu/metal/metal_trace_dump.cc
+  ${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/gpu_lab/metal_pass_formats.cc
+  ${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/gpu_lab/metal_pass_metrics.cc
+  ${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/gpu_lab/metal_trace_viewer.cc
+  ${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/gpu_lab/trace_viewer_ios.mm
+)
+target_include_directories(xenia-app PRIVATE
+    "${PROJECT_SOURCE_DIR}/third_party/glslang")
 xe_embed_compressed_bundle(xenia-app
     "${XENIA_DATA_REPOS_DIR}/x360db/games.json"
     game_db)

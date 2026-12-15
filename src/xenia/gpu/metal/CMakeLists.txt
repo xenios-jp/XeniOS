@@ -85,6 +85,7 @@ xe_target_defaults(xenia-gpu-metal)
 if(XENIA_BUILD_MISC)
   # Metal trace dump
   add_executable(xenia-gpu-metal-trace-dump
+    ${CMAKE_CURRENT_SOURCE_DIR}/metal_trace_dump.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/metal_trace_dump_main.cc
     ${PROJECT_SOURCE_DIR}/src/xenia/base/console_app_main_posix.cc
   )
@@ -110,10 +111,11 @@ if(XE_PLATFORM_IOS AND XENIA_BUILD_IOS_TRACE_APP)
   # Xenia Trace Bench: the Metal trace dumper as an iPhone app, to replay .xtr
   # traces and capture .gputrace documents on the device.
   add_executable(xenia-gpu-metal-trace-app MACOSX_BUNDLE
-    ${CMAKE_CURRENT_SOURCE_DIR}/metal_trace_dump_main.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/metal_trace_viewer.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/metal_trace_dump_ios.mm
-    ${CMAKE_CURRENT_SOURCE_DIR}/metal_trace_viewer_ios.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/metal_trace_dump.cc
+    ${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/gpu_lab/metal_pass_formats.cc
+    ${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/gpu_lab/metal_trace_viewer.cc
+    ${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/gpu_lab/trace_bench_ios.mm
+    ${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/gpu_lab/trace_viewer_ios.mm
   )
   target_include_directories(xenia-gpu-metal-trace-app PRIVATE
     ${PROJECT_SOURCE_DIR}/third_party/glslang

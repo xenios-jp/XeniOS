@@ -927,6 +927,9 @@
 /* Gamertag field: message under the field */
 "Can’t start with a number" = "Can’t start with a number";
 
+/* settings hub view controller: title */
+"Captured frames, pass by pass." = "Captured frames, pass by pass.";
+
 /* Gamertag sheet title
    Profile page: row */
 "Change Gamertag" = "Change Gamertag";
@@ -2383,6 +2386,9 @@
 /* game compatibility cells: detail text */
 "GPU" = "GPU";
 
+/* settings hub view controller: title */
+"GPU Lab" = "GPU Lab";
+
 /* compat report cells: label text
    compatibility report
    In-game menu button
@@ -3461,7 +3467,7 @@
 "Off" = "Off";
 
 /* settings hub view controller: footer of the Share Diagnostics switch */
-"Off unless you turn it on. Sends crash reports and performance statistics: device model, iOS version, XeniOS version, the game's title ID, frame rate, load time, shader compiles, GPU errors, temperature, memory use and the settings you changed. It also sends GPU Lab's timing of one frame every 5 minutes of play, at most 12 frames per game a day (about 10 KB): render pass sizes, formats, load and store actions, draw and vertex counts and GPU milliseconds, never pictures, shaders or game data; GPU Lab has its own switch for it. Never your files, file names, Apple Account or location. Logs are only sent when you share them yourself. Turning this off deletes reports waiting to be sent." = "Off unless you turn it on. Sends crash reports and performance statistics: device model, iOS version, XeniOS version, the game's title ID, frame rate, load time, shader compiles, GPU errors, temperature, memory use and the settings you changed. It also sends GPU Lab's timing of one frame every 5 minutes of play, at most 12 frames per game a day (about 10 KB): render pass sizes, formats, load and store actions, draw and vertex counts and GPU milliseconds, never pictures, shaders or game data; GPU Lab has its own switch for it. Never your files, file names, Apple Account or location. Logs are only sent when you share them yourself. Turning this off deletes reports waiting to be sent.";
+"Off unless you turn it on. Sends crash reports and performance details: device model, iOS version, XeniOS version, the game's title ID, frame rate, load time, shader compiles, GPU errors, temperature, memory use and the settings you changed. Frame Timing measures how long one frame takes to draw, step by step, every 5 minutes of play, at most 12 frames per game a day: numbers only, never pictures. It is sent with Share Diagnostics. Never your files, file names, Apple Account or location. Logs are only sent when you share them yourself. Turning this off deletes reports waiting to be sent." = "Off unless you turn it on. Sends crash reports and performance details: device model, iOS version, XeniOS version, the game's title ID, frame rate, load time, shader compiles, GPU errors, temperature, memory use and the settings you changed. Frame Timing measures how long one frame takes to draw, step by step, every 5 minutes of play, at most 12 frames per game a day: numbers only, never pictures. It is sent with Share Diagnostics. Never your files, file names, Apple Account or location. Logs are only sent when you share them yourself. Turning this off deletes reports waiting to be sent.";
 
 /* Report reason */
 "Offensive content" = "Offensive content";
@@ -3565,7 +3571,7 @@
 "Online features off" = "Online features off";
 
 /* settings hub view controller: search words for the Privacy page */
-"Online Features, Share Diagnostics, Pending Reports, Crash Reports, Internet" = "Online Features, Share Diagnostics, Pending Reports, Crash Reports, Internet";
+"Online Features, Share Diagnostics, Frame Timing, Export Metrics, Delete Metrics, Pending Reports, Crash Reports, Internet" = "Online Features, Share Diagnostics, Frame Timing, Export Metrics, Delete Metrics, Pending Reports, Crash Reports, Internet";
 
 /* Online panel section */
 "Online now" = "Online now";

@@ -499,6 +499,13 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   bool IsScreenFillAvailable() const {
     return screen_fill_available_callback_ && screen_fill_available_callback_();
   }
+  // Builds with the GPU trace writer only: traces the next frame into the
+  // directory it returns.
+  void set_frame_trace_callback(std::function<std::string()> capture) {
+    frame_trace_ = std::move(capture);
+  }
+  bool CanCaptureFrameTrace() const { return bool(frame_trace_); }
+  std::string CaptureFrameTrace() const { return frame_trace_ ? frame_trace_() : std::string(); }
 
   // Callback invoked when the view layout changes (rotation, resize, etc.).
   using LayoutChangedCallback = std::function<void()>;
@@ -631,6 +638,7 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   GuestDisplayAspectRatioCallback guest_display_aspect_ratio_callback_;
   DisplayAspectCallback display_aspect_callback_;
   std::function<bool()> screen_fill_available_callback_;
+  std::function<std::string()> frame_trace_;
   LayoutChangedCallback layout_changed_callback_;
   EmulationPauseCallback emulation_pause_callback_;
   LiveSettingsApplyCallback live_settings_apply_callback_;

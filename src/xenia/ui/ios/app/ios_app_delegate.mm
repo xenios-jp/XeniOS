@@ -15,9 +15,10 @@
 #include <memory>
 #include <string>
 
-#import "xenia/ui/ios/shared/ios_background_refresh.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/ui/ios/gpu_lab/gpu_lab_ios.h"
+#import "xenia/ui/ios/shared/ios_background_refresh.h"
 #include "xenia/ui/metal/metal_frame_shaders.h"
 #include "xenia/ui/windowed_app.h"
 
@@ -331,8 +332,10 @@ DECLARE_bool(log_to_stdout);
 
   // Files opened from Files/AirDrop go through the import flow (security scope,
   // copy or link, Inbox cleanup); xenios:// URLs keep the launch path.
-  BOOL handled = url.isFileURL ? [view_controller handleOpenedFileURL:url]
-                               : [view_controller handleExternalLaunchURL:url];
+  BOOL handled = url.isFileURL && [[url.pathExtension lowercaseString] isEqualToString:@"xtr"]
+                     ? xe::app::GpuLabImportOpenedFrame(url, view_controller)
+                 : url.isFileURL ? [view_controller handleOpenedFileURL:url]
+                                 : [view_controller handleExternalLaunchURL:url];
   if (!handled) {
     XELOGW("iOS: URL launch was not handled");
   }

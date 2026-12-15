@@ -64,7 +64,6 @@
 #import "xenia/ui/ios/launcher/ios_content_management.h"
 #import "xenia/ui/ios/launcher/ios_dashboard.h"
 #import "xenia/ui/ios/launcher/ios_dashboard_setup_view_controller.h"
-#include "xenia/ui/ios/launcher/ios_xefu.h"
 #import "xenia/ui/ios/launcher/ios_document_import_coordinator.h"
 #import "xenia/ui/ios/launcher/ios_external_folders_view_controller.h"
 #import "xenia/ui/ios/launcher/ios_external_url.h"
@@ -82,11 +81,13 @@
 #import "xenia/ui/ios/launcher/ios_launcher_overlay_view.h"
 #import "xenia/ui/ios/launcher/ios_storage.h"
 #import "xenia/ui/ios/launcher/ios_system_link_view_controller.h"
+#include "xenia/ui/ios/launcher/ios_xefu.h"
 #import "xenia/ui/ios/launcher/ios_zar_conversion_coordinator.h"
 #import "xenia/ui/ios/settings/ios_choice_list_view_controller.h"
 #import "xenia/ui/ios/settings/ios_config_builder.h"
 #import "xenia/ui/ios/settings/ios_config_models.h"
 #import "xenia/ui/ios/settings/ios_config_view_controller.h"
+#import "xenia/ui/ios/settings/ios_gpu_lab.h"
 #import "xenia/ui/ios/settings/ios_live_account_view_controllers.h"
 #import "xenia/ui/ios/settings/ios_log_view_controller.h"
 #import "xenia/ui/ios/settings/ios_profile_view_controller.h"
@@ -115,6 +116,7 @@
 #import "xenia/ui/ios/touch/touch_layout_store_ios.h"
 #import "xenia/ui/ios/touch/touch_layout_ui_coordinator_ios.h"
 #import "xenia/ui/ios/touch/touch_overlay_geometry_ios.h"
+#include "xenia/ui/metal/metal_presenter.h"
 
 DECLARE_bool(ios_touch_overlay);
 DECLARE_bool(present_letterbox);
@@ -1000,6 +1002,7 @@ static bool XeJITUsable();
   [self.zarConversionCoordinator checkPendingConversionOnLaunch];
   xe_ios_offer_previous_session_report_if_needed(self);
   [self runLiveAccountTasks];
+  XeniaGpuLabOpenFromLaunch(self);
   [self turnOnBuiltInJITAtLaunchIfPaired];
 }
 
@@ -3265,8 +3268,8 @@ static bool XeJITUsable() {
                                 startPairing:(BOOL)startPairing {
   NSString* launch_path_string = gamePath.empty() ? nil : ToNSString(gamePath.string());
   __unsafe_unretained XeniaViewController* unsafe_self = self;
-  XeniaIOSJITSheetViewController* sheet = [[XeniaIOSJITSheetViewController alloc]
-      initWithGameTitle:displayName
+  XeniaIOSJITSheetViewController* sheet =
+      [[XeniaIOSJITSheetViewController alloc] initWithGameTitle:displayName
           openStikDebug:^{
             std::filesystem::path launch_path;
             if (launch_path_string.length > 0) {
@@ -6117,9 +6120,103 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
                     options:0
                    children:@[ position_action, reset_action ]];
 
-  return [UIMenu
-      menuWithTitle:NSLocalizedString(@"Display", @"Title of the Display menu")
-           children:@[ scaling_submenu, presentation_submenu, refresh_submenu, position_submenu ]];
+  NSMutableArray<UIMenuElement*>* children = [NSMutableArray
+      arrayWithArray:@[ scaling_submenu, presentation_submenu, refresh_submenu, position_submenu ]];
+  // Builds with the GPU trace writer only (XENIA_ENABLE_GPU_TRACE, on for iOS).
+  if (self.appContext && self.appContext->CanCaptureFrameTrace()) {
+    UIAction* capture_action =
+        [UIAction actionWithTitle:@"Capture Frame for GPU Lab"
+                            image:[UIImage systemImageNamed:@"film.stack"]
+                       identifier:nil
+                          handler:^(__unused UIAction* action) {
+                            [unsafe_self captureFrameTrace];
+                          }];
+    [children addObject:[UIMenu menuWithTitle:@""
+                                        image:nil
+                                   identifier:nil
+                                      options:UIMenuOptionsDisplayInline
+                                     children:@[ capture_action ]]];
+  }
+  return [UIMenu menuWithTitle:NSLocalizedString(@"Display", @"Title of the Display menu")
+                      children:children];
+}
+
+// Traces the next frame into GPU Lab's folder, then says where it is.
+- (void)captureFrameTrace {
+  if (!self.appContext) {
+    return;
+  }
+  [self hideInGameMenuOverlay];
+  NSString* directory =
+      [NSString stringWithUTF8String:self.appContext->CaptureFrameTrace().c_str()];
+  if (!directory.length) {
+    return;
+  }
+  NSDate* started = [NSDate date];
+  __block unsigned long long last_size = 0;
+  __block int polls = 0;
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  // The trace is written as the next frame plays and closed at its end: done when its size holds.
+  [NSTimer
+      scheduledTimerWithTimeInterval:0.5
+                             repeats:YES
+                               block:^(NSTimer* timer) {
+                                 NSURL* trace = nil;
+                                 NSFileManager* files = [NSFileManager defaultManager];
+                                 for (NSString* name in [files contentsOfDirectoryAtPath:directory
+                                                                                   error:nil]) {
+                                   if (![name.pathExtension isEqualToString:@"xtr"]) {
+                                     continue;
+                                   }
+                                   NSString* path = [directory stringByAppendingPathComponent:name];
+                                   NSDictionary* attributes = [files attributesOfItemAtPath:path
+                                                                                      error:nil];
+                                   if ([attributes.fileModificationDate compare:started] !=
+                                       NSOrderedAscending) {
+                                     trace = [NSURL fileURLWithPath:path];
+                                     unsigned long long size = attributes.fileSize;
+                                     if (!size || size != last_size) {
+                                       last_size = size;
+                                       trace = nil;
+                                     }
+                                     break;
+                                   }
+                                 }
+                                 if (trace) {
+                                   [timer invalidate];
+                                   [unsafe_self frameTraceCaptured:trace];
+                                 } else if (++polls > 120) {
+                                   [timer invalidate];
+                                 }
+                               }];
+}
+
+- (void)frameTraceCaptured:(NSURL*)trace {
+  UIAlertController* alert = [UIAlertController
+      alertControllerWithTitle:@"Frame Captured"
+                       message:@"Replay it pass by pass in Settings > GPU Lab once the game "
+                               @"has stopped, or share it."
+                preferredStyle:UIAlertControllerStyleAlert];
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  [alert addAction:[UIAlertAction actionWithTitle:@"Share"
+                                            style:UIAlertActionStyleDefault
+                                          handler:^(__unused UIAlertAction* action) {
+                                            [unsafe_self shareFrameTrace:trace];
+                                          }]];
+  [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+                                            style:UIAlertActionStyleCancel
+                                          handler:nil]];
+  [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)shareFrameTrace:(NSURL*)trace {
+  UIActivityViewController* share =
+      [[[UIActivityViewController alloc] initWithActivityItems:@[ trace ]
+                                         applicationActivities:nil] autorelease];
+  share.popoverPresentationController.sourceView = self.view;
+  share.popoverPresentationController.sourceRect =
+      CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+  [self presentViewController:share animated:YES completion:nil];
 }
 
 #pragma mark - Window position drag mode (portrait, Fit only)

@@ -10,6 +10,7 @@
 #import <Foundation/Foundation.h>
 
 #include <pthread.h>
+#include <unistd.h>
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -27,7 +28,6 @@
 #include <thread>
 #include <tuple>
 #include <utility>
-#include <unistd.h>
 #include <vector>
 
 #include "xenia/base/cvar.h"
@@ -42,12 +42,14 @@
 #include "xenia/cpu/processor.h"
 #include "xenia/emulator.h"
 #include "xenia/gpu/gpu_flags.h"
+#include "xenia/gpu/trace_writer.h"
 #include "xenia/ui/ios/app/ios_lifecycle_audio_session.h"
 #include "xenia/ui/ios/app/ios_window_layout.h"
 #include "xenia/ui/ios/app/windowed_app_context_ios.h"
 #include "xenia/ui/ios/game/ios_launch_status.h"
 #include "xenia/ui/ios/game/ios_shader_compile_indicator.h"
 #include "xenia/ui/ios/game/window_ios.h"
+#include "xenia/ui/ios/gpu_lab/gpu_lab_ios.h"
 #include "xenia/ui/ios/launcher/ios_dashboard.h"
 #include "xenia/ui/ios/launcher/ios_game_library_store.h"
 #include "xenia/ui/ios/shared/ios_crash_reporting.h"
@@ -55,6 +57,7 @@
 #include "xenia/ui/ios/shared/ios_idle_timer.h"
 #include "xenia/ui/ios/shared/ios_live_social_bridge.h"
 #include "xenia/ui/ios/shared/ios_microphone.h"
+#include "xenia/ui/ios/shared/ios_online_features.h"
 #include "xenia/ui/ios/shared/ios_party_voice.h"
 #include "xenia/ui/ios/shared/ios_profile_data.h"
 #include "xenia/ui/ios/shared/ios_session_stats.h"
@@ -83,15 +86,15 @@
 #include "xenia/hid/sdl/sdl_hid.h"
 #include "xenia/hid/touch/touch_hid_ios.h"
 #include "xenia/kernel/guest_scheduler.h"
-#include "xenia/kernel/xam/gamer_pictures.h"
-#include "xenia/kernel/xam/user_tracker.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
+#include "xenia/kernel/util/object_table.h"
 #include "xenia/kernel/xam/achievement_manager.h"
+#include "xenia/kernel/xam/gamer_pictures.h"
+#include "xenia/kernel/xam/user_tracker.h"
 #include "xenia/kernel/xam/xam.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_state.h"
-#include "xenia/kernel/util/object_table.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/patcher/patch_db.h"
 #include "xenia/patcher/patcher.h"
@@ -237,6 +240,8 @@ namespace {
 struct LaunchExtras {
   std::string package;
   std::filesystem::path xbox_disc;
+  // A GPU Lab replay to run in place of a game.
+  std::function<void()> replay;
 };
 
 // Internal pause reason, beside ui::IOSWindowedAppContext::EmulationPauseReason:
@@ -448,6 +453,7 @@ class EmulatorAppIOS final : public xe::ui::WindowedApp {
   std::condition_variable launch_condition_;
   std::optional<std::tuple<std::filesystem::path, bool, LaunchExtras>> pending_worker_launch_;
   bool subsystems_ready_ = false;  // Accessed only by the emulator worker.
+  std::atomic<bool> gpu_lab_replay_running_{false};
   std::atomic<bool> emulator_thread_running_{false};
   std::atomic<bool> game_stop_requested_{false};
   std::atomic<bool> shutting_down_{false};
@@ -829,6 +835,34 @@ bool EmulatorAppIOS::OnInitialize() {
     if (emulator_) {
       emulator_->SetDisplayAspect(aspect);
     }
+  });
+#if XE_ENABLE_TRACE_WRITER_INSTRUMENTATION == 1
+  ios_context.set_frame_trace_callback([this]() -> std::string {
+    std::string refusal;
+    std::string trace = CaptureGpuLabFrame(emulator_.get(), &refusal);
+    if (!refusal.empty()) {
+      NSString* message = [NSString stringWithUTF8String:refusal.c_str()];
+      XeniaViewController* controller =
+          (XeniaViewController*)static_cast<ui::IOSWindowedAppContext&>(app_context())
+              .view_controller();
+      if (controller && message.length) {
+        [controller showStatusToast:message style:XeniaIOSStatusToastStyleWarning];
+      }
+    }
+    return trace;
+  });
+#endif  // XE_ENABLE_TRACE_WRITER_INSTRUMENTATION
+  SetGpuLabReplayRunner([this](std::function<void()> replay) {
+    // A replay may follow another (switching frames), never a game.
+    if (shutting_down_.load(std::memory_order_acquire) ||
+        (emulator_thread_running_.load(std::memory_order_acquire) &&
+         !gpu_lab_replay_running_.load(std::memory_order_acquire))) {
+      return false;
+    }
+    LaunchExtras extras;
+    extras.replay = std::move(replay);
+    StartEmulatorThread({}, false, std::move(extras));
+    return true;
   });
   ios_context.set_screen_fill_available_callback([this]() {
     auto* patcher = emulator_ ? emulator_->patcher() : nullptr;
@@ -2076,6 +2110,8 @@ void EmulatorAppIOS::OnDestroy() {
   ios_context.set_present_letterbox_setter({});
   ios_context.set_guest_display_aspect_ratio_callback({});
   ios_context.set_screen_fill_available_callback({});
+  ios_context.set_frame_trace_callback({});
+  SetGpuLabReplayRunner({});
   {
     std::lock_guard<std::mutex> lock(launch_mutex_);
     queued_launch_path_.reset();
@@ -2120,6 +2156,24 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
       cvars::ios_emulator_thread_user_initiated_qos ? QOS_CLASS_USER_INITIATED : QOS_CLASS_DEFAULT;
   pthread_set_qos_class_self_np(qos, 0);
   const bool launched_with_game = !game_path.empty();
+  if (extras.replay) {
+    // The replay brings up an emulator of its own; this one's kernel and
+    // graphics go first, and profile services come back on demand.
+    if (emulator_initialized_.load(std::memory_order_acquire)) {
+      static_cast<ui::IOSWindowedAppContext&>(app_context()).SetProfileServicesReady(false);
+      emulator_->Shutdown();
+      emulator_initialized_.store(false, std::memory_order_release);
+      emulator_cpu_initialized_.store(false, std::memory_order_release);
+      subsystems_ready_ = false;
+    }
+    gpu_lab_replay_running_.store(true, std::memory_order_release);
+    extras.replay();
+    gpu_lab_replay_running_.store(false, std::memory_order_release);
+    return;
+  }
+  if (launched_with_game) {
+    ApplyGpuLabSettings();
+  }
 
   // The launch screen follows the launch from here to the game's first frame.
   struct LaunchStatusScope {

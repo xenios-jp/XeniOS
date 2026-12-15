@@ -24,6 +24,7 @@
 #import "xenia/ui/ios/settings/ios_config_storage.h"
 #import "xenia/ui/ios/settings/ios_config_view_controller.h"
 #import "xenia/ui/ios/settings/ios_debug_settings_view_controller.h"
+#import "xenia/ui/ios/settings/ios_gpu_lab.h"
 #import "xenia/ui/ios/settings/ios_profile_view_controller.h"
 #import "xenia/ui/ios/settings/ios_system_software_view_controller.h"
 #import "xenia/ui/ios/shared/ios_art_wash.h"
@@ -153,6 +154,7 @@ typedef NS_ENUM(NSInteger, XeniaSettingsHubCategoryKind) {
   XeniaSettingsHubCategoryKindPerformance,
   XeniaSettingsHubCategoryKindCompatibility,
   XeniaSettingsHubCategoryKindDiagnostics,
+  XeniaSettingsHubCategoryKindGpuLab,
   XeniaSettingsHubCategoryKindAdvancedDebug,
   XeniaSettingsHubCategoryKindAllCvars,
   XeniaSettingsHubCategoryKindAllSettings,
@@ -1043,7 +1045,10 @@ typedef NS_ENUM(NSInteger, XeniaPrivacySection) {
   XeniaPrivacySectionCount,
 };
 
-constexpr NSInteger kPrivacyPendingReportsRow = 1;  // After Share Diagnostics.
+constexpr NSInteger kPrivacyPendingReportsRow = 4;  // After the diagnostics controls.
+constexpr NSInteger kPrivacyPerPassTimingRow = 1;
+constexpr NSInteger kPrivacyExportMetricsRow = 2;
+constexpr NSInteger kPrivacyDeleteMetricsRow = 3;
 
 }  // namespace
 
@@ -1076,7 +1081,7 @@ constexpr NSInteger kPrivacyPendingReportsRow = 1;  // After Share Diagnostics.
 - (NSInteger)tableView:(UITableView* __unused)tableView
  numberOfRowsInSection:(NSInteger)section {
   if (section == XeniaPrivacySectionDiagnostics) {
-    return xe_ios_diagnostics_available() ? 2 : 0;
+    return xe_ios_diagnostics_available() ? 5 : 0;
   }
   return 1;
 }
@@ -1103,14 +1108,12 @@ titleForFooterInSection:(NSInteger)section {
       return nil;
     }
     return NSLocalizedString(
-        @"Off unless you turn it on. Sends crash reports and performance statistics: device "
+        @"Off unless you turn it on. Sends crash reports and performance details: device "
         @"model, iOS version, XeniOS version, the game's title ID, frame rate, load time, "
         @"shader compiles, GPU errors, temperature, memory use and the settings you changed. "
-        @"It also sends GPU Lab's timing of one frame every 5 minutes of play, at most 12 "
-        @"frames per game a day (about 10 KB): render pass sizes, formats, load and store "
-        @"actions, draw and vertex counts and GPU milliseconds, never pictures, shaders or game "
-        @"data; GPU Lab has its own switch for it. Never your files, file names, Apple Account "
-        @"or location. Logs are only sent when you share them yourself. Turning this off "
+        @"Frame Timing measures how long one frame takes to draw, step by step, every 5 minutes "
+        @"of play, at most 12 frames per game a day: numbers only, never pictures. It is sent "
+        @"with Share Diagnostics. Never your files, file names, Apple Account or location. Logs are only sent when you share them yourself. Turning this off "
         @"deletes reports waiting to be sent.",
         @"settings hub view controller: footer of the Share Diagnostics switch");
   }
@@ -1160,18 +1163,43 @@ titleForFooterInSection:(NSInteger)section {
   }
 
   if (indexPath.section == XeniaPrivacySectionDiagnostics) {
-    cell.textLabel.text =
-        NSLocalizedString(@"Share Diagnostics", @"settings hub view controller: label text");
-    cell.detailTextLabel.text = @"";
-    UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
-    // Online Features off sends nothing, diagnostics included.
-    toggle.on = xe_ios_online_features_enabled() && xe_ios_share_diagnostics_enabled();
-    toggle.enabled = xe_ios_online_features_enabled();
-    toggle.accessibilityLabel = cell.textLabel.text;
-    [toggle addTarget:self
-                  action:@selector(shareDiagnosticsSwitchChanged:)
-        forControlEvents:UIControlEventValueChanged];
-    cell.accessoryView = toggle;
+    if (indexPath.row == 0) {
+      cell.textLabel.text =
+          NSLocalizedString(@"Share Diagnostics", @"settings hub view controller: label text");
+      cell.detailTextLabel.text = @"";
+      UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
+      // Online Features off sends nothing, diagnostics included.
+      toggle.on = xe_ios_online_features_enabled() && xe_ios_share_diagnostics_enabled();
+      toggle.enabled = xe_ios_online_features_enabled();
+      toggle.accessibilityLabel = cell.textLabel.text;
+      [toggle addTarget:self
+                    action:@selector(shareDiagnosticsSwitchChanged:)
+          forControlEvents:UIControlEventValueChanged];
+      cell.accessoryView = toggle;
+    } else if (indexPath.row == kPrivacyPerPassTimingRow) {
+      cell.textLabel.text = @"Frame Timing";
+      cell.detailTextLabel.text = @"";
+      UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
+      toggle.on = XeniaGpuLabPerPassMetricsEnabled();
+      toggle.enabled = xe_ios_online_features_enabled();
+      toggle.accessibilityLabel = cell.textLabel.text;
+      [toggle addTarget:self
+                    action:@selector(perPassTimingSwitchChanged:)
+          forControlEvents:UIControlEventValueChanged];
+      cell.accessoryView = toggle;
+    } else if (indexPath.row == kPrivacyExportMetricsRow) {
+      NSInteger count = XeniaGpuLabMetricsFrameCount();
+      cell.textLabel.text = @"Export Metrics";
+      cell.detailTextLabel.text =
+          count ? [NSString stringWithFormat:@"%ld frames", (long)count] : @"None";
+      cell.textLabel.textColor = count ? [XeniaTheme accent] : [XeniaTheme textMuted];
+      cell.selectionStyle =
+          count ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
+    } else if (indexPath.row == kPrivacyDeleteMetricsRow) {
+      cell.textLabel.text = @"Delete Metrics";
+      cell.textLabel.textColor = [XeniaTheme statusError];
+      cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    }
     return;
   }
 
@@ -1192,6 +1220,9 @@ titleForFooterInSection:(NSInteger)section {
 - (void)onlineFeaturesSwitchChanged:(UISwitch*)sender {
   // Share Diagnostics keeps its own answer: on only if the user said yes to it.
   xe_ios_set_online_features_enabled(sender.isOn);
+  if (!sender.isOn) {
+    XeniaGpuLabSetPerPassMetricsEnabled(NO);
+  }
   xe_ios_diagnostics_settings_changed();
   [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:XeniaPrivacySectionDiagnostics]
                 withRowAnimation:UITableViewRowAnimationNone];
@@ -1202,18 +1233,82 @@ titleForFooterInSection:(NSInteger)section {
   // TODO(xenios-jp): Split into Crash Reports and Performance Statistics, with a sample
   // report and the privacy policy link.
   xe_ios_set_share_diagnostics_enabled(sender.isOn);
+  if (!sender.isOn) {
+    XeniaGpuLabSetPerPassMetricsEnabled(NO);
+  }
   // Off deletes what is queued; the Pending Reports count follows.
   xe_ios_diagnostics_settings_changed();
-  [self.tableView
-      reloadRowsAtIndexPaths:@[ [NSIndexPath indexPathForRow:kPrivacyPendingReportsRow
-                                                   inSection:XeniaPrivacySectionDiagnostics] ]
-            withRowAnimation:UITableViewRowAnimationNone];
+  [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:XeniaPrivacySectionDiagnostics]
+                withRowAnimation:UITableViewRowAnimationNone];
+}
+
+- (void)perPassTimingSwitchChanged:(UISwitch*)sender {
+  if (sender.isOn && !xe_ios_share_diagnostics_enabled()) {
+    sender.on = NO;
+    XeniaGpuLabSetPerPassMetricsEnabled(NO);
+    UIAlertController* alert =
+        [UIAlertController alertControllerWithTitle:@"Frame Timing"
+                                            message:@"Frame Timing is sent with Share "
+                                                    @"Diagnostics. Turn on Share Diagnostics too?"
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [alert addAction:[UIAlertAction
+                         actionWithTitle:@"Turn On Both"
+                                   style:UIAlertActionStyleDefault
+                                 handler:^(__unused UIAlertAction* action) {
+                                   xe_ios_set_share_diagnostics_enabled(YES);
+                                   xe_ios_diagnostics_settings_changed();
+                                   XeniaGpuLabSetPerPassMetricsEnabled(YES);
+                                   [self.tableView
+                                         reloadSections:
+                                             [NSIndexSet
+                                                 indexSetWithIndex:XeniaPrivacySectionDiagnostics]
+                                       withRowAnimation:UITableViewRowAnimationNone];
+                                 }]];
+    [self presentViewController:alert animated:YES completion:nil];
+    return;
+  }
+  XeniaGpuLabSetPerPassMetricsEnabled(sender.isOn);
+  [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:XeniaPrivacySectionDiagnostics]
+                withRowAnimation:UITableViewRowAnimationNone];
 }
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
   [tableView deselectRowAtIndexPath:indexPath animated:YES];
   if (indexPath.section == XeniaPrivacySectionDiagnostics &&
-      indexPath.row == kPrivacyPendingReportsRow) {
+      indexPath.row == kPrivacyExportMetricsRow && XeniaGpuLabMetricsFrameCount()) {
+    UIActivityViewController* share = [[[UIActivityViewController alloc]
+        initWithActivityItems:@[ [NSURL fileURLWithPath:XeniaGpuLabMetricsFilePath()] ]
+        applicationActivities:nil] autorelease];
+    share.popoverPresentationController.sourceView = [tableView cellForRowAtIndexPath:indexPath];
+    share.popoverPresentationController.sourceRect =
+        [tableView cellForRowAtIndexPath:indexPath].bounds;
+    [self presentViewController:share animated:YES completion:nil];
+  } else if (indexPath.section == XeniaPrivacySectionDiagnostics &&
+             indexPath.row == kPrivacyDeleteMetricsRow) {
+    UIAlertController* alert =
+        [UIAlertController alertControllerWithTitle:@"Delete Metrics?"
+                                            message:@"This removes the saved frame timing file."
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [alert addAction:[UIAlertAction
+                         actionWithTitle:@"Delete"
+                                   style:UIAlertActionStyleDestructive
+                                 handler:^(__unused UIAlertAction* action) {
+                                   XeniaGpuLabDeleteMetrics();
+                                   [self.tableView
+                                         reloadSections:
+                                             [NSIndexSet
+                                                 indexSetWithIndex:XeniaPrivacySectionDiagnostics]
+                                       withRowAnimation:UITableViewRowAnimationNone];
+                                 }]];
+    [self presentViewController:alert animated:YES completion:nil];
+  } else if (indexPath.section == XeniaPrivacySectionDiagnostics &&
+             indexPath.row == kPrivacyPendingReportsRow) {
     [self.navigationController
         pushViewController:xe_ios_diagnostics_make_pending_reports_controller()
                   animated:YES];
@@ -1702,9 +1797,10 @@ titleForFooterInSection:(NSInteger)section {
                                      @"settings hub view controller: title")
         symbolName:@"hand.raised.fill"
          tintColor:nil];
-  privacy.keywords = NSLocalizedString(
-      @"Online Features, Share Diagnostics, Pending Reports, Crash Reports, Internet",
-      @"settings hub view controller: search words for the Privacy page");
+  privacy.keywords =
+      NSLocalizedString(@"Online Features, Share Diagnostics, Frame Timing, Export Metrics, "
+                        @"Delete Metrics, Pending Reports, Crash Reports, Internet",
+                        @"settings hub view controller: search words for the Privacy page");
 
   XeniaSettingsHubSection* app = [XeniaSettingsHubSection
       sectionWithTitle:NSLocalizedString(@"App", @"settings hub view controller: title")
@@ -1733,6 +1829,14 @@ titleForFooterInSection:(NSInteger)section {
                            subtitle:NSLocalizedString(@"Log detail and the log.",
                                                       @"settings hub view controller: title")
                          symbolName:@"waveform.path.ecg"
+                          tintColor:nil],
+                   [XeniaSettingsHubItem
+                       itemWithKind:XeniaSettingsHubCategoryKindGpuLab
+                              title:NSLocalizedString(@"GPU Lab",
+                                                      @"settings hub view controller: title")
+                           subtitle:NSLocalizedString(@"Captured frames, pass by pass.",
+                                                      @"settings hub view controller: title")
+                         symbolName:@"film.stack"
                           tintColor:nil],
                    privacy,
                    [XeniaSettingsHubItem
@@ -2765,6 +2869,8 @@ titleForFooterInSection:(NSInteger)section {
       config.showsRootDismissButton = NO;
       return config;
     }
+    case XeniaSettingsHubCategoryKindGpuLab:
+      return XeniaGpuLabViewController(!no_game_running_);
     case XeniaSettingsHubCategoryKindAdvancedDebug: {
       XeniaIOSDebugSettingsViewController* config =
           [[[XeniaIOSDebugSettingsViewController alloc]

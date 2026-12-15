@@ -43,6 +43,10 @@ NSString* xe_ios_diagnostics_launch_id(void);
 
 // A game starts or stops (the session marker's game-running note).
 void xe_ios_diagnostics_note_game_running(BOOL running);
+// Set once by the app: called each time a game stops, after its session
+// record is queued, on the thread that stopped it (the emulator's), so it
+// must return at once and do its work on a queue of its own.
+void xe_ios_diagnostics_set_session_end_handler(void (^handler)(void));
 // The emulator launched a title: its title ID and the JIT's code range.
 void xe_ios_diagnostics_note_title(uint32_t title_id, uint64_t jit_base, uint64_t jit_size);
 // The running game's version (e.g. its title update), with the settings that

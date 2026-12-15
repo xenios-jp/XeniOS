@@ -34,7 +34,8 @@
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
-#import "xenia/gpu/metal/metal_trace_viewer_ios.h"
+#include "xenia/gpu/metal/metal_trace_dump.h"
+#import "xenia/ui/ios/gpu_lab/trace_viewer_ios.h"
 
 DECLARE_path(target_trace_file);
 
@@ -43,17 +44,6 @@ DEFINE_bool(trace_viewer, false,
             "time) instead of replaying headless and exiting. On when the app "
             "is opened without a trace.",
             "Metal");
-
-namespace xe::gpu {
-class TracePlayer;
-}
-namespace xe::gpu::metal {
-class MetalCommandProcessor;
-int trace_dump_main(const std::vector<std::string>& args);
-int trace_view_main(
-    const std::vector<std::string>& args,
-    std::function<int(MetalCommandProcessor*, TracePlayer*)> replay);
-}
 
 namespace {
 int launch_argc;
@@ -82,6 +72,7 @@ bool HasArgumentPrefix(const char* prefix) {
 // guest code, so it needs no JIT and no debugger.
 std::vector<std::string> ReplayArguments() {
   std::vector<std::string> args = {launch_argv[0], "--cpu=null", "--framerate_limit=0",
+                                   "--framerate_limit_screen=false",
                                    "--metal_trace_dump_timing=true"};
   args.insert(args.end(), launch_argv + 1, launch_argv + launch_argc);
   return args;
@@ -99,8 +90,56 @@ void ParseArguments(std::vector<std::string>& args) {
 
 }  // namespace
 
-void XeniaTraceBenchStartViewer(const std::string& trace_path,
-                                xe::gpu::metal::TraceViewer* viewer) {
+namespace {
+NSString* const kNextTraceKey = @"XeniaTraceBenchNextTrace";
+
+// The trace saved for this launch, if any; forgets it.
+NSString* TakeNextTrace() {
+  NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
+  NSString* name = [[[defaults stringForKey:kNextTraceKey] retain] autorelease];
+  [defaults removeObjectForKey:kNextTraceKey];
+  return name;
+}
+}  // namespace
+
+NSString* XeniaTraceViewerFolder() {
+  return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)
+      .firstObject;
+}
+
+bool XeniaTraceViewerIsGpuLab() { return false; }
+
+NSString* XeniaTraceViewerTitle(NSString* trace_path) {
+  return trace_path.lastPathComponent.stringByDeletingPathExtension;
+}
+
+void XeniaTraceViewerOpenTrace(NSString* path, UIViewController* owner) {
+  // One trace per process: the replay owns the emulator.
+  // TODO(xenios-jp): switch in place once the emulator can restart in one
+  // process.
+  NSString* name = path.lastPathComponent;
+  [[NSUserDefaults standardUserDefaults] setObject:name forKey:kNextTraceKey];
+  UIAlertController* alert = [UIAlertController
+      alertControllerWithTitle:[NSString
+                                   stringWithFormat:@"Open %@", name.stringByDeletingPathExtension]
+                       message:@"Trace Bench replays one trace per launch. It closes "
+                               @"now and opens this trace when you open it again."
+                preferredStyle:UIAlertControllerStyleAlert];
+  [alert addAction:[UIAlertAction actionWithTitle:@"Later"
+                                            style:UIAlertActionStyleCancel
+                                          handler:nil]];
+  [alert addAction:[UIAlertAction actionWithTitle:@"Close Trace Bench"
+                                            style:UIAlertActionStyleDefault
+                                          handler:^(UIAlertAction*) {
+                                            [[NSUserDefaults standardUserDefaults] synchronize];
+                                            std::exit(0);
+                                          }]];
+  [owner presentViewController:alert animated:YES completion:nil];
+}
+
+// Trace Bench's replay runs until the app exits, so finished is never called.
+void XeniaTraceViewerStart(const std::string& trace_path, xe::gpu::metal::TraceViewer* viewer,
+                           void (^finished)(void)) {
   // The block copies a value, not what a reference refers to.
   std::string path = trace_path;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -194,7 +233,7 @@ static NSString* ImportTrace(NSURL* url) {
   // A trace opened from elsewhere, else the launch argument's, else the one
   // picked last time.
   NSString* trace = ImportTrace(connectionOptions.URLContexts.anyObject.URL);
-  NSString* next = XeniaTraceBenchTakeNextTrace();
+  NSString* next = TakeNextTrace();
   if (!trace && HasArgumentPrefix("--target_trace_file")) {
     trace = [NSString stringWithUTF8String:cvars::target_trace_file.string().c_str()];
   }
@@ -214,7 +253,7 @@ static NSString* ImportTrace(NSURL* url) {
     while (root.presentedViewController) {
       root = root.presentedViewController;
     }
-    XeniaTraceBenchOpenNextLaunch(trace, root);
+    XeniaTraceViewerOpenTrace(trace, root);
   }
 }
 - (void)dealloc {
