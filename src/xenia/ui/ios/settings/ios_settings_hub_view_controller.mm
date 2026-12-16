@@ -2856,6 +2856,8 @@ static NSInteger XeniaSettingsInitialKind(XeniaSettingsInitialSection section) {
       return XeniaSettingsHubCategoryKindPrivacy;
     case XeniaSettingsInitialSectionAbout:
       return XeniaSettingsHubCategoryKindAbout;
+    case XeniaSettingsInitialSectionGpuLab:
+      return XeniaSettingsHubCategoryKindGpuLab;
     default:
       return -1;
   }

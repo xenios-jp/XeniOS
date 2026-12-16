@@ -2868,8 +2868,10 @@ static bool XeJITUsable() {
 - (void)inGameLiveLogTapped:(UIButton*)sender {
   [self hideInGameMenuOverlay];
   XeniaLogViewController* log_vc = [[XeniaLogViewController alloc] init];
+  // Log lines are long: a Mac window has the room to keep them on one line.
   [self presentPauseSheetWithRootController:log_vc
-                              preferredSize:CGSizeMake(560.0, 620.0)
+                              preferredSize:xe_host_is_mac() ? CGSizeMake(920.0, 640.0)
+                                                             : CGSizeMake(560.0, 620.0)
                 preventInteractiveDismissal:NO
                                  completion:nil];
   [log_vc release];
@@ -7071,32 +7073,25 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
                                }];
 }
 
-- (void)frameTraceCaptured:(NSURL*)trace {
+- (void)frameTraceCaptured:(NSURL* __unused)trace {
   UIAlertController* alert = [UIAlertController
       alertControllerWithTitle:@"Frame Captured"
-                       message:@"Replay it pass by pass in Settings > GPU Lab once the game "
-                               @"has stopped, or share it."
+                       message:@"It's in the GPU Lab: replay it there once the "
+                               @"game has stopped, or share it from its menu."
                 preferredStyle:UIAlertControllerStyleAlert];
   __unsafe_unretained XeniaViewController* unsafe_self = self;
-  [alert addAction:[UIAlertAction actionWithTitle:@"Share"
-                                            style:UIAlertActionStyleDefault
-                                          handler:^(__unused UIAlertAction* action) {
-                                            [unsafe_self shareFrameTrace:trace];
-                                          }]];
+  UIAlertAction* open = [UIAlertAction actionWithTitle:@"Open in GPU Lab"
+                                                 style:UIAlertActionStyleDefault
+                                               handler:^(__unused UIAlertAction* action) {
+                                                 [unsafe_self openSettingsAtSection:
+                                                                  XeniaSettingsInitialSectionGpuLab];
+                                               }];
+  [alert addAction:open];
   [alert addAction:[UIAlertAction actionWithTitle:@"OK"
                                             style:UIAlertActionStyleCancel
                                           handler:nil]];
+  alert.preferredAction = open;
   [self presentViewController:alert animated:YES completion:nil];
-}
-
-- (void)shareFrameTrace:(NSURL*)trace {
-  UIActivityViewController* share =
-      [[[UIActivityViewController alloc] initWithActivityItems:@[ trace ]
-                                         applicationActivities:nil] autorelease];
-  share.popoverPresentationController.sourceView = self.view;
-  share.popoverPresentationController.sourceRect =
-      CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
-  [self presentViewController:share animated:YES completion:nil];
 }
 
 #pragma mark - Window position drag mode (portrait, Fit only)

@@ -26,6 +26,7 @@ typedef NS_ENUM(NSInteger, XeniaSettingsInitialSection) {
   XeniaSettingsInitialSectionDiagnostics,
   XeniaSettingsInitialSectionPrivacy,
   XeniaSettingsInitialSectionAbout,
+  XeniaSettingsInitialSectionGpuLab,
 };
 
 typedef NS_ENUM(NSInteger, XeniaSettingsHubAction) {
