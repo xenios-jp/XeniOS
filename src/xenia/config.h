@@ -29,6 +29,9 @@ toml::parse_result ParseFile(const std::filesystem::path& filename);
 
 namespace config {
 extern std::filesystem::path config_folder;
+// The main config's file name in config_folder; a host may set its own before
+// SetupConfig.
+extern std::string config_name;
 extern std::string game_config_suffix;
 
 // Reads the global config (or the file given with --config). A file that
@@ -87,6 +90,10 @@ void SaveGameConfigSetting(xe::Emulator* emulator, const char* section,
                            const char* cvar_name, double value);
 void ReloadConfig();
 void SetConfigSavedCallback(std::function<void()> callback);
+// The config file leaves out the cvars |omit| picks while they are at their
+// defaults: a host's settings for something it doesn't have.
+void SetConfigOmitDefaultFilter(
+    std::function<bool(const cvar::IConfigVar&)> omit);
 }  // namespace config
 
 #endif  // XENIA_CONFIG_H_

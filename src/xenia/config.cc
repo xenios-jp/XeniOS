@@ -60,6 +60,7 @@ std::filesystem::path config_folder;
 std::filesystem::path config_path;
 std::string game_config_suffix = ".config.toml";
 std::function<void()> config_saved_callback;
+std::function<bool(const cvar::IConfigVar&)> config_omit_default;
 
 // Empty for none, and for XeFu's, which every original Xbox game would
 // otherwise share.
@@ -747,6 +748,10 @@ static void WriteConfig(
     if (config_var->is_transient()) {
       continue;
     }
+    if (config_omit_default && config_omit_default(*config_var) &&
+        value_of(*config_var) == config_var->default_value()) {
+      continue;
+    }
 
     if (last_category != config_var->category()) {
       if (!last_category.empty()) {
@@ -834,6 +839,11 @@ static void WriteConfig(
   if (config_saved_callback) {
     config_saved_callback();
   }
+}
+
+void SetConfigOmitDefaultFilter(
+    std::function<bool(const cvar::IConfigVar&)> omit) {
+  config_omit_default = std::move(omit);
 }
 
 void SaveConfig() {
