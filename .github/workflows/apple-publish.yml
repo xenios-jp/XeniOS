@@ -3,8 +3,9 @@ name: Apple Publish
 # Builds the XeniOS IPA and the Apple Silicon Mac DMG and publishes them as one
 # GitHub release, then records both in xenios.jp's build manifests. Ported from
 # the public XeniOS repository's workflow (branch xenios) to this tree's CMake
-# builds. Intel and universal Mac builds are not built: the site's Mac entry
-# lists Apple Silicon only.
+# builds. The Mac app is the iOS app built for the Mac (Mac Catalyst, macOS 26);
+# Intel and universal Mac builds are not built: the site's Mac entry lists Apple
+# Silicon only.
 #
 # Pushes to ci/** branches, and manual runs with "publish" off, build the IPA and
 # the DMG and stop: they are workflow artifacts, nothing is published.
@@ -521,16 +522,31 @@ jobs:
             -j"$(sysctl -n hw.ncpu)" third_party/wxWidgets
           ./xenia-build.py fetchdata
 
-      - name: Configure the macOS build
+      - name: Build the host shader tool
+        # As for the iOS build: the Mac Catalyst build runs a native xenia-shader-cc.
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B build-macos -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=arm64
-          # The Mac app's About and crash text read version.h, which xenia-build.py
-          # writes after its own configure.
-          python3 -c "import runpy; runpy.run_path('xenia-build.py')['generate_version_h']('build-macos')"
+          cmake -S . -B build-host -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-host --target xenia-shader-cc
+          tool="$(find build-host -type f -name xenia-shader-cc -perm -u+x -print -quit)"
+          [ -n "${tool}" ] || { echo "::error::xenia-shader-cc was not built"; exit 1; }
+          echo "XENIA_SHADER_CC=${GITHUB_WORKSPACE}/${tool}" >> "$GITHUB_ENV"
+
+      - name: Configure the Mac Catalyst build
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The iOS configuration with the macOS SDK.
+          cmake -S . -B build-macos -G "Ninja Multi-Config" \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=macosx \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 \
+            -DCMAKE_CONFIGURATION_TYPES=Release \
+            -DXENIA_BUILD_IOS_TRACE_APP=OFF \
+            -DXENIA_IOS_COMPATIBILITY_DATA_DIR="${GITHUB_WORKSPACE}/build/data_repos/game-compatibility" \
+            -DXENIA_IOS_HOST_SHADER_COMPILER="${XENIA_SHADER_CC}"
 
       - name: Import the Developer ID certificate
         id: macos-signing
@@ -611,7 +627,7 @@ jobs:
 
           ./tools/build_apple_release.sh \
             --skip-ios \
-            --macos-build-dir build-macos \
+            --catalyst-build-dir build-macos \
             --out scratch/artifacts \
             --channel "${CHANNEL}" \
             --version "${VERSION}" \
@@ -619,7 +635,9 @@ jobs:
             --stage "${STAGE}" \
             --issued-at "${ISSUED_AT}"
 
-          test -f scratch/artifacts/xenios_macos_apple_silicon.dmg
+          # The release asset, the site and its manifests keep the Mac DMG's name.
+          mv scratch/artifacts/xenios_macos_catalyst_apple_silicon.dmg \
+            scratch/artifacts/xenios_macos_apple_silicon.dmg
 
       - name: Remove the signing keychain
         if: always()
