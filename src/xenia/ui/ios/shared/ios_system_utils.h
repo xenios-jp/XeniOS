@@ -27,6 +27,8 @@ uint32_t xe_ios_code_sign_flags(void);
 
 // Runtime signing entitlement readiness.
 BOOL xe_has_increased_memory_limit_entitlement(void);
+// Whether this install can be debugged, which every way of turning JIT on needs.
+BOOL xe_has_get_task_allow_entitlement(void);
 
 // iOS major-version reporting (returns -1 if unavailable, e.g. tvOS).
 int xe_ios_product_major_version(void);

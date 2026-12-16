@@ -176,6 +176,14 @@ BOOL xe_has_increased_memory_limit_entitlement(void) {
   return EntitlementsBlobContainsKey(blob, kXeniaIOSIncreasedMemoryLimitEntitlement);
 }
 
+BOOL xe_has_get_task_allow_entitlement(void) {
+  std::vector<uint8_t> blob(256 * 1024);
+  if (csops(getpid(), CS_OPS_ENTITLEMENTS_BLOB, blob.data(), blob.size()) != 0) {
+    return NO;
+  }
+  return EntitlementsBlobContainsKey(blob, @"get-task-allow");
+}
+
 NSString* xe_memory_entitlement_missing_status_message(void) {
   return NSLocalizedString(@"Most games will crash. Turn on Get More RAM, then refresh XeniOS.",
                            @"Short status line when the memory entitlement is missing");

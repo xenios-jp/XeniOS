@@ -91,6 +91,8 @@ target_sources(xenia-ui-ios PRIVATE
   launcher/ios_game_compatibility_view_controller.mm
   launcher/ios_game_actions_view_controller.h
   launcher/ios_game_actions_view_controller.mm
+  launcher/ios_builtin_jit.h
+  launcher/ios_builtin_jit.mm
   launcher/ios_jit_sheet_view_controller.h
   launcher/ios_jit_sheet_view_controller.mm
   launcher/ios_game_picker_view_controller.h

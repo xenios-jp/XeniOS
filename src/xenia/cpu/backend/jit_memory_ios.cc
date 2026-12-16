@@ -75,8 +75,8 @@ std::atomic<IOSJitMemory::ExternalPrepareHook> external_prepare_hook{nullptr};
 // Shown when the JIT tool is gone or doesn't answer; the launcher says the
 // same.
 constexpr char kJitTurnedOffMessage[] =
-    "JIT was turned off before the game started. Open StikDebug, enable JIT "
-    "for XeniOS again, and keep it connected until the game is running.";
+    "JIT was turned off before the game started. Turn JIT on for XeniOS "
+    "again, and keep it connected until the game is running.";
 
 }  // namespace
 

@@ -121,7 +121,15 @@ for appex in "$payload_app"/Extensions/*.appex "$payload_app"/PlugIns/*.appex; d
     -c "Set :CFBundleShortVersionString $short_version" \
     -c "Set :CFBundleVersion $build_number" \
     "$appex/Info.plist"
-  codesign --force --sign - "$appex"
+  # An extension keeps the entitlements it was built with (the JIT helper's
+  # get-task-allow), which re-signing would otherwise drop.
+  appex_entitlements="$tmp/$(basename "$appex").entitlements.plist"
+  if codesign -d --entitlements :- "$appex" >"$appex_entitlements" 2>/dev/null &&
+    [ -s "$appex_entitlements" ]; then
+    codesign --force --sign - --entitlements "$appex_entitlements" "$appex"
+  else
+    codesign --force --sign - "$appex"
+  fi
 done
 shopt -u nullglob
 codesign --force --sign - --entitlements "$requested_entitlements" "$payload_app"

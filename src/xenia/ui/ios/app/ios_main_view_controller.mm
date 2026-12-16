@@ -10,6 +10,7 @@
 #import "xenia/ui/ios/app/ios_main_view_controller.h"
 
 #import <GameController/GameController.h>
+#import <Network/Network.h>
 #import <PhotosUI/PhotosUI.h>
 
 #import "xenia/ui/ios/settings/ios_profile_import.h"
@@ -57,6 +58,7 @@
 #import "xenia/ui/ios/game/ios_launch_status.h"
 #import "xenia/ui/ios/game/ios_metal_view.h"
 #import "xenia/ui/ios/game/ios_shader_compile_indicator.h"
+#import "xenia/ui/ios/launcher/ios_builtin_jit.h"
 #import "xenia/ui/ios/launcher/ios_compat_data.h"
 #import "xenia/ui/ios/launcher/ios_compat_report_view_controller.h"
 #import "xenia/ui/ios/launcher/ios_content_management.h"
@@ -327,6 +329,8 @@ struct LaunchPreparation {
 @property(nonatomic, assign) BOOL jitAcquired;
 // JIT was turned on, but its tool detached before a game could start (see XeJITUsable).
 @property(nonatomic, assign) BOOL jitTurnedOff;
+// What built-in JIT is doing, for the launcher's JIT card while its helper works.
+@property(nonatomic, copy) NSString* builtInJITStatusText;
 @property(nonatomic, assign) BOOL memoryEntitlementEnabled;
 - (BOOL)hasConnectedGameplayController;
 - (BOOL)shouldBlockGameplayInput;
@@ -339,6 +343,9 @@ struct LaunchPreparation {
 - (void)finishImportedGamesRefresh;
 - (void)presentJITRequiredAlertForLaunchPath:(const std::filesystem::path&)gamePath
                                  displayName:(NSString*)displayName;
+- (void)presentJITRequiredAlertForLaunchPath:(const std::filesystem::path&)gamePath
+                                 displayName:(NSString*)displayName
+                                startPairing:(BOOL)startPairing;
 - (void)presentJITTurnedOffAlertForLaunchPath:(const std::filesystem::path&)gamePath
                                   displayName:(NSString*)displayName;
 - (void)updateMemoryEntitlementStatusUI;
@@ -350,6 +357,8 @@ struct LaunchPreparation {
 - (BOOL)requestStikDebugJITHandoffForPendingLaunchPath:(const std::filesystem::path*)launchPath
                                      requirePreference:(BOOL)requirePreference
                           promptForAutomationOnSuccess:(BOOL)promptForAutomation;
+- (BOOL)requestBuiltInJITForPendingLaunchPath:(const std::filesystem::path*)launchPath;
+- (void)builtInJITFinishedWithError:(NSError*)error;
 - (void)finishJITAcquiredPendingLaunchWithQueuedPath:(const std::filesystem::path&)queuedPath
                                        persistedPath:(const std::filesystem::path&)persistedPath;
 - (BOOL)consumePendingStikDebugAutomationPrompt;
@@ -420,6 +429,7 @@ struct LaunchPreparation {
 - (BOOL)handleExternalTouchLayoutSchemeURL:(NSURL*)url;
 - (void)presentPendingTouchLayoutInstallIfReady;
 - (void)handleAppDidBecomeActive:(NSNotification*)note;
+- (void)handleBuiltInJITPairingFileChanged:(NSNotification*)note;
 - (void)handleControllerConnectionChanged:(NSNotification*)note;
 - (BOOL)isGuestDisplayUncapped;
 - (void)setGuestDisplayUncapped:(BOOL)uncapped;
@@ -458,8 +468,18 @@ constexpr uint64_t kZarSuggestionRegrowBytes = 5ull << 30;
 NSString* const kZarSuggestionDismissedBytesKey = @"XeniaZarSuggestionDismissedBytes";
 }  // namespace
 
+static bool XeJITUsable();
+
 @implementation XeniaViewController {
   std::vector<IOSDiscoveredGame> discovered_games_;
+  // Watches whether the device is online only over cellular, where built-in JIT can't attach.
+  nw_path_monitor_t network_path_monitor_;
+  BOOL on_cellular_only_;
+  // Built-in JIT waits for Wi-Fi or Airplane Mode; the alert that asks for it.
+  BOOL built_in_jit_waits_off_cellular_;
+  UIAlertController* off_cellular_alert_;
+  // JIT was turned on once by itself at launch.
+  BOOL tried_built_in_jit_at_launch_;
   // What converting the library to ZAR would save, by the last estimate.
   uint64_t zar_suggestion_bytes_;
   // The game page's rows while the Library shows them in place of its grid.
@@ -748,6 +768,7 @@ NSString* const kZarSuggestionDismissedBytesKey = @"XeniaZarSuggestionDismissedB
 
   // Start polling for JIT.
   [self startJITPoll];
+  [self startNetworkPathMonitor];
   [self.controllerNavigationCoordinator start];
 
   // Cold-launch "Open in XeniOS" with auto-StikDebug enabled backgrounds the
@@ -758,6 +779,11 @@ NSString* const kZarSuggestionDismissedBytesKey = @"XeniaZarSuggestionDismissedB
                                            selector:@selector(handleAppDidBecomeActive:)
                                                name:UIApplicationDidBecomeActiveNotification
                                              object:nil];
+  [[NSNotificationCenter defaultCenter]
+      addObserver:self
+         selector:@selector(handleBuiltInJITPairingFileChanged:)
+             name:XeniaIOSBuiltInJITPairingFileDidChangeNotification
+           object:nil];
   [[NSNotificationCenter defaultCenter] addObserver:self
                                            selector:@selector(handleControllerConnectionChanged:)
                                                name:GCControllerDidConnectNotification
@@ -912,7 +938,13 @@ NSString* const kZarSuggestionDismissedBytesKey = @"XeniaZarSuggestionDismissedB
   [self applyTouchLayoutModelForTitleID:active_game_title_id_];
 }
 
+- (void)handleBuiltInJITPairingFileChanged:(NSNotification* __unused)note {
+  [self.launcherOverlayView setJITTurnsOnInApp:[XeniaIOSBuiltInJIT isReadyToUse]];
+  [self updateJITStatusIndicator];
+}
+
 - (void)handleAppDidBecomeActive:(NSNotification* __unused)note {
+  [XeniaIOSBuiltInJIT adoptPlacedPairingFile];
   [self updateMemoryEntitlementStatusUI];
   if (!self.gameRunning) {
     [self noteJITTurnedOff];
@@ -962,6 +994,99 @@ NSString* const kZarSuggestionDismissedBytesKey = @"XeniaZarSuggestionDismissedB
   [self.zarConversionCoordinator checkPendingConversionOnLaunch];
   xe_ios_offer_previous_session_report_if_needed(self);
   [self runLiveAccountTasks];
+  [self turnOnBuiltInJITAtLaunchIfPaired];
+}
+
+// Paired with this device: JIT comes on as the app starts, before any game is picked.
+- (void)turnOnBuiltInJITAtLaunchIfPaired {
+  if (tried_built_in_jit_at_launch_ || ![XeniaIOSBuiltInJIT isReadyToUse]) {
+    return;
+  }
+  tried_built_in_jit_at_launch_ = YES;
+  if (self.jitAcquired || XeJITUsable()) {
+    return;
+  }
+  XELOGI("iOS: paired for built-in JIT; turning JIT on at launch");
+  [self requestBuiltInJITForPendingLaunchPath:nullptr];
+}
+
+- (void)startNetworkPathMonitor {
+  if (network_path_monitor_) {
+    return;
+  }
+  network_path_monitor_ = nw_path_monitor_create();
+  nw_path_monitor_set_queue(network_path_monitor_, dispatch_get_main_queue());
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  nw_path_monitor_set_update_handler(network_path_monitor_, ^(nw_path_t path) {
+    const bool cellular_only = nw_path_get_status(path) == nw_path_status_satisfied &&
+                               nw_path_uses_interface_type(path, nw_interface_type_cellular) &&
+                               !nw_path_uses_interface_type(path, nw_interface_type_wifi) &&
+                               !nw_path_uses_interface_type(path, nw_interface_type_wired);
+    [unsafe_self networkPathChangedToCellularOnly:cellular_only];
+  });
+  nw_path_monitor_start(network_path_monitor_);
+}
+
+- (void)networkPathChangedToCellularOnly:(BOOL)cellular_only {
+  if (on_cellular_only_ != cellular_only) {
+    XELOGI("iOS: network is {}", cellular_only ? "cellular only" : "not cellular only");
+  }
+  on_cellular_only_ = cellular_only;
+  if (cellular_only || !built_in_jit_waits_off_cellular_) {
+    return;
+  }
+  // Wi-Fi or Airplane Mode is on now: carry on with what was waiting.
+  built_in_jit_waits_off_cellular_ = NO;
+  if (off_cellular_alert_) {
+    UIAlertController* alert = off_cellular_alert_;
+    off_cellular_alert_ = nil;
+    [alert.presentingViewController dismissViewControllerAnimated:YES completion:nil];
+    [alert release];
+  }
+  [self requestBuiltInJITForPendingLaunchPath:nullptr];
+}
+
+// Built-in JIT can't attach over cellular data. Asks for Wi-Fi or Airplane Mode and goes on by
+// itself once either is on. Returns NO when the device isn't on cellular only.
+- (BOOL)waitOffCellularForBuiltInJIT {
+  if (!on_cellular_only_) {
+    return NO;
+  }
+  built_in_jit_waits_off_cellular_ = YES;
+  if (off_cellular_alert_) {
+    return YES;
+  }
+  XELOGI("iOS: built-in JIT waits for Wi-Fi or Airplane Mode (cellular only)");
+  UIAlertController* alert = [UIAlertController
+      alertControllerWithTitle:NSLocalizedString(@"Turn On Wi-Fi or Airplane Mode",
+                                                 @"Alert title: JIT can't turn on over cellular")
+                       message:NSLocalizedString(
+                                   @"JIT can't turn on over cellular data. Connect to Wi-Fi or "
+                                   @"turn on Airplane Mode, and XeniOS turns JIT on right away.\n\n"
+                                   @"Once JIT is on, you can turn cellular data back on.",
+                                   @"Alert message: switch off cellular so built-in JIT can attach")
+                preferredStyle:UIAlertControllerStyleAlert];
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Button")
+                                            style:UIAlertActionStyleCancel
+                                          handler:^(__unused UIAlertAction* action) {
+                                            [unsafe_self cancelWaitingOffCellular];
+                                          }]];
+  off_cellular_alert_ = [alert retain];
+  UIViewController* presenter = self;
+  while (presenter.presentedViewController && !presenter.presentedViewController.isBeingDismissed) {
+    presenter = presenter.presentedViewController;
+  }
+  [presenter presentViewController:alert animated:YES completion:nil];
+  return YES;
+}
+
+- (void)cancelWaitingOffCellular {
+  built_in_jit_waits_off_cellular_ = NO;
+  [off_cellular_alert_ release];
+  off_cellular_alert_ = nil;
+  pending_external_launch_path_.clear();
+  ClearPendingExternalLaunchPathPreference();
 }
 
 // The settings file didn't parse at launch (config::SetupConfig kept it, loaded the backup or
@@ -1637,7 +1762,9 @@ static bool XeJITUsable() {
   }
 
   const NSTimeInterval elapsed = [NSDate timeIntervalSinceReferenceDate] - self.jitPollStartedAt;
-  if (elapsed >= 300.0) {
+  // Not while the helper works: a first run downloads the disk image, and the game it is for
+  // starts from this poll.
+  if (elapsed >= 300.0 && ![XeniaIOSBuiltInJIT shared].running) {
     self.jitPollTimedOut = YES;
     [self updateJITStatusIndicator];
     // The JIT card on the launcher carries the timed-out state and its retry action; a toast
@@ -1645,7 +1772,10 @@ static bool XeJITUsable() {
     return;
   }
 
-  self.jitPollInterval = std::min<NSTimeInterval>(self.jitPollInterval * 2.0, 10.0);
+  // The helper is about to attach: notice it at once, so the game it is for starts.
+  self.jitPollInterval = [XeniaIOSBuiltInJIT shared].running
+                             ? 0.2
+                             : std::min<NSTimeInterval>(self.jitPollInterval * 2.0, 10.0);
   [self scheduleNextJITPoll];
 }
 
@@ -1709,6 +1839,10 @@ static bool XeJITUsable() {
     return NO;
   }
   SetUserDefaultBool(kXeniaPendingStikDebugAutomationPromptPreferenceKey, false);
+  if ([XeniaIOSBuiltInJIT isReadyToUse]) {
+    // XeniOS turns JIT on itself; there is no StikDebug step to automate.
+    return NO;
+  }
   // Offered once: whoever said Not Now has the switch on the JIT sheet and in Settings.
   return !GetUserDefaultBool(kXeniaAutoOpenStikDebugOnLaunchPreferenceKey, false) &&
          !GetUserDefaultBool(kXeniaStikDebugAutomationPromptAnsweredPreferenceKey, false);
@@ -1795,10 +1929,23 @@ static bool XeJITUsable() {
     [unsafe_self openSystemSoftware];
   };
   [self refreshDashboardTiles];
+  [self.launcherOverlayView setJITTurnsOnInApp:[XeniaIOSBuiltInJIT isReadyToUse]];
   self.launcherOverlayView.openStikDebugHandler = ^{
-    [unsafe_self requestStikDebugJITHandoffForPendingLaunchPath:nullptr
-                                              requirePreference:NO
-                                   promptForAutomationOnSuccess:YES];
+    NSURL* stikdebug_url =
+        xe_stikdebug_enable_jit_url_for_bundle_identifier(NSBundle.mainBundle.bundleIdentifier);
+    if ([XeniaIOSBuiltInJIT isReadyToUse]) {
+      [unsafe_self requestBuiltInJITForPendingLaunchPath:nullptr];
+    } else if ([XeniaIOSBuiltInJIT isAvailable] &&
+               ([XeniaIOSBuiltInJIT canPairInApp] ||
+                !(stikdebug_url && [UIApplication.sharedApplication canOpenURL:stikdebug_url]))) {
+      // Built-in JIT not set up yet, and either XeniOS can pair by itself or StikDebug isn't
+      // here: the sheet has the one-time steps, and StikDebug one tap away.
+      [unsafe_self presentJITRequiredAlertForLaunchPath:std::filesystem::path() displayName:nil];
+    } else {
+      [unsafe_self requestStikDebugJITHandoffForPendingLaunchPath:nullptr
+                                                requirePreference:NO
+                                     promptForAutomationOnSuccess:YES];
+    }
   };
   self.launcherOverlayView.headerOverArtChangedHandler = ^{
     [unsafe_self setNeedsStatusBarAppearanceUpdate];
@@ -2973,6 +3120,13 @@ static bool XeJITUsable() {
   if (self.jitAcquired) {
     [self.launcherOverlayView
         setJITStatusText:NSLocalizedString(@"JIT Enabled", @"Launcher status: JIT is enabled")];
+  } else if ([XeniaIOSBuiltInJIT shared].running && self.builtInJITStatusText.length) {
+    [self.launcherOverlayView setJITStatusText:self.builtInJITStatusText];
+  } else if ([XeniaIOSBuiltInJIT isReadyToUse]) {
+    [self.launcherOverlayView
+        setJITStatusText:NSLocalizedString(
+                             @"Turns on when you start a game.",
+                             @"Launcher status: built-in JIT is set up and JIT is not on yet")];
   } else if (self.jitTurnedOff) {
     [self.launcherOverlayView
         setJITStatusText:NSLocalizedString(
@@ -3102,6 +3256,12 @@ static bool XeJITUsable() {
 
 - (void)presentJITRequiredAlertForLaunchPath:(const std::filesystem::path&)gamePath
                                  displayName:(NSString*)displayName {
+  [self presentJITRequiredAlertForLaunchPath:gamePath displayName:displayName startPairing:NO];
+}
+
+- (void)presentJITRequiredAlertForLaunchPath:(const std::filesystem::path&)gamePath
+                                 displayName:(NSString*)displayName
+                                startPairing:(BOOL)startPairing {
   NSString* launch_path_string = gamePath.empty() ? nil : ToNSString(gamePath.string());
   __unsafe_unretained XeniaViewController* unsafe_self = self;
   XeniaIOSJITSheetViewController* sheet = [[XeniaIOSJITSheetViewController alloc]
@@ -3118,26 +3278,51 @@ static bool XeJITUsable() {
                                                promptForAutomationOnSuccess:YES]) {
               unsafe_self->pending_external_launch_path_ = launch_path;
             }
+          }
+          turnOnBuiltIn:^{
+            std::filesystem::path launch_path;
+            if (launch_path_string.length > 0) {
+              launch_path = std::filesystem::path(launch_path_string.UTF8String);
+            }
+            [unsafe_self
+                requestBuiltInJITForPendingLaunchPath:launch_path.empty() ? nullptr : &launch_path];
           }];
   UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:sheet animated:YES completion:nil];
+  [presenter presentViewController:sheet
+                          animated:YES
+                        completion:^{
+                          if (startPairing) {
+                            [sheet beginPairingIfNeeded];
+                          }
+                        }];
   [sheet release];
 }
 
 - (void)presentJITTurnedOffAlertForLaunchPath:(const std::filesystem::path&)gamePath
                                   displayName:(NSString*)displayName {
-  // Once JIT is back, however the user turns it on, offer to open StikDebug automatically.
-  SetUserDefaultBool(kXeniaPendingStikDebugAutomationPromptPreferenceKey, true);
+  const BOOL built_in = [XeniaIOSBuiltInJIT isReadyToUse];
+  if (!built_in) {
+    // Once JIT is back, however the user turns it on, offer to open StikDebug automatically.
+    SetUserDefaultBool(kXeniaPendingStikDebugAutomationPromptPreferenceKey, true);
+  }
   NSString* launch_path_string = gamePath.empty() ? nil : ToNSString(gamePath.string());
   UIAlertController* alert = [UIAlertController
       alertControllerWithTitle:NSLocalizedString(
                                    @"JIT Was Turned Off",
                                    @"Alert title: the JIT tool detached before the game started")
-                       message:NSLocalizedString(
-                                   @"JIT was turned off before the game started. Open StikDebug, "
-                                   @"enable JIT for XeniOS again, and keep it connected until "
-                                   @"the game is running.",
-                                   @"Alert message: the JIT tool detached before the game started")
+                       message:built_in
+                                   ? NSLocalizedString(
+                                         @"JIT was turned off before the game started. Check "
+                                         @"that LocalDevVPN is connected, then start the game "
+                                         @"again.",
+                                         @"Alert message: built-in JIT detached before the game "
+                                         @"started")
+                                   : NSLocalizedString(
+                                         @"JIT was turned off before the game started. Open "
+                                         @"StikDebug, enable JIT for XeniOS again, and keep it "
+                                         @"connected until the game is running.",
+                                         @"Alert message: the JIT tool detached before the game "
+                                         @"started")
                 preferredStyle:UIAlertControllerStyleAlert];
   __unsafe_unretained XeniaViewController* unsafe_self = self;
   [alert addAction:[UIAlertAction
@@ -3339,8 +3524,152 @@ static bool XeJITUsable() {
   return YES;
 }
 
+// Turns JIT on through the helper XeniOS carries, and starts `launch_path` once it is on.
+// Returns YES when the helper is working on it.
+- (BOOL)requestBuiltInJITForPendingLaunchPath:(const std::filesystem::path*)launch_path {
+  if (self.gameRunning || self.gameStopInProgress) {
+    return NO;
+  }
+  if (launch_path && !launch_path->empty()) {
+    pending_external_launch_path_ = *launch_path;
+  }
+  // A tool that detached leaves JIT acquired but unusable; attach again.
+  const BOOL turned_off = [self noteJITTurnedOff];
+  if (self.jitAcquired || XeJITUsable()) {
+    // On already, or just noticed: the game needs nothing more.
+    if (!self.jitAcquired) {
+      [self onJITAcquired];
+    } else if (!pending_external_launch_path_.empty()) {
+      const std::filesystem::path path = pending_external_launch_path_;
+      pending_external_launch_path_.clear();
+      [self finishJITAcquiredPendingLaunchWithQueuedPath:path
+                                           persistedPath:std::filesystem::path()];
+    }
+    return YES;
+  }
+  XeniaIOSBuiltInJIT* built_in = [XeniaIOSBuiltInJIT shared];
+  if (built_in.running && turned_off) {
+    // The helper had attached and has lost the device since; it won't finish by itself.
+    XELOGW("iOS: the built-in JIT helper lost its attachment; starting it again");
+    [built_in cancel];
+  }
+  if (built_in.running) {
+    if (!self.jitPollTimer) {
+      [self startJITPoll];
+    }
+    return YES;
+  }
+  if ([self waitOffCellularForBuiltInJIT]) {
+    return YES;
+  }
+  XELOGI("iOS: turning JIT on with the built-in helper");
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  [built_in
+      enableWithStageHandler:^(XeniaIOSBuiltInJITStage stage, double fraction) {
+        unsafe_self.builtInJITStatusText = [XeniaIOSBuiltInJIT statusTextForStage:stage
+                                                                         fraction:fraction];
+        [unsafe_self updateJITStatusIndicator];
+      }
+      completion:^(NSError* error) {
+        [unsafe_self builtInJITFinishedWithError:error];
+      }];
+  [self showStatusToast:NSLocalizedString(@"Turning on JIT...",
+                                          @"Toast: built-in JIT has started attaching")
+                  style:XeniaIOSStatusToastStyleInfo];
+  // The poll is what sees JIT come on, and starts the game that waits for it.
+  [self startJITPoll];
+  return YES;
+}
+
+- (void)builtInJITFinishedWithError:(NSError*)error {
+  self.builtInJITStatusText = nil;
+  if (!error) {
+    // Where the tool only has to attach, it is done; elsewhere it has stayed until a game
+    // prepared its code, and JIT was noticed long before.
+    if (!self.jitAcquired && XeJITUsable()) {
+      [self onJITAcquired];
+    }
+    [self updateJITStatusIndicator];
+    return;
+  }
+  [self updateJITStatusIndicator];
+  if (XeJITUsable()) {
+    // The helper ended badly after it had done its work.
+    if (!self.jitAcquired) {
+      [self onJITAcquired];
+    }
+    return;
+  }
+  if (self.gameRunning) {
+    // The game has its JIT memory already; nothing to tell the player.
+    XELOGW("iOS: the built-in JIT helper ended with an error after the game started");
+    return;
+  }
+  if (self.jitAcquired && pending_external_launch_path_.empty()) {
+    // It had attached and was waiting for a game when it stopped (it lost the device). The JIT
+    // card says so; attach again now if XeniOS is in front, else when it comes back.
+    [self noteJITTurnedOff];
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+      [self requestBuiltInJITForPendingLaunchPath:nullptr];
+    }
+    return;
+  }
+  const std::filesystem::path launch_path = pending_external_launch_path_;
+  pending_external_launch_path_.clear();
+  ClearPendingExternalLaunchPathPreference();
+  NSString* launch_path_string = launch_path.empty() ? nil : ToNSString(launch_path.string());
+  NSString* display_name = launch_path.empty() ? nil : [self displayNameForGamePath:launch_path];
+  UIAlertController* alert = [UIAlertController
+      alertControllerWithTitle:NSLocalizedString(@"Couldn't Turn On JIT",
+                                                 @"Alert title: built-in JIT failed")
+                       message:[NSString
+                                   stringWithFormat:NSLocalizedString(
+                                                        @"%@\n\nCheck that LocalDevVPN is "
+                                                        @"connected, then try again.",
+                                                        @"Alert message: built-in JIT failed; %@ "
+                                                        @"is the reason"),
+                                                    error.localizedDescription ?: @""]
+                preferredStyle:UIAlertControllerStyleAlert];
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  [alert addAction:[UIAlertAction
+                       actionWithTitle:NSLocalizedString(@"Try Again",
+                                                         @"Alert button: retry built-in JIT")
+                                 style:UIAlertActionStyleDefault
+                               handler:^(__unused UIAlertAction* action) {
+                                 std::filesystem::path path;
+                                 if (launch_path_string.length > 0) {
+                                   path = std::filesystem::path(launch_path_string.UTF8String);
+                                 }
+                                 [unsafe_self requestBuiltInJITForPendingLaunchPath:path.empty()
+                                                                                        ? nullptr
+                                                                                        : &path];
+                               }]];
+  [alert addAction:[UIAlertAction
+                       actionWithTitle:NSLocalizedString(@"Set Up JIT",
+                                                         @"Alert button: opens the JIT setup sheet")
+                                 style:UIAlertActionStyleDefault
+                               handler:^(__unused UIAlertAction* action) {
+                                 std::filesystem::path path;
+                                 if (launch_path_string.length > 0) {
+                                   path = std::filesystem::path(launch_path_string.UTF8String);
+                                 }
+                                 [unsafe_self presentJITRequiredAlertForLaunchPath:path
+                                                                       displayName:display_name];
+                               }]];
+  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Alert button: dismiss")
+                                            style:UIAlertActionStyleCancel
+                                          handler:nil]];
+  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
+  [presenter presentViewController:alert animated:YES completion:nil];
+}
+
 - (BOOL)requestAutomaticStikDebugJITHandoffForPendingLaunchPath:
     (const std::filesystem::path*)launch_path {
+  if ([XeniaIOSBuiltInJIT isReadyToUse]) {
+    // XeniOS attaches by itself when a game is started; there is nothing to do before one is.
+    return launch_path && !launch_path->empty() &&
+           [self requestBuiltInJITForPendingLaunchPath:launch_path];
+  }
   return [self requestStikDebugJITHandoffForPendingLaunchPath:launch_path
                                             requirePreference:YES
                                  promptForAutomationOnSuccess:NO];
@@ -3540,6 +3869,21 @@ static bool XeJITUsable() {
   }
   // Add Friend's QR code or a shared friend link (xenios://friend?c=…).
   if (xe_ios_handle_friend_url(url, self)) {
+    return YES;
+  }
+
+  // The website's Set Up JIT button (xenios://jit-setup): the JIT sheet, with the
+  // pairing started when there is none. Nothing is paired until the person picks
+  // XeniOS in Settings and types its code.
+  if ([url.scheme.lowercaseString isEqualToString:@"xenios"] &&
+      [url.host.lowercaseString isEqualToString:@"jit-setup"]) {
+    if (!self.gameRunning && !self.jitAcquired &&
+        ![self.presentedViewController isKindOfClass:[XeniaIOSJITSheetViewController class]]) {
+      XELOGI("iOS: JIT setup link");
+      [self presentJITRequiredAlertForLaunchPath:std::filesystem::path()
+                                     displayName:nil
+                                    startPairing:YES];
+    }
     return YES;
   }
 
@@ -4239,6 +4583,10 @@ static bool XeJITUsable() {
     return;
   }
   if (!self.jitAcquired) {
+    if ([XeniaIOSBuiltInJIT isReadyToUse] &&
+        [self requestBuiltInJITForPendingLaunchPath:&launch_path]) {
+      return;
+    }
     [self presentJITRequiredAlertForLaunchPath:launch_path displayName:display_name];
     return;
   }
@@ -6330,6 +6678,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 
 - (void)dealloc {
   [self.jitPollTimer invalidate];
+  [_builtInJITStatusText release];
   [self.controllerNavigationCoordinator invalidate];
   [[NSNotificationCenter defaultCenter] removeObserver:self];
   [compat_data_ release];

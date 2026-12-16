@@ -17,11 +17,20 @@
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 // The sheet shown when a game is started without JIT: what JIT is for in one sentence, the
-// steps to turn it on, and one button that opens StikDebug.
+// steps to turn it on, and one button that does the next of them. Where this install carries
+// its JIT helper (XeniaIOSBuiltInJIT), the steps are the one-time pairing file import and
+// LocalDevVPN, and the button turns JIT on; elsewhere they lead through StikDebug.
 @interface XeniaIOSJITSheetViewController : XESheetViewController
 
-// |gameTitle| names the game that starts once JIT is on; nil for none.
-- (instancetype)initWithGameTitle:(NSString*)gameTitle openStikDebug:(void (^)(void))openStikDebug;
+// |gameTitle| names the game that starts once JIT is on; nil for none. Both blocks run after
+// the sheet has closed.
+- (instancetype)initWithGameTitle:(NSString*)gameTitle
+                    openStikDebug:(void (^)(void))openStikDebug
+                    turnOnBuiltIn:(void (^)(void))turnOnBuiltIn;
+
+// Starts pairing this device with XeniOS, as the sheet's Pair button does, when
+// XeniOS can pair and has no pairing yet. For a setup link from the website.
+- (void)beginPairingIfNeeded;
 
 @end
 

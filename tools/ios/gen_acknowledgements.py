@@ -144,6 +144,12 @@ LIBRARIES = [
     ("Disruptor-plus", "Lock-free queues", "https://github.com/lewissbaker/disruptorplus",
      ["disruptorplus/LICENSE.txt"], None),
     ("Asio", "Networking", "https://think-async.com/Asio/", ["asio/LICENSE_1_0.txt"], None),
+    ("StikJIT", "Built-in JIT setup", "https://github.com/StikDebug/StikJIT",
+     ["StikJIT/LICENSE"], None),
+    ("idevice", "Talking to the device's services for JIT setup",
+     "https://github.com/jkcoxson/idevice", ["licenses/idevice/LICENSE.txt"],
+     "Linked as the prebuilt library StikJIT ships; its license text is kept in "
+     "third_party/licenses/idevice."),
     ("DXBC checksum (AMD)", "Shader container checksum", None, [],
      "Derived from DXBCChecksum.cpp by the AMD Developer Tools Team (copyright 2008-2016 "
      "Advanced Micro Devices, Inc.), which includes an MD5 implementation. The file carries "

@@ -3000,6 +3000,14 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _jitStatusLabel.text = text ?: @"";
 }
 
+- (void)setJITTurnsOnInApp:(BOOL)inApp {
+  _jitOpenButton.accessibilityHint =
+      inApp ? NSLocalizedString(@"Turns on JIT, or shows how to set it up.",
+                                @"launcher overlay view: accessibility hint, built-in JIT")
+            : NSLocalizedString(@"Switches to StikDebug to enable JIT.",
+                                @"launcher overlay view: accessibility hint");
+}
+
 - (void)setMemoryEntitlementEnabled:(BOOL)enabled {
   BOOL previous_enabled = _memoryEntitlementEnabled;
   _memoryEntitlementEnabled = enabled;

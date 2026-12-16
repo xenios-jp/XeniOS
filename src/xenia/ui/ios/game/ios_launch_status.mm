@@ -23,6 +23,7 @@
 #include "xenia/gpu/metal/metal_compile_activity.h"
 #include "xenia/ui/ios/game/ios_shader_activity.h"
 #include "xenia/ui/ios/game/ios_shader_compile_indicator.h"
+#import "xenia/ui/ios/launcher/ios_builtin_jit.h"
 
 namespace xe {
 namespace ui {
@@ -527,8 +528,11 @@ NSString* ElapsedString(CFTimeInterval seconds) {
   } else {
     switch (stage) {
       case LaunchStage::kJit:
-        status = NSLocalizedString(@"Waiting for StikDebug to enable JIT…",
-                                   @"Launch screen status: the JIT tool is preparing memory");
+        status = [XeniaIOSBuiltInJIT isReadyToUse]
+                     ? NSLocalizedString(@"Turning on JIT…",
+                                         @"Launch screen status: built-in JIT is preparing memory")
+                     : NSLocalizedString(@"Waiting for StikDebug to enable JIT…",
+                                         @"Launch screen status: the JIT tool is preparing memory");
         break;
       case LaunchStage::kLoading:
         status = NSLocalizedString(@"Loading game data…",

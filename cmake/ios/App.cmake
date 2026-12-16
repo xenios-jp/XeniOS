@@ -87,10 +87,12 @@ target_link_libraries(xenia-app PRIVATE
   "-framework Metal"
   "-framework MetalKit"
   "-framework MetricKit"
+  "-framework Network"
   "-framework QuartzCore"
   "-framework Security"
   "-framework UIKit"
   "-framework UniformTypeIdentifiers"
+  "-framework UserNotifications"
 )
 target_link_options(xenia-app PRIVATE
   "-Wl,-u,___clear_cache"
@@ -171,6 +173,86 @@ if(XENIA_IOS_CRASH_REPORTER AND NOT XE_IOS_SIMULATOR)
   add_custom_command(TARGET xenia-app POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_xe_crash_reporter_appex}"
             "$<TARGET_BUNDLE_DIR:xenia-app>/Extensions/XeniOSCrashReporter.appex"
+    VERBATIM)
+endif()
+# The JIT helper: the extension XeniOS starts to attach the device's debug
+# server to itself, in place of StikDebug (ui/ios/launcher/ios_builtin_jit.mm).
+# StikJIT's sources are compiled into it with the idevice library they wrap. It
+# goes in PlugIns/, where installers that rename the app rename its extensions.
+option(XENIA_IOS_BUILTIN_JIT "Embed the JIT helper extension (built-in JIT)" ON)
+if(XENIA_IOS_BUILTIN_JIT AND NOT XE_IOS_SIMULATOR)
+  execute_process(COMMAND xcrun --sdk iphoneos --show-sdk-path
+    OUTPUT_VARIABLE _xe_jit_helper_sdk OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY)
+  set(_xe_jit_helper_src "${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/jit_helper")
+  set(_xe_stikjit "${PROJECT_SOURCE_DIR}/third_party/StikJIT")
+  if(NOT EXISTS "${_xe_stikjit}/idevice/libidevice_ffi.a")
+    message(FATAL_ERROR "Missing third_party/StikJIT (git submodule update --init), "
+                        "or configure with -DXENIA_IOS_BUILTIN_JIT=OFF")
+  endif()
+  file(GLOB _xe_stikjit_sources CONFIGURE_DEPENDS "${_xe_stikjit}/Sources/*.swift")
+  set(_xe_jit_helper_appex "${CMAKE_CURRENT_BINARY_DIR}/XeniOSJITHelper.appex")
+  add_custom_command(
+    OUTPUT "${_xe_jit_helper_appex}/XeniOSJITHelper"
+           "${_xe_jit_helper_appex}/Info.plist"
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${_xe_jit_helper_appex}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${_xe_jit_helper_appex}"
+    COMMAND xcrun --sdk iphoneos swiftc
+            -target arm64-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET} -sdk "${_xe_jit_helper_sdk}"
+            -swift-version 5 -parse-as-library -O -application-extension
+            -module-name XeniOSJITHelper
+            # StikJIT's own imports of its C modules warn outside a framework build.
+            -suppress-warnings
+            -I "${_xe_stikjit}/idevice" -I "${_xe_stikjit}/iokit"
+            "${_xe_jit_helper_src}/jit_helper_extension.swift"
+            "${_xe_jit_helper_src}/jit_helper_pairing.swift"
+            ${_xe_stikjit_sources}
+            -L "${_xe_stikjit}/idevice" -Xlinker -hidden-lidevice_ffi
+            -framework JavaScriptCore -framework Network -framework Security
+            -framework CFNetwork -framework SystemConfiguration -framework IOKit
+            -Xlinker -application_extension -Xlinker -dead_strip
+            # The helper's own NSExtensionMain runs first (jit_helper_extension.swift).
+            -Xlinker -e -Xlinker _NSExtensionMain
+            -o "${_xe_jit_helper_appex}/XeniOSJITHelper"
+    COMMAND plutil -convert binary1 -o "${_xe_jit_helper_appex}/Info.plist"
+            "${_xe_jit_helper_src}/Info.plist"
+    # StikJIT finds its scripts in the bundle of the code that asks for them.
+    COMMAND "${CMAKE_COMMAND}" -E copy
+            "${_xe_stikjit}/Scripts/universal.js" "${_xe_stikjit}/Scripts/legacy.js"
+            "${_xe_jit_helper_appex}/"
+    COMMAND "${CMAKE_COMMAND}" -E copy
+            "${_xe_stikjit}/LICENSE" "${_xe_jit_helper_appex}/StikJIT-LICENSE.txt"
+    # Signed whole here so the app's own ad-hoc signature can seal it.
+    COMMAND codesign --force --sign -
+            --entitlements "${_xe_jit_helper_src}/jit_helper.entitlements"
+            "${_xe_jit_helper_appex}"
+    DEPENDS "${_xe_jit_helper_src}/jit_helper_extension.swift"
+            "${_xe_jit_helper_src}/jit_helper_pairing.swift"
+            "${_xe_jit_helper_src}/Info.plist"
+            "${_xe_jit_helper_src}/jit_helper.entitlements"
+            ${_xe_stikjit_sources}
+            "${_xe_stikjit}/idevice/libidevice_ffi.a"
+            "${_xe_stikjit}/idevice/idevice.h"
+            "${_xe_stikjit}/idevice/module.modulemap"
+            "${_xe_stikjit}/iokit/StikJITIOKit.h"
+            "${_xe_stikjit}/iokit/module.modulemap"
+            "${_xe_stikjit}/LICENSE"
+            "${_xe_stikjit}/Scripts/universal.js"
+            "${_xe_stikjit}/Scripts/legacy.js"
+    COMMENT "Building XeniOSJITHelper.appex"
+    VERBATIM)
+  add_custom_target(xenia-ios-jit-helper
+    DEPENDS "${_xe_jit_helper_appex}/XeniOSJITHelper"
+            "${_xe_jit_helper_appex}/Info.plist")
+  add_dependencies(xenia-app xenia-ios-jit-helper)
+  # POST_BUILD runs only when the app links: relink it when the helper changes.
+  set_property(TARGET xenia-app APPEND PROPERTY LINK_DEPENDS
+               "${_xe_jit_helper_appex}/XeniOSJITHelper")
+  add_custom_command(TARGET xenia-app POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf
+            "$<TARGET_BUNDLE_DIR:xenia-app>/PlugIns/XeniOSJITHelper.appex"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_xe_jit_helper_appex}"
+            "$<TARGET_BUNDLE_DIR:xenia-app>/PlugIns/XeniOSJITHelper.appex"
     VERBATIM)
 endif()
 set(_xe_ios_package_command

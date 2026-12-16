@@ -113,6 +113,8 @@ NSDate* XeniaIOSLastPlayedDate(uint32_t title_id);
 // sets the dashboard up.
 - (void)setDashboardTiles:(NSArray<XeniaIOSDashboardTile*>*)tiles;
 - (void)setJITStatusText:(NSString*)text;
+// Whether the JIT card's button turns JIT on here (built-in JIT) or by switching to StikDebug.
+- (void)setJITTurnsOnInApp:(BOOL)inApp;
 - (void)setMemoryEntitlementEnabled:(BOOL)enabled;
 - (void)setMemoryEntitlementStatusText:(NSString*)text;
 // The ZAR suggestion's line, as "Save 18 GB" and what it takes; nil hides it.

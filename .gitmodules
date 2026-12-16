@@ -138,3 +138,6 @@
 	path = third_party/spirv2air
 	url = https://github.com/xenios-jp/spirv2air.git
 	branch = main
+[submodule "third_party/StikJIT"]
+	path = third_party/StikJIT
+	url = https://github.com/StikDebug/StikJIT.git

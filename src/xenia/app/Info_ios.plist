@@ -177,6 +177,8 @@
   <array>
     <!-- Background App Refresh: updates, friend requests and invites (ios_background_refresh). -->
     <string>${MACOSX_BUNDLE_GUI_IDENTIFIER}.refresh</string>
+    <!-- Pairing this device with XeniOS goes on behind Settings (ios_builtin_jit). -->
+    <string>${MACOSX_BUNDLE_GUI_IDENTIFIER}.jit-pairing.*</string>
   </array>
   <key>CADisableMinimumFrameDurationOnPhone</key>
   <true/>
@@ -213,8 +215,13 @@
   </array>
   <key>MinimumOSVersion</key>
   <string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_remotepairing._tcp</string>
+    <string>_remotepairing-pairable-host._tcp</string>
+  </array>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>System Link uses your local network to play with other devices running XeniOS or Xenia, and with an XLink Kai engine on your network.</string>
+  <string>System Link uses your local network to play with other devices running XeniOS or Xenia, and with an XLink Kai engine on your network. XeniOS also uses it to pair with this device and reach its debug service when it turns on JIT.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Voice chat in games uses your microphone, like a headset on the first controller.</string>
   <key>NSMotionUsageDescription</key>
