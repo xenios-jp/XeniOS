@@ -33,6 +33,13 @@
 
 DECLARE_int32(license_mask);
 
+DEFINE_bool(disc_install_content_in_place, true,
+            "Treat the content packages on a multi-disc game's install disc "
+            "as installed on the hard drive while the game runs, read in "
+            "place from the disc's folder instead of copied. Only for discs "
+            "kept as folders that the game library knows.",
+            "Content");
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -233,6 +240,13 @@ static bool IsDiscContent(const XCONTENT_AGGREGATE_DATA& data) {
   return data.device_id == static_cast<uint32_t>(DummyDeviceId::ODD);
 }
 
+// The content a multi-disc game installs from its install disc to the hard
+// drive, which a disc's package can stand in for. Games ship it as
+// marketplace content (GTA V's partitions).
+static bool IsDiscInstallType(const XContentType content_type) {
+  return content_type == XContentType::kMarketplaceContent;
+}
+
 // The game library stands in for the dashboard's game packages with a record
 // per release, named after it.
 static constexpr std::string_view kLibraryFileNamePrefix = "XLIB";
@@ -420,13 +434,16 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
     title_ids = FindPublisherTitleIds(xuid, title_id);
   }
 
-  for (const uint32_t& title_id : title_ids) {
-    // Search path:
-    // content_root/xuid/title_id/type_name/*
-    auto package_root = ResolvePackageRoot(xuid, title_id, content_type);
-    auto file_infos = xe::filesystem::ListFiles(package_root);
-
-    for (const auto& file_info : file_infos) {
+  // A package on a disc lists only when the hard drive has none by its name.
+  auto list_folder = [&](const std::filesystem::path& package_root,
+                         const uint32_t title_id, const bool disc) {
+    for (const auto& file_info : xe::filesystem::ListFiles(package_root)) {
+      if (disc && std::ranges::any_of(result, [&](const auto& listed) {
+            return xe::utf8::equal_case(listed.file_name(),
+                                        xe::path_to_utf8(file_info.name));
+          })) {
+        continue;
+      }
       // An SVOD package (Games on Demand) keeps its data in a folder named
       // after the package file with .data added, which is part of it.
       if (file_info.type == xe::filesystem::FileInfo::Type::kDirectory &&
@@ -436,9 +453,9 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
         continue;
       }
       XCONTENT_AGGREGATE_DATA content_data;
-      if (XSUCCEEDED(ReadContentHeaderFile(file_info.path / file_info.name,
-                                           xuid, title_id, content_type,
-                                           content_data))) {
+      if (!disc && XSUCCEEDED(ReadContentHeaderFile(
+                       file_info.path / file_info.name, xuid, title_id,
+                       content_type, content_data))) {
         result.emplace_back(std::move(content_data));
         continue;
       }
@@ -469,8 +486,128 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
       content_data.xuid = xuid;
       result.emplace_back(std::move(content_data));
     }
+  };
+
+  for (const uint32_t& title_id : title_ids) {
+    // Search path:
+    // content_root/xuid/title_id/type_name/*
+    list_folder(ResolvePackageRoot(xuid, title_id, content_type), title_id,
+                false);
+  }
+  if (IsDiscInstallType(content_type)) {
+    const uint32_t running_title_id = kernel_state_->title_id();
+    for (const auto& root : DiscContentRoots(title_id)) {
+      list_folder(root / fmt::format("{:016X}", xuid) /
+                      fmt::format("{:08X}", running_title_id) /
+                      fmt::format("{:08X}", uint32_t(content_type)),
+                  running_title_id, true);
+    }
   }
   return result;
+}
+
+std::vector<std::filesystem::path> ContentManager::DiscContentRoots(
+    const uint32_t title_id) const {
+  std::vector<std::filesystem::path> roots;
+  const uint32_t running_title_id = kernel_state_->title_id();
+  if (!cvars::disc_install_content_in_place || !running_title_id ||
+      (title_id != running_title_id && title_id != kCurrentlyRunningTitleId)) {
+    return roots;
+  }
+  auto add = [&roots](const std::filesystem::path& content) {
+    std::error_code ec;
+    if (content.empty() || !std::filesystem::is_directory(content, ec)) {
+      return;
+    }
+    for (const auto& root : roots) {
+      if (std::filesystem::equivalent(root, content, ec)) {
+        return;
+      }
+    }
+    roots.push_back(content);
+  };
+  // The running disc, when it's a folder.
+  if (auto entry = dynamic_cast<vfs::HostPathEntry*>(
+          kernel_state_->file_system()->ResolvePath(
+              kernel_state_->title_mount_path_ + "\\content"))) {
+    add(entry->host_path());
+  }
+  // The title's other discs the app knows. Asked once a title: the app may
+  // read its library to answer.
+  std::lock_guard<std::mutex> lock(title_discs_mutex_);
+  if (!title_discs_ || title_discs_->first != running_title_id) {
+    std::vector<std::filesystem::path> content_roots;
+    for (const auto& disc :
+         kernel_state_->emulator()->TitleDiscs(running_title_id)) {
+      content_roots.push_back(DiscContentRoot(disc.path));
+    }
+    title_discs_.emplace(running_title_id, std::move(content_roots));
+  }
+  for (const auto& content_root : title_discs_->second) {
+    add(content_root);
+  }
+  return roots;
+}
+
+std::filesystem::path ContentManager::DiscContentRoot(
+    const std::filesystem::path& disc_path) {
+  // A disc is a folder, or an executable in one.
+  std::error_code ec;
+  std::filesystem::path folder;
+  if (std::filesystem::is_directory(disc_path, ec)) {
+    folder = disc_path;
+  } else if (xe::utf8::equal_case(xe::path_to_utf8(disc_path.extension()),
+                                  ".xex")) {
+    folder = disc_path.parent_path();
+  } else {
+    // TODO(xenios-jp): Read the content of discs kept as images too.
+    return {};
+  }
+  return xe::filesystem::FindChildIgnoringCase(folder, "content");
+}
+
+std::optional<std::filesystem::path> ContentManager::FindPackageInContentRoot(
+    const std::filesystem::path& content_root, const uint64_t xuid,
+    const uint32_t title_id, const XContentType content_type,
+    const std::string_view file_name) {
+  // content_root/xuid/title_id/content_type/file_name, in any case.
+  std::filesystem::path path = content_root;
+  for (const std::string& name :
+       {fmt::format("{:016X}", xuid), fmt::format("{:08X}", title_id),
+        fmt::format("{:08X}", static_cast<uint32_t>(content_type)),
+        std::string(file_name)}) {
+    path = xe::filesystem::FindChildIgnoringCase(path, name);
+    if (path.empty()) {
+      return std::nullopt;
+    }
+  }
+  // A package is a container file or an extracted folder.
+  std::error_code ec;
+  if (std::filesystem::is_directory(path, ec) ||
+      vfs::XContentContainerDevice::IsContainerFile(path)) {
+    return path;
+  }
+  return std::nullopt;
+}
+
+std::optional<std::filesystem::path> ContentManager::FindDiscInstallPackage(
+    const uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data) const {
+  if (!IsDiscInstallType(data.content_type) || IsDiscContent(data)) {
+    return std::nullopt;
+  }
+  std::string file_name;
+  uint64_t stored_xuid = 0;
+  if (ResolveStoredPackageName(xuid, data, file_name, stored_xuid)) {
+    return std::nullopt;
+  }
+  const uint32_t title_id = kernel_state_->title_id();
+  for (const auto& root : DiscContentRoots(data.title_id)) {
+    if (auto path = FindPackageInContentRoot(root, stored_xuid, title_id,
+                                             data.content_type, file_name)) {
+      return path;
+    }
+  }
+  return std::nullopt;
 }
 
 std::vector<uint32_t> ContentManager::ListHexFolders(
@@ -596,14 +733,14 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
     const std::string_view root_name, const uint64_t xuid,
     const XCONTENT_AGGREGATE_DATA& data, const uint32_t disc_number) {
   std::filesystem::path package_path;
-  bool library = false;
+  bool in_place = false;
   std::error_code ec;
-  if (ResolveReadPath(xuid, data, package_path, &library) ||
+  if (ResolveReadPath(xuid, data, package_path, &in_place) ||
       !std::filesystem::exists(package_path, ec)) {
     return nullptr;
   }
   // A release played from a disc image or a bare executable has no package.
-  if (library && !std::filesystem::is_directory(package_path, ec) &&
+  if (in_place && !std::filesystem::is_directory(package_path, ec) &&
       !vfs::XContentContainerDevice::IsContainerFile(package_path)) {
     return nullptr;
   }
@@ -614,7 +751,7 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
       disc_number != -1 ? fmt::format("disc{:03}", disc_number) : "";
 
   auto package = std::make_unique<ContentPackage>(
-      kernel_state_, root_name, data, package_path, root_path, library);
+      kernel_state_, root_name, data, package_path, root_path, in_place);
   if (!package->is_mounted()) {
     return nullptr;
   }
@@ -801,9 +938,9 @@ X_RESULT ContentManager::OpenContent(const std::string_view root_name,
     }
   } else {
     std::filesystem::path package_path;
-    bool library = false;
+    bool in_place = false;
     if (const X_RESULT result =
-            ResolveReadPath(xuid, data, package_path, &library)) {
+            ResolveReadPath(xuid, data, package_path, &in_place)) {
       return result;
     }
     // The package can be on slow storage, so it's mounted on an I/O worker
@@ -827,9 +964,9 @@ X_RESULT ContentManager::OpenContent(const std::string_view root_name,
             return;
           }
 
-          // A game library release mounted from its own header has its
-          // license, and an extracted package has it in its header file.
-          if (!library || std::filesystem::is_directory(package_path, ec)) {
+          // A package read in place from its own header has its license,
+          // and an extracted package has it in its header file.
+          if (!in_place || std::filesystem::is_directory(package_path, ec)) {
             package->LoadPackageLicenseMask(PackageHeaderPath(package_path));
           }
         },
@@ -1052,16 +1189,37 @@ std::filesystem::path ContentManager::IndieGamePackagePath(
 X_RESULT ContentManager::ResolveReadPath(const uint64_t xuid,
                                          const XCONTENT_AGGREGATE_DATA& data,
                                          std::filesystem::path& path,
-                                         bool* library) {
-  auto title = FindLibraryTitle(kernel_state_->emulator(), data);
-  if (library) {
-    *library = title.has_value();
-  }
-  if (title) {
+                                         bool* in_place) {
+  if (auto title = FindLibraryTitle(kernel_state_->emulator(), data)) {
     path = std::move(title->path);
+    if (in_place) {
+      *in_place = true;
+    }
     return X_ERROR_SUCCESS;
   }
-  return ResolvePackagePath(xuid, data, path);
+  return ResolveHardDriveReadPath(xuid, data, path, in_place);
+}
+
+X_RESULT ContentManager::ResolveHardDriveReadPath(
+    const uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data,
+    std::filesystem::path& path, bool* in_place) {
+  if (in_place) {
+    *in_place = false;
+  }
+  if (const X_RESULT result = ResolvePackagePath(xuid, data, path)) {
+    return result;
+  }
+  // A copy on the hard drive comes first.
+  std::error_code ec;
+  if (!std::filesystem::exists(path, ec)) {
+    if (auto disc_path = FindDiscInstallPackage(xuid, data)) {
+      path = std::move(*disc_path);
+      if (in_place) {
+        *in_place = true;
+      }
+    }
+  }
+  return X_ERROR_SUCCESS;
 }
 
 // The header of content without one of its own to take the metadata from.
@@ -1098,7 +1256,7 @@ X_RESULT ContentManager::GetContentMetadata(const uint64_t xuid,
   if (title) {
     package_path = title->path;
   } else if (const X_RESULT result =
-                 ResolvePackagePath(xuid, data, package_path)) {
+                 ResolveHardDriveReadPath(xuid, data, package_path)) {
     return result;
   }
   std::error_code ec;
@@ -1248,7 +1406,8 @@ X_RESULT ContentManager::SetContentThumbnail(
     return result;
   }
   if (!std::filesystem::exists(package_path)) {
-    return X_ERROR_PATH_NOT_FOUND;
+    return FindDiscInstallPackage(xuid, data) ? X_ERROR_ACCESS_DENIED
+                                              : X_ERROR_PATH_NOT_FOUND;
   }
   auto file = xe::filesystem::OpenFile(
       package_path / vfs::kPackageThumbnailFileName, "wb");
@@ -1272,6 +1431,12 @@ X_RESULT ContentManager::TruncateContent(const uint64_t xuid,
     return X_ERROR_SHARING_VIOLATION;
   }
   std::error_code ec;
+  // A disc's package standing in for the install is never written to, as on
+  // a read-only device.
+  if (!std::filesystem::exists(package_path, ec) &&
+      FindDiscInstallPackage(xuid, data)) {
+    return X_ERROR_ACCESS_DENIED;
+  }
   // A package stored as a container file becomes an empty directory.
   if (!std::filesystem::is_directory(package_path, ec)) {
     if (!std::filesystem::remove(package_path, ec) ||
@@ -1311,6 +1476,11 @@ X_RESULT ContentManager::DeleteContent(const uint64_t xuid,
   }
   // A host failure is reported, not thrown through the export.
   std::error_code ec;
+  // A disc's package standing in for the install is never deleted.
+  if (!std::filesystem::exists(package_path, ec) &&
+      FindDiscInstallPackage(xuid, data)) {
+    return X_ERROR_ACCESS_DENIED;
+  }
   const auto removed = std::filesystem::remove_all(package_path, ec);
   if (ec) {
     XELOGE("{}: Cannot delete {}: {}", __func__,

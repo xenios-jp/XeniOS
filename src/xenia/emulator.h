@@ -501,6 +501,9 @@ class Emulator {
   void set_disc_provider(DiscProvider provider) {
     disc_provider_ = std::move(provider);
   }
+  // The discs of the title the app knows that are still there, each once.
+  // None without a provider.
+  std::vector<TitleDisc> TitleDiscs(uint32_t title_id) const;
 
   // A release in the game library, which the dashboard lists as its games.
   struct LibraryTitle {

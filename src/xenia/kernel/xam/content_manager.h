@@ -11,6 +11,7 @@
 #define XENIA_KERNEL_XAM_CONTENT_MANAGER_H_
 
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -291,6 +292,17 @@ class ContentManager {
   // The name a release of the game library is opened under as content.
   static std::string LibraryContentFileName(uint32_t title_id,
                                             uint32_t version);
+  // The folder named "content" of a disc kept as a folder, given the folder
+  // or an executable in it. Empty for a disc image or a disc without one.
+  static std::filesystem::path DiscContentRoot(
+      const std::filesystem::path& disc_path);
+  // The package stored under |content_root| as the console's content folder
+  // stores it, matching names in any case. A package is a container file or
+  // an extracted folder.
+  static std::optional<std::filesystem::path> FindPackageInContentRoot(
+      const std::filesystem::path& content_root, const uint64_t xuid,
+      const uint32_t title_id, const XContentType content_type,
+      const std::string_view file_name);
   // Whether a package can be opened by |name|, which FATX has to allow.
   static bool IsValidPackageFileName(std::string_view name);
 
@@ -370,12 +382,28 @@ class ContentManager {
   X_RESULT ResolvePackagePath(const uint64_t xuid,
                               const XCONTENT_AGGREGATE_DATA& data,
                               std::filesystem::path& path);
-  // Where a package is read from, which is the game library's release for a
-  // record of ListLibraryContent.
+  // Where a package is read from: the game library's release for a record of
+  // ListLibraryContent, or a disc's package standing in for an install.
+  // |in_place| is set for those, which are read where they are and never
+  // written.
   X_RESULT ResolveReadPath(const uint64_t xuid,
                            const XCONTENT_AGGREGATE_DATA& data,
                            std::filesystem::path& path,
-                           bool* library = nullptr);
+                           bool* in_place = nullptr);
+  // ResolveReadPath for a record the game library doesn't have: the hard
+  // drive's copy, else a disc's package standing in for it.
+  X_RESULT ResolveHardDriveReadPath(const uint64_t xuid,
+                                    const XCONTENT_AGGREGATE_DATA& data,
+                                    std::filesystem::path& path,
+                                    bool* in_place = nullptr);
+  // The host folders named "content" on the running disc and on the title's
+  // other discs, for install content read in place. None for another title.
+  std::vector<std::filesystem::path> DiscContentRoots(
+      const uint32_t title_id) const;
+  // The package on a disc of the running title that stands in for |data| on
+  // the hard drive, which has no copy of its own.
+  std::optional<std::filesystem::path> FindDiscInstallPackage(
+      const uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data) const;
   std::string ResolveDiscPackageRoot(const uint64_t xuid, uint32_t title_id,
                                      const XContentType content_type) const;
   vfs::Entry* ResolveDiscPackage(const XCONTENT_AGGREGATE_DATA& data) const;
@@ -402,6 +430,10 @@ class ContentManager {
   std::unordered_map<string_key_insensitive, ContentPackage*> open_packages_;
   // Roots whose packages are mounting outside the lock, with the packages.
   std::unordered_map<string_key_insensitive, std::filesystem::path> opening_;
+  // The title's other discs, asked of the app once a title.
+  mutable std::mutex title_discs_mutex_;
+  mutable std::optional<std::pair<uint32_t, std::vector<std::filesystem::path>>>
+      title_discs_;
 };
 
 }  // namespace xam

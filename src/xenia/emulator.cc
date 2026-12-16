@@ -2127,6 +2127,28 @@ void Emulator::EmptyTitleCache() {
   }
 }
 
+std::vector<Emulator::TitleDisc> Emulator::TitleDiscs(uint32_t title_id) const {
+  std::vector<TitleDisc> discs;
+  if (!disc_provider_) {
+    return discs;
+  }
+  for (TitleDisc& disc : disc_provider_(title_id)) {
+    // The app's list can name a disc that was deleted or moved since, and the
+    // same disc twice.
+    std::error_code ec;
+    if (!std::filesystem::exists(disc.path, ec)) {
+      continue;
+    }
+    if (std::ranges::any_of(discs, [&](const TitleDisc& listed) {
+          return std::filesystem::equivalent(listed.path, disc.path, ec);
+        })) {
+      continue;
+    }
+    discs.push_back(std::move(disc));
+  }
+  return discs;
+}
+
 const std::filesystem::path Emulator::GetNewDiscPath(std::string window_message,
                                                      uint32_t disc_number) {
   std::filesystem::path path = "";
@@ -2134,8 +2156,8 @@ const std::filesystem::path Emulator::GetNewDiscPath(std::string window_message,
   uint32_t current_title_id = !title_id_.has_value() ? 0 : title_id_.value();
   std::vector<TitleDisc> saved_discs;
 
-  if (current_title_id != 0 && disc_provider_) {
-    saved_discs = disc_provider_(current_title_id);
+  if (current_title_id != 0) {
+    saved_discs = TitleDiscs(current_title_id);
     // Sort discs alphanumerically by label.
     std::sort(saved_discs.begin(), saved_discs.end(),
               [](const TitleDisc& a, const TitleDisc& b) {
@@ -2158,6 +2180,11 @@ const std::filesystem::path Emulator::GetNewDiscPath(std::string window_message,
           initial_dir = game_path.parent_path();
           XELOGI("Setting file picker initial directory to game directory: {}",
                  xe::strip_pii(xe::path_to_utf8(initial_dir)));
+          // The disc in the drive isn't the one asked for.
+          std::error_code ec;
+          std::erase_if(saved_discs, [&](const TitleDisc& disc) {
+            return std::filesystem::equivalent(disc.path, game_path, ec);
+          });
         }
       }
     }
