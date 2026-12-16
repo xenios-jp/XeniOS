@@ -19,7 +19,7 @@
 namespace xe {
 namespace ui {
 
-constexpr CGFloat kXeniaTouchComboStickRadiusFraction = 0.32f;
+constexpr CGFloat kXeniaTouchComboStickRadiusFraction = 0.36f;
 
 UIColor* XeniaTouchOverlayAccentColor(xe::hid::touch::IOSTouchTintStyle tint_style,
                                       xe::hid::touch::IOSTouchControlType type);

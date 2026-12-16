@@ -67,6 +67,15 @@ struct TouchCaptureState {
   CGPoint current_point = CGPointZero;
   CFTimeInterval began_time = 0.0;
   CFTimeInterval last_motion_time = 0.0;
+  // The touch's own time of its last sample (UITouch.timestamp).
+  NSTimeInterval last_touch_timestamp = 0.0;
+  // A second face button pressed with this one: the thumb rests between them.
+  NSUInteger chord_control_index = NSNotFound;
+  // Eight-way D-pad: the directions held (xe::hid::touch::IOSTouchDpadDirection bits), for a
+  // Move + D-pad ring touch on its ring or a touch on a four-arrow D-pad (`dpad_cross`).
+  uint8_t dpad_directions = 0;
+  bool dpad_cross_capture = false;
+  xe::hid::touch::IOSTouchDpadCross dpad_cross;
   bool secondary_behavior_triggered = false;
   xe::hid::touch::IOSTouchRect normalized_frame_at_capture;
   EditGestureMode edit_gesture_mode = EditGestureMode::kMove;
@@ -92,6 +101,10 @@ std::array<CGRect, kEditChromeDockCount> EditChromeDockCandidateFrames(
 TouchCaptureState::ComboSubzone TouchComboSubzoneForPoint(
     const xe::hid::touch::IOSTouchControlDefinition& control,
     const xe::hid::touch::IOSTouchRect& resolved_frame, CGPoint point);
+// In the drawn shape or its invisible hit margin (gameplay).
+bool TouchControlHitContainsPoint(const xe::hid::touch::IOSTouchControlDefinition& control,
+                                  const xe::hid::touch::IOSTouchRect& resolved_frame,
+                                  CGPoint point);
 bool TouchControlContainsPoint(const xe::hid::touch::IOSTouchControlDefinition& control,
                                const xe::hid::touch::IOSTouchRect& resolved_frame, CGPoint point);
 TouchInteractionBehaviorState ResolveTouchInteractionBehaviorState(

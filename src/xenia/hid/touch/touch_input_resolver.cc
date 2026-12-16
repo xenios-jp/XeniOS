@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "xenia/hid/input.h"
 
@@ -18,7 +19,7 @@ namespace xe::hid::touch {
 namespace {
 
 constexpr float kTouchAxisMax = 32767.0f;
-constexpr float kTouchComboStickRadiusFraction = 0.32f;
+constexpr float kTouchComboStickRadiusFraction = 0.36f;
 constexpr float kMoveStickDoubleTapMaxSeconds = 0.34f;
 constexpr float kMoveStickDoubleTapForwardThreshold = 0.58f;
 constexpr float kMoveStickDoubleTapLateralThreshold = 0.58f;
@@ -122,6 +123,147 @@ IOSTouchPoint TouchSwipeLookVectorForDelta(IOSTouchPoint delta,
                         clamped_vertical_scale});
 }
 
+namespace {
+// The mean of a deflection that fades from full to none over `hold_seconds`,
+// across `sample_seconds` until the next sample replaces it.
+float MeanLookHold(float sample_seconds, float hold_seconds) {
+  if (sample_seconds <= hold_seconds) {
+    return 1.0f - sample_seconds / (2.0f * hold_seconds);
+  }
+  return hold_seconds / (2.0f * sample_seconds);
+}
+}  // namespace
+
+float TouchLookSampleScale(float sample_seconds, float hold_seconds) {
+  // A finger still for longer than this moved in one sample of its own.
+  const float sample = std::clamp(sample_seconds, 1.0f / 240.0f, 1.0f / 30.0f);
+  const float hold = std::max(hold_seconds, 1.0f / 240.0f);
+  const float reference = kTouchLookReferenceSampleSeconds;
+  return reference * MeanLookHold(reference, hold) /
+         (sample * MeanLookHold(sample, hold));
+}
+
+uint8_t ResolveTouchDpadDirections(IOSTouchPoint centre, IOSTouchPoint point,
+                                   float inner_radius, uint8_t previous) {
+  const float dx = point.x - centre.x;
+  const float dy = point.y - centre.y;
+  if (dx * dx + dy * dy <= inner_radius * inner_radius) {
+    return previous;
+  }
+  // Wedges of 45 degrees from right, clockwise (y grows downwards).
+  constexpr float kPi = 3.14159265358979f;
+  const float angle = std::atan2(dy, dx);
+  int wedge = int(std::lround(angle / (kPi / 4.0f)));
+  wedge = (wedge % 8 + 8) % 8;
+  static constexpr uint8_t kWedges[8] = {
+      kIOSTouchDpadRight, kIOSTouchDpadRight | kIOSTouchDpadDown,
+      kIOSTouchDpadDown,  kIOSTouchDpadDown | kIOSTouchDpadLeft,
+      kIOSTouchDpadLeft,  kIOSTouchDpadLeft | kIOSTouchDpadUp,
+      kIOSTouchDpadUp,    kIOSTouchDpadUp | kIOSTouchDpadRight,
+  };
+  return kWedges[wedge];
+}
+
+uint16_t TouchDpadButtons(uint8_t directions) {
+  uint16_t buttons = 0;
+  if (directions & kIOSTouchDpadUp) {
+    buttons |= X_INPUT_GAMEPAD_DPAD_UP;
+  }
+  if (directions & kIOSTouchDpadDown) {
+    buttons |= X_INPUT_GAMEPAD_DPAD_DOWN;
+  }
+  if (directions & kIOSTouchDpadLeft) {
+    buttons |= X_INPUT_GAMEPAD_DPAD_LEFT;
+  }
+  if (directions & kIOSTouchDpadRight) {
+    buttons |= X_INPUT_GAMEPAD_DPAD_RIGHT;
+  }
+  return buttons;
+}
+
+float TouchComboStickRadius(const IOSTouchRect& resolved_frame) {
+  return std::min(resolved_frame.width, resolved_frame.height) *
+         kTouchComboStickRadiusFraction;
+}
+
+IOSTouchDpadCross FindTouchDpadCross(
+    const std::vector<IOSTouchControlDefinition>& controls,
+    const std::vector<IOSTouchRect>& resolved_frames) {
+  IOSTouchDpadCross cross;
+  const size_t count = std::min(controls.size(), resolved_frames.size());
+  for (size_t i = 0; i < count; ++i) {
+    if (!TouchControlSlides(controls[i])) {
+      continue;
+    }
+    int slot = -1;
+    switch (controls[i].action) {
+      case IOSTouchAction::kDpadUp:
+        slot = 0;
+        break;
+      case IOSTouchAction::kDpadDown:
+        slot = 1;
+        break;
+      case IOSTouchAction::kDpadLeft:
+        slot = 2;
+        break;
+      case IOSTouchAction::kDpadRight:
+        slot = 3;
+        break;
+      default:
+        break;
+    }
+    if (slot < 0) {
+      continue;
+    }
+    if (cross.arrows[slot] >= 0) {
+      return IOSTouchDpadCross{};  // two of one arrow: not one D-pad
+    }
+    cross.arrows[slot] = int(i);
+  }
+  IOSTouchPoint centres[4];
+  for (int slot = 0; slot < 4; ++slot) {
+    if (cross.arrows[slot] < 0) {
+      return IOSTouchDpadCross{};
+    }
+    const IOSTouchRect& frame = resolved_frames[cross.arrows[slot]];
+    centres[slot] = {frame.x + frame.width * 0.5f,
+                     frame.y + frame.height * 0.5f};
+  }
+  // Up above down, left of right, or they are not laid out as a cross.
+  if (centres[0].y >= centres[1].y || centres[2].x >= centres[3].x) {
+    return IOSTouchDpadCross{};
+  }
+  cross.centre = {(centres[2].x + centres[3].x) * 0.5f,
+                  (centres[0].y + centres[1].y) * 0.5f};
+  float nearest = std::numeric_limits<float>::infinity(), farthest = 0.0f;
+  for (int slot = 0; slot < 4; ++slot) {
+    const IOSTouchRect& frame = resolved_frames[cross.arrows[slot]];
+    const float distance = std::hypot(centres[slot].x - cross.centre.x,
+                                      centres[slot].y - cross.centre.y);
+    nearest = std::min(nearest, distance);
+    farthest = std::max(farthest,
+                        distance + std::max(frame.width, frame.height) * 0.5f);
+  }
+  cross.inner_radius = nearest * 0.5f;
+  cross.outer_radius = farthest + kTouchHitMarginPoints;
+  cross.valid = true;
+  return cross;
+}
+
+uint8_t ResolveTouchDpadCrossDirections(const IOSTouchDpadCross& cross,
+                                        IOSTouchPoint point, uint8_t previous) {
+  if (!cross.valid) {
+    return 0;
+  }
+  const float dx = point.x - cross.centre.x;
+  const float dy = point.y - cross.centre.y;
+  if (dx * dx + dy * dy > cross.outer_radius * cross.outer_radius) {
+    return 0;
+  }
+  return ResolveTouchDpadDirections(cross.centre, point, cross.inner_radius,
+                                    previous);
+}
+
 IOSTouchComboSubzone ResolveTouchComboSubzone(
     const IOSTouchControlDefinition& control,
     const IOSTouchRect& resolved_frame, IOSTouchPoint point) {
@@ -199,6 +341,178 @@ bool TouchControlContainsPoint(const IOSTouchControlDefinition& control,
   const float bottom_dy = point.y - bottom_center_y;
   return dx * dx + top_dy * top_dy <= radius * radius ||
          dx * dx + bottom_dy * bottom_dy <= radius * radius;
+}
+
+float TouchControlDistanceOutside(const IOSTouchControlDefinition& control,
+                                  const IOSTouchRect& resolved_frame,
+                                  IOSTouchPoint point) {
+  const float width = resolved_frame.width;
+  const float height = resolved_frame.height;
+  if (width <= 0.0f || height <= 0.0f) {
+    return std::numeric_limits<float>::infinity();
+  }
+  const bool whole_frame = control.shape != IOSTouchControlShape::kCircle ||
+                           (control.move_with_dpad_ring &&
+                            control.type == IOSTouchControlType::kMoveStick);
+  if (whole_frame) {
+    const float dx = std::max({resolved_frame.x - point.x, 0.0f,
+                               point.x - (resolved_frame.x + width)});
+    const float dy = std::max({resolved_frame.y - point.y, 0.0f,
+                               point.y - (resolved_frame.y + height)});
+    return std::hypot(dx, dy);
+  }
+  // A circle, or a capsule along its long side: the distance to its middle
+  // line, less its radius.
+  const float radius = std::min(width, height) * 0.5f;
+  const float centre_x = resolved_frame.x + width * 0.5f;
+  const float centre_y = resolved_frame.y + height * 0.5f;
+  const float half_x = std::max(width * 0.5f - radius, 0.0f);
+  const float half_y = std::max(height * 0.5f - radius, 0.0f);
+  const float dx = std::max(std::abs(point.x - centre_x) - half_x, 0.0f);
+  const float dy = std::max(std::abs(point.y - centre_y) - half_y, 0.0f);
+  return std::max(std::hypot(dx, dy) - radius, 0.0f);
+}
+
+float TouchControlHitMargin(const IOSTouchControlDefinition& control) {
+  return control.type == IOSTouchControlType::kActionButton
+             ? kTouchHitMarginPoints
+             : 0.0f;
+}
+
+bool TouchControlHitContainsPoint(const IOSTouchControlDefinition& control,
+                                  const IOSTouchRect& resolved_frame,
+                                  IOSTouchPoint point) {
+  if (TouchControlContainsPoint(control, resolved_frame, point)) {
+    return true;
+  }
+  const float margin = TouchControlHitMargin(control);
+  return margin > 0.0f &&
+         TouchControlDistanceOutside(control, resolved_frame, point) <= margin;
+}
+
+int ResolveTouchControlAtPoint(
+    const std::vector<IOSTouchControlDefinition>& controls,
+    const std::vector<IOSTouchRect>& resolved_frames, IOSTouchPoint point,
+    const std::vector<bool>& skip) {
+  const size_t count = std::min(controls.size(), resolved_frames.size());
+  auto centre_distance = [&](size_t i) {
+    const IOSTouchRect& frame = resolved_frames[i];
+    return std::hypot(point.x - (frame.x + frame.width * 0.5f),
+                      point.y - (frame.y + frame.height * 0.5f));
+  };
+  int drawn = -1, margin = -1, look = -1;
+  float drawn_distance = 0.0f, margin_distance = 0.0f;
+  for (size_t i = 0; i < count; ++i) {
+    if (i < skip.size() && skip[i]) {
+      continue;
+    }
+    const IOSTouchControlDefinition& control = controls[i];
+    const IOSTouchRect& frame = resolved_frames[i];
+    if (TouchControlContainsPoint(control, frame, point)) {
+      if (control.type == IOSTouchControlType::kLookSwipeZone) {
+        if (look < 0 ||
+            control.capture_priority > controls[look].capture_priority) {
+          look = int(i);
+        }
+        continue;
+      }
+      const float distance = centre_distance(i);
+      if (drawn < 0 ||
+          control.capture_priority > controls[drawn].capture_priority ||
+          (control.capture_priority == controls[drawn].capture_priority &&
+           distance < drawn_distance)) {
+        drawn = int(i);
+        drawn_distance = distance;
+      }
+      continue;
+    }
+    const float room = TouchControlHitMargin(control);
+    if (room <= 0.0f) {
+      continue;
+    }
+    const float outside = TouchControlDistanceOutside(control, frame, point);
+    if (outside > room) {
+      continue;
+    }
+    if (margin < 0 || outside < margin_distance ||
+        (outside == margin_distance &&
+         control.capture_priority > controls[margin].capture_priority)) {
+      margin = int(i);
+      margin_distance = outside;
+    }
+  }
+  return drawn >= 0 ? drawn : margin >= 0 ? margin : look;
+}
+
+bool TouchControlIsFaceButton(const IOSTouchControlDefinition& control) {
+  if (control.type != IOSTouchControlType::kActionButton) {
+    return false;
+  }
+  switch (control.action) {
+    case IOSTouchAction::kButtonA:
+    case IOSTouchAction::kButtonB:
+    case IOSTouchAction::kButtonX:
+    case IOSTouchAction::kButtonY:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool TouchControlSlides(const IOSTouchControlDefinition& control) {
+  if (control.type != IOSTouchControlType::kActionButton ||
+      control.hold_while_captured ||
+      TouchInteractionBehaviorConfigured(control.secondary_behavior)) {
+    return false;
+  }
+  switch (control.action) {
+    case IOSTouchAction::kDpadUp:
+    case IOSTouchAction::kDpadDown:
+    case IOSTouchAction::kDpadLeft:
+    case IOSTouchAction::kDpadRight:
+      return true;
+    default:
+      return TouchControlIsFaceButton(control);
+  }
+}
+
+IOSTouchSlideTarget ResolveTouchSlideTarget(
+    const std::vector<IOSTouchControlDefinition>& controls,
+    const std::vector<IOSTouchRect>& resolved_frames, IOSTouchPoint point,
+    const std::vector<bool>& skip) {
+  IOSTouchSlideTarget target;
+  const size_t count = std::min(controls.size(), resolved_frames.size());
+  int nearest = -1, second = -1;
+  float nearest_distance = 0.0f, second_distance = 0.0f;
+  for (size_t i = 0; i < count; ++i) {
+    if ((i < skip.size() && skip[i]) || !TouchControlSlides(controls[i])) {
+      continue;
+    }
+    const float outside =
+        TouchControlContainsPoint(controls[i], resolved_frames[i], point)
+            ? 0.0f
+            : TouchControlDistanceOutside(controls[i], resolved_frames[i],
+                                          point);
+    if (outside > TouchControlHitMargin(controls[i])) {
+      continue;
+    }
+    if (nearest < 0 || outside < nearest_distance) {
+      second = nearest;
+      second_distance = nearest_distance;
+      nearest = int(i);
+      nearest_distance = outside;
+    } else if (second < 0 || outside < second_distance) {
+      second = int(i);
+      second_distance = outside;
+    }
+  }
+  target.primary = nearest;
+  if (nearest >= 0 && nearest_distance > 0.0f && second >= 0 &&
+      TouchControlIsFaceButton(controls[nearest]) &&
+      TouchControlIsFaceButton(controls[second])) {
+    target.chord = second;
+  }
+  return target;
 }
 
 int16_t TouchAxisFromUnit(float unit_value) {

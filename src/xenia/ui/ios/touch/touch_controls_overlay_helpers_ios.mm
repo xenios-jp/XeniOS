@@ -302,6 +302,13 @@ TouchCaptureState::ComboSubzone TouchComboSubzoneForPoint(
       xe::hid::touch::ResolveTouchComboSubzone(control, resolved_frame, ToInputPoint(point)));
 }
 
+bool TouchControlHitContainsPoint(const xe::hid::touch::IOSTouchControlDefinition& control,
+                                  const xe::hid::touch::IOSTouchRect& resolved_frame,
+                                  CGPoint point) {
+  return xe::hid::touch::TouchControlHitContainsPoint(control, resolved_frame,
+                                                      ToInputPoint(point));
+}
+
 bool TouchControlContainsPoint(const xe::hid::touch::IOSTouchControlDefinition& control,
                                const xe::hid::touch::IOSTouchRect& resolved_frame, CGPoint point) {
   return xe::hid::touch::TouchControlContainsPoint(control, resolved_frame, ToInputPoint(point));

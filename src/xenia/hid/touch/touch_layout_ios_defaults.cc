@@ -60,8 +60,10 @@ IOSTouchControlDefinition MakeDefaultIOSTouchControlDefinitionImpl(
       control.action = IOSTouchAction::kMove;
       control.shape = IOSTouchControlShape::kCircle;
       control.normalized_frame = kMoveStickFrame;
-      control.deadzone = 0.14f;
-      control.activation_radius = 0.48f;
+      // Full deflection a third of the stick's size from where the thumb lands
+      // (about a face button), with a small dead zone, as good pad overlays do.
+      control.deadzone = 0.10f;
+      control.activation_radius = 0.33f;
       control.analog_tuning.deadzone = control.deadzone;
       control.analog_tuning.activation_radius = control.activation_radius;
       control.visual_opacity = 0.80f;
@@ -83,6 +85,9 @@ IOSTouchControlDefinition MakeDefaultIOSTouchControlDefinitionImpl(
       control.shape = IOSTouchControlShape::kRoundedRect;
       control.normalized_frame = kLookZoneFrame;
       control.drag_output = IOSTouchAnalogOutput::kLook;
+      // Lifts slow swipes out of the games' own stick dead zones, so fine aim
+      // registers.
+      control.analog_tuning.response_curve = 0.75f;
       control.visual_opacity = 0.0f;
       control.capture_priority = 8;
       SetIOSTouchControlCustomLabel("Look Background", &control);

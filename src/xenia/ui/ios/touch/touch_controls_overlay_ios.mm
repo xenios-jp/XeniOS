@@ -106,7 +106,11 @@ CGPoint TouchAnalogVectorForDelta(CGPoint delta, CFTimeInterval elapsed_seconds,
       static_cast<float>(std::hypot(delta.x, delta.y)) / safe_elapsed;
   const float velocity_full_scales_per_second =
       velocity_points_per_second / std::max(TouchLookPointsPerFullScale(), 1.0f);
-  return ApplyTouchAnalogTuningWithVelocity(SwipeLookVectorForDelta(delta, 1.0f), tuning,
+  // The same turn per second at any touch rate, as at 120 Hz.
+  const float sample_scale =
+      xe::hid::touch::TouchLookSampleScale(static_cast<float>(elapsed_seconds), TouchLookHoldSeconds());
+  const CGPoint sample_delta = CGPointMake(delta.x * sample_scale, delta.y * sample_scale);
+  return ApplyTouchAnalogTuningWithVelocity(SwipeLookVectorForDelta(sample_delta, 1.0f), tuning,
                                             velocity_full_scales_per_second);
 }
 
@@ -4319,7 +4323,21 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     if (capture.control_index >= control_count) {
       continue;
     }
-    visually_active_control_indices_[capture.control_index] = 1;
+    if (capture.dpad_cross_capture) {
+      // The arrows held, not the one first touched.
+      for (int slot = 0; slot < 4; ++slot) {
+        const int arrow = capture.dpad_cross.arrows[slot];
+        if ((capture.dpad_directions & (1 << slot)) && arrow >= 0 &&
+            static_cast<NSUInteger>(arrow) < control_count) {
+          visually_active_control_indices_[arrow] = 1;
+        }
+      }
+    } else {
+      visually_active_control_indices_[capture.control_index] = 1;
+    }
+    if (capture.chord_control_index < control_count) {
+      visually_active_control_indices_[capture.chord_control_index] = 1;
+    }
     if (capture.control_index == move_control_index_) {
       move_capture = &capture;
     }
@@ -4414,7 +4432,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     const TouchInteractionBehaviorState secondary_behavior_state =
         ResolveTouchInteractionBehaviorState(control.secondary_behavior, capture, current_time);
     const bool touch_active = control.hold_while_captured || secondary_behavior_state.active ||
-                              TouchControlContainsPoint(control, frame, capture.current_point);
+                              TouchControlHitContainsPoint(control, frame, capture.current_point);
     if (!touch_active) {
       continue;
     }
@@ -4441,18 +4459,13 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
         // sub-zone is decided once at touchesBegan and pinned for the
         // capture's lifetime, so a finger drifting toward the centre doesn't
         // silently turn into a stick deflection.
+        // The ring is an eight-way D-pad following the thumb (dpad_directions).
         switch (capture.combo_subzone) {
           case TouchCaptureState::ComboSubzone::kDpadUp:
-            state.buttons |= xe::hid::X_INPUT_GAMEPAD_DPAD_UP;
-            continue;
           case TouchCaptureState::ComboSubzone::kDpadDown:
-            state.buttons |= xe::hid::X_INPUT_GAMEPAD_DPAD_DOWN;
-            continue;
           case TouchCaptureState::ComboSubzone::kDpadLeft:
-            state.buttons |= xe::hid::X_INPUT_GAMEPAD_DPAD_LEFT;
-            continue;
           case TouchCaptureState::ComboSubzone::kDpadRight:
-            state.buttons |= xe::hid::X_INPUT_GAMEPAD_DPAD_RIGHT;
+            state.buttons |= xe::hid::touch::TouchDpadButtons(capture.dpad_directions);
             continue;
           case TouchCaptureState::ComboSubzone::kStick:
           case TouchCaptureState::ComboSubzone::kNone:
@@ -4478,16 +4491,27 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
       } break;
 
       case xe::hid::touch::IOSTouchControlType::kActionButton: {
+        if (capture.dpad_cross_capture) {
+          // Directions go up as soon as the thumb leaves them; a quick tap gets its tail at release.
+          state.buttons |= xe::hid::touch::TouchDpadButtons(capture.dpad_directions);
+          break;
+        }
         const TouchInteractionBehaviorState secondary_behavior_state =
             ResolveTouchInteractionBehaviorState(control.secondary_behavior, capture, current_time);
         const bool touch_active = control.hold_while_captured || secondary_behavior_state.active ||
-                                  TouchControlContainsPoint(control, frame, capture.current_point);
+                                  TouchControlHitContainsPoint(control, frame, capture.current_point);
         const bool primary_suppressed =
             capture.control_index < recent_action_suppressed_until_times_.size() &&
             current_time < recent_action_suppressed_until_times_[capture.control_index];
         if (touch_active) {
           if (!primary_suppressed && !xe::hid::touch::TouchControlUsesDeferredPrimaryTap(control)) {
             xe::hid::touch::ApplyTouchActionMapping(control, &state);
+          }
+          if (capture.chord_control_index < control_count) {
+            xe::hid::touch::ApplyTouchActionMapping(controls[capture.chord_control_index], &state);
+            if (capture.chord_control_index < recent_action_press_times_.size()) {
+              recent_action_press_times_[capture.chord_control_index] = current_time;
+            }
           }
           if (secondary_behavior_state.active &&
               control.secondary_behavior.action != xe::hid::touch::IOSTouchAction::kNone) {
@@ -4794,13 +4818,53 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
         (!editing_controls_enabled_ && control_index == pause_control_index_)) {
       continue;
     }
-    if (TouchControlContainsPoint(controls[control_index], resolved_control_frames_[control_index],
-                                  point)) {
+    const bool hit =
+        editing_controls_enabled_
+            ? TouchControlContainsPoint(controls[control_index],
+                                        resolved_control_frames_[control_index], point)
+            : TouchControlHitContainsPoint(controls[control_index],
+                                           resolved_control_frames_[control_index], point);
+    if (hit) {
       return self;
     }
   }
 
   return nil;
+}
+
+// The face buttons or D-pad arrows a thumb at `point` presses, leaving out those other touches hold.
+- (xe::hid::touch::IOSTouchSlideTarget)slideTargetAtPoint:(CGPoint)point
+                                           forCapture:(const TouchCaptureState*)own {
+  const auto& controls = runtime_model_->layout().controls;
+  const NSUInteger control_count =
+      MIN(MIN(control_views_.count, static_cast<NSUInteger>(controls.size())),
+          static_cast<NSUInteger>(resolved_control_frames_.size()));
+  std::vector<bool> skip(control_count, false);
+  for (const TouchCaptureState& capture : active_captures_) {
+    if (&capture != own && capture.control_index < control_count) {
+      skip[capture.control_index] = true;
+    }
+  }
+  return xe::hid::touch::ResolveTouchSlideTarget(
+      controls, resolved_control_frames_,
+      xe::hid::touch::IOSTouchPoint{float(point.x), float(point.y)}, skip);
+}
+
+// The control a gameplay touch landing on `point` takes, hit margins included, or -1.
+- (NSInteger)gameplayControlIndexAtPoint:(CGPoint)point {
+  const auto& controls = runtime_model_->layout().controls;
+  const NSUInteger control_count =
+      MIN(MIN(control_views_.count, static_cast<NSUInteger>(controls.size())),
+          static_cast<NSUInteger>(resolved_control_frames_.size()));
+  std::vector<bool> skip(control_count, false);
+  for (NSUInteger control_index = 0; control_index < control_count; ++control_index) {
+    skip[control_index] =
+        control_index == pause_control_index_ || [self isControlIndexCaptured:control_index];
+  }
+  return xe::hid::touch::ResolveTouchControlAtPoint(controls, resolved_control_frames_,
+                                                    xe::hid::touch::IOSTouchPoint{
+                                                        float(point.x), float(point.y)},
+                                                    skip);
 }
 
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)__unused event {
@@ -4852,7 +4916,11 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     NSInteger best_control_index = -1;
     uint8_t best_priority = 0;
 
-    for (NSUInteger control_index = 0; control_index < control_count; ++control_index) {
+    if (!editing_controls_enabled_) {
+      best_control_index = [self gameplayControlIndexAtPoint:point];
+    }
+    for (NSUInteger control_index = 0;
+         editing_controls_enabled_ && control_index < control_count; ++control_index) {
       if (control_index >= resolved_control_frames_.size() ||
           (!editing_controls_enabled_ && control_index == pause_control_index_) ||
           [self isControlIndexCaptured:control_index]) {
@@ -4896,10 +4964,22 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     TouchCaptureState capture;
     capture.touch = touch;
     capture.control_index = static_cast<NSUInteger>(best_control_index);
+    if (!editing_controls_enabled_ &&
+        xe::hid::touch::TouchControlSlides(controls[capture.control_index])) {
+      // Landing between two face buttons presses both.
+      const xe::hid::touch::IOSTouchSlideTarget target = [self slideTargetAtPoint:point
+                                                                       forCapture:nullptr];
+      if (target.primary >= 0) {
+        capture.control_index = static_cast<NSUInteger>(target.primary);
+        capture.chord_control_index =
+            target.chord >= 0 ? static_cast<NSUInteger>(target.chord) : NSNotFound;
+      }
+    }
     capture.anchor_point = point;
     capture.current_point = point;
     capture.began_time = CACurrentMediaTime();
     capture.last_motion_time = capture.began_time;
+    capture.last_touch_timestamp = touch.timestamp;
     // Capture the orientation-active frame so subsequent drag math walks
     // off the right baseline. The drag commit (updateControlFrameForCapture)
     // writes back through MutableActiveControlFrameForOrientation to
@@ -4915,6 +4995,34 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     // (treated as default-MoveStick / no-op for other types).
     capture.combo_subzone = TouchComboSubzoneForPoint(
         controls[capture.control_index], resolved_control_frames_[capture.control_index], point);
+    if (!editing_controls_enabled_) {
+      const xe::hid::touch::IOSTouchPoint at{float(point.x), float(point.y)};
+      const xe::hid::touch::IOSTouchRect& frame = resolved_control_frames_[capture.control_index];
+      if (capture.combo_subzone != TouchCaptureState::ComboSubzone::kStick &&
+          capture.combo_subzone != TouchCaptureState::ComboSubzone::kNone) {
+        // On the Move + D-pad ring: eight ways, following the thumb.
+        capture.dpad_directions = xe::hid::touch::ResolveTouchDpadDirections(
+            {frame.x + frame.width * 0.5f, frame.y + frame.height * 0.5f}, at,
+            xe::hid::touch::TouchComboStickRadius(frame), 0);
+      } else {
+        const xe::hid::touch::IOSTouchDpadCross cross =
+            xe::hid::touch::FindTouchDpadCross(controls, resolved_control_frames_);
+        const int index = static_cast<int>(capture.control_index);
+        if (cross.valid && (index == cross.arrows[0] || index == cross.arrows[1] ||
+                            index == cross.arrows[2] || index == cross.arrows[3])) {
+          // An arrow of a four-arrow D-pad: the arrows play as one eight-way D-pad.
+          capture.dpad_cross_capture = true;
+          capture.dpad_cross = cross;
+          const uint8_t own = index == cross.arrows[0]   ? xe::hid::touch::kIOSTouchDpadUp
+                              : index == cross.arrows[1] ? xe::hid::touch::kIOSTouchDpadDown
+                              : index == cross.arrows[2] ? xe::hid::touch::kIOSTouchDpadLeft
+                                                         : xe::hid::touch::kIOSTouchDpadRight;
+          capture.dpad_directions =
+              xe::hid::touch::ResolveTouchDpadCrossDirections(cross, at, own);
+          capture.chord_control_index = NSNotFound;
+        }
+      }
+    }
     if (!editing_controls_enabled_ &&
         controls[capture.control_index].type ==
             xe::hid::touch::IOSTouchControlType::kActionButton &&
@@ -5008,6 +5116,52 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
       continue;
     }
 
+    if (capture_it->dpad_cross_capture ||
+        (capture_it->combo_subzone != TouchCaptureState::ComboSubzone::kStick &&
+         capture_it->combo_subzone != TouchCaptureState::ComboSubzone::kNone &&
+         capture_it->control_index < resolved_control_frames_.size())) {
+      // An eight-way D-pad follows the thumb.
+      const xe::hid::touch::IOSTouchPoint at{float(new_point.x), float(new_point.y)};
+      uint8_t directions;
+      if (capture_it->dpad_cross_capture) {
+        directions = xe::hid::touch::ResolveTouchDpadCrossDirections(
+            capture_it->dpad_cross, at, capture_it->dpad_directions);
+      } else {
+        const xe::hid::touch::IOSTouchRect& frame =
+            resolved_control_frames_[capture_it->control_index];
+        directions = xe::hid::touch::ResolveTouchDpadDirections(
+            {frame.x + frame.width * 0.5f, frame.y + frame.height * 0.5f}, at,
+            xe::hid::touch::TouchComboStickRadius(frame), capture_it->dpad_directions);
+      }
+      if (directions != capture_it->dpad_directions && directions) {
+        [self playPressHaptic];
+      }
+      capture_it->dpad_directions = directions;
+    } else if (xe::hid::touch::TouchControlSlides(controls[capture_it->control_index])) {
+      // A thumb sliding off a face button or D-pad arrow onto its neighbour presses that one
+      // instead; resting between two face buttons presses both.
+      const xe::hid::touch::IOSTouchSlideTarget target = [self slideTargetAtPoint:new_point
+                                                                       forCapture:&*capture_it];
+      const NSUInteger chord =
+          target.chord >= 0 ? static_cast<NSUInteger>(target.chord) : NSNotFound;
+      if (target.primary >= 0 &&
+          static_cast<NSUInteger>(target.primary) != capture_it->control_index) {
+        // The button left goes up at once, unless it was down too briefly for the game to see.
+        const NSUInteger left_index = capture_it->control_index;
+        if (left_index < recent_action_press_times_.size() &&
+            current_time - capture_it->began_time >= TouchButtonTapHoldSeconds()) {
+          recent_action_press_times_[left_index] = 0.0;
+        }
+        capture_it->control_index = static_cast<NSUInteger>(target.primary);
+        capture_it->anchor_point = new_point;
+        capture_it->began_time = current_time;
+        [self playPressHaptic];
+      } else if (chord != NSNotFound && chord != capture_it->chord_control_index) {
+        [self playPressHaptic];
+      }
+      capture_it->chord_control_index = target.primary >= 0 ? chord : NSNotFound;
+    }
+
     const xe::hid::touch::IOSTouchControlDefinition& control = controls[capture_it->control_index];
     TouchCaptureState behavior_capture = *capture_it;
     behavior_capture.current_point = new_point;
@@ -5030,8 +5184,12 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
                                              current_time);
     const CGPoint delta = CGPointMake(new_point.x - capture_it->current_point.x,
                                       new_point.y - capture_it->current_point.y);
+    // From the touch's own sample times: when events arrive is not when the finger moved.
+    const NSTimeInterval touch_time = touch.timestamp;
     const CFTimeInterval elapsed_seconds =
-        std::max(current_time - capture_it->last_motion_time, 1.0 / 240.0);
+        capture_it->last_touch_timestamp > 0.0 && touch_time > capture_it->last_touch_timestamp
+            ? touch_time - capture_it->last_touch_timestamp
+            : std::max(current_time - capture_it->last_motion_time, 1.0 / 240.0);
     const xe::hid::touch::IOSTouchAnalogOutput primary_output = EffectiveControlDragOutput(control);
     if (primary_output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
       [self
@@ -5052,6 +5210,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     }
     capture_it->current_point = new_point;
     capture_it->last_motion_time = current_time;
+    capture_it->last_touch_timestamp = touch_time;
   }
 
   if (editing_controls_enabled_) {
@@ -5120,7 +5279,17 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
       const xe::hid::touch::IOSTouchRect& frame = resolved_control_frames_[control_index];
       switch (control.type) {
         case xe::hid::touch::IOSTouchControlType::kActionButton: {
-          const bool ended_inside = TouchControlContainsPoint(control, frame, release_point);
+          if (capture_it->dpad_cross_capture) {
+            for (int slot = 0; slot < 4; ++slot) {
+              const int arrow = capture_it->dpad_cross.arrows[slot];
+              if ((capture_it->dpad_directions & (1 << slot)) && arrow >= 0 &&
+                  static_cast<size_t>(arrow) < recent_action_press_times_.size()) {
+                recent_action_press_times_[arrow] = current_time;
+              }
+            }
+            break;
+          }
+          const bool ended_inside = TouchControlHitContainsPoint(control, frame, release_point);
           if (xe::hid::touch::TouchControlUsesDeferredPrimaryTap(control) &&
               control_index < recent_action_press_times_.size()) {
             const TouchInteractionBehaviorState secondary_behavior_state =

@@ -88,7 +88,7 @@ xe::hid::touch::IOSTouchControlDefinition MakeOfficialTouchMoveStick(
       xe::hid::touch::CreateDefaultIOSTouchControlDefinition(
           xe::hid::touch::IOSTouchControlType::kMoveStick);
   control.normalized_frame = frame;
-  control.activation_radius = 0.46f;
+  control.activation_radius = 0.33f;
   control.analog_tuning.activation_radius = control.activation_radius;
   control.visual_opacity = 0.78f;
   control.move_with_dpad_ring = move_with_dpad_ring;
