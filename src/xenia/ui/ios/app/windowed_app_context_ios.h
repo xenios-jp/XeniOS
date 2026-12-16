@@ -492,6 +492,13 @@ class IOSWindowedAppContext final : public WindowedAppContext {
       display_aspect_callback_(aspect);
     }
   }
+  // Whether the running game has a patch that fills the screen by itself.
+  void set_screen_fill_available_callback(std::function<bool()> callback) {
+    screen_fill_available_callback_ = std::move(callback);
+  }
+  bool IsScreenFillAvailable() const {
+    return screen_fill_available_callback_ && screen_fill_available_callback_();
+  }
 
   // Callback invoked when the view layout changes (rotation, resize, etc.).
   using LayoutChangedCallback = std::function<void()>;
@@ -623,6 +630,7 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   PresentLetterboxSetter present_letterbox_setter_;
   GuestDisplayAspectRatioCallback guest_display_aspect_ratio_callback_;
   DisplayAspectCallback display_aspect_callback_;
+  std::function<bool()> screen_fill_available_callback_;
   LayoutChangedCallback layout_changed_callback_;
   EmulationPauseCallback emulation_pause_callback_;
   LiveSettingsApplyCallback live_settings_apply_callback_;

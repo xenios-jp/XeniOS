@@ -228,6 +228,11 @@ struct IOSTouchLayoutModel {
   std::string display_name;
   std::string author;
   std::string base_template;
+  // Upright frames are placed in the controls area below the game picture and
+  // sized in one unit for width and height (see TouchUprightControlsSpaces),
+  // instead of across the whole screen. Layouts saved before this keep the old
+  // meaning.
+  bool portrait_controls_area = false;
   std::vector<IOSTouchControlDefinition> controls;
 };
 

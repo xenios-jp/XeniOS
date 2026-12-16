@@ -27,6 +27,7 @@ namespace ui {
 namespace {
 constexpr uint32_t kBaseDrawableHeight = 720;
 constexpr double kDefaultDrawableAspect = 16.0 / 9.0;
+constexpr double kMaxDrawableHeight = 4096.0;
 
 double GetUIViewDrawableAspect(UIView* view, CGRect bounds) {
   if ([view respondsToSelector:@selector(xeniaDrawableAspectRatio)]) {
@@ -68,8 +69,26 @@ bool GetUIViewFixedDrawableSize(UIView* view, uint32_t& width_out,
       drawable_height = uint32_t(std::llround(configured_height));
     }
   }
-  width_out = std::max<uint32_t>(1, uint32_t(std::llround(drawable_height * aspect)));
-  height_out = drawable_height;
+  double width = drawable_height * aspect;
+  double height = drawable_height;
+  if (aspect < kDefaultDrawableAspect) {
+    // A shape narrower than 16:9 keeps the 720p-class width, not 720 rows: at
+    // 720 rows an upright phone's picture would be about 330 pixels wide.
+    // Never wider than the view has pixels for.
+    CGFloat scale = view.window.screen.nativeScale;
+    if (scale <= 0.0) {
+      scale = view.contentScaleFactor > 0.0 ? view.contentScaleFactor : 1.0;
+    }
+    const double view_width = static_cast<double>(bounds.size.width * scale);
+    width = std::max(width, std::min(drawable_height * kDefaultDrawableAspect, view_width));
+    height = width / aspect;
+    if (height > kMaxDrawableHeight) {
+      width *= kMaxDrawableHeight / height;
+      height = kMaxDrawableHeight;
+    }
+  }
+  width_out = std::max<uint32_t>(1, uint32_t(std::llround(width)));
+  height_out = std::max<uint32_t>(1, uint32_t(std::llround(height)));
   return true;
 }
 }  // namespace

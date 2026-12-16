@@ -2163,6 +2163,9 @@ static bool XeJITUsable() {
   self.inGameMenuOverlay.graphicsHandler = ^{
     [unsafe_self presentQuickSettings];
   };
+  self.inGameMenuOverlay.screenFillToggleHandler = ^{
+    [unsafe_self toggleScreenFill];
+  };
   self.inGameMenuOverlay.pauseEmulatorHandler = ^{
     [unsafe_self setEmulationPausedByUser:!unsafe_self.inGameMenuOverlay.emulatorPaused];
   };
@@ -2180,6 +2183,32 @@ static bool XeJITUsable() {
 
 - (void)refreshInGameDisplayMenu {
   self.inGameMenuOverlay.displayMenu = [self buildInGameDisplayMenu];
+  [self refreshInGameScreenFillState];
+}
+
+// The game area on the device's own screen is upright.
+- (BOOL)isGameAreaPortrait {
+  return self.view.bounds.size.height >= self.view.bounds.size.width;
+}
+
+- (void)refreshInGameScreenFillState {
+  XeniaIOSScreenFillState state = XeniaIOSScreenFillStateUnavailable;
+  if (self.appContext && self.appContext->IsScreenFillAvailable()) {
+    state = XeniaIOSScreenFillEnabled([self isGameAreaPortrait]) ? XeniaIOSScreenFillStateFill
+                                                                 : XeniaIOSScreenFillStateOriginal;
+  }
+  if (self.inGameMenuOverlay.screenFillState != state) {
+    self.inGameMenuOverlay.screenFillState = state;
+  }
+}
+
+// One tap on the Display tile: fill the screen, or the game's own 16:9 picture. Remembered
+// for upright and for sideways screens separately.
+- (void)toggleScreenFill {
+  const BOOL portrait = [self isGameAreaPortrait];
+  XeniaIOSSetScreenFillEnabled(portrait, !XeniaIOSScreenFillEnabled(portrait));
+  [self applyMetalViewLayout];
+  [self refreshInGameScreenFillState];
 }
 
 - (void)toggleInGameMenuTapped:(UITapGestureRecognizer*)recognizer {
@@ -5827,17 +5856,46 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   }
   const CGFloat guest_aspect = [self currentGuestDisplayAspectRatio];
   const CGFloat parent_aspect = parent.size.width / MAX(parent.size.height, 1.0);
+  const BOOL upright_device = !on_external_display && parent.size.height >= parent.size.width;
   if (self.appContext) {
-    // Screen-fill patches fit the game to this area.
-    self.appContext->NotifyDisplayAspect(double(parent_aspect));
+    // Screen-fill patches fit the game to this area, unless the user chose the game's own
+    // 16:9 picture for this way of holding the device. Upright, to the height the user chose.
+    const BOOL fill =
+        on_external_display || XeniaIOSScreenFillEnabled(parent.size.height >= parent.size.width);
+    CGFloat fill_aspect = parent_aspect;
+    if (upright_device) {
+      fill_aspect = XeniaIOSUprightFillAspect(parent.size, XeniaIOSUprightFillHeight());
+    }
+    self.appContext->NotifyDisplayAspect(fill ? double(fill_aspect) : 16.0 / 9.0);
   }
-  const XeniaIOSWindowScalingMode mode = [self currentWindowScalingMode];
+  // The Display tile shows the choice for the way the device is held now.
+  [self refreshInGameScreenFillState];
+  XeniaIOSWindowScalingMode mode = [self currentWindowScalingMode];
+  // The picture keeps its shape, whatever the Scaling choice, where stretching or cropping it
+  // to the screen has no use: on an upright screen, where a 16:9 picture would be stretched to
+  // two and a half times its height or cropped to a strip, and for a game that fills the
+  // screen by itself, whose Fill / 16:9 switch decides.
+  if (upright_device || (self.appContext && self.appContext->IsScreenFillAvailable())) {
+    mode = XeniaIOSWindowScalingModeFit;
+  }
   if (mode == XeniaIOSWindowScalingModeStretch && [self isPresentLetterboxEnabled]) {
     [self setPresentLetterboxEnabled:NO];
   }
   self.metalView.xeniaDrawableAspectRatio =
       mode == XeniaIOSWindowScalingModeStretch ? parent_aspect : guest_aspect;
-  // The portrait position offset is for the device screen only.
+  // Upright, a picture that does not fill the screen sits at the top, under the status area:
+  // the built-in touch layouts keep their upright controls in the lower half. The user's own
+  // placement of the picture wins. For the device screen only.
+  if (!on_external_display && mode == XeniaIOSWindowScalingModeFit &&
+      parent.size.height >= parent.size.width) {
+    const CGRect centred = XeniaIOSMetalViewFrameForParent(parent, guest_aspect, mode, CGPointZero);
+    const CGFloat slack_y = parent.size.height - centred.size.height;
+    CGPoint default_offset = CGPointZero;
+    if (slack_y > 1.0) {
+      default_offset.y = -1.0 + 2.0 * self.view.safeAreaInsets.top / slack_y;
+    }
+    XeniaIOSSetDefaultPortraitWindowOffset(default_offset);
+  }
   CGRect frame = XeniaIOSMetalViewFrameForParent(
       parent, guest_aspect, mode,
       on_external_display ? CGPointZero : XeniaIOSCurrentPortraitWindowOffset());
@@ -5845,6 +5903,14 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   if (!CGRectEqualToRect(self.metalView.frame, frame)) {
     self.metalView.frame = frame;
   }
+  // The built-in touch layouts keep their upright controls below the picture.
+  if (self.touchControlsOverlay) {
+    self.touchControlsOverlay.pictureFrame =
+        on_external_display ? CGRectZero
+                            : [self.touchControlsOverlay convertRect:frame fromView:self.view];
+    [self.touchControlsOverlay layoutIfNeeded];
+  }
+  [self.windowPositionOverlay setNeedsLayout];
   // On an external display, draw at the display's own resolution (capped at
   // 2160 rows) rather than the 720-row default, so the TV doesn't upscale it.
   CGFloat drawable_height = 0.0;
@@ -6086,9 +6152,15 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   // Portrait position controls are only meaningful in portrait + Fit mode where
   // there's actual slack to drag the surface within.
   const BOOL is_portrait = self.view.bounds.size.height >= self.view.bounds.size.width;
-  const BOOL position_available = is_portrait && current_mode == XeniaIOSWindowScalingModeFit;
+  // Upright, the picture always keeps its shape (see -applyMetalViewLayout), whatever the
+  // Scaling choice.
+  const BOOL position_available = is_portrait;
+  const BOOL resizable = self.appContext && self.appContext->IsScreenFillAvailable();
   UIAction* position_action =
-      [UIAction actionWithTitle:NSLocalizedString(@"Position in Portrait...", @"Display menu item")
+      [UIAction actionWithTitle:resizable ? NSLocalizedString(@"Size and Position in Portrait...",
+                                                              @"Display menu item")
+                                          : NSLocalizedString(@"Position in Portrait...",
+                                                              @"Display menu item")
                           image:[UIImage systemImageNamed:@"hand.draw"]
                      identifier:nil
                         handler:^(__unused UIAction* action) {
@@ -6122,6 +6194,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 
 - (void)resetWindowPosition {
   XeniaIOSResetPortraitWindowOffset();
+  XeniaIOSSetUprightFillHeight(1.0);
   [self.view setNeedsLayout];
   [self.view layoutIfNeeded];
 }
@@ -6147,6 +6220,17 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   [overlay release];
 
   __unsafe_unretained XeniaViewController* unsafe_self = self;
+  // A game that fills the screen by itself can be shown at any height between its 16:9
+  // picture and the whole screen; it draws at exactly that shape.
+  self.windowPositionOverlay.allowsResize =
+      self.appContext && self.appContext->IsScreenFillAvailable() && [self isGameAreaPortrait];
+  self.windowPositionOverlay.resizeHandler = ^(CGFloat picture_height) {
+    XeniaIOSSetUprightFillHeight(
+        XeniaIOSUprightFillHeightForPictureHeight(unsafe_self.view.bounds.size, picture_height));
+    XeniaIOSSetScreenFillEnabled(YES, YES);
+    [unsafe_self applyMetalViewLayout];
+    [unsafe_self refreshInGameScreenFillState];
+  };
   [self.windowPositionOverlay beginInView:self.view
                                 metalView:self.metalView
                                completion:^{

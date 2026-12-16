@@ -91,15 +91,101 @@ xe::hid::touch::IOSTouchLayoutSpace TouchSafeAreaSpaceForView(UIView* view) {
   };
 }
 
+void TouchUprightControlsSpaces(CGRect bounds, UIEdgeInsets safe_insets, CGRect picture,
+                                xe::hid::touch::IOSTouchLayoutSpace* position_space,
+                                xe::hid::touch::IOSTouchLayoutSpace* size_space) {
+  const CGFloat width = MAX(bounds.size.width, 1.0);
+  const CGFloat bottom = CGRectGetMaxY(bounds) - safe_insets.bottom;
+  const CGFloat top_limit = CGRectGetMinY(bounds) + safe_insets.top;
+  const CGFloat picture_bottom =
+      CGRectIsEmpty(picture) ? top_limit : MAX(CGRectGetMaxY(picture), top_limit);
+  const CGFloat available = MAX(bottom - picture_bottom, 0.0);
+  // As big as on the reference phone scaled to the screen's width, up to 1.3 times (an iPad's
+  // points are bigger than a phone's), and smaller, down to 0.8 of that, to stay below the
+  // picture. When even that does not fit (a tall picture, a square screen), the controls lie
+  // over the picture's lower part, growing back to full size as the space below shrinks
+  // (a picture filling the whole screen has them at full size, as before).
+  const CGFloat full_scale = MIN(width / kTouchUprightDesignWidth, 1.3);
+  const CGFloat least_scale = 0.8 * full_scale;
+  const CGFloat least_height = kTouchUprightDesignHeight * least_scale;
+  CGFloat scale = full_scale;
+  if (available >= least_height) {
+    scale = MIN(available / kTouchUprightDesignHeight, full_scale);
+  } else {
+    scale = least_scale + (full_scale - least_scale) * (1.0 - available / least_height);
+  }
+  // Room left over spreads the controls a little, then they keep to the bottom.
+  const CGFloat area_height = std::clamp<CGFloat>(available, kTouchUprightDesignHeight * scale,
+                                                  kTouchUprightDesignHeight * scale * 1.15);
+  if (position_space) {
+    *position_space = xe::hid::touch::IOSTouchLayoutSpace{
+        static_cast<float>(CGRectGetMinX(bounds) + safe_insets.left),
+        static_cast<float>(bottom - area_height),
+        static_cast<float>(MAX(width - safe_insets.left - safe_insets.right, 1.0)),
+        static_cast<float>(area_height),
+    };
+  }
+  if (size_space) {
+    *size_space = xe::hid::touch::IOSTouchLayoutSpace{
+        0.0f,
+        0.0f,
+        static_cast<float>(kTouchUprightDesignWidth * scale),
+        static_cast<float>(kTouchUprightDesignHeight * scale),
+    };
+  }
+}
+
+xe::hid::touch::IOSTouchRect TouchUprightAreaFrameFromScreenFrame(
+    const xe::hid::touch::IOSTouchRect& screen_frame) {
+  constexpr float kScreen = static_cast<float>(kTouchUprightDesignScreenHeight);
+  constexpr float kTop = static_cast<float>(kTouchUprightDesignAreaTop);
+  constexpr float kHeight = static_cast<float>(kTouchUprightDesignHeight);
+  return xe::hid::touch::IOSTouchRect{
+      screen_frame.x,
+      (screen_frame.y * kScreen - kTop) / kHeight,
+      screen_frame.width,
+      screen_frame.height * kScreen / kHeight,
+  };
+}
+
+namespace {
+
+// The overlay answers for the controls area: only it knows the layout and where the picture
+// is. Swipe-to-look zones keep the whole screen.
+bool UprightAreaSpacesForView(UIView* view, xe::hid::touch::IOSTouchControlType control_type,
+                              xe::hid::touch::IOSTouchLayoutSpace* position_space,
+                              xe::hid::touch::IOSTouchLayoutSpace* size_space) {
+  if (control_type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone ||
+      !TouchOverlayIsPortraitForView(view) ||
+      ![view conformsToProtocol:@protocol(XeniaTouchUprightAreaProvider)]) {
+    return false;
+  }
+  id<XeniaTouchUprightAreaProvider> provider = (id<XeniaTouchUprightAreaProvider>)view;
+  if (![provider xeniaTouchUsesUprightControlsArea]) {
+    return false;
+  }
+  TouchUprightControlsSpaces(view.bounds, view.safeAreaInsets, [provider xeniaTouchPictureFrame],
+                             position_space, size_space);
+  return true;
+}
+
+}  // namespace
+
 xe::hid::touch::IOSTouchLayoutSpace TouchControlPositionSpaceForControlType(
     UIView* view, xe::hid::touch::IOSTouchControlType control_type) {
-  static_cast<void>(control_type);
+  xe::hid::touch::IOSTouchLayoutSpace position_space;
+  if (UprightAreaSpacesForView(view, control_type, &position_space, nullptr)) {
+    return position_space;
+  }
   return TouchLayoutSpaceForView(view);
 }
 
 xe::hid::touch::IOSTouchLayoutSpace TouchControlSizeSpaceForControlType(
     UIView* view, xe::hid::touch::IOSTouchControlType control_type) {
-  static_cast<void>(control_type);
+  xe::hid::touch::IOSTouchLayoutSpace size_space;
+  if (UprightAreaSpacesForView(view, control_type, nullptr, &size_space)) {
+    return size_space;
+  }
   return TouchLayoutSpaceForView(view);
 }
 

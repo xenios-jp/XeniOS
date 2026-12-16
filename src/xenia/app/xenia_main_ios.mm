@@ -94,6 +94,7 @@
 #include "xenia/kernel/util/object_table.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/patcher/patch_db.h"
+#include "xenia/patcher/patcher.h"
 
 DECLARE_bool(present_letterbox);
 
@@ -828,6 +829,10 @@ bool EmulatorAppIOS::OnInitialize() {
     if (emulator_) {
       emulator_->SetDisplayAspect(aspect);
     }
+  });
+  ios_context.set_screen_fill_available_callback([this]() {
+    auto* patcher = emulator_ ? emulator_->patcher() : nullptr;
+    return patcher && patcher->HasFillPatches();
   });
   ios_context.set_guest_display_aspect_ratio_callback([this]() {
     auto* graphics_system = emulator_ ? emulator_->graphics_system() : nullptr;
@@ -2070,6 +2075,7 @@ void EmulatorAppIOS::OnDestroy() {
   ios_context.set_present_letterbox_getter({});
   ios_context.set_present_letterbox_setter({});
   ios_context.set_guest_display_aspect_ratio_callback({});
+  ios_context.set_screen_fill_available_callback({});
   {
     std::lock_guard<std::mutex> lock(launch_mutex_);
     queued_launch_path_.reset();

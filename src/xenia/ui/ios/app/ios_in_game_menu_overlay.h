@@ -33,6 +33,15 @@ typedef NS_ENUM(NSInteger, XeniaIOSInGameMenuAction) {
 @class XeniaLiveFriend;
 @class XeniaLiveInvite;
 
+// What the Display tile is. For a game that fills the screen by itself, a tap
+// switches between filling and the game's own 16:9 picture, and touch and hold
+// opens the display menu; for any other game the tile opens the display menu.
+typedef NS_ENUM(NSInteger, XeniaIOSScreenFillState) {
+  XeniaIOSScreenFillStateUnavailable = 0,
+  XeniaIOSScreenFillStateFill,
+  XeniaIOSScreenFillStateOriginal,
+};
+
 @interface XeniaIOSInGameMenuOverlay : UIView
 
 @property(nonatomic, copy) void (^resumeHandler)(void);
@@ -45,6 +54,8 @@ typedef NS_ENUM(NSInteger, XeniaIOSInGameMenuAction) {
 // Leaves a game the dashboard started for the dashboard (see exitsToDashboard).
 @property(nonatomic, copy) void (^exitToDashboardHandler)(void);
 @property(nonatomic, copy) void (^graphicsHandler)(void);
+@property(nonatomic, copy) void (^screenFillToggleHandler)(void);
+@property(nonatomic) XeniaIOSScreenFillState screenFillState;
 @property(nonatomic, copy) void (^pauseEmulatorHandler)(void);
 // Game invites and friend requests waiting; shown beside "Friends".
 @property(nonatomic) NSInteger friendsAttentionCount;

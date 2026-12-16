@@ -18,6 +18,12 @@
 
 #include "xenia/hid/touch/touch_layout_ios.h"
 
+// A view that shows a touch layout and knows where the game picture is.
+@protocol XeniaTouchUprightAreaProvider <NSObject>
+- (BOOL)xeniaTouchUsesUprightControlsArea;
+- (CGRect)xeniaTouchPictureFrame;
+@end
+
 namespace xe {
 namespace ui {
 
@@ -56,6 +62,24 @@ struct TouchEditSnapResult {
 };
 
 CGRect CGRectFromTouchRect(const xe::hid::touch::IOSTouchRect& rect);
+
+// Upright layouts marked `portrait_controls_area` are drawn for a reference
+// phone (402 x 874 points, the 16:9 picture under the status area, the
+// controls in the 552-point area below it) and placed on any screen in the
+// area below the picture: x and y are fractions of that area, width and height
+// fractions of the reference area scaled by one factor, so a circle stays a
+// circle on every screen. `picture` is the game picture in `bounds`.
+constexpr CGFloat kTouchUprightDesignWidth = 402.0;
+constexpr CGFloat kTouchUprightDesignHeight = 552.0;
+constexpr CGFloat kTouchUprightDesignScreenHeight = 874.0;
+constexpr CGFloat kTouchUprightDesignAreaTop = 288.0;
+void TouchUprightControlsSpaces(CGRect bounds, UIEdgeInsets safe_insets, CGRect picture,
+                                xe::hid::touch::IOSTouchLayoutSpace* position_space,
+                                xe::hid::touch::IOSTouchLayoutSpace* size_space);
+// Converts an upright frame authored over the whole reference phone screen to
+// the controls area (for the built-in layouts).
+xe::hid::touch::IOSTouchRect TouchUprightAreaFrameFromScreenFrame(
+    const xe::hid::touch::IOSTouchRect& screen_frame);
 bool TouchOverlayIsPortraitForView(UIView* view);
 xe::hid::touch::IOSTouchLayoutSpace TouchLayoutSpaceForView(UIView* view);
 xe::hid::touch::IOSTouchLayoutSpace TouchSafeAreaSpaceForView(UIView* view);

@@ -23,7 +23,24 @@ typedef NS_ENUM(NSInteger, XeniaIOSWindowScalingMode) {
 XeniaIOSWindowScalingMode XeniaIOSCurrentWindowScalingMode(void);
 void XeniaIOSSetCurrentWindowScalingMode(XeniaIOSWindowScalingMode mode);
 
+// Whether a game that can fill the screen by itself does so, or shows its own
+// 16:9 picture. Kept apart for upright and sideways screens; on unless turned off.
+BOOL XeniaIOSScreenFillEnabled(BOOL portrait);
+void XeniaIOSSetScreenFillEnabled(BOOL portrait, BOOL enabled);
+
+// Upright, how tall a game that fills the screen by itself is shown: from its 16:9 height (0)
+// to the whole screen (1, the default). The game draws at exactly that shape.
+CGFloat XeniaIOSUprightFillHeight(void);
+void XeniaIOSSetUprightFillHeight(CGFloat height);
+// The width / height of that picture on an upright screen of `parent` size.
+CGFloat XeniaIOSUprightFillAspect(CGSize parent, CGFloat height);
+// The height choice for a picture `picture_height` points tall on that screen.
+CGFloat XeniaIOSUprightFillHeightForPictureHeight(CGSize parent, CGFloat picture_height);
+
+// Where the upright picture sits: the user's own placement, or the default the view
+// controller last set (the top of the screen when the touch controls fit below it).
 CGPoint XeniaIOSCurrentPortraitWindowOffset(void);
+void XeniaIOSSetDefaultPortraitWindowOffset(CGPoint offset);
 void XeniaIOSSetPortraitWindowOffset(CGPoint offset);
 void XeniaIOSResetPortraitWindowOffset(void);
 

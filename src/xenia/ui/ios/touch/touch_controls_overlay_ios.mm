@@ -140,7 +140,8 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
 }  // namespace
 
 @interface XeniaTouchControlsOverlayView () <XeniaTouchOverlayEditChromeIOSDelegate,
-                                             XeniaTouchEditCommandBarDelegate>
+                                             XeniaTouchEditCommandBarDelegate,
+                                             XeniaTouchUprightAreaProvider>
 
 - (void)finalizeTouches:(NSSet<UITouch*>*)touches cancelled:(BOOL)cancelled;
 - (BOOL)copySelectedAnalogTuningForPanel:(xe::hid::touch::IOSTouchAnalogTuning*)tuning
@@ -5151,6 +5152,22 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
 
 - (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)__unused event {
   [self finalizeTouches:touches cancelled:YES];
+}
+
+- (void)setPictureFrame:(CGRect)pictureFrame {
+  if (CGRectEqualToRect(_pictureFrame, pictureFrame)) {
+    return;
+  }
+  _pictureFrame = pictureFrame;
+  [self setNeedsLayout];
+}
+
+- (BOOL)xeniaTouchUsesUprightControlsArea {
+  return runtime_model_ && runtime_model_->layout().portrait_controls_area;
+}
+
+- (CGRect)xeniaTouchPictureFrame {
+  return _pictureFrame;
 }
 
 - (void)layoutSubviews {

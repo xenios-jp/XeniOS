@@ -16,6 +16,12 @@
 
 @interface XeniaIOSWindowPositionOverlay : UIView
 
+// Upright, for a game that fills the screen by itself: a bar on the picture's bottom edge sets
+// its height. While dragging, an outline shows the new size; on release `resizeHandler` gets
+// the new height in points (the game is then asked for that shape).
+@property(nonatomic, assign) BOOL allowsResize;
+@property(nonatomic, copy) void (^resizeHandler)(CGFloat pictureHeight);
+
 - (void)beginInView:(UIView*)view
           metalView:(UIView*)metalView
          completion:(void (^)(void))completion;

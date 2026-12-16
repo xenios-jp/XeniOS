@@ -814,6 +814,9 @@ toml::table EncodeIOSTouchLayoutModel(const IOSTouchLayoutModel& layout) {
   table.insert_or_assign("display_name", layout.display_name);
   table.insert_or_assign("author", layout.author);
   table.insert_or_assign("base_template", layout.base_template);
+  if (layout.portrait_controls_area) {
+    table.insert_or_assign("portrait_controls_area", true);
+  }
 
   toml::array controls_array;
   for (const auto& control : layout.controls) {
@@ -902,6 +905,13 @@ bool ApplyIOSTouchLayoutModel(const toml::table& table,
   }
   if (auto value = table["base_template"].value<std::string>()) {
     layout->base_template = *value;
+  }
+  // A layout that brings its own controls brings their meaning too; without
+  // the key, they were saved before the controls area existed.
+  if (auto value = table["portrait_controls_area"].value<bool>()) {
+    layout->portrait_controls_area = *value;
+  } else if (table["controls"].as_array()) {
+    layout->portrait_controls_area = false;
   }
 
   const toml::array* controls_array = table["controls"].as_array();

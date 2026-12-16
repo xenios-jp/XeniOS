@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "xenia/config.h"
+#include "xenia/ui/ios/touch/touch_overlay_geometry_ios.h"
 #include "xenia/ui/ios/touch/touch_overlay_style_ios.h"
 
 namespace xe {
@@ -152,13 +153,18 @@ xe::hid::touch::IOSTouchControlDefinition MakeOfficialTouchActionButton(
   return control;
 }
 
-void AddTopSystemButtons(xe::hid::touch::IOSTouchLayoutModel* layout) {
+// Upright, the game picture sits at the top of the screen (the top 46% on the squarest
+// screens), so every upright frame is in the lower half: Pause, Back, Start and the bumpers
+// share one row at the halfway line, above the main controls. `beside_dpad` keeps that row
+// to the right of a D-pad.
+void AddTopSystemButtons(xe::hid::touch::IOSTouchLayoutModel* layout, bool beside_dpad = false) {
   using namespace xe::hid::touch;
   AddOfficialTouchControl(
       layout,
       MakeOfficialTouchPauseButton(IOSTouchRect{0.040f, 0.045f, 0.120f,
                                                 0.112f}),
-      IOSTouchRect{0.055f, 0.025f, 0.180f, 0.058f});
+      beside_dpad ? IOSTouchRect{0.385f, 0.500f, 0.100f, 0.058f}
+                  : IOSTouchRect{0.055f, 0.500f, 0.180f, 0.058f});
   AddOfficialTouchControl(
       layout,
       MakeOfficialTouchActionButton("back_button", IOSTouchAction::kBack,
@@ -166,7 +172,8 @@ void AddTopSystemButtons(xe::hid::touch::IOSTouchLayoutModel* layout) {
                                                  0.112f},
                                     250, IOSTouchTintStyle::kSlate,
                                     IOSTouchControlShape::kRoundedRect),
-      IOSTouchRect{0.385f, 0.025f, 0.100f, 0.052f});
+      beside_dpad ? IOSTouchRect{0.490f, 0.503f, 0.095f, 0.052f}
+                  : IOSTouchRect{0.300f, 0.503f, 0.100f, 0.052f});
   AddOfficialTouchControl(
       layout,
       MakeOfficialTouchActionButton("start_button", IOSTouchAction::kStart,
@@ -174,11 +181,12 @@ void AddTopSystemButtons(xe::hid::touch::IOSTouchLayoutModel* layout) {
                                                  0.112f},
                                     250, IOSTouchTintStyle::kSlate,
                                     IOSTouchControlShape::kRoundedRect),
-      IOSTouchRect{0.515f, 0.025f, 0.105f, 0.052f});
+      beside_dpad ? IOSTouchRect{0.590f, 0.503f, 0.100f, 0.052f}
+                  : IOSTouchRect{0.410f, 0.503f, 0.105f, 0.052f});
 }
 
-void AddShoulderPair(xe::hid::touch::IOSTouchLayoutModel* layout,
-                     float y = 0.055f) {
+void AddShoulderPair(xe::hid::touch::IOSTouchLayoutModel* layout, float y = 0.055f,
+                     bool beside_dpad = false) {
   using namespace xe::hid::touch;
   AddOfficialTouchControl(
       layout,
@@ -187,7 +195,8 @@ void AddShoulderPair(xe::hid::touch::IOSTouchLayoutModel* layout,
                                     IOSTouchRect{0.660f, y, 0.085f, 0.112f},
                                     242, IOSTouchTintStyle::kSky,
                                     IOSTouchControlShape::kRoundedRect),
-      IOSTouchRect{0.605f, 0.180f, 0.110f, 0.058f});
+      beside_dpad ? IOSTouchRect{0.695f, 0.500f, 0.095f, 0.058f}
+                  : IOSTouchRect{0.605f, 0.500f, 0.110f, 0.058f});
   AddOfficialTouchControl(
       layout,
       MakeOfficialTouchActionButton("right_bumper_button",
@@ -195,20 +204,24 @@ void AddShoulderPair(xe::hid::touch::IOSTouchLayoutModel* layout,
                                     IOSTouchRect{0.765f, y, 0.085f, 0.112f},
                                     243, IOSTouchTintStyle::kSky,
                                     IOSTouchControlShape::kRoundedRect),
-      IOSTouchRect{0.785f, 0.180f, 0.110f, 0.058f});
+      beside_dpad ? IOSTouchRect{0.800f, 0.500f, 0.100f, 0.058f}
+                  : IOSTouchRect{0.785f, 0.500f, 0.110f, 0.058f});
 }
 
-void AddFaceDiamond(xe::hid::touch::IOSTouchLayoutModel* layout, float center_x,
-                    float center_y, float width, float height,
-                    uint8_t base_priority = 236) {
+// Upright, the diamond's top (Y) is at `upright_top`; it is lower where the triggers share
+// the row under the bumpers, so RT stays clear of Y.
+void AddFaceDiamond(xe::hid::touch::IOSTouchLayoutModel* layout, float center_x, float center_y,
+                    float width, float height, uint8_t base_priority = 236,
+                    float upright_top = 0.580f) {
   using namespace xe::hid::touch;
+  const float t = upright_top;
   AddOfficialTouchControl(
       layout,
       MakeOfficialTouchActionButton("swap_button", IOSTouchAction::kButtonY,
                                     IOSTouchRect{center_x, center_y - height,
                                                  width, height},
                                     base_priority, IOSTouchTintStyle::kAmber),
-      IOSTouchRect{0.720f, 0.580f, 0.125f, 0.075f});
+      IOSTouchRect{0.720f, t, 0.125f, 0.075f});
   AddOfficialTouchControl(
       layout,
       MakeOfficialTouchActionButton("reload_button", IOSTouchAction::kButtonX,
@@ -216,7 +229,7 @@ void AddFaceDiamond(xe::hid::touch::IOSTouchLayoutModel* layout, float center_x,
                                                  center_y, width, height},
                                     base_priority + 1,
                                     IOSTouchTintStyle::kSky),
-      IOSTouchRect{0.610f, 0.670f, 0.125f, 0.075f});
+      IOSTouchRect{0.610f, t + 0.085f, 0.125f, 0.075f});
   AddOfficialTouchControl(
       layout,
       MakeOfficialTouchActionButton("melee_button", IOSTouchAction::kButtonB,
@@ -224,7 +237,7 @@ void AddFaceDiamond(xe::hid::touch::IOSTouchLayoutModel* layout, float center_x,
                                                  center_y, width, height},
                                     base_priority + 2,
                                     IOSTouchTintStyle::kRose),
-      IOSTouchRect{0.830f, 0.670f, 0.125f, 0.075f});
+      IOSTouchRect{0.830f, t + 0.085f, 0.125f, 0.075f});
   AddOfficialTouchControl(
       layout,
       MakeOfficialTouchActionButton("jump_button", IOSTouchAction::kButtonA,
@@ -232,7 +245,7 @@ void AddFaceDiamond(xe::hid::touch::IOSTouchLayoutModel* layout, float center_x,
                                                  width, height},
                                     base_priority + 3,
                                     IOSTouchTintStyle::kMint),
-      IOSTouchRect{0.720f, 0.760f, 0.125f, 0.075f});
+      IOSTouchRect{0.720f, t + 0.170f, 0.125f, 0.075f});
 }
 
 void AddDpadCross(xe::hid::touch::IOSTouchLayoutModel* layout, float x,
@@ -317,7 +330,7 @@ xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSFPSCompactLayoutModel() {
                                     244, IOSTouchTintStyle::kCoral,
                                     IOSTouchControlShape::kRoundedRect, true),
       IOSTouchRect{0.770f, 0.575f, 0.170f, 0.070f});
-  AddFaceDiamond(&layout, 0.760f, 0.585f, 0.065f, 0.115f);
+  AddFaceDiamond(&layout, 0.760f, 0.585f, 0.065f, 0.115f, 236, 0.660f);
   for (auto& control : layout.controls) {
     if (control.identifier == "melee_button") {
       control.secondary_behavior =
@@ -343,9 +356,9 @@ xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSFPSFullLayoutModel() {
                           IOSTouchRect{0.060f, 0.675f, 0.285f, 0.200f});
   AddOfficialTouchControl(&layout, MakeOfficialTouchLookBackdrop(),
                           IOSTouchRect{0.0f, 0.0f, 1.0f, 1.0f});
-  AddTopSystemButtons(&layout);
+  AddTopSystemButtons(&layout, true);
   AddDpadCross(&layout, 0.255f, 0.470f);
-  AddShoulderPair(&layout, 0.175f);
+  AddShoulderPair(&layout, 0.175f, true);
   AddOfficialTouchControl(
       &layout,
       MakeOfficialTouchActionButton("left_thumb_button",
@@ -366,12 +379,10 @@ xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSFPSFullLayoutModel() {
       IOSTouchRect{0.470f, 0.760f, 0.120f, 0.060f});
   AddOfficialTouchControl(
       &layout,
-      MakeOfficialTouchActionButton("aim_button", IOSTouchAction::kLeftTrigger,
-                                    IOSTouchRect{0.095f, 0.405f, 0.120f,
-                                                 0.110f},
-                                    240, IOSTouchTintStyle::kMint,
-                                    IOSTouchControlShape::kRoundedRect, true),
-      IOSTouchRect{0.080f, 0.575f, 0.170f, 0.070f});
+      MakeOfficialTouchActionButton(
+          "aim_button", IOSTouchAction::kLeftTrigger, IOSTouchRect{0.095f, 0.405f, 0.120f, 0.110f},
+          240, IOSTouchTintStyle::kMint, IOSTouchControlShape::kRoundedRect, true),
+      IOSTouchRect{0.385f, 0.575f, 0.170f, 0.070f});
   AddOfficialTouchControl(
       &layout,
       MakeOfficialTouchActionButton("fire_button",
@@ -381,7 +392,7 @@ xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSFPSFullLayoutModel() {
                                     244, IOSTouchTintStyle::kCoral,
                                     IOSTouchControlShape::kRoundedRect, true),
       IOSTouchRect{0.770f, 0.575f, 0.170f, 0.070f});
-  AddFaceDiamond(&layout, 0.780f, 0.560f, 0.065f, 0.115f);
+  AddFaceDiamond(&layout, 0.780f, 0.560f, 0.065f, 0.115f, 236, 0.660f);
   return layout;
 }
 
@@ -476,7 +487,7 @@ xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSDrivingLayoutModel() {
                                                  0.180f},
                                     240, IOSTouchTintStyle::kMint,
                                     IOSTouchControlShape::kRoundedRect),
-      IOSTouchRect{0.530f, 0.760f, 0.190f, 0.095f});
+      IOSTouchRect{0.530f, 0.845f, 0.190f, 0.095f});
   AddOfficialTouchControl(
       &layout,
       MakeOfficialTouchActionButton("throttle_button",
@@ -485,7 +496,7 @@ xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSDrivingLayoutModel() {
                                                  0.180f},
                                     244, IOSTouchTintStyle::kCoral,
                                     IOSTouchControlShape::kRoundedRect),
-      IOSTouchRect{0.770f, 0.760f, 0.190f, 0.095f});
+      IOSTouchRect{0.770f, 0.845f, 0.190f, 0.095f});
   AddFaceDiamond(&layout, 0.760f, 0.390f, 0.064f, 0.112f, 232);
   return layout;
 }
@@ -507,7 +518,7 @@ xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSMinimalStarterLayoutModel() {
       &layout,
       MakeOfficialTouchPauseButton(IOSTouchRect{0.040f, 0.050f, 0.110f,
                                                 0.112f}),
-      IOSTouchRect{0.055f, 0.025f, 0.180f, 0.058f});
+      IOSTouchRect{0.055f, 0.500f, 0.180f, 0.058f});
   AddOfficialTouchControl(
       &layout,
       MakeOfficialTouchActionButton("aim_button", IOSTouchAction::kLeftTrigger,
@@ -529,16 +540,13 @@ xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSMinimalStarterLayoutModel() {
                                     IOSTouchRect{0.780f, 0.705f, 0.070f,
                                                  0.120f},
                                     238, IOSTouchTintStyle::kMint),
-      IOSTouchRect{0.760f, 0.760f, 0.125f, 0.075f});
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton("fire_button",
-                                    IOSTouchAction::kRightTrigger,
-                                    IOSTouchRect{0.875f, 0.700f, 0.110f,
-                                                 0.135f},
-                                    244, IOSTouchTintStyle::kCoral,
-                                    IOSTouchControlShape::kRoundedRect, true),
-      IOSTouchRect{0.840f, 0.770f, 0.145f, 0.080f});
+      IOSTouchRect{0.700f, 0.760f, 0.125f, 0.075f});
+  AddOfficialTouchControl(&layout,
+                          MakeOfficialTouchActionButton(
+                              "fire_button", IOSTouchAction::kRightTrigger,
+                              IOSTouchRect{0.875f, 0.700f, 0.110f, 0.135f}, 244,
+                              IOSTouchTintStyle::kCoral, IOSTouchControlShape::kRoundedRect, true),
+                          IOSTouchRect{0.850f, 0.770f, 0.145f, 0.080f});
   return layout;
 }
 
@@ -670,10 +678,20 @@ xe::hid::touch::IOSTouchLayoutModel MakeTouchLayoutSeedModelForTable(
 
 xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSTouchLayoutModelForLocalID(
     const std::string& local_id) {
-  if (const auto* preset = FindOfficialTouchLayoutPreset(local_id)) {
-    return preset->factory();
+  const auto* preset = FindOfficialTouchLayoutPreset(local_id);
+  xe::hid::touch::IOSTouchLayoutModel layout =
+      preset ? preset->factory() : MakeOfficialIOSFPSCompactLayoutModel();
+  // The upright frames above are written for the whole reference phone screen; shown, they
+  // keep to the area below the picture and keep their shape on every screen.
+  for (auto& control : layout.controls) {
+    if (control.has_portrait_frame &&
+        control.type != xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
+      control.portrait_normalized_frame =
+          TouchUprightAreaFrameFromScreenFrame(control.portrait_normalized_frame);
+    }
   }
-  return MakeOfficialIOSFPSCompactLayoutModel();
+  layout.portrait_controls_area = true;
+  return layout;
 }
 
 xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSTouchLayoutModel() {

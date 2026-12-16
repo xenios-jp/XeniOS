@@ -12,13 +12,15 @@
 #import <GameController/GameController.h>
 
 #import "xenia/ui/ios/app/ios_online_panel.h"
-#import "xenia/ui/ios/shared/ios_live_social_bridge.h"
 #import "xenia/ui/ios/launcher/ios_game_art.h"
+#import "xenia/ui/ios/shared/ios_live_social_bridge.h"
 #import "xenia/ui/ios/shared/ios_microphone.h"
 #import "xenia/ui/ios/shared/ios_system_link.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
+
+#include "xenia/base/logging.h"
 
 @interface XeniaIOSInGameMenuOverlay ()
 - (UIStackView*)newRowWithButtons:(NSArray<UIButton*>*)buttons;
@@ -207,7 +209,7 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   _displayButton = [self newButtonWithTitle:NSLocalizedString(@"Display", @"In-game menu button")
                                   imageName:@"aspectratio"
                                  menuAction:XeniaIOSInGameMenuActionDisplay
-                                     action:nil];
+                                     action:@selector(displayPressed:)];
   _displayButton.showsMenuAsPrimaryAction = YES;
   _achievementsButton =
       [self newButtonWithTitle:NSLocalizedString(@"Achievements", @"In-game menu button")
@@ -347,6 +349,7 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   [_exitHandler release];
   [_exitToDashboardHandler release];
   [_graphicsHandler release];
+  [_screenFillToggleHandler release];
   [_pauseEmulatorHandler release];
   [_displayMenu release];
   [_panelWidthConstraint release];
@@ -1198,6 +1201,43 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
   if (_graphicsHandler) {
     _graphicsHandler();
   }
+}
+
+- (void)displayPressed:(UIButton*)__unused sender {
+  if (_screenFillState != XeniaIOSScreenFillStateUnavailable && _screenFillToggleHandler) {
+    _screenFillToggleHandler();
+  }
+}
+
+- (void)setScreenFillState:(XeniaIOSScreenFillState)state {
+  _screenFillState = state;
+  NSString* title = NSLocalizedString(@"Display", @"In-game menu button");
+  NSString* image_name = @"aspectratio";
+  NSString* hint = NSLocalizedString(@"Opens display scaling and position options.",
+                                     @"VoiceOver hint for the Display button");
+  if (state != XeniaIOSScreenFillStateUnavailable) {
+    const BOOL fill = state == XeniaIOSScreenFillStateFill;
+    title = fill ? NSLocalizedString(@"Screen: Fill",
+                                     @"In-game menu button: the game fills the screen; a tap "
+                                     @"switches to its own 16:9 picture")
+                 : NSLocalizedString(@"Screen: 16:9",
+                                     @"In-game menu button: the game shows its own 16:9 "
+                                     @"picture; a tap switches to filling the screen");
+    image_name = fill ? @"arrow.up.left.and.arrow.down.right" : @"rectangle.ratio.16.to.9";
+    hint = NSLocalizedString(@"Switches between filling the screen and the game's own 16:9 "
+                             @"picture. Touch and hold for more display options.",
+                             @"VoiceOver hint for the Display button of a game that fills "
+                             @"the screen");
+  }
+  UIButtonConfiguration* config = _displayButton.configuration;
+  config.title = title;
+  config.image = [UIImage systemImageNamed:image_name] ?: [UIImage systemImageNamed:@"aspectratio"];
+  _displayButton.configuration = config;
+  _displayButton.accessibilityLabel = title;
+  _displayButton.largeContentTitle = title;
+  _displayButton.accessibilityHint = hint;
+  // A tap toggles and touch and hold opens the menu, or a tap opens the menu.
+  _displayButton.showsMenuAsPrimaryAction = state == XeniaIOSScreenFillStateUnavailable;
 }
 
 - (void)friendsPressed:(UIButton*)__unused sender {

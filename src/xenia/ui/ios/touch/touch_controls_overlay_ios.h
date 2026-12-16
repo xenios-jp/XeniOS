@@ -42,6 +42,9 @@ class IOSTouchRuntimeModel;
 @property(nonatomic, copy) void (^layoutLibrarySetTitleDefaultHandler)(NSString* localID);
 @property(nonatomic, copy) void (^layoutLibrarySetGlobalDefaultHandler)(NSString* localID);
 @property(nonatomic, copy) void (^layoutLibraryFavoriteHandler)(NSString* localID, BOOL favorite);
+// Where the game picture is, in this view's coordinates. Upright, the built-in layouts keep
+// their controls in the area below it.
+@property(nonatomic, assign) CGRect pictureFrame;
 
 - (instancetype)initWithRuntimeModel:(xe::hid::touch::IOSTouchRuntimeModel*)runtime_model
     NS_DESIGNATED_INITIALIZER;

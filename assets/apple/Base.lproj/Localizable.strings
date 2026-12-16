@@ -1873,6 +1873,9 @@
 /* Hint while repositioning the game window */
 "Drag anywhere to reposition the game." = "Drag anywhere to reposition the game.";
 
+/* Hint while repositioning or resizing the upright game picture */
+"Drag to move. Drag the bar to resize." = "Drag to move. Drag the bar to resize.";
+
 /* VoiceOver label of a touch control edit button */
 "Duplicate" = "Duplicate";
 
@@ -4501,6 +4504,12 @@
 /* Section header in display settings */
 "Screen Mode" = "Screen Mode";
 
+/* In-game menu button: the game shows its own 16:9 picture; a tap switches to filling the screen */
+"Screen: 16:9" = "Screen: 16:9";
+
+/* In-game menu button: the game fills the screen; a tap switches to its own 16:9 picture */
+"Screen: Fill" = "Screen: Fill";
+
 /* compat report cells: label text */
 "Screenshot %ld" = "Screenshot %ld";
 
@@ -4820,6 +4829,9 @@
    system software view controller: label */
 "Size" = "Size";
 
+/* Display menu item */
+"Size and Position in Portrait..." = "Size and Position in Portrait...";
+
 /* Row subtitle in the touch control edit panel */
 "Slide while holding" = "Slide while holding";
 
@@ -5020,6 +5032,9 @@
 
 /* Profile page: button; %@ is a gamertag */
 "Switch to %@" = "Switch to %@";
+
+/* VoiceOver hint for the Display button of a game that fills the screen */
+"Switches between filling the screen and the game's own 16:9 picture. Touch and hold for more display options." = "Switches between filling the screen and the game's own 16:9 picture. Touch and hold for more display options.";
 
 /* launcher overlay view: accessibility hint */
 "Switches to StikDebug to enable JIT." = "Switches to StikDebug to enable JIT.";
