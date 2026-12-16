@@ -495,6 +495,41 @@ name = "P"
   fs::remove_all(dir);
 }
 
+TEST_CASE("A Mac never reads Xenia Edge's patches folder",
+          "[patcher][format]") {
+  namespace fs = std::filesystem;
+  using xe::patcher::kPatchesFolderName;
+#if XE_PLATFORM_MACCATALYST
+  CHECK(kPatchesFolderName == "xenios-patches");
+#else
+  CHECK(kPatchesFolderName == "patches");
+#endif
+  // Xenia Edge keeps its own patch files in <storage>/patches, which a Mac
+  // shares with the app.
+  const fs::path root = fs::temp_directory_path() / "xe_edge_folder_test";
+  fs::remove_all(root);
+  fs::create_directories(root / "patches");
+  std::ofstream(root / "patches" / "ABCD0030 - Edge Game.patch.toml") << R"(
+title_name = "Edge Game"
+title_id = "ABCD0030"
+hash = "0123456789ABCDEF"
+[[patch]]
+name = "Edge Squeeze"
+is_enabled = true
+    [[patch.be32]]
+    address = 0x82000000
+    value = 1
+)";
+  const auto files =
+      EnumeratePatchesForTitle(root / kPatchesFolderName, 0xABCD0030);
+  if (kPatchesFolderName == "patches") {
+    CHECK(files.size() == 1);
+  } else {
+    CHECK(files.empty());
+  }
+  fs::remove_all(root);
+}
+
 TEST_CASE("A module other than the executable gets its own build's patches",
           "[patcher][format]") {
   // A game of several modules is one file, each module's patches limited to

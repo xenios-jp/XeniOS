@@ -21,6 +21,8 @@
 #include <utility>
 #include <vector>
 
+#include "xenia/base/platform.h"
+
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wabsolute-value"
@@ -344,6 +346,15 @@ struct PatchSourceFile {
   PatchFileEntry entry;
   bool in_folder = false;  // From the patches folder, not the app's own.
 };
+
+// The folder in the storage root that holds the user's patch files. A Mac
+// shares its storage root with Xenia Edge, whose patch files are its own, so
+// there the app keeps a folder of its own beside Edge's and never reads Edge's.
+#if XE_PLATFORM_MACCATALYST
+inline constexpr std::string_view kPatchesFolderName = "xenios-patches";
+#else
+inline constexpr std::string_view kPatchesFolderName = "patches";
+#endif
 
 // The patch files of |title_id|: the bundled ones, each replaced whole by a
 // file of the same name in |patches_dir| (in its game folder or at the top),

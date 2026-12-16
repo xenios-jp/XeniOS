@@ -293,7 +293,7 @@ std::filesystem::path Emulator::patches_path() const {
   if (!cvars::patches_dir.empty()) {
     return cvars::patches_dir;
   }
-  return storage_root_ / "patches";
+  return storage_root_ / patcher::kPatchesFolderName;
 }
 
 Emulator::~Emulator() { Shutdown(); }

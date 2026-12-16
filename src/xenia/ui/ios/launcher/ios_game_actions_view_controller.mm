@@ -1317,7 +1317,7 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
                                                      @"Add its .patch.toml files to %@.",
                                                      @"game page: under Patches (Mac); "
                                                      @"%@ is a folder path"),
-                                                 [@((xe_get_ios_storage_root() / "patches").c_str())
+                                                 [@((xe_get_ios_storage_root() / xe::patcher::kPatchesFolderName).c_str())
                                                      stringByAbbreviatingWithTildeInPath]]
                                        : NSLocalizedString(
                                              @"Add its .patch.toml files to the patches "

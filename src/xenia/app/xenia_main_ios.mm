@@ -156,7 +156,7 @@ namespace app {
 namespace {
 
 std::filesystem::path IOSPatchesDirectory(const std::filesystem::path& storage_root) {
-  return storage_root / "patches";
+  return storage_root / patcher::kPatchesFolderName;
 }
 
 std::string DisplayNameForPatchFile(const patcher::PatchSourceFile& bundled) {
@@ -298,13 +298,12 @@ std::vector<patcher::PatchApplyState> LoadPatchStates(const std::filesystem::pat
   return states;
 }
 
-// The Documents patches folder, where Files shows the user's own patch files and the patch
-// switches write theirs, in the bundle's layout (<game>.patch.toml). A copy of a bundled game, or
-// any other *.patch.toml of the same game, is merged over it as the files are read
-// (patcher::EnumeratePatchesForTitle): the code is always this build's, the switches the user's.
-// The patch files of builds before 2.4 are all different, so a folder from then is set aside once,
-// untouched, and a new one started. The Mac app had no build before 2.4, and its storage is shared
-// with Xenia Edge, whose patches folder this is, so there it is never moved.
+// The Documents patches folder, where Files shows the user's own patch files, in the bundle's
+// layout (<game>/<game>.patch.toml), and switches.toml, the user's switches. A file there is used
+// whole in place of the bundled file of the same name; files an earlier version saved under other
+// names stay where they are, unread (patcher::EnumeratePatchesForTitle). The Mac app's storage is
+// shared with Xenia Edge, so there it uses a folder of its own (patcher::kPatchesFolderName) and
+// leaves Edge's patches folder alone.
 void PrepareIOSPatchesDirectory(const std::filesystem::path& storage_root) {
   std::error_code ec;
   std::filesystem::create_directories(IOSPatchesDirectory(storage_root), ec);
