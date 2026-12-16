@@ -1416,6 +1416,9 @@
 /* settings hub view controller: title */
 "Copy a game or add-on from Files." = "Copy a game or add-on from Files.";
 
+/* Alert button: copies the crash dump, stops the game */
+"Copy Crash Report" = "Copy Crash Report";
+
 /* Copy profile sheet: menu title */
 "Copy Game Saves To" = "Copy Game Saves To";
 
@@ -2930,6 +2933,9 @@
 /* Alert message after a crash in JIT code */
 "It crashed in the code XeniOS translated from the game (a JIT error). Start the game again; if it keeps crashing at the same place, share the log to help fix it." = "It crashed in the code XeniOS translated from the game (a JIT error). Start the game again; if it keeps crashing at the same place, share the log to help fix it.";
 
+/* Alert message: a guest thread crashed */
+"It hit an error it can't recover from, so it won't go on. Stop it to go back to the Library." = "It hit an error it can't recover from, so it won't go on. Stop it to go back to the Library.";
+
 /* Delete selected: reason */
 "It is in your library now." = "It is in your library now.";
 
@@ -3041,6 +3047,9 @@
 
 /* Online panel: party page */
 "Just you so far" = "Just you so far";
+
+/* Alert button: leaves the crashed game on screen */
+"Keep Open" = "Keep Open";
 
 /* zar conversion coordinator: title */
 "Keep Original" = "Keep Original";
@@ -5342,6 +5351,9 @@
 /* system link status view controller: state detail */
 "Still trying. Check your internet connection." = "Still trying. Check your internet connection.";
 
+/* Alert button: stops the crashed game */
+"Stop Game" = "Stop Game";
+
 /* Status while the game is being stopped */
 "Stopping game..." = "Stopping game...";
 
@@ -5671,6 +5683,9 @@
 
 /* Delete game: alert message */
 "The game couldn’t be removed." = "The game couldn’t be removed.";
+
+/* Alert title: a guest thread crashed */
+"The Game Crashed" = "The Game Crashed";
 
 /* Alert message: the game is not stopping */
 "The game is taking too long to stop. You can wait a little longer, or force-quit XeniOS from the app switcher and open it again." = "The game is taking too long to stop. You can wait a little longer, or force-quit XeniOS from the app switcher and open it again.";

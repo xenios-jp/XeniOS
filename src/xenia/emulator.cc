@@ -2685,6 +2685,7 @@ void Emulator::ReportGuestCrash(const std::string& crash_msg) {
   if (cvars::debug) {
     Pause();
   }
+  on_guest_crash(crash_msg);
 
   std::string crash_dlg = fmt::format(
       "The guest has crashed.\n\n"

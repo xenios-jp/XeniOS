@@ -77,6 +77,8 @@ class IOSWindowedAppContext;
 - (void)evaluateAutomaticStikDebugJITHandoffIfNeeded;
 - (void)presentGameLaunchFailureAlertWithMessage:(NSString*)message;
 - (void)presentGameStopStuckAlert;
+// A guest thread crashed: the game can't go on. Offers to stop it, with the crash report.
+- (void)presentGuestCrashAlertWithReport:(NSString*)report;
 
 // Returns the IOSTouchRuntimeModel owned by this controller. Used by the app
 // delegate to publish the runtime model into the iOS app context so the touch

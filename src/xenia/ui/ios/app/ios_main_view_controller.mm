@@ -7699,6 +7699,51 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   [presenter presentViewController:alert animated:YES completion:nil];
 }
 
+- (void)presentGuestCrashAlertWithReport:(NSString*)report {
+  if (!self.gameRunning || self.gameStopInProgress) {
+    return;
+  }
+  // One notice for the game, however many of its threads go down with it.
+  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
+  if ([presenter.view.accessibilityIdentifier isEqualToString:@"xe.guestCrash"]) {
+    return;
+  }
+  UIAlertController* alert = [UIAlertController
+      alertControllerWithTitle:NSLocalizedString(@"The Game Crashed",
+                                                 @"Alert title: a guest thread crashed")
+                       message:NSLocalizedString(@"It hit an error it can't recover from, so it "
+                                                 @"won't go on. Stop it to go back to the "
+                                                 @"Library.",
+                                                 @"Alert message: a guest thread crashed")
+                preferredStyle:UIAlertControllerStyleAlert];
+  alert.view.accessibilityIdentifier = @"xe.guestCrash";
+  UIAlertAction* stop = [UIAlertAction
+      actionWithTitle:NSLocalizedString(@"Stop Game", @"Alert button: stops the crashed game")
+                style:UIAlertActionStyleDefault
+              handler:^(__unused UIAlertAction* action) {
+                [self exitGameTapped:nil];
+              }];
+  [alert addAction:stop];
+  NSString* copied = [[report copy] autorelease];
+  [alert addAction:[UIAlertAction
+                       actionWithTitle:NSLocalizedString(
+                                           @"Copy Crash Report",
+                                           @"Alert button: copies the crash dump, stops the game")
+                                 style:UIAlertActionStyleDefault
+                               handler:^(__unused UIAlertAction* action) {
+                                 UIPasteboard.generalPasteboard.string = copied;
+                                 [self exitGameTapped:nil];
+                               }]];
+  [alert addAction:[UIAlertAction
+                       actionWithTitle:NSLocalizedString(
+                                           @"Keep Open",
+                                           @"Alert button: leaves the crashed game on screen")
+                                 style:UIAlertActionStyleCancel
+                               handler:nil]];
+  alert.preferredAction = stop;
+  [presenter presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)dealloc {
   [self.jitPollTimer invalidate];
   [self.frameRateCounter stop];

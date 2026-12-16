@@ -593,6 +593,9 @@ class Emulator {
   xe::Delegate<> on_title_name_change;
   // A user signed in or out, or moved between signed in locally and to Live.
   xe::Delegate<> on_signin_changed;
+  // A guest thread crashed and was halted; the title won't go on. The crash
+  // dump, as logged. Called on the crashed thread.
+  xe::Delegate<const std::string_view> on_guest_crash;
   xe::Delegate<> on_terminate;
   xe::Delegate<> on_exit;
 

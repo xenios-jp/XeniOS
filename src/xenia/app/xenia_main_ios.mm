@@ -962,6 +962,19 @@ bool EmulatorAppIOS::OnInitialize() {
   };
   emulator_->SetPatchStateHandler(patch_state_handler_);
   emulator_->SetDisplayAspect(display_aspect_);
+  // The crashed thread is halted for good, and with nothing on screen the game just looks stuck.
+  emulator_->on_guest_crash.AddListener([this](const std::string_view crash) {
+    @autoreleasepool {
+      NSString* report = [[[NSString alloc] initWithBytes:crash.data()
+                                                   length:crash.size()
+                                                 encoding:NSUTF8StringEncoding] autorelease];
+      dispatch_async(dispatch_get_main_queue(), ^{
+        auto& context = static_cast<ui::IOSWindowedAppContext&>(app_context());
+        XeniaViewController* controller = (XeniaViewController*)context.view_controller();
+        [controller presentGuestCrashAlertWithReport:report ?: @""];
+      });
+    }
+  });
   emulator_->on_fill_aspect_changed.AddListener([this](double) {
     // The view's frame follows the ratio the title draws at.
     static_cast<ui::IOSWindowedAppContext&>(app_context()).NotifyGuestDisplayAspectRatioChanged();
