@@ -106,6 +106,9 @@ class Patcher {
   // the title's Picture setting: what NotifyTitleStart asks the delegate for.
   bool NeedsExtendedEdram(uint32_t title_id);
 
+  // The patch files, to read them.
+  PatchDB& patch_db() { return *patch_db_; }
+
   bool IsAnyPatchApplied() { return is_any_patch_applied_; }
 
   // Width / height of the area the game is shown in (window or screen), for
