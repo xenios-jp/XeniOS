@@ -104,8 +104,11 @@ void AddGames(TitleIndex& idx, const unsigned char* bundle_data,
 }
 
 const TitleIndex& GetTitleIndex() {
-  static const TitleIndex index = []() {
-    TitleIndex idx;
+  // Never destroyed: a library scan still running on another thread at exit
+  // would otherwise look titles up in a freed index.
+  static const TitleIndex& index = *[]() {
+    auto* idx_ptr = new TitleIndex;
+    TitleIndex& idx = *idx_ptr;
     AddGames(idx, xe::embedded_bundle_game_db::kBundleData,
              xe::embedded_bundle_game_db::kBundleSize, true);
     AddGames(idx, xe::embedded_bundle_xbox_db::kBundleData,
@@ -120,7 +123,7 @@ const TitleIndex& GetTitleIndex() {
         idx.by_id.emplace(rec.ids[i], &rec);
       }
     }
-    return idx;
+    return idx_ptr;
   }();
   return index;
 }
