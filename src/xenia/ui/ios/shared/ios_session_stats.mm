@@ -26,6 +26,7 @@
 #include "xenia/ui/metal/metal_presenter.h"
 #import "xenia/ui/ios/shared/ios_diagnostics.h"
 #import "xenia/ui/ios/shared/ios_diagnostics_outbox.h"
+#import "xenia/ui/ios/shared/ios_system_utils.h"
 
 namespace {
 
@@ -135,8 +136,7 @@ dispatch_queue_t Queue() {
 }
 
 NSString* CheckpointPath() {
-  return [NSHomeDirectory()
-      stringByAppendingPathComponent:@"Library/Application Support/XeniOS/Metrics/session.json"];
+  return @((xe_get_ios_application_support_path() / "XeniOS" / "Metrics" / "session.json").c_str());
 }
 
 uint64_t MsToTicks(double ms) {

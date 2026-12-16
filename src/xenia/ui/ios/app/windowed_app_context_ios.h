@@ -601,6 +601,17 @@ class IOSWindowedAppContext final : public WindowedAppContext {
     }
   }
 
+  // A hardware keyboard key for the game while it has the keyboard, as a USB HID usage
+  // (UIKeyboardHIDUsage).
+  using GameKeyCallback =
+      std::function<void(uint16_t hid_usage, bool down, bool shift, bool ctrl, bool alt)>;
+  void set_game_key_callback(GameKeyCallback callback) { game_key_callback_ = std::move(callback); }
+  void NotifyGameKey(uint16_t hid_usage, bool down, bool shift, bool ctrl, bool alt) const {
+    if (game_key_callback_) {
+      game_key_callback_(hid_usage, down, shift, ctrl, alt);
+    }
+  }
+
   hid::touch::IOSTouchRuntimeModel* touch_runtime_model() const { return touch_runtime_model_; }
   void set_touch_runtime_model(hid::touch::IOSTouchRuntimeModel* runtime_model) {
     touch_runtime_model_ = runtime_model;
@@ -733,6 +744,7 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   std::function<void(int)> upscaling_setter_;
   std::function<bool()> large_guest_frame_callback_;
   LayoutChangedCallback layout_changed_callback_;
+  GameKeyCallback game_key_callback_;
   EmulationPauseCallback emulation_pause_callback_;
   LiveSettingsApplyCallback live_settings_apply_callback_;
   EmulationPauseSettledCallback emulation_pause_settled_callback_;

@@ -42,6 +42,8 @@
 - (void)controllerNavigationCloseGameDetail;
 - (void)controllerNavigationPlayGameDetail;
 - (BOOL)controllerNavigationHasConnectedController;
+// The app's window is the one in front: presses made in another app aren't the app's.
+- (BOOL)controllerNavigationWindowInFront;
 - (BOOL)controllerNavigationReadEmulatorControllerState:(xe::hid::X_INPUT_STATE*)outState;
 
 - (void)controllerNavigationApplyFocusedGameIndex:(NSInteger)index scroll:(BOOL)scroll;
@@ -81,9 +83,15 @@
 - (void)start;
 - (void)invalidate;
 - (void)setFocusedGameIndex:(NSInteger)index scroll:(BOOL)scroll;
+// A tile picked with the pointer: the keyboard and controller go on from it, not from a ring left
+// on another tile or a header button.
+- (void)focusLibraryGameAtIndex:(NSInteger)index;
 - (void)refreshLauncherFocus;
 - (void)refreshInGameFocus;
 - (void)focusDefaultInGameAction;
+// The controller buttons the hardware keyboard holds while the game doesn't have it. The first
+// key turns navigation on, as connecting a controller does.
+- (void)setKeyboardButtons:(uint16_t)buttons;
 
 @end
 

@@ -1334,8 +1334,7 @@ NSString* const kScanCacheGamesKey = @"games";
 constexpr int kScanCacheVersion = 5;
 
 NSString* ScanCachePath() {
-  NSString* caches =
-      NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+  NSString* caches = @(xe_get_ios_caches_path().c_str());
   return [caches stringByAppendingPathComponent:@"library-scan-cache.plist"];
 }
 

@@ -13,6 +13,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <unordered_set>
 
 #include "xenia/ui/window.h"
 
@@ -53,6 +54,13 @@ class iOSWindow : public Window {
   // Called from the view controller on layout changes.
   void HandleSizeChange();
 
+  // A hardware keyboard key meant for the game, as a USB HID usage (UIKeyboardHIDUsage).
+  void HandleKey(uint16_t hid_usage, bool down, bool shift, bool ctrl, bool alt);
+
+  // The app became or stopped being the active one. Keys released meanwhile are never seen, so
+  // losing focus releases them.
+  void HandleFocusChange(bool has_focus);
+
  protected:
   bool OpenImpl() override;
   void RequestCloseImpl() override;
@@ -84,6 +92,9 @@ class iOSWindow : public Window {
   std::atomic<bool> paint_request_pending_{false};
   std::atomic<bool> display_link_driving_paint_{false};
   bool guest_display_refresh_capped_ = true;
+  // Keys pressed and not yet released, so a press can be told from a repeat and a release
+  // isn't sent for a key the window never saw go down.
+  std::unordered_set<VirtualKey> keys_down_;
 };
 
 }  // namespace ui

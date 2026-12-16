@@ -15,6 +15,7 @@
 #include "xenia/ui/ios/app/ios_lifecycle_audio_session.h"
 #include "xenia/ui/ios/app/windowed_app_context_ios.h"
 #import "xenia/ui/ios/shared/ios_background_refresh.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 
 namespace {
 
@@ -59,8 +60,53 @@ constexpr int64_t kSettleTimeoutNs = 4 * NSEC_PER_SEC;
                selector:@selector(sceneDidActivate:)
                    name:UISceneDidActivateNotification
                  object:nil];
+    if (xe_host_is_mac()) {
+      // AppKit's own notifications, by name, as a Catalyst app doesn't link AppKit.
+      for (NSString* name in @[
+             @"NSApplicationDidHideNotification", @"NSApplicationDidUnhideNotification",
+             @"NSApplicationDidChangeOcclusionStateNotification",
+             @"NSWindowDidMiniaturizeNotification", @"NSWindowDidDeminiaturizeNotification"
+           ]) {
+        [center addObserver:self selector:@selector(macVisibilityChanged:) name:name object:nil];
+      }
+    }
   }
   return self;
+}
+
+// A Mac's app is out of sight when hidden, when its windows are all covered or off the screen
+// (occlusion), or when every window is minimized. Not when it is merely inactive: macOS puts the
+// scene in the background as soon as another app is clicked, with the window still in view.
+- (BOOL)macAppVisible {
+  id app = [NSClassFromString(@"NSApplication") valueForKey:@"sharedApplication"];
+  if (!app) {
+    return YES;
+  }
+  if ([[app valueForKey:@"hidden"] boolValue]) {
+    return NO;
+  }
+  // NSApplicationOcclusionStateVisible.
+  constexpr NSUInteger kOcclusionStateVisible = 1u << 1;
+  if (!([[app valueForKey:@"occlusionState"] unsignedIntegerValue] & kOcclusionStateVisible)) {
+    return NO;
+  }
+  for (id window in [app valueForKey:@"windows"]) {
+    if ([[window valueForKey:@"visible"] boolValue] &&
+        ![[window valueForKey:@"miniaturized"] boolValue]) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
+- (void)macVisibilityChanged:(NSNotification*)notification {
+  if (!_context) {
+    return;
+  }
+  const BOOL visible = [self macAppVisible];
+  XELOGI("Mac lifecycle: {} ({})", visible ? "visible" : "out of sight",
+         notification.name.UTF8String);
+  _context->SetEmulationPaused(Reason::kBackground, !visible);
 }
 
 - (void)stop {
@@ -121,6 +167,11 @@ constexpr int64_t kSettleTimeoutNs = 4 * NSEC_PER_SEC;
     return;
   }
   XELOGI("iOS lifecycle: scene will deactivate");
+  // A Mac window deactivates whenever another app is clicked, and a game there keeps running
+  // beside other windows; it pauses when out of sight (macVisibilityChanged:).
+  if (xe_host_is_mac()) {
+    return;
+  }
   _context->SetEmulationPaused(Reason::kInactive, true);
   [self holdBackgroundTaskUntilSettled];
 }
@@ -132,6 +183,11 @@ constexpr int64_t kSettleTimeoutNs = 4 * NSEC_PER_SEC;
   XELOGI("iOS lifecycle: scene entered background");
   xe_ios_background_refresh_schedule();
   xe::ui::IOSAudioSessionNoteBackgrounded();
+  if (xe_host_is_mac()) {
+    // Also on plain deactivation, window still in view; what is out of sight pauses instead.
+    [self macVisibilityChanged:notification];
+    return;
+  }
   _context->SetEmulationPaused(Reason::kBackground, true);
   [self holdBackgroundTaskUntilSettled];
 }
@@ -141,6 +197,10 @@ constexpr int64_t kSettleTimeoutNs = 4 * NSEC_PER_SEC;
     return;
   }
   XELOGI("iOS lifecycle: scene will enter foreground");
+  if (xe_host_is_mac()) {
+    [self macVisibilityChanged:notification];
+    return;
+  }
   _context->SetEmulationPaused(Reason::kBackground, false);
 }
 

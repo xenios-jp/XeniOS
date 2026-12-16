@@ -11,6 +11,8 @@
 
 #import <UIKit/UIKit.h>
 
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
+
 namespace {
 
 // Main thread only.
@@ -31,7 +33,22 @@ void UpdateIdleTimerHolder(NSString* holder, BOOL hold) {
     } else {
       [holders removeObject:holder_copy];
     }
-    [UIApplication sharedApplication].idleTimerDisabled = holders.count != 0;
+    const BOOL held = holders.count != 0;
+    [UIApplication sharedApplication].idleTimerDisabled = held;
+    // A Mac app's idleTimerDisabled keeps nothing awake (pmset shows no assertion), so a Mac holds
+    // a display-sleep activity instead, as desktop apps do.
+    static id<NSObject> mac_activity = nil;
+    if (xe_host_is_mac() && held != (mac_activity != nil)) {
+      if (held) {
+        mac_activity = [[NSProcessInfo.processInfo
+            beginActivityWithOptions:NSActivityIdleDisplaySleepDisabled
+                              reason:@"A game or a long task is running"] retain];
+      } else {
+        [NSProcessInfo.processInfo endActivity:mac_activity];
+        [mac_activity release];
+        mac_activity = nil;
+      }
+    }
     [holder_copy release];
   };
   if ([NSThread isMainThread]) {

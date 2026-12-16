@@ -27,6 +27,15 @@ IOSConfigSection BuildIOSXboxEmulatorBuildSection(void);
 std::string IOSConfigCatalogTitle(IOSConfigCatalogKind kind);
 std::string ChoiceTitleForItem(const IOSConfigItem& item);
 
+namespace cvar {
+class IConfigVar;
+}
+// The keyboard input driver's settings: its key bindings and its passthrough
+// and scripted-input options. Shown, and written to the config file at their
+// defaults, only where a hardware keyboard plays (see
+// HardwareKeyboardInputDriver).
+bool IOSConfigIsKeyboardDriverSetting(const cvar::IConfigVar& var);
+
 // True when the title-specific settings sheet (kPerGame) offers |key|.
 bool IOSConfigKeyAllowsPerGame(const std::string& key);
 

@@ -19,7 +19,14 @@
 #include <string>
 #include <vector>
 
+#include "xenia/base/cvar.h"
+#include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/memory.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
+
+DECLARE_path(storage_root);
+DECLARE_bool(portable);
 
 extern "C" int csops(pid_t pid, unsigned int ops, void* useraddr, size_t usersize);
 
@@ -161,7 +168,13 @@ NSString* xe_jit_not_detected_guidance_message(void) {
 // still unavailable. Treat debugger/JIT-enabled process state as part of the
 // runtime readiness check so the launcher and automation don't produce false
 // positives.
-BOOL xe_check_jit_available(void) { return xe_is_cs_debugged() && xe_can_mmap_exec_page(); }
+BOOL xe_check_jit_available(void) {
+  if (!xe_host_needs_jit_helper()) {
+    // A Mac process has JIT through MAP_JIT and its entitlement, no debugger needed.
+    return xe::memory::IsWritableExecutableMemorySupported();
+  }
+  return xe_is_cs_debugged() && xe_can_mmap_exec_page();
+}
 
 uint32_t xe_ios_code_sign_flags(void) {
   int flags = 0;
@@ -169,6 +182,10 @@ uint32_t xe_ios_code_sign_flags(void) {
 }
 
 BOOL xe_has_increased_memory_limit_entitlement(void) {
+  if (xe_host_is_mac()) {
+    // The Mac has no per-app memory limit for the entitlement to raise.
+    return YES;
+  }
   std::vector<uint8_t> blob(256 * 1024);
   if (csops(getpid(), CS_OPS_ENTITLEMENTS_BLOB, blob.data(), blob.size()) != 0) {
     return NO;
@@ -197,26 +214,92 @@ NSString* xe_memory_entitlement_not_detected_guidance_message(void) {
       @"Alert message when the memory entitlement is missing");
 }
 
-std::filesystem::path xe_get_ios_documents_path(void) {
+std::filesystem::path xe_get_ios_container_path(void) {
   @autoreleasepool {
+#if XE_PLATFORM_MACCATALYST
+    // Unsandboxed, the home folder and its Documents and Library are the user's own.
     NSArray* paths =
-        NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-    if (paths.count > 0) {
-      return std::filesystem::path([paths[0] UTF8String]);
-    }
-    return std::filesystem::path([NSHomeDirectory() UTF8String]) / "Documents";
+        NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
+    const std::filesystem::path support =
+        paths.count > 0 ? std::filesystem::path([paths[0] UTF8String])
+                        : std::filesystem::path([NSHomeDirectory() UTF8String]) / "Library" /
+                              "Application Support";
+    return support / "XeniOS";
+#else
+    return std::filesystem::path([NSHomeDirectory() UTF8String]);
+#endif
   }
 }
 
-std::filesystem::path xe_get_ios_default_cache_root(void) {
+namespace {
+
+// Foundation's folder of this kind for the app, which is `in_container` in the app's home. On Mac
+// Catalyst Foundation's folders are the user's own, so it is always the one in the app's home.
+std::filesystem::path AppFolder(NSSearchPathDirectory directory, const char* in_container) {
   @autoreleasepool {
-    NSArray* paths = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,
-                                                         NSUserDomainMask, YES);
+#if XE_PLATFORM_MACCATALYST
+    (void)directory;
+#else
+    NSArray* paths = NSSearchPathForDirectoriesInDomains(directory, NSUserDomainMask, YES);
     if (paths.count > 0) {
-      return std::filesystem::path([paths[0] UTF8String]) / "xenia" / "cache";
+      return std::filesystem::path([paths[0] UTF8String]);
     }
-    return xe_get_ios_documents_path() / "cache_host";
+#endif
+    return xe_get_ios_container_path() / in_container;
   }
+}
+
+// --storage_root, read once: a config file loaded later can't move the storage mid-run.
+const std::filesystem::path& StorageRootOption() {
+  static const std::filesystem::path root = cvars::storage_root.empty()
+                                                ? std::filesystem::path()
+                                                : std::filesystem::absolute(cvars::storage_root);
+  return root;
+}
+
+}  // namespace
+
+std::filesystem::path xe_get_ios_documents_path(void) {
+  // --storage_root (a Mac app started from a shell or a test script) replaces Documents, as it
+  // replaces the desktop app's storage folder.
+  if (!StorageRootOption().empty()) {
+    return StorageRootOption();
+  }
+  return AppFolder(NSDocumentDirectory, "Documents");
+}
+
+std::filesystem::path xe_get_ios_storage_root(void) {
+  if (!StorageRootOption().empty()) {
+    return StorageRootOption();
+  }
+#if XE_PLATFORM_MACCATALYST
+  // As the desktop app chooses it (xenia_main.cc): the folder the app is in with portable.txt
+  // there or --portable, otherwise the user's Xenia folder.
+  const std::filesystem::path executable_folder = xe::filesystem::GetExecutableFolder();
+  std::error_code ec;
+  if (cvars::portable || std::filesystem::exists(executable_folder / "portable.txt", ec)) {
+    return executable_folder;
+  }
+  return xe::filesystem::GetUserFolder() / "Xenia";
+#else
+  return xe_get_ios_documents_path();
+#endif
+}
+
+std::filesystem::path xe_get_ios_caches_path(void) {
+  return AppFolder(NSCachesDirectory, "Library/Caches");
+}
+
+std::filesystem::path xe_get_ios_application_support_path(void) {
+  return AppFolder(NSApplicationSupportDirectory, "Library/Application Support");
+}
+
+std::filesystem::path xe_get_ios_default_cache_root(void) {
+  // In the --storage_root, where the desktop app keeps it.
+  if (!StorageRootOption().empty()) {
+    return StorageRootOption() / "cache_host";
+  }
+  return xe_get_ios_application_support_path() / "xenia" / "cache";
 }
 
 void xe_prepare_ios_default_cache_root(void) {
@@ -228,14 +311,9 @@ void xe_prepare_ios_default_cache_root(void) {
       // Builds before this one kept the cache in Library/Caches/xenia. Moving it
       // keeps the stored shaders; both are in the app's container, so this is a
       // rename.
-      NSArray* caches =
-          NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
-      if (caches.count > 0) {
-        const std::filesystem::path old_root =
-            std::filesystem::path([caches[0] UTF8String]) / "xenia";
-        if (std::filesystem::is_directory(old_root, ec)) {
-          std::filesystem::rename(old_root, root, ec);
-        }
+      const std::filesystem::path old_root = xe_get_ios_caches_path() / "xenia";
+      if (StorageRootOption().empty() && std::filesystem::is_directory(old_root, ec)) {
+        std::filesystem::rename(old_root, root, ec);
       }
       ec.clear();
       std::filesystem::create_directories(root, ec);
@@ -251,7 +329,8 @@ void xe_prepare_ios_default_cache_root(void) {
 
 void xe_request_orientation(UIViewController* view_controller, UIInterfaceOrientationMask mask,
                             UIInterfaceOrientation orientation) {
-  if (!view_controller) {
+  // A Mac window has no orientation; the request only fails there.
+  if (!view_controller || xe_host_is_mac()) {
     return;
   }
   (void)orientation;

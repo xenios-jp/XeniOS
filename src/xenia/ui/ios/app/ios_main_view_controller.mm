@@ -8,10 +8,12 @@
  */
 
 #import "xenia/ui/ios/app/ios_main_view_controller.h"
+#import "xenia/ui/ios/app/ios_main_view_controller_private.h"
 
 #import <GameController/GameController.h>
 #import <Network/Network.h>
 #import <PhotosUI/PhotosUI.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #import "xenia/ui/ios/settings/ios_profile_import.h"
 #import "xenia/ui/ios/shared/ios_background_refresh.h"
@@ -53,6 +55,7 @@
 #import "xenia/ui/ios/app/ios_in_game_menu_overlay.h"
 #import "xenia/ui/ios/app/ios_landscape_navigation_controller.h"
 #import "xenia/ui/ios/app/ios_online_panel.h"
+#import "xenia/ui/ios/app/ios_main_window.h"
 #import "xenia/ui/ios/app/ios_window_layout.h"
 #import "xenia/ui/ios/app/ios_window_position_overlay.h"
 #import "xenia/ui/ios/app/windowed_app_context_ios.h"
@@ -101,6 +104,7 @@
 #import "xenia/ui/ios/shared/ios_crash_reporting.h"
 #import "xenia/ui/ios/shared/ios_diagnostics.h"
 #import "xenia/ui/ios/shared/ios_glass_card.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_live_account.h"
 #import "xenia/ui/ios/shared/ios_live_invite_banner.h"
 #import "xenia/ui/ios/shared/ios_live_social_bridge.h"
@@ -307,170 +311,6 @@ struct LaunchPreparation {
 
 }  // namespace
 
-// Private touch-overlay/library methods and internal UI state. Kept out of the
-// public header so the app delegate sees only the bridge surface it needs.
-@interface XeniaViewController () <XeniaIOSControllerNavigationHost,
-                                   XeniaIOSDocumentImportCoordinatorHost,
-                                   XeniaIOSTouchLayoutUICoordinatorHost,
-                                   XeniaGameContentHost,
-                                   XeniaIOSZarConversionCoordinatorHost,
-                                   UIAdaptivePresentationControllerDelegate>
-@property(nonatomic, strong) XeniaIOSLauncherOverlayView* launcherOverlayView;
-@property(nonatomic, strong) UILabel* signedInProfileLabel;
-@property(nonatomic, strong) XeniaIOSInGameMenuOverlay* inGameMenuOverlay;
-@property(nonatomic, strong) XeniaIOSWindowPositionOverlay* windowPositionOverlay;
-@property(nonatomic, strong)
-    XeniaIOSControllerNavigationCoordinator* controllerNavigationCoordinator;
-@property(nonatomic, strong) XeniaIOSDocumentImportCoordinator* documentImportCoordinator;
-@property(nonatomic, strong) XeniaIOSZarConversionCoordinator* zarConversionCoordinator;
-@property(nonatomic, strong) XeniaIOSTouchLayoutUICoordinator* touchLayoutCoordinator;
-@property(nonatomic, strong)
-    XeniaIOSAchievementNotificationPresenter* achievementNotificationPresenter;
-@property(nonatomic, strong) XeniaIOSStatusToastPresenter* statusToastPresenter;
-@property(nonatomic, strong) XeniaTouchControlsOverlayView* touchControlsOverlay;
-@property(nonatomic, strong) XeniaShaderCompileIndicator* shaderCompileIndicator;
-@property(nonatomic, strong) XeniaFrameRateCounter* frameRateCounter;
-@property(nonatomic, strong) XeniaLaunchStatusView* launchStatusView;
-@property(nonatomic, assign) BOOL gameRunning;
-@property(nonatomic, assign) BOOL gameStopInProgress;
-@property(nonatomic, strong) NSTimer* jitPollTimer;
-@property(nonatomic, assign) NSTimeInterval jitPollInterval;
-@property(nonatomic, assign) NSTimeInterval jitPollStartedAt;
-@property(nonatomic, assign) BOOL jitPollTimedOut;
-@property(nonatomic, assign) BOOL jitAcquired;
-// JIT was turned on, but its tool detached before a game could start (see XeJITUsable).
-@property(nonatomic, assign) BOOL jitTurnedOff;
-// What built-in JIT is doing, for the launcher's JIT card while its helper works.
-@property(nonatomic, copy) NSString* builtInJITStatusText;
-@property(nonatomic, assign) BOOL memoryEntitlementEnabled;
-- (BOOL)hasConnectedGameplayController;
-- (BOOL)shouldBlockGameplayInput;
-- (BOOL)shouldShowTouchControlsOverlay;
-- (void)refreshLauncherGameSnapshots;
-- (void)refreshImportedGamesAsync;
-- (void)refreshImportedGamesAsyncWithCompletion:(void (^)(void))completion;
-- (void)refreshImportedGamesAsyncWithScannedGamesCompletion:
-    (void (^)(const std::vector<IOSDiscoveredGame>& games))completion;
-- (void)finishImportedGamesRefresh;
-- (void)presentJITRequiredAlertForLaunchPath:(const std::filesystem::path&)gamePath
-                                 displayName:(NSString*)displayName;
-- (void)presentJITRequiredAlertForLaunchPath:(const std::filesystem::path&)gamePath
-                                 displayName:(NSString*)displayName
-                                startPairing:(BOOL)startPairing;
-- (void)presentJITTurnedOffAlertForLaunchPath:(const std::filesystem::path&)gamePath
-                                  displayName:(NSString*)displayName;
-- (void)updateMemoryEntitlementStatusUI;
-- (void)presentMemoryEntitlementWarningForLaunchPath:(const std::filesystem::path&)gamePath
-                                         displayName:(NSString*)displayName;
-- (void)launchGameAtPath:(const std::filesystem::path&)gamePath
-                     displayName:(NSString*)displayName
-    skipMemoryEntitlementWarning:(BOOL)skipMemoryEntitlementWarning;
-- (BOOL)requestStikDebugJITHandoffForPendingLaunchPath:(const std::filesystem::path*)launchPath
-                                     requirePreference:(BOOL)requirePreference
-                          promptForAutomationOnSuccess:(BOOL)promptForAutomation;
-- (BOOL)requestBuiltInJITForPendingLaunchPath:(const std::filesystem::path*)launchPath;
-- (void)builtInJITFinishedWithError:(NSError*)error;
-- (void)finishJITAcquiredPendingLaunchWithQueuedPath:(const std::filesystem::path&)queuedPath
-                                       persistedPath:(const std::filesystem::path&)persistedPath;
-- (BOOL)consumePendingStikDebugAutomationPrompt;
-- (void)presentStikDebugAutomationPromptWithCompletion:(void (^)(void))completion;
-- (void)setTouchLayoutEditModeActive:(BOOL)active animated:(BOOL)animated;
-- (void)finishTouchLayoutEditMode;
-- (void)updateTouchControlsOverlayVisibilityAnimated:(BOOL)animated;
-- (void)showStatusToast:(NSString*)message style:(XeniaIOSStatusToastStyle)style;
-- (void)showSignedOut:(NSString*)message removed:(BOOL)removed deleted:(BOOL)deleted;
-- (void)showPersistentStatusToast:(NSString*)message style:(XeniaIOSStatusToastStyle)style;
-- (void)updateStatusToast:(NSString*)message;
-- (void)dismissStatusToast;
-- (void)showStatusToastForMessage:(NSString*)message;
-- (void)presentLaunchProblemAlertWithMessage:(NSString*)message;
-- (void)presentSystemLinkOffPromptForTitleId:(uint32_t)title_id;
-- (void)presentLinkCouldNotBeOpenedAlert;
-- (void)presentGameActionsSheetForIndex:(size_t)game_index;
-- (void)presentTouchLayoutGamePicker;
-- (void)performGameAction:(XeniaIOSGameAction)action forIndex:(size_t)game_index;
-- (void)presentGameSettingsSheetForIndex:(size_t)game_index;
-- (void)confirmResetGameSettingsForIndex:(size_t)game_index;
-- (void)presentGameTouchLayoutSheetForIndex:(size_t)game_index;
-- (void)presentCompatibilitySheetForIndex:(size_t)game_index;
-- (void)presentManageContentSheetForIndex:(size_t)game_index;
-- (void)presentDiscSelectionSheetForIndex:(size_t)game_index;
-- (void)presentPatchesSheetForIndex:(size_t)game_index;
-- (void)scheduleNextJITPoll;
-- (void)pauseButtonTapped:(id)sender;
-- (void)resumeGameTapped:(UIButton*)sender;
-- (void)inGameEditControlsTapped:(UIButton*)sender;
-- (void)inGameAchievementsTapped:(UIButton*)sender;
-- (void)inGameSettingsTapped:(UIButton*)sender;
-- (void)inGameLiveLogTapped:(UIButton*)sender;
-- (void)exitGameTapped:(UIButton*)sender;
-- (void)exitGameToDashboard;
-- (void)handleSettingsHubAction:(XeniaSettingsHubAction)action;
-- (void)confirmClearCurrentGameShaderCache;
-- (void)confirmClearAllShaderCaches;
-- (void)clearCurrentGameShaderCache;
-- (void)clearAllShaderCaches;
-- (void)presentShaderCacheResultWithTitle:(NSString*)title
-                                  success:(BOOL)success
-                                  removed:(uintmax_t)removed
-                                    error:(const std::error_code&)error;
-- (void)refreshInGameDisplayMenu;
-- (void)applyDefaultTouchLayoutModel;
-- (void)applyTouchLayoutModelForTitleID:(uint32_t)title_id;
-- (void)presentTouchLayoutLibrarySheet;
-- (void)presentRenameTouchLayoutSheet;
-- (void)presentDeleteTouchLayoutSheet;
-- (void)saveCurrentTouchLayoutCopy;
-- (UIViewController*)topPresentedControllerForModalPresentation;
-- (void)importTouchLayoutFromFile;
-- (void)exportCurrentTouchLayout;
-- (void)resetToOfficialTouchLayoutPreset;
-- (void)saveTouchLayoutModelForTitleID:(uint32_t)title_id;
-- (uint32_t)titleIDForGamePath:(const std::filesystem::path&)game_path;
-- (uint32_t)knownTitleIDForGamePath:(const std::filesystem::path&)game_path;
-- (BOOL)isKnownOriginalXboxGamePath:(const std::filesystem::path&)game_path;
-- (void)presentMissingXboxEmulatorAlert;
-- (BOOL)handleExternalTouchLayoutFileURL:(NSURL*)url;
-- (void)presentURLConfirmation:(UIAlertController*)alert;
-- (void)clearURLConfirmation;
-- (void)proceedWithExternalLaunchPath:(const std::filesystem::path&)launch_path
-                          displayName:(NSString*)display_name;
-- (void)sendGameInfoToCallbackScheme:(NSString*)callback_scheme requestURL:(NSURL*)url;
-- (NSString*)runningGameDisplayName;
-- (BOOL)handleExternalTouchLayoutSchemeURL:(NSURL*)url;
-- (void)presentPendingTouchLayoutInstallIfReady;
-- (void)handleAppDidBecomeActive:(NSNotification*)note;
-- (void)handleBuiltInJITPairingFileChanged:(NSNotification*)note;
-- (void)handleControllerConnectionChanged:(NSNotification*)note;
-- (BOOL)isGuestDisplayUncapped;
-- (void)setGuestDisplayUncapped:(BOOL)uncapped;
-- (BOOL)isPresentLetterboxEnabled;
-- (void)setPresentLetterboxEnabled:(BOOL)enabled;
-- (void)presentLibraryAddSheetFromView:(UIView*)sourceView;
-- (void)presentExternalFoldersSheet;
-- (BOOL)appendLinkedContentAccessesForTitleID:(uint32_t)title_id
-                                     accesses:
-                                         (NSMutableArray<XeniaIOSExternalLibraryAccess*>*)accesses
-                                 errorMessage:(NSString**)errorMessage;
-- (void)retainExternalGameAccessForLaunch:(XeniaIOSExternalLibraryAccess*)access
-                          replaceExisting:(BOOL)replaceExisting;
-- (void)retainExternalGameAccessesForLaunch:(NSArray<XeniaIOSExternalLibraryAccess*>*)accesses
-                            replaceExisting:(BOOL)replaceExisting;
-- (void)clearActiveExternalGameAccesses;
-
-// Presents `rootController` as the standardized in-game/settings sheet: wraps it
-// in a XeniaLandscapeNavigationController, applies the shared task-sheet chrome,
-// suppresses the gameplay touch overlay while presented, and clears that
-// suppression on both completion and interactive dismissal. Centralizes the
-// boilerplate previously duplicated across the quick settings, live log and
-// achievements presenters. Returns the autoreleased wrapping controller.
-- (XeniaLandscapeNavigationController*)
-    presentPauseSheetWithRootController:(UIViewController*)rootController
-                          preferredSize:(CGSize)preferredSize
-            preventInteractiveDismissal:(BOOL)preventInteractiveDismissal
-                             completion:(void (^)(void))completion;
-@end
-
 // Under 2 GB isn't worth a notice. One the person closed stays closed until the library could
 // save 5 GB more than it could then.
 namespace {
@@ -517,6 +357,8 @@ static bool XeJITUsable();
   BOOL touch_layout_edit_mode_active_;
   // Whether the upright picture was last sized to stop above the touch controls.
   BOOL upright_picture_above_touch_controls_;
+  // A text field or view is editing: it has the keyboard.
+  BOOL text_input_editing_;
   BOOL gameplay_modal_presentation_pending_;
   // The next delete confirmation was asked for by the Storage screen, which
   // stays open after it.
@@ -567,6 +409,9 @@ static bool XeJITUsable();
       [[XeniaIOSControllerNavigationCoordinator alloc] initWithHost:self];
   self.controllerNavigationCoordinator = controller_navigation;
   [controller_navigation release];
+  XeniaMainKeyboard* main_keyboard = [[XeniaMainKeyboard alloc] initWithViewController:self];
+  self.mainKeyboard = main_keyboard;
+  [main_keyboard release];
   XeniaIOSDocumentImportCoordinator* document_import =
       [[XeniaIOSDocumentImportCoordinator alloc] initWithHost:self];
   self.documentImportCoordinator = document_import;
@@ -644,6 +489,14 @@ static bool XeJITUsable();
   self.metalView = [[[XeniaMetalView alloc] initWithFrame:self.view.bounds] autorelease];
   self.metalView.contentScaleFactor = [UIScreen mainScreen].scale;
   [self.view addSubview:self.metalView];
+  // A Mac window moved to a display of another scale keeps its size in points, so no layout pass
+  // follows: the drawable's pixel height is recomputed here.
+  [self registerForTraitChanges:@[ UITraitDisplayScale.class ]
+                    withHandler:^(XeniaViewController* controller, UITraitCollection* previous) {
+                      if (controller.traitCollection.displayScale != previous.displayScale) {
+                        [controller applyMetalViewLayout];
+                      }
+                    }];
 
   // Above the game, below the touch controls and every menu.
   XeniaShaderCompileIndicator* compile_indicator =
@@ -657,69 +510,74 @@ static bool XeJITUsable();
   // Create the iOS touch overlay above the Metal view. Hidden by default;
   // visibility is driven by -updateTouchControlsOverlayVisibilityAnimated:.
   touch_runtime_model_ = std::make_unique<xe::hid::touch::IOSTouchRuntimeModel>();
-  XeniaTouchControlsOverlayView* touch_overlay =
-      [[XeniaTouchControlsOverlayView alloc] initWithRuntimeModel:touch_runtime_model_.get()];
-  touch_overlay.frame = self.view.bounds;
-  touch_overlay.autoresizingMask =
-      UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-  self.touchControlsOverlay = touch_overlay;
-  touch_overlay.glassTargetView = self.metalView;
   // Over the game, clear of the touch controls (the fps_overlay setting).
   XeniaFrameRateCounter* frame_rate_counter =
       [[[XeniaFrameRateCounter alloc] initWithPictureView:self.metalView] autorelease];
-  frame_rate_counter.controls = touch_overlay;
   self.frameRateCounter = frame_rate_counter;
   __block XeniaViewController* block_self = self;
-  self.touchControlsOverlay.pauseHandler = ^{
-    [block_self pauseButtonTapped:nil];
-  };
-  self.touchControlsOverlay.doneEditingHandler = ^{
-    [block_self finishTouchLayoutEditMode];
-  };
-  self.touchControlsOverlay.layoutLibraryHandler = ^{
-    [block_self presentTouchLayoutLibrarySheet];
-  };
-  self.touchControlsOverlay.layoutLibraryLoadHandler = ^(NSString* local_id) {
-    [block_self.touchLayoutCoordinator applyLayoutWithLocalID:local_id];
-  };
-  self.touchControlsOverlay.layoutLibrarySaveCopyHandler = ^{
-    [block_self saveCurrentTouchLayoutCopy];
-  };
-  self.touchControlsOverlay.layoutLibraryRenameHandler = ^{
-    [block_self presentRenameTouchLayoutSheet];
-  };
-  self.touchControlsOverlay.layoutLibraryDeleteHandler = ^{
-    [block_self presentDeleteTouchLayoutSheet];
-  };
-  self.touchControlsOverlay.layoutLibraryImportHandler = ^{
-    [block_self importTouchLayoutFromFile];
-  };
-  self.touchControlsOverlay.layoutLibraryExportHandler = ^{
-    [block_self exportCurrentTouchLayout];
-  };
-  self.touchControlsOverlay.layoutLibraryResetHandler = ^{
-    [block_self resetToOfficialTouchLayoutPreset];
-  };
-  self.touchControlsOverlay.layoutLibraryRenameLayoutHandler = ^(NSString* local_id) {
-    [block_self.touchLayoutCoordinator renameLayoutWithLocalID:local_id];
-  };
-  self.touchControlsOverlay.layoutLibraryDeleteLayoutHandler = ^(NSString* local_id) {
-    [block_self.touchLayoutCoordinator deleteLayoutWithLocalID:local_id];
-  };
-  self.touchControlsOverlay.layoutLibraryExportLayoutHandler = ^(NSString* local_id) {
-    [block_self.touchLayoutCoordinator exportLayoutWithLocalID:local_id];
-  };
-  self.touchControlsOverlay.layoutLibrarySetTitleDefaultHandler = ^(NSString* local_id) {
-    [block_self.touchLayoutCoordinator setLayoutDefaultForCurrentTitleWithLocalID:local_id];
-  };
-  self.touchControlsOverlay.layoutLibrarySetGlobalDefaultHandler = ^(NSString* local_id) {
-    [block_self.touchLayoutCoordinator setLayoutDefaultForAllGamesWithLocalID:local_id];
-  };
-  self.touchControlsOverlay.layoutLibraryFavoriteHandler = ^(NSString* local_id, BOOL favorite) {
-    [block_self.touchLayoutCoordinator setLayoutFavoriteWithLocalID:local_id favorite:favorite];
-  };
-  [self.view addSubview:self.touchControlsOverlay];
-  [touch_overlay release];
+  // A screen without touch has no use for touch controls.
+  if (xe_host_has_touch_screen()) {
+    XeniaTouchControlsOverlayView* touch_overlay =
+        [[XeniaTouchControlsOverlayView alloc] initWithRuntimeModel:touch_runtime_model_.get()];
+    touch_overlay.frame = self.view.bounds;
+    touch_overlay.autoresizingMask =
+        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.touchControlsOverlay = touch_overlay;
+    touch_overlay.glassTargetView = self.metalView;
+    frame_rate_counter.controls = touch_overlay;
+    self.touchControlsOverlay.pauseHandler = ^{
+      [block_self pauseButtonTapped:nil];
+    };
+    self.touchControlsOverlay.doneEditingHandler = ^{
+      [block_self finishTouchLayoutEditMode];
+    };
+    self.touchControlsOverlay.layoutLibraryHandler = ^{
+      [block_self presentTouchLayoutLibrarySheet];
+    };
+    self.touchControlsOverlay.layoutLibraryLoadHandler = ^(NSString* local_id) {
+      [block_self.touchLayoutCoordinator applyLayoutWithLocalID:local_id];
+    };
+    self.touchControlsOverlay.layoutLibrarySaveCopyHandler = ^{
+      [block_self saveCurrentTouchLayoutCopy];
+    };
+    self.touchControlsOverlay.layoutLibraryRenameHandler = ^{
+      [block_self presentRenameTouchLayoutSheet];
+    };
+    self.touchControlsOverlay.layoutLibraryDeleteHandler = ^{
+      [block_self presentDeleteTouchLayoutSheet];
+    };
+    self.touchControlsOverlay.layoutLibraryImportHandler = ^{
+      [block_self importTouchLayoutFromFile];
+    };
+    self.touchControlsOverlay.layoutLibraryExportHandler = ^{
+      [block_self exportCurrentTouchLayout];
+    };
+    self.touchControlsOverlay.layoutLibraryResetHandler = ^{
+      [block_self resetToOfficialTouchLayoutPreset];
+    };
+    self.touchControlsOverlay.layoutLibraryRenameLayoutHandler = ^(NSString* local_id) {
+      [block_self.touchLayoutCoordinator renameLayoutWithLocalID:local_id];
+    };
+    self.touchControlsOverlay.layoutLibraryDeleteLayoutHandler = ^(NSString* local_id) {
+      [block_self.touchLayoutCoordinator deleteLayoutWithLocalID:local_id];
+    };
+    self.touchControlsOverlay.layoutLibraryExportLayoutHandler = ^(NSString* local_id) {
+      [block_self.touchLayoutCoordinator exportLayoutWithLocalID:local_id];
+    };
+    self.touchControlsOverlay.layoutLibrarySetTitleDefaultHandler = ^(NSString* local_id) {
+      [block_self.touchLayoutCoordinator setLayoutDefaultForCurrentTitleWithLocalID:local_id];
+    };
+    self.touchControlsOverlay.layoutLibrarySetGlobalDefaultHandler = ^(NSString* local_id) {
+      [block_self.touchLayoutCoordinator setLayoutDefaultForAllGamesWithLocalID:local_id];
+    };
+    self.touchControlsOverlay.layoutLibraryFavoriteHandler =
+        ^(NSString* local_id, BOOL favorite) {
+          [block_self.touchLayoutCoordinator setLayoutFavoriteWithLocalID:local_id
+                                                                 favorite:favorite];
+        };
+    [self.view addSubview:self.touchControlsOverlay];
+    [touch_overlay release];
+  }
 
   // Covers the game and its touch controls from a launch until the first frame.
   XeniaLaunchStatusView* launch_status =
@@ -741,6 +599,17 @@ static bool XeJITUsable();
   tap.numberOfTapsRequired = 1;
   tap.cancelsTouchesInView = NO;
   [self.view addGestureRecognizer:tap];
+  if (xe_host_is_mac()) {
+    // A right-click over the game opens and closes its menu, as in Xenia Edge. The mouse is the
+    // app's, never the game's: a secondary click only reaches this recognizer (no context menu).
+    UITapGestureRecognizer* secondary =
+        [[[UITapGestureRecognizer alloc] initWithTarget:self
+                                                 action:@selector(toggleInGameMenuTapped:)]
+            autorelease];
+    secondary.buttonMaskRequired = UIEventButtonMaskSecondary;
+    secondary.cancelsTouchesInView = NO;
+    [self.view addGestureRecognizer:secondary];
+  }
   in_game_menu_tap_recognizer_ = tap;
   [tap release];
   [self updateJITStatusIndicator];
@@ -768,6 +637,22 @@ static bool XeJITUsable();
                                            selector:@selector(onTitleWillStart:)
                                                name:XeniaIOSTitleWillStartNotification
                                              object:nil];
+  for (NSNotificationName name in @[
+         UITextFieldTextDidBeginEditingNotification, UITextViewTextDidBeginEditingNotification
+       ]) {
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onTextInputDidBeginEditing:)
+                                                 name:name
+                                               object:nil];
+  }
+  for (NSNotificationName name in @[
+         UITextFieldTextDidEndEditingNotification, UITextViewTextDidEndEditingNotification
+       ]) {
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onTextInputDidEndEditing:)
+                                                 name:name
+                                               object:nil];
+  }
   [[NSNotificationCenter defaultCenter] addObserver:self
                                            selector:@selector(onStorageDeleteGameRequest:)
                                                name:XeniaStorageDeleteGameRequestNotification
@@ -824,6 +709,20 @@ static bool XeJITUsable();
 
 - (void)handleExternalDisplayHostChanged:(NSNotification* __unused)note {
   [self updateExternalDisplayPresentation];
+}
+
+- (void)onTextInputDidBeginEditing:(NSNotification* __unused)note {
+  text_input_editing_ = YES;
+}
+
+// After the run loop turn: moving from one field to the next ends one editing before the next
+// begins.
+- (void)onTextInputDidEndEditing:(NSNotification* __unused)note {
+  text_input_editing_ = NO;
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [unsafe_self reclaimFirstResponder];
+  });
 }
 
 - (void)onExternalLibraryDidChange:(NSNotification* __unused)note {
@@ -987,6 +886,7 @@ static bool XeJITUsable();
   [self updateTouchControlsOverlayVisibilityAnimated:YES];
   // Losing the last controller mid-game opens the menu and pauses the game, instead of leaving
   // the player under fire (the menu blocks input but doesn't pause). Closing the menu resumes it.
+  // Also with a keyboard attached: the player may have had only the controller in hand.
   if ([note.name isEqualToString:GCControllerDidDisconnectNotification] && self.gameRunning &&
       self.launcherOverlayView.hidden && ![self hasConnectedGameplayController]) {
     const BOOL menu_was_hidden = self.inGameMenuOverlay.hidden;
@@ -997,8 +897,52 @@ static bool XeJITUsable();
   }
 }
 
+// The controller takes key presses and menu commands, so it is the first responder whenever no
+// text field is editing. Its menu validation (canPerformAction:withSender:, validateCommand:)
+// lives in ios_main_menu.mm: don't define either here.
+- (BOOL)canBecomeFirstResponder {
+  return YES;
+}
+
+// Whatever took first responder in this window (a text field, the touch layout editor) leaves
+// none when it lets go: the controller takes it back, so keys and the menu bar keep working.
+// Sheets are UIKit's: closing one gives first responder back to what had it.
+- (void)reclaimFirstResponder {
+  if (!self.view.window || self.presentedViewController || text_input_editing_ ||
+      self.isFirstResponder) {
+    return;
+  }
+  [self becomeFirstResponder];
+}
+
+// While a text field edits, the keys it doesn't use (arrows past its ends, Return) are its, not
+// the library's or the game's.
+- (void)pressesBegan:(NSSet<UIPress*>*)presses withEvent:(UIPressesEvent*)event {
+  NSSet<UIPress*>* unused =
+      text_input_editing_ ? presses : [self.mainKeyboard pressesBegan:presses];
+  if (unused.count) {
+    [super pressesBegan:unused withEvent:event];
+  }
+}
+
+- (void)pressesEnded:(NSSet<UIPress*>*)presses withEvent:(UIPressesEvent*)event {
+  NSSet<UIPress*>* unused = [self.mainKeyboard pressesEnded:presses];
+  if (unused.count) {
+    [super pressesEnded:unused withEvent:event];
+  }
+}
+
+// A cancelled press is over too: the key comes up where it went down.
+- (void)pressesCancelled:(NSSet<UIPress*>*)presses withEvent:(UIPressesEvent*)event {
+  NSSet<UIPress*>* unused = [self.mainKeyboard pressesEnded:presses];
+  if (unused.count) {
+    [super pressesCancelled:unused withEvent:event];
+  }
+}
+
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
+  [self reclaimFirstResponder];
   xe_request_current_orientation(self);
   if ([self presentOnlineFeaturesNoticeIfNeeded]) {
     return;
@@ -1583,6 +1527,10 @@ static bool XeJITUsable();
 
 - (BOOL)controllerNavigationHasConnectedController {
   return [self hasConnectedGameplayController];
+}
+
+- (BOOL)controllerNavigationWindowInFront {
+  return self.view.window.windowScene.activationState == UISceneActivationStateForegroundActive;
 }
 
 - (BOOL)controllerNavigationReadEmulatorControllerState:(xe::hid::X_INPUT_STATE*)outState {
@@ -2543,6 +2491,7 @@ static bool XeJITUsable() {
     self.inGameMenuOverlay.gameTitle = game_title;
   }
   self.inGameMenuOverlay.titleID = active_game_title_id_;
+  xe_host_hide_pointer_until_moved(NO);
   [self.inGameMenuOverlay setOverlayVisible:YES animated:animated completion:nil];
   [self.controllerNavigationCoordinator focusDefaultInGameAction];
   [self updateTouchControlsOverlayVisibilityAnimated:NO];
@@ -3512,9 +3461,7 @@ static bool XeJITUsable() {
   static dispatch_queue_t scan_queue = dispatch_queue_create(
       "jp.xenios.library-scan",
       dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
-  NSString* caches_dir =
-      NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-  NSString* names_path = [caches_dir stringByAppendingPathComponent:@"title-names.plist"];
+  NSString* names_path = @((xe_get_ios_caches_path() / "title-names.plist").c_str());
   // Parsed on the scan queue below, not here: the plist read must stay off the main thread.
   NSString* names_path_copy = [names_path copy];
   void (^completion_copy)(const std::vector<IOSDiscoveredGame>&) = [completion copy];
@@ -3718,6 +3665,13 @@ static bool XeJITUsable() {
                                             style:UIAlertActionStyleCancel
                                           handler:nil]];
   [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)launchGameAtStartupPath:(NSString*)path {
+  const std::filesystem::path game_path([path UTF8String]);
+  NSString* display_name = [self displayNameForGamePath:game_path];
+  [self launchGameAtPath:game_path
+             displayName:display_name.length ? display_name : path.lastPathComponent];
 }
 
 - (NSString*)displayNameForGamePath:(const std::filesystem::path&)game_path {
@@ -6188,13 +6142,14 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   // The frame rate counter, clear of the touch controls where they now are.
   [self.frameRateCounter setNeedsPlacement];
   [self.windowPositionOverlay setNeedsLayout];
-  // On an external display, draw at the display's own resolution (capped at
-  // 2160 rows) rather than the 720-row default, so the TV doesn't upscale it.
+  // On an external display, and in a Mac window of any size, draw at the pixel
+  // height shown (720 to 2160 rows) rather than the 720-row default, so the
+  // picture isn't upscaled.
   CGFloat drawable_height = 0.0;
+  const CGFloat visible_height = MIN(frame.size.height, parent.size.height);
   if (on_external_display) {
     UIScreen* screen = host.window.windowScene.screen;
     const CGFloat scale = screen ? screen.nativeScale : 1.0;
-    const CGFloat visible_height = MIN(frame.size.height, parent.size.height);
     drawable_height = MIN(MAX(std::round(visible_height * scale), 720.0), 2160.0);
   } else if (xe::ui::metal::MetalPresenter::IsMetalFXOn()) {
     // The picture's place in the screen's own pixels, for MetalFX to enlarge to.
@@ -6205,6 +6160,11 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
     // A 1080p-class view (1920 wide, or what the screen has) for a patch that draws more
     // pixels than the 720-row default can show. Wider shapes keep 640 to 720 rows.
     drawable_height = 1080.0;
+  }
+  else if (xe_host_is_mac()) {
+    // A Mac window's points are Mac points (the Mac idiom).
+    const CGFloat scale = self.view.traitCollection.displayScale;
+    drawable_height = MIN(MAX(std::round(visible_height * MAX(scale, 1.0)), 720.0), 2160.0);
   }
   self.metalView.xeniaDrawableHeight = drawable_height;
 }
@@ -6701,8 +6661,11 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 
 - (void)openSettingsTapped:(UIButton*)sender {
   (void)sender;
-  [self presentSettingsDestinationWithInitialSection:XeniaSettingsInitialSectionMain
-                         preventInteractiveDismissal:YES];
+  [self openSettingsAtSection:XeniaSettingsInitialSectionMain];
+}
+
+- (void)openSettingsAtSection:(XeniaSettingsInitialSection)section {
+  [self presentSettingsDestinationWithInitialSection:section preventInteractiveDismissal:YES];
 }
 
 - (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
@@ -6883,6 +6846,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   [self setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
   [self setNeedsStatusBarAppearanceUpdate];
   [self updateExternalDisplayPresentation];
+  XeniaMainWindowSetGameRunning(self, gameRunning);
 }
 
 #pragma mark - Public API
@@ -6990,6 +6954,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   [launcher_snapshot_signature_ release];
   [_controllerNavigationCoordinator release];
   [_documentImportCoordinator release];
+  [_mainKeyboard release];
   [_zarConversionCoordinator release];
   [_touchLayoutCoordinator release];
   [_windowPositionOverlay release];
@@ -7100,6 +7065,10 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 }
 
 - (BOOL)shouldShowTouchControlsOverlay {
+  // No touch controls without a touch screen; a click on the game then opens its menu.
+  if (!xe_host_has_touch_screen()) {
+    return NO;
+  }
   if (touch_layout_edit_mode_active_) {
     return self.gameRunning && self.launcherOverlayView.hidden && self.inGameMenuOverlay.hidden &&
            self.presentedViewController == nil;
@@ -7118,6 +7087,10 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   touch_layout_edit_mode_active_ = active;
   if (self.touchControlsOverlay) {
     [self.touchControlsOverlay setEditingControlsEnabled:active animated:animated];
+  }
+  if (!active) {
+    // The editor held first responder for its key commands.
+    [self reclaimFirstResponder];
   }
   [self updateTouchControlsOverlayVisibilityAnimated:animated];
 }

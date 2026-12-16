@@ -22,6 +22,7 @@
 
 #include "xenia/base/logging.h"
 #include "xenia/net/live_account.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_update_check.h"
 
 namespace {
@@ -333,6 +334,10 @@ void Refresh(BGAppRefreshTask* task) {
 void xe_ios_background_refresh_register(void) {
   static XeniaNotificationDelegate* delegate = [[XeniaNotificationDelegate alloc] init];
   [UNUserNotificationCenter currentNotificationCenter].delegate = delegate;
+  // A Mac app isn't suspended in the background, so it has nothing to wake up for.
+  if (xe_host_is_mac()) {
+    return;
+  }
   const BOOL registered =
       [[BGTaskScheduler sharedScheduler] registerForTaskWithIdentifier:TaskIdentifier()
                                                             usingQueue:nil
@@ -345,6 +350,9 @@ void xe_ios_background_refresh_register(void) {
 }
 
 void xe_ios_background_refresh_schedule(void) {
+  if (xe_host_is_mac()) {
+    return;
+  }
   BGAppRefreshTaskRequest* request =
       [[[BGAppRefreshTaskRequest alloc] initWithIdentifier:TaskIdentifier()] autorelease];
   request.earliestBeginDate = [NSDate dateWithTimeIntervalSinceNow:kRefreshInterval];

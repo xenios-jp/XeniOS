@@ -41,11 +41,26 @@ NSString* xe_memory_entitlement_missing_status_message(void);
 NSString* xe_memory_entitlement_not_detected_guidance_message(void);
 
 // File system locations.
+// The app's own home: the container on iOS. On Mac Catalyst, which has no container
+// unsandboxed, a folder in Application Support laid out like one.
+// Every other folder the app writes to derives from it, so on a Mac nothing the app writes or
+// deletes is outside it.
+std::filesystem::path xe_get_ios_container_path(void);
+// Documents in the app's home (the library's games, the log, touch layouts), or the
+// --storage_root given at launch.
 std::filesystem::path xe_get_ios_documents_path(void);
+// The emulator's storage root (config, content and saves, system files, patches): Documents on
+// iOS; on a Mac the desktop app's, GetUserFolder()/Xenia (~/.local/share/Xenia), or the app's
+// folder with portable.txt or --portable; --storage_root on both.
+std::filesystem::path xe_get_ios_storage_root(void);
+// The app's Library/Caches (small caches the system may empty) and Library/Application Support.
+std::filesystem::path xe_get_ios_caches_path(void);
+std::filesystem::path xe_get_ios_application_support_path(void);
 // The default host cache root (stored shaders, pipelines, title images):
-// Library/Application Support/xenia/cache. Not Library/Caches: iOS may empty
-// that while the app isn't running, and keeps it across updates only by
-// chance, and every stored shader lost is a compile hitch the next session.
+// Library/Application Support/xenia/cache, or cache_host in a --storage_root.
+// Not Library/Caches: iOS may empty that while the app isn't running, and keeps
+// it across updates only by chance, and every stored shader lost is a compile
+// hitch the next session.
 std::filesystem::path xe_get_ios_default_cache_root(void);
 // Creates the default cache root, moves an older Library/Caches/xenia into it
 // once, and excludes it from backup. Call before anything opens files there.

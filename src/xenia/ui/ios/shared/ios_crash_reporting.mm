@@ -92,7 +92,7 @@ std::string Redacted(NSString* text) {
 }
 
 NSString* SupportDirectory() {
-  return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/XeniOS"];
+  return @((xe_get_ios_application_support_path() / "XeniOS").c_str());
 }
 
 NSString* StatePath() {

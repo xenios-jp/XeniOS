@@ -27,6 +27,7 @@
 #include "xenia/base/exception_handler.h"
 #include "xenia/base/guest_crash_info.h"
 #include "xenia/ui/ios/shared/ios_crash_context.h"
+#import "xenia/ui/ios/shared/ios_system_utils.h"
 
 // Exported so the crash reporter extension can find it by name.
 extern "C" __attribute__((used, visibility("default")))
@@ -57,8 +58,7 @@ uint64_t MillisecondsSinceLaunch() {
 }
 
 NSString* RecordPath() {
-  return [NSHomeDirectory()
-      stringByAppendingPathComponent:@"Library/Application Support/XeniOS/Metrics/fault.txt"];
+  return @((xe_get_ios_application_support_path() / "XeniOS" / "Metrics" / "fault.txt").c_str());
 }
 
 // XPACI: strips pointer authentication from a return address saved by arm64e

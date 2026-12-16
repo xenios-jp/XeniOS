@@ -29,6 +29,7 @@
 #include "xenia/ui/ios/launcher/ios_xefu.h"
 
 #import "xenia/ui/ios/settings/ios_config_storage.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_system_link.h"
 
 // SecTask entitlement APIs aren't public on iOS, so detect a granted entitlement
@@ -538,6 +539,10 @@ static void AddSliderSetting(std::vector<IOSConfigItem>& items, const std::strin
 
 static std::vector<IOSConfigSection> BuildControlsSections() {
   std::vector<IOSConfigSection> sections;
+  // Every setting here is for the touch controls.
+  if (!xe_host_has_touch_screen()) {
+    return sections;
+  }
   IOSConfigSection touch;
   AddBoolSetting(touch.items, "ios_touch_overlay", "Show Touch Controls",
                  "When no controller is connected.", true);
@@ -639,7 +644,9 @@ static std::vector<IOSConfigSection> BuildCompatibilitySections() {
   AddBoolSetting(broker.items, "ios_jit_brk_use_universal_0xf00d", "Current Helper Scripts",
                  "Turn off only for an old script that predates the universal command.",
                  true);
-  PushIfNotEmpty(sections, std::move(broker));
+  if (xe_host_needs_jit_helper()) {
+    PushIfNotEmpty(sections, std::move(broker));
+  }
   return sections;
 }
 
@@ -654,7 +661,9 @@ static std::vector<IOSConfigSection> BuildSystemSections() {
       "Opens StikDebug when XeniOS starts, to turn on JIT and come back. Needs StikDebug set "
       "up with a pairing file.",
       false);
-  PushIfNotEmpty(sections, std::move(automation));
+  if (xe_host_needs_jit_helper()) {
+    PushIfNotEmpty(sections, std::move(automation));
+  }
 
   IOSConfigSection dashboard;
   dashboard.title = "Dashboard";
@@ -952,8 +961,17 @@ static std::vector<IOSConfigSection> BuildAllIOSConfigSections() {
   return sections;
 }
 
+bool IOSConfigIsKeyboardDriverSetting(const cvar::IConfigVar& var) {
+  const std::string& name = var.name();
+  return var.category() == "HID.Key" || name == "keyboard_passthrough" ||
+         name == "input_script_offset" || name == "input_script_keystrokes";
+}
+
 std::vector<IOSConfigSection> BuildAllCvarSections() {
   std::map<std::string, std::vector<IOSConfigItem>> category_items;
+  const bool has_hardware_keyboard = xe_host_has_hardware_keyboard();
+  // Touch controls are settings only a touch screen has.
+  const bool has_touch_screen = xe_host_has_touch_screen();
 
   if (!cvar::ConfigVars) {
     return {};
@@ -961,6 +979,8 @@ std::vector<IOSConfigSection> BuildAllCvarSections() {
 
   for (const auto& [name, var] : *cvar::ConfigVars) {
     if (var->is_transient() || var->category() == "Config" || IOSConfigIsHiddenKey(name) ||
+        (!has_hardware_keyboard && IOSConfigIsKeyboardDriverSetting(*var)) ||
+        (!has_touch_screen && name.rfind("ios_touch_", 0) == 0) ||
         dynamic_cast<cvar::ConfigVar<std::filesystem::path>*>(var)) {
       continue;
     }

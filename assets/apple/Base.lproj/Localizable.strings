@@ -2729,10 +2729,12 @@
 /* compat report cells: label text */
 "iOS Version" = "iOS Version";
 
-/* Microphone: this device's name */
+/* Microphone: this device's name
+   This device's kind */
 "iPad" = "iPad";
 
-/* Microphone: this device's name */
+/* Microphone: this device's name
+   This device's kind */
 "iPhone" = "iPhone";
 
 /* Online account: a device with no name */
@@ -3108,6 +3110,9 @@
 
 /* Shader preparation sheet in Low Power Mode */
 "Low Power Mode makes this slower." = "Low Power Mode makes this slower.";
+
+/* This device's kind */
+"Mac" = "Mac";
 
 /* Profile page: alert title */
 "Make a New Recovery Code?" = "Make a New Recovery Code?";

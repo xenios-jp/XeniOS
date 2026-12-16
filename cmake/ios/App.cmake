@@ -103,6 +103,7 @@ target_link_libraries(xenia-app PRIVATE
   xenia-gpu-metal
   xenia-helper-sdl
   xenia-hid
+  xenia-hid-keyboard
   xenia-hid-nop
   xenia-hid-sdl
   xenia-hid-touch

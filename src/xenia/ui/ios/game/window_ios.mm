@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "xenia/base/logging.h"
 #include "xenia/ui/ios/game/surface_ios.h"
@@ -91,6 +92,54 @@ bool GetUIViewFixedDrawableSize(UIView* view, uint32_t& width_out,
   height_out = std::max<uint32_t>(1, uint32_t(std::llround(height)));
   return true;
 }
+
+// USB HID keyboard usages (UIKeyboardHIDUsage) as Windows virtual keys, which the keyboard input
+// driver's bindings name. Keys without a virtual key are left out.
+VirtualKey VirtualKeyFromHIDUsage(uint16_t usage) {
+  if (usage >= 0x04 && usage <= 0x1D) {  // A to Z.
+    return VirtualKey(uint16_t(VirtualKey::kA) + (usage - 0x04));
+  }
+  if (usage >= 0x1E && usage <= 0x26) {  // 1 to 9.
+    return VirtualKey(uint16_t(VirtualKey::k1) + (usage - 0x1E));
+  }
+  if (usage >= 0x3A && usage <= 0x45) {  // F1 to F12.
+    return VirtualKey(uint16_t(VirtualKey::kF1) + (usage - 0x3A));
+  }
+  if (usage >= 0x59 && usage <= 0x61) {  // Keypad 1 to 9.
+    return VirtualKey(uint16_t(VirtualKey::kNumpad1) + (usage - 0x59));
+  }
+  static constexpr std::pair<uint16_t, VirtualKey> kOtherKeys[] = {
+      {0x27, VirtualKey::k0},        {0x28, VirtualKey::kReturn},
+      {0x29, VirtualKey::kEscape},   {0x2A, VirtualKey::kBack},
+      {0x2B, VirtualKey::kTab},      {0x2C, VirtualKey::kSpace},
+      {0x2D, VirtualKey::kOemMinus}, {0x2E, VirtualKey::kOemPlus},
+      {0x2F, VirtualKey::kOem4},     {0x30, VirtualKey::kOem6},
+      {0x31, VirtualKey::kOem5},     {0x33, VirtualKey::kOem1},
+      {0x34, VirtualKey::kOem7},     {0x35, VirtualKey::kOem3},
+      {0x36, VirtualKey::kOemComma}, {0x37, VirtualKey::kOemPeriod},
+      {0x38, VirtualKey::kOem2},     {0x39, VirtualKey::kCapital},
+      {0x49, VirtualKey::kInsert},   {0x4A, VirtualKey::kHome},
+      {0x4B, VirtualKey::kPrior},    {0x4C, VirtualKey::kDelete},
+      {0x4D, VirtualKey::kEnd},      {0x4E, VirtualKey::kNext},
+      {0x4F, VirtualKey::kRight},    {0x50, VirtualKey::kLeft},
+      {0x51, VirtualKey::kDown},     {0x52, VirtualKey::kUp},
+      {0x54, VirtualKey::kDivide},   {0x55, VirtualKey::kMultiply},
+      {0x56, VirtualKey::kSubtract}, {0x57, VirtualKey::kAdd},
+      {0x58, VirtualKey::kReturn},  // Keypad Enter.
+      {0x62, VirtualKey::kNumpad0},  {0x63, VirtualKey::kDecimal},
+      {0x64, VirtualKey::kOem102},   {0xE0, VirtualKey::kLControl},
+      {0xE1, VirtualKey::kLShift},   {0xE2, VirtualKey::kLMenu},
+      {0xE3, VirtualKey::kLWin},     {0xE4, VirtualKey::kRControl},
+      {0xE5, VirtualKey::kRShift},   {0xE6, VirtualKey::kRMenu},
+      {0xE7, VirtualKey::kRWin},
+  };
+  for (const auto& [key_usage, virtual_key] : kOtherKeys) {
+    if (key_usage == usage) {
+      return virtual_key;
+    }
+  }
+  return VirtualKey::kNone;
+}
 }  // namespace
 
 std::unique_ptr<Window> Window::Create(WindowedAppContext& app_context,
@@ -163,6 +212,30 @@ void iOSWindow::HandleSizeChange() {
 
   WindowDestructionReceiver destruction_receiver(this);
   OnActualSizeUpdate(width, height, destruction_receiver);
+}
+
+void iOSWindow::HandleKey(uint16_t hid_usage, bool down, bool shift, bool ctrl, bool alt) {
+  const VirtualKey virtual_key = VirtualKeyFromHIDUsage(hid_usage);
+  if (virtual_key == VirtualKey::kNone) {
+    return;
+  }
+  WindowDestructionReceiver destruction_receiver(this);
+  if (down) {
+    const bool prev_state = !keys_down_.insert(virtual_key).second;
+    KeyEvent e(this, virtual_key, 1, prev_state, shift, ctrl, alt, false);
+    OnKeyDown(e, destruction_receiver);
+  } else if (keys_down_.erase(virtual_key)) {
+    KeyEvent e(this, virtual_key, 0, true, shift, ctrl, alt, false);
+    OnKeyUp(e, destruction_receiver);
+  }
+}
+
+void iOSWindow::HandleFocusChange(bool has_focus) {
+  if (!has_focus) {
+    keys_down_.clear();
+  }
+  WindowDestructionReceiver destruction_receiver(this);
+  OnFocusUpdate(has_focus, destruction_receiver);
 }
 
 void iOSWindow::TriggerPaint() {
@@ -378,6 +451,10 @@ void iOSWindow::ApplyDisplayLinkFrameRateRangeFromUIThread() {
   // Transient resign-active transitions can happen while remaining visible
   // (for example around debugger / system overlays), so don't pause here.
   XELOGI("iOS lifecycle: app resigned active");
+  // The game keeps running; only the keyboard lets go.
+  if (_window) {
+    _window->HandleFocusChange(false);
+  }
 }
 
 - (void)appDidBecomeActive:(NSNotification*)notification {
@@ -389,6 +466,7 @@ void iOSWindow::ApplyDisplayLinkFrameRateRangeFromUIThread() {
   // Notify the window of potential size changes (e.g. split-view transitions).
   if (_window) {
     _window->HandleSizeChange();
+    _window->HandleFocusChange(true);
   }
   XELOGI("iOS lifecycle: display link resumed (app became active)");
 }

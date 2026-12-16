@@ -8,6 +8,7 @@
  */
 
 #import <Foundation/Foundation.h>
+#import <GameController/GameController.h>
 
 #include <pthread.h>
 #include <unistd.h>
@@ -60,9 +61,12 @@
 #include "xenia/ui/ios/gpu_lab/gpu_lab_ios.h"
 #include "xenia/ui/ios/launcher/ios_dashboard.h"
 #include "xenia/ui/ios/launcher/ios_game_library_store.h"
+#include "xenia/ui/ios/settings/ios_config_catalog.h"
+#include "xenia/ui/ios/settings/ios_config_storage.h"
 #include "xenia/ui/ios/shared/ios_crash_reporting.h"
 #include "xenia/ui/ios/shared/ios_diagnostics.h"
 #include "xenia/ui/ios/shared/ios_diagnostics_outbox.h"
+#include "xenia/ui/ios/shared/ios_host_capabilities.h"
 #include "xenia/ui/ios/shared/ios_idle_timer.h"
 #include "xenia/ui/ios/shared/ios_live_social_bridge.h"
 #include "xenia/ui/ios/shared/ios_microphone.h"
@@ -92,6 +96,7 @@
 
 // Input drivers.
 #include "xenia/hid/input_system.h"
+#include "xenia/hid/keyboard/keyboard_hid.h"
 #include "xenia/hid/nop/nop_hid.h"
 #include "xenia/hid/sdl/sdl_hid.h"
 #include "xenia/hid/touch/touch_hid_ios.h"
@@ -118,6 +123,8 @@ DEFINE_path(storage_root, "",
             "Root path for persistent internal data storage (config, etc.), or empty "
             "to use the path preferred for the OS.",
             "Storage");
+DEFINE_transient_bool(portable, false, "Specifies if Xenia should run in portable mode.",
+                      "General");
 DEFINE_path(content_root, "",
             "Root path for guest content storage (saves, etc.), or empty to use the "
             "content folder under the storage root.",
@@ -128,6 +135,7 @@ DEFINE_path(cache_root, "",
             "Storage");
 DECLARE_string(apu);
 DECLARE_string(gpu);
+DECLARE_string(systemlink_transport);
 DEFINE_bool(ios_emulator_thread_user_initiated_qos, false,
             "Run the iOS emulator host thread at user-initiated QoS. This is an "
             "iOS scheduler experiment for devices where guest CPU work falls behind.",
@@ -406,6 +414,74 @@ void JoinIOSPatchesOfSameName(std::vector<ui::IOSPatchFileSummary>* files) {
     return file.patches.empty() && joined.contains(file.filename);
   });
 }
+
+// The upstream keyboard driver, playing as a controller only while a hardware keyboard is there
+// (xe_host_has_hardware_keyboard: always on a Mac, on an iPhone or iPad while one is connected).
+// Without one it lists no device and reports nothing connected, so games see the same
+// controllers, and keystroke readers the same answers, as before the driver was built for iOS.
+// A keyboard connected or removed during a game moves through the slot bindings as a controller
+// does. Whether one is there is kept in a flag, set at setup and when one connects or goes, so
+// the threads that read input don't ask GameController on every poll.
+class HardwareKeyboardInputDriver final : public hid::InputDriver {
+ public:
+  HardwareKeyboardInputDriver(ui::Window* window, size_t window_z_order)
+      : InputDriver(window, window_z_order),
+        keyboard_(hid::keyboard::Create(window, window_z_order)) {}
+  ~HardwareKeyboardInputDriver() override {
+    for (id observer : observers_) {
+      [NSNotificationCenter.defaultCenter removeObserver:observer];
+    }
+  }
+
+  X_STATUS Setup() override {
+    for (NSNotificationName name :
+         {GCKeyboardDidConnectNotification, GCKeyboardDidDisconnectNotification}) {
+      observers_.push_back([NSNotificationCenter.defaultCenter
+          addObserverForName:name
+                      object:nil
+                       queue:nil
+                  usingBlock:^(NSNotification*) {
+                    present_ = xe_host_has_hardware_keyboard();
+                    NotifyDevicesChanged();
+                  }]);
+    }
+    present_ = xe_host_has_hardware_keyboard();
+    return keyboard_->Setup();
+  }
+  X_RESULT GetCapabilities(uint32_t slot, uint32_t flags,
+                           hid::X_INPUT_CAPABILITIES* caps) override {
+    return present_ ? keyboard_->GetCapabilities(slot, flags, caps)
+                                           : X_ERROR_DEVICE_NOT_CONNECTED;
+  }
+  X_RESULT GetState(uint32_t slot, hid::X_INPUT_STATE* state) override {
+    return present_ ? keyboard_->GetState(slot, state)
+                                           : X_ERROR_DEVICE_NOT_CONNECTED;
+  }
+  X_RESULT SetState(uint32_t slot, hid::X_INPUT_VIBRATION* vibration) override {
+    return keyboard_->SetState(slot, vibration);
+  }
+  X_RESULT GetKeystroke(uint32_t slot, uint32_t flags, hid::X_INPUT_KEYSTROKE* keystroke) override {
+    return present_ ? keyboard_->GetKeystroke(slot, flags, keystroke)
+                                           : X_ERROR_DEVICE_NOT_CONNECTED;
+  }
+  // Passthrough makes the driver a keyboard, which xam counts as connected in every slot.
+  hid::InputType GetInputType() const override {
+    return present_ ? keyboard_->GetInputType() : hid::InputType::Controller;
+  }
+  std::vector<hid::InputDeviceInfo> EnumerateDevices() override {
+    if (!present_) {
+      return {};
+    }
+    return keyboard_->EnumerateDevices();
+  }
+  void DiscardKeystrokes() override { keyboard_->DiscardKeystrokes(); }
+  void ResetKeystrokes() override { keyboard_->ResetKeystrokes(); }
+
+ private:
+  std::unique_ptr<hid::InputDriver> keyboard_;
+  std::vector<id> observers_;
+  std::atomic<bool> present_{false};
+};
 
 }  // namespace
 
@@ -726,9 +802,9 @@ void EmulatorAppIOS::ApplyGuestDisplayRefreshCapToWindowFromUIThread(bool capped
 
 std::filesystem::path EmulatorAppIOS::GetIOSStorageRoot() const {
 #if XE_PLATFORM_IOS
-  // On iOS, use the app's Documents directory as the storage root.
-  // This is accessible via Files.app and iTunes file sharing.
-  return xe_get_ios_documents_path();
+  // The app's Documents directory (accessible via Files.app and iTunes file
+  // sharing), on a Mac the desktop app's storage root, or --storage_root.
+  return xe_get_ios_storage_root();
 #else
   return xe::filesystem::GetUserFolder() / "Xenia";
 #endif
@@ -748,11 +824,7 @@ bool EmulatorAppIOS::OnInitialize() {
   ui::IOSAudioSessionStart();
 
   // Set up storage paths.
-  std::filesystem::path storage_root = cvars::storage_root;
-  if (storage_root.empty()) {
-    storage_root = GetIOSStorageRoot();
-  }
-  storage_root = std::filesystem::absolute(storage_root);
+  const std::filesystem::path storage_root = std::filesystem::absolute(GetIOSStorageRoot());
   storage_root_ = storage_root;
 
   // Create storage directories if they don't exist.
@@ -760,7 +832,30 @@ bool EmulatorAppIOS::OnInitialize() {
   PrepareIOSPatchesDirectory(storage_root);
   XELOGI("iOS: Storage root: {}", xe::strip_pii(xe::path_to_utf8(storage_root)));
 
+  // Without a hardware keyboard the keyboard driver's settings stay out of the config file, as
+  // before the driver was built for iPhone and iPad, unless one was changed.
+  config::SetConfigOmitDefaultFilter([](const cvar::IConfigVar& var) {
+    return !xe_host_has_hardware_keyboard() && IOSConfigIsKeyboardDriverSetting(var);
+  });
+#if XE_PLATFORM_MACCATALYST
+  // A Mac's storage root is the desktop app's, which Xenia Edge shares: XeniOS keeps a config,
+  // and per-game configs, of its own there.
+  config::config_name = "xenios.config.toml";
+  config::game_config_suffix = ".xenios.config.toml";
+#endif
   config::SetupConfig(storage_root);
+#if XE_PLATFORM_MACCATALYST
+  // Builds before 2.3.0 (12010) wrote the desktop default, "tunnel", into a new xenios.config.toml,
+  // which leaves the XeniOS account, friends and invites without the lobby. Once per install.
+  NSString* const relay_key = @"XeniaMacSystemLinkRelayDefault";
+  if (![[NSUserDefaults standardUserDefaults] boolForKey:relay_key]) {
+    if (cvars::systemlink_transport == "tunnel") {
+      IOSConfigSetAndSaveString("systemlink_transport", "relay");
+      XELOGI("Mac: System Link transport set to relay, the XeniOS default");
+    }
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:relay_key];
+  }
+#endif
   xe_ios_microphone_start();
   // Party voice follows the party, the Microphone choice and Party/Game Chat.
   xe_ios_party_voice_start();
@@ -979,12 +1074,7 @@ bool EmulatorAppIOS::OnInitialize() {
       return;
     }
     @autoreleasepool {
-      NSString* caches =
-          NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-      if (!caches) {
-        return;
-      }
-      NSString* path = [caches stringByAppendingPathComponent:@"title-names.plist"];
+      NSString* path = @((xe_get_ios_caches_path() / "title-names.plist").c_str());
       NSMutableDictionary* dict = [NSMutableDictionary dictionaryWithContentsOfFile:path];
       if (!dict) {
         dict = [NSMutableDictionary dictionary];
@@ -1167,6 +1257,13 @@ bool EmulatorAppIOS::OnInitialize() {
       static_cast<ui::iOSWindow*>(window_.get())->HandleSizeChange();
     }
   });
+
+  ios_context.set_game_key_callback(
+      [this](uint16_t hid_usage, bool down, bool shift, bool ctrl, bool alt) {
+        if (window_) {
+          static_cast<ui::iOSWindow*>(window_.get())->HandleKey(hid_usage, down, shift, ctrl, alt);
+        }
+      });
 
   ios_context.set_game_launch_callback([this](const std::string& path) {
     if (shutting_down_.load(std::memory_order_acquire)) {
@@ -2904,6 +3001,14 @@ std::vector<std::unique_ptr<hid::InputDriver>> EmulatorAppIOS::CreateInputDriver
     drivers.emplace_back(std::move(touch_driver));
   } else {
     XELOGW("iOS: Touch input driver setup failed");
+  }
+
+  // A hardware keyboard as a controller, with the upstream driver's default bindings.
+  auto keyboard_driver = std::make_unique<HardwareKeyboardInputDriver>(window, kZOrderHidInput);
+  if (XSUCCEEDED(keyboard_driver->Setup())) {
+    drivers.emplace_back(std::move(keyboard_driver));
+  } else {
+    XELOGW("iOS: Keyboard input driver setup failed");
   }
 
   if (drivers.empty()) {

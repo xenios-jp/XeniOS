@@ -17,6 +17,7 @@
 
 #import "xenia/ui/ios/settings/ios_log_view_controller.h"
 #import "xenia/ui/ios/shared/ios_alert_actions.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
@@ -269,6 +270,8 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   IOSFocusNodeId _lastHeaderFocus;
   // On a game's page, the button the controller is on, or NSNotFound while it's in the rows.
   NSUInteger _detailButtonFocus;
+  uint16_t _keyboardButtons;
+  BOOL _keyboardNavigationUsed;
   uint32_t _nativeControllerPacketNumber;
   // The cursor row of each table the controller has moved through.
   NSMapTable<UITableView*, NSIndexPath*>* _tableCursors;
@@ -333,10 +336,10 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   [self updatePolling];
 }
 
-// Polls at 60 Hz only while a controller is connected, so touch-only use
-// doesn't wake the app every frame.
+// Polls at 60 Hz only while a controller is connected or a key is held, so
+// touch-only use doesn't wake the app every frame.
 - (void)updatePolling {
-  if (_started && [_host controllerNavigationHasConnectedController]) {
+  if (_started && ([_host controllerNavigationHasConnectedController] || _keyboardButtons)) {
     if (!_timer) {
       _timer = [[NSTimer scheduledTimerWithTimeInterval:(1.0 / 60.0)
                                                 target:self
@@ -360,6 +363,14 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   _timer = nil;
 }
 
+- (void)setKeyboardButtons:(uint16_t)buttons {
+  _keyboardButtons = buttons;
+  _keyboardNavigationUsed = YES;
+  // At once, so a tap shorter than a polling interval still counts.
+  [self poll:nil];
+  [self updatePolling];
+}
+
 - (void)setFocusedGameIndex:(NSInteger)index scroll:(BOOL)scroll {
   const NSInteger game_count = [_host controllerNavigationGameCount];
   if (game_count <= 0) {
@@ -377,8 +388,19 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   [_host controllerNavigationApplyFocusedGameIndex:_focusedGameIndex scroll:scroll];
 }
 
+- (void)focusLibraryGameAtIndex:(NSInteger)index {
+  _launcherFocusGraph.SetCurrent(kLauncherFocusLibrary);
+  [self setFocusedGameIndex:index scroll:NO];
+  [self applyLauncherFocusVisuals];
+}
+
+// Focus shows while a controller is connected and once the keyboard has moved it.
+- (BOOL)navigationEnabled {
+  return _keyboardNavigationUsed || [_host controllerNavigationHasConnectedController];
+}
+
 - (void)refreshLauncherFocus {
-  if (![_host controllerNavigationHasConnectedController]) {
+  if (![self navigationEnabled]) {
     _navigationWasEnabled = NO;
     _mapper.Reset();
     _launcherFocusGraph.Clear();
@@ -393,7 +415,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 }
 
 - (void)refreshInGameFocus {
-  if (![_host controllerNavigationHasConnectedController]) {
+  if (![self navigationEnabled]) {
     _navigationWasEnabled = NO;
     _mapper.Reset();
     _launcherFocusGraph.Clear();
@@ -417,6 +439,10 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 // upright they sit in their own row under Continue Playing.
 - (std::vector<IOSFocusNodeId>)launcherHeaderRow {
   std::vector<IOSFocusNodeId> row;
+  if (xe_host_is_mac()) {
+    // A Mac's header is the window's toolbar, which a controller doesn't reach.
+    return row;
+  }
   if ([_host controllerNavigationLauncherSideLayout] &&
       [_host controllerNavigationLauncherShowsSearch]) {
     row = {kLauncherFocusSearch, kLauncherFocusSort};
@@ -1166,7 +1192,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 }
 
 - (void)poll:(NSTimer* __unused)timer {
-  const bool navigation_enabled = [_host controllerNavigationHasConnectedController];
+  const bool navigation_enabled = [self navigationEnabled];
   if (!navigation_enabled) {
     if (_navigationWasEnabled) {
       _navigationWasEnabled = NO;
@@ -1194,13 +1220,19 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   if (!has_state) {
     has_state = [self readNativeControllerState:&state];
   }
+  if (_keyboardNavigationUsed) {
+    state.gamepad.buttons = uint16_t(state.gamepad.buttons | _keyboardButtons);
+    has_state = true;
+  }
   if (!has_state) {
     _mapper.Reset();
     return;
   }
 
   xe::ui::apple::ControllerActionSet actions = _mapper.Update(state, GetNowMs());
-  if (!actions.Any()) {
+  // Presses made while another app is in front are that app's: a controller reaches a Mac app in
+  // the background too. The mapper still saw them, so a button held while coming back doesn't act.
+  if (!actions.Any() || ![_host controllerNavigationWindowInFront]) {
     return;
   }
   // The first press on the Library shows where focus is rather than acting on it.

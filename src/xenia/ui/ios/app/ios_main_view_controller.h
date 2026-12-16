@@ -44,6 +44,8 @@ class IOSWindowedAppContext;
 - (void)refreshSignedInProfileUI;
 - (void)showLauncherOverlay;
 - (void)showStatusToast:(NSString*)message style:(XeniaIOSStatusToastStyle)style;
+// Launches a game named at startup (Mac Catalyst: the command line) as the library would.
+- (void)launchGameAtStartupPath:(NSString*)path;
 - (void)presentSystemSigninPromptForUserIndex:(uint32_t)user_index
                                   usersNeeded:(uint32_t)users_needed
                                    completion:(void (^)(BOOL success))completion;
@@ -53,6 +55,8 @@ class IOSWindowedAppContext;
 // The Online panel over whatever is showing, for a game or the dashboard asking for it
 // (XamShowFriendsUI, XamShowPartyUI). |completion| runs once it's closed.
 - (void)presentOnlineSheetWithCompletion:(void (^)(void))completion;
+// Everyone on XeniOS and the games they're in, as a full page.
+- (void)presentPublicGames;
 - (void)presentAchievementsForUserIndex:(uint32_t)user_index
                                 titleID:(uint32_t)title_id
                              completion:(void (^)(BOOL success))completion;

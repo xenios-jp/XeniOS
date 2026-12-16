@@ -26,6 +26,8 @@
 - (XeniaViewController*)xeniaViewController;
 - (BOOL)handleExternalLaunchURL:(NSURL*)url sourceTag:(const char*)source_tag;
 - (void)evaluateAutomaticStikDebugJITHandoffIfNeeded:(const char*)source_tag;
+// The Mac's Quit menu item: closes the open sheets, which keep AppKit from quitting, then quits.
+- (void)quitCommand:(id)sender;
 @end
 
 @interface XeniaSceneDelegate : UIResponder <UIWindowSceneDelegate>

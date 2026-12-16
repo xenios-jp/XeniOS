@@ -24,6 +24,7 @@
 #include <SDL3/SDL_main.h>
 
 #import "xenia/ui/ios/app/ios_app_delegate.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 
 #include "xenia/base/logging.h"
 
@@ -44,11 +45,14 @@ int main(int argc, char* argv[]) {
   // Launched from a debugger or JIT tool, stdout and stderr are a pipe that tool drains. If it
   // stops draining, every console write blocks, the log thread's and the system's own (sandbox
   // warnings) on the main thread, and the app freezes. Drop console output instead; the log
-  // file keeps all of it.
-  for (int fd : {STDOUT_FILENO, STDERR_FILENO}) {
-    int flags = fcntl(fd, F_GETFL);
-    if (flags != -1 && !(flags & O_NONBLOCK)) {
-      fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+  // file keeps all of it. A Mac app has no such tool; there console output is for a shell or a
+  // test script reading it, which must get every line.
+  if (xe_host_needs_jit_helper()) {
+    for (int fd : {STDOUT_FILENO, STDERR_FILENO}) {
+      int flags = fcntl(fd, F_GETFL);
+      if (flags != -1 && !(flags & O_NONBLOCK)) {
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+      }
     }
   }
   std::set_new_handler(OnOutOfMemory);

@@ -17,8 +17,13 @@ target_sources(xenia-ui-ios PRIVATE
   app/ios_lifecycle_audio_session.mm
   app/ios_lifecycle_observer.h
   app/ios_lifecycle_observer.mm
+  app/ios_main_keyboard.h
+  app/ios_main_keyboard.mm
   app/ios_main_view_controller.h
   app/ios_main_view_controller.mm
+  app/ios_main_view_controller_private.h
+  app/ios_main_window.h
+  app/ios_main_window.mm
   app/ios_pause_dashboard_view_controller.h
   app/ios_pause_dashboard_view_controller.mm
   app/ios_pause_workspace_view_controller.h
@@ -212,6 +217,8 @@ target_sources(xenia-ui-ios PRIVATE
   shared/ios_fault_record.mm
   shared/ios_hero_glow_palette.h
   shared/ios_hero_glow_palette.mm
+  shared/ios_host_capabilities.h
+  shared/ios_host_capabilities.mm
   shared/ios_idle_timer.h
   shared/ios_idle_timer.mm
   shared/ios_resource_pressure.h
