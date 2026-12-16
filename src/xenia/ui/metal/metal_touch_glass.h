@@ -45,6 +45,18 @@ class TouchGlass {
     view_height_ = view_height;
     pieces_ = std::move(pieces);
   }
+  // The piece under the app's frame rate counter, in the points of the same
+  // view (of that size), or none (nullptr).
+  void SetFrameRatePiece(float view_width, float view_height,
+                         const TouchGlassPiece* piece) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    has_frame_rate_piece_ = piece && view_width > 0.0f && view_height > 0.0f;
+    if (has_frame_rate_piece_) {
+      frame_rate_view_width_ = view_width;
+      frame_rate_view_height_ = view_height;
+      frame_rate_piece_ = *piece;
+    }
+  }
   // Empty when there is nothing to draw.
   void Take(float& view_width, float& view_height,
             std::vector<TouchGlassPiece>& pieces) {
@@ -52,6 +64,21 @@ class TouchGlass {
     view_width = view_width_;
     view_height = view_height_;
     pieces = pieces_;
+    if (has_frame_rate_piece_) {
+      if (view_width <= 0.0f || view_height <= 0.0f) {
+        view_width = frame_rate_view_width_;
+        view_height = frame_rate_view_height_;
+      }
+      // Into the controls' view size, should the two differ for a moment.
+      TouchGlassPiece piece = frame_rate_piece_;
+      const float to_x = view_width / frame_rate_view_width_;
+      const float to_y = view_height / frame_rate_view_height_;
+      piece.x *= to_x;
+      piece.y *= to_y;
+      piece.width *= to_x;
+      piece.height *= to_y;
+      pieces.push_back(piece);
+    }
   }
 
  private:
@@ -59,6 +86,10 @@ class TouchGlass {
   float view_width_ = 0.0f;
   float view_height_ = 0.0f;
   std::vector<TouchGlassPiece> pieces_;
+  bool has_frame_rate_piece_ = false;
+  float frame_rate_view_width_ = 0.0f;
+  float frame_rate_view_height_ = 0.0f;
+  TouchGlassPiece frame_rate_piece_ = {};
 };
 
 }  // namespace metal

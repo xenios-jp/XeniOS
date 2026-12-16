@@ -1,6 +1,7 @@
 add_library(xenia-ui-metal STATIC
   metal_api.cc
   metal_api.h
+  metal_frame_rate_readout.h
   metal_frame_shaders.h
   metal_frame_shaders.mm
   metal_gpu_completion_timeline.cc
@@ -27,6 +28,7 @@ target_link_libraries(xenia-ui-metal PUBLIC
   "$<$<NOT:$<BOOL:${XE_IOS_SIMULATOR}>>:-framework MetalFX>"
   "-framework QuartzCore"
   "-framework CoreGraphics"
+  "-framework CoreText"
   "$<$<NOT:$<BOOL:${XE_PLATFORM_IOS}>>:-framework AppKit>"
   "$<$<BOOL:${XE_PLATFORM_IOS}>:-framework UIKit>"
 )

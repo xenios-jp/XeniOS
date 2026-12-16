@@ -181,16 +181,22 @@ class MetalPresenter : public Presenter {
                              uint32_t drawable_height, uint32_t drawable_format,
                              id hdr_gain = nullptr) const;
   static MetalHdrOutput::Draw GetHdrDraw(const GuestOutputDraw& draw);
-  void EncodeFrameRateOverlay(
-      id render_encoder_id,
-      const std::vector<GuestOutputPaintFlow::ClearRectangle>& overlay,
-      size_t shadow_count, uint32_t drawable_width,
-      uint32_t drawable_height) const;
-  // The glass under the touch controls (metal_touch_glass.h), over the picture.
+  // Glass over the picture, made from it: rectangles in drawable pixels with
+  // their corner radius, opacity and how much they darken it.
+  struct GlassPiece {
+    float rect[4];
+    float params[4];
+  };
   bool EnsureTouchGlassPipeline(uint32_t pixel_format);
+  // The glass under the touch controls (metal_touch_glass.h).
   void EncodeTouchGlass(id render_encoder_id, const GuestOutputDraw& draw,
                         id picture, uint32_t drawable_width,
                         uint32_t drawable_height, uint32_t drawable_format);
+#if !XE_PLATFORM_IOS
+  // The frame rate overlay (Presenter::LayOutFrameRateOverlay). On iOS the
+  // app draws its own counter (ui/ios).
+  bool EnsureFrameRateOverlayPipeline(uint32_t pixel_format);
+#endif
 
   // Metal's blit encoder copyFromTexture:toTexture requires identical pixel
   // formats. The swap surface may be 10-bit or BGRA while the guest output is
@@ -200,7 +206,6 @@ class MetalPresenter : public Presenter {
   // What FXAA needs, for a picture of this size.
   bool EnsureFxaa(uint32_t width, uint32_t height);
   bool EnsureGuestOutputPaintResources(uint32_t pixel_format);
-  bool EnsureFrameRateOverlayPipeline(uint32_t pixel_format);
 
   MetalProvider* provider_;
   MTL::Device* device_ = nullptr;
@@ -237,8 +242,10 @@ class MetalPresenter : public Presenter {
       nullptr;                         // id<MTLRenderPipelineState>
   id guest_output_sampler_ = nullptr;  // id<MTLSamplerState>
   uint32_t guest_output_pipeline_format_ = 0;
+#if !XE_PLATFORM_IOS
   id frame_rate_overlay_pipeline_ = nullptr;  // id<MTLRenderPipelineState>
   uint32_t frame_rate_overlay_pipeline_format_ = 0;
+#endif
   id touch_glass_pipeline_ = nullptr;  // id<MTLRenderPipelineState>
   uint32_t touch_glass_pipeline_format_ = 0;
 

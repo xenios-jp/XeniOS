@@ -43,6 +43,7 @@ static constexpr IOSFocusNodeId kInGameFocusExit = 107;
 static constexpr IOSFocusNodeId kInGameFocusGraphics = 108;
 static constexpr IOSFocusNodeId kInGameFocusPauseEmulator = 109;
 static constexpr IOSFocusNodeId kInGameFocusMicrophone = 110;
+static constexpr IOSFocusNodeId kInGameFocusFriends = 111;
 
 uint64_t GetNowMs() {
   return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -82,6 +83,8 @@ XeniaIOSInGameMenuAction InGameActionForFocus(IOSFocusNodeId focus) {
       return XeniaIOSInGameMenuActionPauseEmulator;
     case kInGameFocusMicrophone:
       return XeniaIOSInGameMenuActionMicrophone;
+    case kInGameFocusFriends:
+      return XeniaIOSInGameMenuActionFriends;
     default:
       return XeniaIOSInGameMenuActionNone;
   }
@@ -490,104 +493,70 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   }
 }
 
+// The pause menu's buttons, moved between by where they are: the layout is a sheet, a card or two
+// panes by the room there is, so the order is the one on the screen.
 - (void)rebuildInGameFocusGraph {
   IOSFocusNodeId previous_focus = _inGameFocusGraph.current();
   _inGameFocusGraph.Clear();
 
-  xe::ui::apple::FocusNode resume;
-  resume.id = kInGameFocusResume;
-  resume.down = kInGameFocusEdit;
-  resume.enabled = [_host controllerNavigationInGameMenuActionEnabled:
-                              XeniaIOSInGameMenuActionResume];
-
-  // Row 1: Edit Controls, Settings, Quit
-  xe::ui::apple::FocusNode edit_controls;
-  edit_controls.id = kInGameFocusEdit;
-  edit_controls.up = kInGameFocusResume;
-  edit_controls.down = kInGameFocusGraphics;
-  edit_controls.right = kInGameFocusSettings;
-  edit_controls.enabled = [_host controllerNavigationInGameMenuActionEnabled:
-                                     XeniaIOSInGameMenuActionEditControls];
-
-  xe::ui::apple::FocusNode settings;
-  settings.id = kInGameFocusSettings;
-  settings.up = kInGameFocusResume;
-  settings.down = kInGameFocusDisplay;
-  settings.left = kInGameFocusEdit;
-  settings.right = kInGameFocusExit;
-  settings.enabled = [_host controllerNavigationInGameMenuActionEnabled:
-                                XeniaIOSInGameMenuActionSettings];
-
-  xe::ui::apple::FocusNode exit_node;
-  exit_node.id = kInGameFocusExit;
-  exit_node.up = kInGameFocusResume;
-  exit_node.down = kInGameFocusAchievements;
-  exit_node.left = kInGameFocusSettings;
-  exit_node.enabled = [_host controllerNavigationInGameMenuActionEnabled:
-                                 XeniaIOSInGameMenuActionExit];
-
-  // Row 2: Graphics, Display, Achievements
-  xe::ui::apple::FocusNode graphics;
-  graphics.id = kInGameFocusGraphics;
-  graphics.up = kInGameFocusEdit;
-  graphics.down = kInGameFocusPauseEmulator;
-  graphics.right = kInGameFocusDisplay;
-  graphics.enabled = [_host controllerNavigationInGameMenuActionEnabled:
-                                XeniaIOSInGameMenuActionGraphics];
-
-  xe::ui::apple::FocusNode display_node;
-  display_node.id = kInGameFocusDisplay;
-  display_node.up = kInGameFocusSettings;
-  display_node.down = kInGameFocusLog;
-  display_node.left = kInGameFocusGraphics;
-  display_node.right = kInGameFocusAchievements;
-  display_node.enabled = [_host controllerNavigationInGameMenuActionEnabled:
-                                    XeniaIOSInGameMenuActionDisplay];
-
-  xe::ui::apple::FocusNode achievements;
-  achievements.id = kInGameFocusAchievements;
-  achievements.up = kInGameFocusExit;
-  achievements.down = kInGameFocusLog;
-  achievements.left = kInGameFocusDisplay;
-  achievements.enabled = [_host controllerNavigationInGameMenuActionEnabled:
-                                     XeniaIOSInGameMenuActionAchievements];
-
-  // Footer: Microphone, Pause Emulator, Live Log
-  xe::ui::apple::FocusNode microphone;
-  microphone.id = kInGameFocusMicrophone;
-  microphone.up = kInGameFocusGraphics;
-  microphone.down = kInGameFocusResume;
-  microphone.right = kInGameFocusPauseEmulator;
-  microphone.enabled = [_host controllerNavigationInGameMenuActionEnabled:
-                                  XeniaIOSInGameMenuActionMicrophone];
-
-  xe::ui::apple::FocusNode pause_emulator;
-  pause_emulator.id = kInGameFocusPauseEmulator;
-  pause_emulator.up = kInGameFocusGraphics;
-  pause_emulator.down = kInGameFocusResume;
-  pause_emulator.left = kInGameFocusMicrophone;
-  pause_emulator.right = kInGameFocusLog;
-  pause_emulator.enabled = [_host controllerNavigationInGameMenuActionEnabled:
-                                      XeniaIOSInGameMenuActionPauseEmulator];
-
-  xe::ui::apple::FocusNode log;
-  log.id = kInGameFocusLog;
-  log.up = kInGameFocusAchievements;
-  log.left = kInGameFocusPauseEmulator;
-  log.down = kInGameFocusResume;
-  log.enabled = [_host controllerNavigationInGameMenuActionEnabled:
-                           XeniaIOSInGameMenuActionLiveLog];
-
-  _inGameFocusGraph.AddOrUpdateNode(resume);
-  _inGameFocusGraph.AddOrUpdateNode(edit_controls);
-  _inGameFocusGraph.AddOrUpdateNode(graphics);
-  _inGameFocusGraph.AddOrUpdateNode(display_node);
-  _inGameFocusGraph.AddOrUpdateNode(settings);
-  _inGameFocusGraph.AddOrUpdateNode(achievements);
-  _inGameFocusGraph.AddOrUpdateNode(exit_node);
-  _inGameFocusGraph.AddOrUpdateNode(microphone);
-  _inGameFocusGraph.AddOrUpdateNode(pause_emulator);
-  _inGameFocusGraph.AddOrUpdateNode(log);
+  struct Item {
+    IOSFocusNodeId id;
+    CGRect frame;
+  };
+  std::vector<Item> items;
+  for (NSDictionary* item in [_host controllerNavigationInGameMenuFocusItems]) {
+    const auto action = static_cast<XeniaIOSInGameMenuAction>([item[@"action"] integerValue]);
+    for (IOSFocusNodeId id :
+         {kInGameFocusResume, kInGameFocusEdit, kInGameFocusAchievements, kInGameFocusDisplay,
+          kInGameFocusSettings, kInGameFocusLog, kInGameFocusExit, kInGameFocusGraphics,
+          kInGameFocusPauseEmulator, kInGameFocusMicrophone, kInGameFocusFriends}) {
+      if (InGameActionForFocus(id) == action) {
+        items.push_back({id, [item[@"frame"] CGRectValue]});
+      }
+    }
+  }
+  // The nearest button in a direction: those whose centre lies that way, the one with the least
+  // distance along it and across it (across counts double).
+  auto nearest = [&](const Item& from, int dx, int dy) -> IOSFocusNodeId {
+    const CGPoint c = CGPointMake(CGRectGetMidX(from.frame), CGRectGetMidY(from.frame));
+    IOSFocusNodeId best = xe::ui::apple::kInvalidFocusNodeId;
+    CGFloat best_score = CGFLOAT_MAX;
+    for (const Item& other : items) {
+      if (other.id == from.id) {
+        continue;
+      }
+      const CGFloat ox = CGRectGetMidX(other.frame) - c.x;
+      const CGFloat oy = CGRectGetMidY(other.frame) - c.y;
+      const CGFloat along = dx ? ox * dx : oy * dy;
+      const CGFloat across = dx ? fabs(oy) : fabs(ox);
+      if (along <= 1.0) {
+        continue;
+      }
+      const CGFloat score = along + across * 2.0;
+      if (score < best_score) {
+        best_score = score;
+        best = other.id;
+      }
+    }
+    return best;
+  };
+  for (const Item& item : items) {
+    xe::ui::apple::FocusNode node;
+    node.id = item.id;
+    node.enabled = true;
+    node.up = nearest(item, 0, -1);
+    node.down = nearest(item, 0, 1);
+    node.left = nearest(item, -1, 0);
+    node.right = nearest(item, 1, 0);
+    // Past the first and last, around: Resume is above Quit Game.
+    if (item.id == kInGameFocusResume && node.up == xe::ui::apple::kInvalidFocusNodeId) {
+      node.up = kInGameFocusExit;
+    }
+    if (item.id == kInGameFocusExit && node.down == xe::ui::apple::kInvalidFocusNodeId) {
+      node.down = kInGameFocusResume;
+    }
+    _inGameFocusGraph.AddOrUpdateNode(node);
+  }
 
   if (previous_focus != xe::ui::apple::kInvalidFocusNodeId) {
     _inGameFocusGraph.SetCurrent(previous_focus);
@@ -1107,6 +1076,26 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 
   if (![_host controllerNavigationInGameMenuVisible]) {
     return NO;
+  }
+
+  if ([_host controllerNavigationDisplayPageVisible]) {
+    // The Display page takes the controller: up and down between rows, left and right change a
+    // choice, A does the row, B goes back to the menu.
+    using Input = XeniaIOSDisplayPageInput;
+    if (actions.back) {
+      [_host controllerNavigationDisplayPageInput:Input::XeniaIOSDisplayPageInputBack];
+    } else if (actions.navigate_up) {
+      [_host controllerNavigationDisplayPageInput:Input::XeniaIOSDisplayPageInputUp];
+    } else if (actions.navigate_down) {
+      [_host controllerNavigationDisplayPageInput:Input::XeniaIOSDisplayPageInputDown];
+    } else if (actions.navigate_left) {
+      [_host controllerNavigationDisplayPageInput:Input::XeniaIOSDisplayPageInputLeft];
+    } else if (actions.navigate_right) {
+      [_host controllerNavigationDisplayPageInput:Input::XeniaIOSDisplayPageInputRight];
+    } else if (actions.accept) {
+      [_host controllerNavigationDisplayPageInput:Input::XeniaIOSDisplayPageInputAccept];
+    }
+    return YES;
   }
 
   if (actions.back) {

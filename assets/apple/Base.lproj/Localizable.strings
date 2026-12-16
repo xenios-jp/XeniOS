@@ -725,6 +725,9 @@
 /* settings hub view controller: title */
 "Audio" = "Audio";
 
+/* Picture size */
+"Auto" = "Auto";
+
 /* Toast: automatic StikDebug JIT was turned on */
 "Auto-enable JIT is on." = "Auto-enable JIT is on.";
 
@@ -739,6 +742,7 @@
 "Available once the estimate finishes." = "Available once the estimate finishes.";
 
 /* Button leaving the touch layout library
+   Display page: returns to the pause menu
    Name of a controller button in a touch control preview
    page pushed inside the game page */
 "Back" = "Back";
@@ -800,6 +804,12 @@
 
 /* Blocked players: text under the list */
 "Blocked players can’t send you friend requests or invites, and don’t show in your lists." = "Blocked players can’t send you friend requests or invites, and don’t show in your lists.";
+
+/* FPS counter position */
+"Bottom Left" = "Bottom Left";
+
+/* FPS counter position */
+"Bottom Right" = "Bottom Right";
 
 /* compat report cells: label text */
 "Build" = "Build";
@@ -1159,7 +1169,8 @@
 /* settings hub view controller: title */
 "Controllers, touch and haptics." = "Controllers, touch and haptics.";
 
-/* settings hub view controller: title
+/* In-game menu button
+   settings hub view controller: title
    settings hub view controller: user-visible text */
 "Controls" = "Controls";
 
@@ -1775,7 +1786,7 @@
 
 /* In-game menu button
    settings hub view controller: title
-   Title of the Display menu
+   Title of the Display page
    Title of the display settings screen */
 "Display" = "Display";
 
@@ -1880,9 +1891,6 @@
    Title of the touch control edit panel */
 "Edit" = "Edit";
 
-/* In-game menu button */
-"Edit Controls" = "Edit Controls";
-
 /* settings hub view controller: title */
 "Edit Game Touch Layout" = "Edit Game Touch Layout";
 
@@ -1895,7 +1903,7 @@
 /* config catalog: empty default value */
 "Empty" = "Empty";
 
-/* Display menu item */
+/* Display page row */
 "Emulated Display Uncapped" = "Emulated Display Uncapped";
 
 /* settings hub view controller: title */
@@ -2131,7 +2139,8 @@
 /* storage: delete selected */
 "Files in linked folders stay there unless you choose to delete them." = "Files in linked folders stay there unless you choose to delete them.";
 
-/* Screen mode option: crop to fill the screen */
+/* Display page: Screen choice
+   Screen mode option: crop to fill the screen */
 "Fill" = "Fill";
 
 /* zar conversion coordinator: label text */
@@ -2150,11 +2159,9 @@
    zar conversion coordinator: user-visible text */
 "Finishing up..." = "Finishing up...";
 
-/* Screen mode option: keep the aspect ratio */
+/* Display page: Scaling choice
+   Screen mode option: keep the aspect ratio */
 "Fit" = "Fit";
-
-/* Display menu item */
-"Fit (Preserve Aspect)" = "Fit (Preserve Aspect)";
 
 /* settings hub view controller: title */
 "Fixes for specific games." = "Fixes for specific games.";
@@ -2170,6 +2177,15 @@
 
 /* external folders view controller: title */
 "Folder Unavailable" = "Folder Unavailable";
+
+/* Display page row */
+"FPS Counter" = "FPS Counter";
+
+/* Display page row */
+"FPS Counter Position" = "FPS Counter Position";
+
+/* Display page row */
+"Frame Rate Limit (FPS)" = "Frame Rate Limit (FPS)";
 
 /* storage: section */
 "Free Up Space" = "Free Up Space";
@@ -2441,6 +2457,9 @@
 
 /* Menu item in the touch control label menu */
 "Hide Label" = "Hide Label";
+
+/* Picture size */
+"High" = "High";
 
 /* Submenu title in the touch control edit panel */
 "Hold" = "Hold";
@@ -2917,7 +2936,7 @@
 /* VoiceOver hint for the Resume Emulator button */
 "Lets the game run again." = "Lets the game run again.";
 
-/* Display menu item
+/* Display page row
    Display settings toggle */
 "Letterbox" = "Letterbox";
 
@@ -3099,6 +3118,9 @@
 /* storage: status */
 "Measuring…" = "Measuring…";
 
+/* Picture size */
+"Medium" = "Medium";
+
 /* Alert title: the increased memory entitlement is missing */
 "Memory Entitlement Missing" = "Memory Entitlement Missing";
 
@@ -3110,6 +3132,12 @@
 
 /* Touch control type */
 "Menu Button" = "Menu Button";
+
+/* Display page: note under Upscaling */
+"MetalFX Temporal: sharpest picture, built up over several frames. Costs more battery and heat; may show trails or glitches in some games." = "MetalFX Temporal: sharpest picture, built up over several frames. Costs more battery and heat; may show trails or glitches in some games.";
+
+/* Display page: note under Upscaling */
+"MetalFX: sharper picture from one frame. Light on battery." = "MetalFX: sharper picture from one frame. Light on battery.";
 
 /* In-game Microphone button */
 "Mic" = "Mic";
@@ -3142,7 +3170,8 @@
 /* NAT type: a router most players get through */
 "Moderate" = "Moderate";
 
-/* game page: more button
+/* Display page
+   game page: more button
    Gamer card: VoiceOver for the ⋯ menu with Report and Block
    launcher overlay view: Continue Playing actions button
    Section header in the pause menu */
@@ -3435,6 +3464,9 @@
    game page: compatibility status line */
 "Not Tested" = "Not Tested";
 
+/* Display page: note under Letterbox */
+"Not while Stretch is on" = "Not while Stretch is on";
+
 /* Report form: VoiceOver for the note */
 "Note" = "Note";
 
@@ -3462,8 +3494,10 @@
    Profile page: Shared Saves detail
    settings appearance: no Library background
    Share saves: row detail
+   Upscaling choice
    Very short badge on a touch control: action is off
-   Very short badge on a touch control: analog output is off */
+   Very short badge on a touch control: analog output is off
+   VoiceOver value of a switch */
 "Off" = "Off";
 
 /* settings hub view controller: footer of the Share Diagnostics switch */
@@ -3513,7 +3547,8 @@
 
 /* config catalog: toggle value
    config view controller: accessibility value
-   Profile page: row detail */
+   Profile page: row detail
+   VoiceOver value of a switch */
 "On" = "On";
 
 /* Profile page: status; a count */
@@ -3646,9 +3681,6 @@
 /* config view controller: accessibility hint */
 "Opens choices for this setting." = "Opens choices for this setting.";
 
-/* VoiceOver hint for the Display button */
-"Opens display scaling and position options." = "Opens display scaling and position options.";
-
 /* system software view controller: accessibility hint */
 "Opens Files to pick the Compatibility folder from an Xbox 360's hard drive. Asks first when it is installed already." = "Opens Files to pick the Compatibility folder from an Xbox 360's hard drive. Asks first when it is installed already.";
 
@@ -3666,6 +3698,9 @@
 
 /* launcher overlay view: user-visible text */
 "Opens profile management." = "Opens profile management.";
+
+/* VoiceOver hint for the Display button */
+"Opens the display options: screen, picture, frame rate and position." = "Opens the display options: screen, picture, frame rate and position.";
 
 /* launcher overlay view: accessibility hint */
 "Opens the game. Long press for more actions." = "Opens the game. Long press for more actions.";
@@ -3706,6 +3741,9 @@
 
 /* Sign in sheet: text above the field */
 "Or type the code from Add a Device on your other device." = "Or type the code from Add a Device on your other device.";
+
+/* Picture size */
+"Original" = "Original";
 
 /* zar conversion coordinator: message */
 "Original cleanup finished." = "Original cleanup finished.";
@@ -3844,6 +3882,7 @@
 
 /* compat report view controller: user-visible text
    compatibility report
+   Display page
    settings hub view controller: title */
 "Performance" = "Performance";
 
@@ -3870,6 +3909,12 @@
 
 /* Incoming approval: header over the numbers; %@ is the new device’s name */
 "Pick the number on %@" = "Pick the number on %@";
+
+/* Display page */
+"Picture" = "Picture";
+
+/* Display page row */
+"Picture Size" = "Picture Size";
 
 /* game compatibility cells: detail text */
 "PLATFORM" = "PLATFORM";
@@ -3974,10 +4019,10 @@
 /* compat formatting: user-visible text */
 "Poor" = "Poor";
 
-/* Title of the Position submenu */
+/* Display page */
 "Position" = "Position";
 
-/* Display menu item */
+/* Display page row */
 "Position in Portrait..." = "Position in Portrait...";
 
 /* zar conversion coordinator: user-visible text */
@@ -3995,12 +4040,6 @@
 
 /* Launch screen status with a percentage done */
 "Preparing shaders… %@" = "Preparing shaders… %@";
-
-/* Title of the Presentation submenu */
-"Presentation" = "Presentation";
-
-/* Title of the Presentation submenu */
-"Presentation: Letterbox" = "Presentation: Letterbox";
 
 /* settings hub view controller: title */
 "Presenter output, aspect, and frame pacing." = "Presenter output, aspect, and frame pacing.";
@@ -4145,15 +4184,11 @@
 /* Keyboard shortcut name shown in the shortcut overlay */
 "Redo edit" = "Redo edit";
 
-/* log view controller: title
-   Title of the Refresh submenu */
+/* log view controller: title */
 "Refresh" = "Refresh";
 
 /* settings hub view controller: title */
 "Refresh Library" = "Refresh Library";
-
-/* Title of the Refresh submenu */
-"Refresh: Uncapped" = "Refresh: Uncapped";
 
 /* system software view controller: action; downloads and installs again */
 "Reinstall" = "Reinstall";
@@ -4322,7 +4357,7 @@
    config view controller: title */
 "Reset Game Settings?" = "Reset Game Settings?";
 
-/* Display menu item */
+/* Display page row */
 "Reset Position" = "Reset Position";
 
 /* settings hub view controller: title */
@@ -4354,6 +4389,9 @@
 
 /* VoiceOver hint for the Resume button */
 "Returns to the game." = "Returns to the game.";
+
+/* VoiceOver hint for the Display page's Back */
+"Returns to the pause menu." = "Returns to the pause menu.";
 
 /* system link view controller: section header */
 "Room" = "Room";
@@ -4463,17 +4501,8 @@
 /* game disc view controller: user-visible text */
 "Saves, updates and add-ons are shared by every disc." = "Saves, updates and add-ons are shared by every disc.";
 
-/* Title of the Scaling submenu */
+/* Display page row */
 "Scaling" = "Scaling";
-
-/* Title of the Scaling submenu with Fill active */
-"Scaling: Fill" = "Scaling: Fill";
-
-/* Title of the Scaling submenu with Fit active */
-"Scaling: Fit" = "Scaling: Fit";
-
-/* Title of the Scaling submenu with Stretch active */
-"Scaling: Stretch" = "Scaling: Stretch";
 
 /* Online panel: camera button
    Scan page title */
@@ -4488,14 +4517,12 @@
 /* zar conversion coordinator: detail text */
 "Scanning %1$lu item%2$@..." = "Scanning %1$lu item%2$@...";
 
+/* Display page row
+   Frame rate limit: the screen's own */
+"Screen" = "Screen";
+
 /* Section header in display settings */
 "Screen Mode" = "Screen Mode";
-
-/* In-game menu button: the game shows its own 16:9 picture; a tap switches to filling the screen */
-"Screen: 16:9" = "Screen: 16:9";
-
-/* In-game menu button: the game fills the screen; a tap switches to its own 16:9 picture */
-"Screen: Fill" = "Screen: Fill";
 
 /* compat report cells: label text */
 "Screenshot %ld" = "Screenshot %ld";
@@ -4814,7 +4841,7 @@
    system software view controller: label */
 "Size" = "Size";
 
-/* Display menu item */
+/* Display page row */
 "Size and Position in Portrait..." = "Size and Position in Portrait...";
 
 /* Row subtitle in the touch control edit panel */
@@ -4974,11 +5001,9 @@
 /* settings hub view controller: title */
 "Storage · See what takes space and free it up." = "Storage · See what takes space and free it up.";
 
-/* Screen mode option: ignore the aspect ratio */
+/* Display page: Scaling choice
+   Screen mode option: ignore the aspect ratio */
 "Stretch" = "Stretch";
-
-/* Display menu item */
-"Stretch (Fill, Ignore Aspect)" = "Stretch (Fill, Ignore Aspect)";
 
 /* NAT type: a router that keeps most players out */
 "Strict" = "Strict";
@@ -5017,9 +5042,6 @@
 
 /* Profile page: button; %@ is a gamertag */
 "Switch to %@" = "Switch to %@";
-
-/* VoiceOver hint for the Display button of a game that fills the screen */
-"Switches between filling the screen and the game's own 16:9 picture. Touch and hold for more display options." = "Switches between filling the screen and the game's own 16:9 picture. Touch and hold for more display options.";
 
 /* launcher overlay view: accessibility hint */
 "Switches to StikDebug to enable JIT." = "Switches to StikDebug to enable JIT.";
@@ -5142,6 +5164,9 @@
 
 /* Feedback while snapping; %@ is the name of the matched control */
 "target" = "target";
+
+/* Upscaling choice */
+"Temporal" = "Temporal";
 
 /* game compatibility cells: label text */
 "Tested this game?" = "Tested this game?";
@@ -5653,6 +5678,12 @@
 /* Online account: rate limited */
 "Too many tries. Wait a while and try again." = "Too many tries. Wait a while and try again.";
 
+/* FPS counter position */
+"Top Left" = "Top Left";
+
+/* FPS counter position */
+"Top Right" = "Top Right";
+
 /* settings hub: Controls row value when no controller is connected */
 "Touch" = "Touch";
 
@@ -5742,6 +5773,9 @@
 
 /* Alert title: JIT can't turn on over cellular */
 "Turn On Wi-Fi or Airplane Mode" = "Turn On Wi-Fi or Airplane Mode";
+
+/* Display page: why Position is off */
+"Turn the phone upright to change" = "Turn the phone upright to change";
 
 /* compatibility: state */
 "Turn them on in Settings to see what other players report." = "Turn them on in Settings to see what other players report.";
@@ -5915,6 +5949,9 @@
 
 /* storage: footer */
 "Updates, saves and shaders of games that aren’t in your library." = "Updates, saves and shaders of games that aren’t in your library.";
+
+/* Display page row */
+"Upscaling" = "Upscaling";
 
 /* Sign in sheet: row */
 "Use a Code From My Other Device" = "Use a Code From My Other Device";
@@ -6306,8 +6343,8 @@
 /* zar conversion coordinator: message */
 "ZAR conversion finished." = "ZAR conversion finished.";
 
-/* Display menu item */
-"Zoom (Fill, Crop)" = "Zoom (Fill, Crop)";
+/* Display page: Scaling choice */
+"Zoom" = "Zoom";
 
 /* Gamertag sheet: text above the field; %@ is the profile's name */
 "“%@” becomes this gamertag. Friends find you by it, and your saves and achievements stay." = "“%@” becomes this gamertag. Friends find you by it, and your saves and achievements stay.";

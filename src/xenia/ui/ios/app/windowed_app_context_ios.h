@@ -85,6 +85,9 @@ struct IOSPatchEntrySummary {
   std::string description;
   std::string author;
   bool is_enabled = false;
+  // The same patch for the title's other modules or versions (file name and
+  // index), which is switched along with it.
+  std::vector<std::pair<std::string, size_t>> others;
 };
 
 struct IOSPatchFileSummary {
@@ -386,6 +389,16 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   void set_patch_set_enabled_callback(PatchSetEnabledCallback callback) {
     patch_set_enabled_callback_ = std::move(callback);
   }
+  bool SetPatchEnabled(uint32_t title_id, const std::string& filename,
+                       const IOSPatchEntrySummary& patch, bool enabled,
+                       std::string* status_out) const {
+    bool is_saved = SetPatchEnabled(title_id, filename, patch.patch_index, enabled, status_out);
+    for (const auto& [other_file, other_index] : patch.others) {
+      is_saved =
+          is_saved && SetPatchEnabled(title_id, other_file, other_index, enabled, status_out);
+    }
+    return is_saved;
+  }
   bool SetPatchEnabled(uint32_t title_id, const std::string& filename, size_t patch_index,
                        bool enabled, std::string* status_out) const {
     if (!patch_set_enabled_callback_) {
@@ -499,6 +512,43 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   bool IsScreenFillAvailable() const {
     return screen_fill_available_callback_ && screen_fill_available_callback_();
   }
+  // The most frames a second the running game is shown at (framerate_limit, 0 for the screen's),
+  // kept for this game.
+  void set_frame_rate_limit_callbacks(std::function<uint32_t()> getter,
+                                      std::function<void(uint32_t)> setter) {
+    frame_rate_limit_getter_ = std::move(getter);
+    frame_rate_limit_setter_ = std::move(setter);
+  }
+  bool IsFrameRateLimitAvailable() const { return bool(frame_rate_limit_setter_); }
+  uint32_t GetFrameRateLimit() const {
+    return frame_rate_limit_getter_ ? frame_rate_limit_getter_() : 0;
+  }
+  void SetFrameRateLimit(uint32_t limit) const {
+    if (frame_rate_limit_setter_) {
+      frame_rate_limit_setter_(limit);
+    }
+  }
+  // How large a picture the running game draws, where its patch has a choice (screen_fill_detail:
+  // high, medium or original).
+  void set_picture_size_callbacks(std::function<bool()> available,
+                                  std::function<std::string()> getter,
+                                  std::function<void(const std::string&)> setter) {
+    picture_size_available_ = std::move(available);
+    picture_size_getter_ = std::move(getter);
+    picture_size_setter_ = std::move(setter);
+  }
+  bool IsPictureSizeAvailable() const {
+    return picture_size_available_ && picture_size_available_();
+  }
+  std::string GetPictureSize() const {
+    return picture_size_getter_ ? picture_size_getter_() : std::string();
+  }
+  void SetPictureSize(const std::string& size) const {
+    if (picture_size_setter_) {
+      picture_size_setter_(size);
+    }
+  }
+  // Whether MetalFX enlarges the running game's picture to the screen.
   // Builds with the GPU trace writer only: traces the next frame into the
   // directory it returns.
   void set_frame_trace_callback(std::function<std::string()> capture) {
@@ -506,6 +556,31 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   }
   bool CanCaptureFrameTrace() const { return bool(frame_trace_); }
   std::string CaptureFrameTrace() const { return frame_trace_ ? frame_trace_() : std::string(); }
+
+  // Upscaling: 0 off, 1 MetalFX (one picture at a time), 2 MetalFX Temporal (over several
+  // frames, only in games whose patch supports it).
+  void set_upscaling_callbacks(std::function<bool()> available, std::function<bool()> temporal,
+                               std::function<int()> mode, std::function<void(int)> setter) {
+    upscaling_available_ = std::move(available);
+    upscaling_temporal_ = std::move(temporal);
+    upscaling_mode_ = std::move(mode);
+    upscaling_setter_ = std::move(setter);
+  }
+  bool IsUpscalingAvailable() const { return upscaling_available_ && upscaling_available_(); }
+  bool IsTemporalUpscalingAvailable() const { return upscaling_temporal_ && upscaling_temporal_(); }
+  int GetUpscalingMode() const { return upscaling_mode_ ? upscaling_mode_() : 0; }
+  void SetUpscalingMode(int mode) const {
+    if (upscaling_setter_) {
+      upscaling_setter_(mode);
+    }
+  }
+  // Whether the running game draws a larger frame than the console could.
+  void set_large_guest_frame_callback(std::function<bool()> callback) {
+    large_guest_frame_callback_ = std::move(callback);
+  }
+  bool IsGuestFrameLarge() const {
+    return large_guest_frame_callback_ && large_guest_frame_callback_();
+  }
 
   // Callback invoked when the view layout changes (rotation, resize, etc.).
   using LayoutChangedCallback = std::function<void()>;
@@ -638,7 +713,17 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   GuestDisplayAspectRatioCallback guest_display_aspect_ratio_callback_;
   DisplayAspectCallback display_aspect_callback_;
   std::function<bool()> screen_fill_available_callback_;
+  std::function<bool()> picture_size_available_;
+  std::function<std::string()> picture_size_getter_;
+  std::function<void(const std::string&)> picture_size_setter_;
+  std::function<uint32_t()> frame_rate_limit_getter_;
+  std::function<void(uint32_t)> frame_rate_limit_setter_;
   std::function<std::string()> frame_trace_;
+  std::function<bool()> upscaling_available_;
+  std::function<bool()> upscaling_temporal_;
+  std::function<int()> upscaling_mode_;
+  std::function<void(int)> upscaling_setter_;
+  std::function<bool()> large_guest_frame_callback_;
   LayoutChangedCallback layout_changed_callback_;
   EmulationPauseCallback emulation_pause_callback_;
   LiveSettingsApplyCallback live_settings_apply_callback_;

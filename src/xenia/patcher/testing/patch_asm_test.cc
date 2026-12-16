@@ -337,6 +337,7 @@ class CodeDelegate : public Patcher::Delegate {
  public:
   bool SetUpExtendedEdram(bool) override { return false; }
   void SetScene(std::string_view) override {}
+  void SetHud(const PatchHud&) override {}
   void SetEffects(std::string_view, const std::vector<std::string>&) override {}
   void SetOptions(const Patcher::TitleOptions&) override { ++options_sent; }
   void OnFillAspect(double) override {}

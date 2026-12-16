@@ -383,6 +383,26 @@ class Presenter {
   }
   // Turns the frame rate overlay on or off in the global config.
   static void ToggleFrameRateOverlay();
+  static void SetFrameRateOverlay(bool on);
+  static bool IsFrameRateOverlayOn();
+  // Where on the screen the overlay goes.
+  enum class FrameRateOverlayCorner : int32_t {
+    kTopLeft,
+    kTopRight,
+    kBottomLeft,
+    kBottomRight,
+  };
+  static void SetFrameRateOverlayCorner(FrameRateOverlayCorner corner);
+  static FrameRateOverlayCorner GetFrameRateOverlayCorner();
+#if XE_PLATFORM_IOS
+  // How much of each corner of the picture the running game's HUD takes, as
+  // width and height in parts of the picture's height: top left, top right,
+  // bottom left, bottom right (patcher::PatchFileEntry::hud), for the app's
+  // frame rate counter (ui/ios) to keep clear of.
+  using FrameRateOverlayHud = std::array<std::array<float, 2>, 4>;
+  static void SetFrameRateOverlayHud(const FrameRateOverlayHud& hud);
+  static FrameRateOverlayHud GetFrameRateOverlayHud();
+#endif
 
  protected:
   enum class PaintResult {
@@ -751,6 +771,9 @@ class Presenter {
   const std::vector<GuestOutputPaintFlow::ClearRectangle>&
   LayOutFrameRateOverlay(uint32_t surface_width, uint32_t surface_height,
                          size_t& shadow_count_out);
+  // The frame rate for a backend that draws the overlay its own way, or false
+  // while it's off.
+  bool GetFrameRateOverlayRate(float& frames_per_second_out) const;
 
  private:
   std::atomic<double> minimum_frame_duration_{0.0};

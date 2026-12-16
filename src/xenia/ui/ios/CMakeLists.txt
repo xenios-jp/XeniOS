@@ -7,6 +7,8 @@ target_sources(xenia-ui-ios PRIVATE
   app/ios_app_delegate.mm
   app/ios_in_game_menu_overlay.h
   app/ios_in_game_menu_overlay.mm
+  app/ios_display_page.h
+  app/ios_display_page.mm
   app/ios_online_panel.h
   app/ios_online_panel.mm
   app/ios_landscape_navigation_controller.h
@@ -23,6 +25,8 @@ target_sources(xenia-ui-ios PRIVATE
   app/ios_pause_workspace_view_controller.mm
   app/ios_display_settings_view_controller.h
   app/ios_display_settings_view_controller.mm
+  app/ios_frame_rate_counter.h
+  app/ios_frame_rate_counter.mm
   app/ios_external_display.h
   app/ios_external_display.mm
   app/ios_window_layout.h

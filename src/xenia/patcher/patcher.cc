@@ -435,6 +435,7 @@ void Patcher::NotifyTitleStart(uint32_t title_id,
     }
   }
   delegate_->SetScene(scene);
+  delegate_->SetHud(hud);
   for (const PatchFileEntry& file : files) {
     std::vector<std::string> wanted;
     for (const PatchInfoEntry& patch : file.patch_info) {

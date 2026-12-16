@@ -45,6 +45,8 @@ class Patcher {
     // When a title starts, with its file's [scene] table (PatchFileEntry::
     // scene_toml), empty for most.
     virtual void SetScene(std::string_view scene_toml) = 0;
+    // When a title starts, with where its HUD is (PatchFileEntry::hud).
+    virtual void SetHud(const PatchHud& hud) = 0;
     // After it, with the [[effect]] tables of the file whose patches in use
     // turn effects on, and their names; both empty for none.
     virtual void SetEffects(std::string_view effects_toml,

@@ -1202,7 +1202,7 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
                             : UITableViewCellSelectionStyleDefault;
   cell.accessibilityTraits =
       (child.kind == XeniaGameRowChildKindInfo ? UIAccessibilityTraitStaticText
-                                               : UIAccessibilityTraitButton) |
+                                                                : UIAccessibilityTraitButton) |
       (child.kind == XeniaGameRowChildKindCheck && child.on ? UIAccessibilityTraitSelected : 0);
 }
 
@@ -1476,9 +1476,8 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   }
   auto& entry = patches_[index];
   std::string status;
-  const bool saved = app_context_ && app_context_->SetPatchEnabled(
-                                         title_id_, entry.first, entry.second.patch_index,
-                                         enabled, &status);
+  const bool saved = app_context_ && app_context_->SetPatchEnabled(title_id_, entry.first,
+                                                                   entry.second, enabled, &status);
   if (!saved) {
     XEPresentOKAlert(
         self, NSLocalizedString(@"Patch Not Saved", @"game patches view controller: user-visible text"),

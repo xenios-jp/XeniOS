@@ -442,7 +442,7 @@ NSMutableDictionary* RecordLocked(NSString* end) {
   };
   record[@"lowPowerS"] = @(lround(g_low_power_seconds));
   const bool any_seconds = g_capped_seconds > 0 || g_uncapped_seconds > 0;
-  const bool capped = any_seconds ? g_uncapped_seconds <= 0 : cvars::guest_display_refresh_cap;
+  const bool capped = any_seconds ? g_uncapped_seconds <= 0 : IsGuestDisplayRefreshCapped();
   record[@"guestRefreshCap"] = g_capped_seconds > 0 && g_uncapped_seconds > 0
                                    ? @"mixed"
                                    : (capped ? @"capped" : @"uncapped");
@@ -496,7 +496,7 @@ void SampleLocked(bool checkpoint) {
   if (info.lowPowerModeEnabled) {
     g_low_power_seconds += seconds;
   }
-  (cvars::guest_display_refresh_cap ? g_capped_seconds : g_uncapped_seconds) += seconds;
+  (IsGuestDisplayRefreshCapped() ? g_capped_seconds : g_uncapped_seconds) += seconds;
   const Footprint footprint = ReadFootprint();
   g_peak_footprint = std::max(g_peak_footprint, footprint.current);
   // Once this session has set the process's peak, the kernel's figure also

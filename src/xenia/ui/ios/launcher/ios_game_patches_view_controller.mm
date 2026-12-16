@@ -261,9 +261,8 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
   }
   const auto& patch = file.patches[static_cast<size_t>(row)];
   std::string status;
-  bool success =
-      app_context_ && app_context_->SetPatchEnabled(title_id_, file.filename, patch.patch_index,
-                                                    sender.on, &status);
+  bool success = app_context_ &&
+                 app_context_->SetPatchEnabled(title_id_, file.filename, patch, sender.on, &status);
   if (!success) {
     sender.on = !sender.on;
     XEPresentOKAlert(

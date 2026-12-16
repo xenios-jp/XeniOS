@@ -24,6 +24,9 @@ class IOSTouchRuntimeModel;
 
 #import "xenia/ui/ios/touch/touch_layout_library_view_ios.h"
 
+// Posted when the touch controls on screen change: shown, hidden or moved.
+extern NSNotificationName const XeniaTouchGlassDidChangeNotification;
+
 @interface XeniaTouchControlsOverlayView : UIView
 
 @property(nonatomic, copy) void (^pauseHandler)(void);

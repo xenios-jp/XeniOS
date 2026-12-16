@@ -652,8 +652,13 @@ UIColor* ShellMix(UIColor* color, UIColor* with, CGFloat amount) {
   }
   glass_fill_.hidden = live;
 
+  // Over live glass the change is immediate. Every step of an animation has the system draw the
+  // whole screen again, the glass over the running game included, and at 120 steps a second that
+  // takes more GPU time than the game has to spare: a press held the game up.
+  const BOOL ease = !live;
   [self noteDrawnGlassChanged];
   [CATransaction begin];
+  [CATransaction setDisableActions:!ease];
   [CATransaction setAnimationDuration:0.09];
   [CATransaction setAnimationTimingFunction:[CAMediaTimingFunction
                                                 functionWithName:kCAMediaTimingFunctionEaseOut]];
@@ -700,15 +705,20 @@ UIColor* ShellMix(UIColor* color, UIColor* with, CGFloat amount) {
   const CGFloat base_alpha = [self baseVisualAlpha];
   const CGAffineTransform target_transform =
       held && !stick ? CGAffineTransformMakeScale(0.93, 0.93) : CGAffineTransformIdentity;
+  void (^apply)(void) = ^{
+    self.alpha = held ? MIN(base_alpha + 0.1, 1.0) : base_alpha;
+    self.transform = target_transform;
+  };
+  if (!ease) {
+    [UIView performWithoutAnimation:apply];
+    return;
+  }
   [UIView animateWithDuration:0.09
                         delay:0.0
                       options:(UIViewAnimationOptions)(UIViewAnimationOptionCurveEaseOut |
                                                        UIViewAnimationOptionAllowUserInteraction |
                                                        UIViewAnimationOptionBeginFromCurrentState)
-                   animations:^{
-                     self.alpha = held ? MIN(base_alpha + 0.1, 1.0) : base_alpha;
-                     self.transform = target_transform;
-                   }
+                   animations:apply
                    completion:nil];
 }
 

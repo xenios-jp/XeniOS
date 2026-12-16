@@ -857,6 +857,9 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
 
 @end
 
+NSNotificationName const XeniaTouchGlassDidChangeNotification =
+    @"XeniaTouchGlassDidChangeNotification";
+
 @implementation XeniaTouchControlsOverlayView {
   xe::hid::touch::IOSTouchRuntimeModel* runtime_model_;
   NSMutableArray<XeniaTouchControlShellView*>* control_views_;
@@ -5239,6 +5242,8 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   }
   const CGSize size = target ? target.bounds.size : CGSizeZero;
   xe::ui::metal::TouchGlass::Get().Set(float(size.width), float(size.height), std::move(pieces));
+  [[NSNotificationCenter defaultCenter] postNotificationName:XeniaTouchGlassDidChangeNotification
+                                                      object:self];
 }
 
 - (void)setHidden:(BOOL)hidden {

@@ -46,7 +46,9 @@
 
 #import "xenia/hid/touch/touch_layout_ios.h"
 #import "xenia/ui/ios/app/ios_controller_navigation_coordinator.h"
+#import "xenia/ui/ios/app/ios_display_page.h"
 #import "xenia/ui/ios/app/ios_external_display.h"
+#import "xenia/ui/ios/app/ios_frame_rate_counter.h"
 #import "xenia/ui/ios/app/ios_in_game_menu_overlay.h"
 #import "xenia/ui/ios/app/ios_landscape_navigation_controller.h"
 #import "xenia/ui/ios/app/ios_online_panel.h"
@@ -110,6 +112,7 @@
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_update_check.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
+#import "xenia/ui/ios/touch/touch_control_shell_view_ios.h"
 #import "xenia/ui/ios/touch/touch_controls_overlay_ios.h"
 #import "xenia/ui/ios/touch/touch_layout_editor_view_controller_ios.h"
 #import "xenia/ui/ios/touch/touch_layout_library_ios.h"
@@ -322,6 +325,7 @@ struct LaunchPreparation {
 @property(nonatomic, strong) XeniaIOSStatusToastPresenter* statusToastPresenter;
 @property(nonatomic, strong) XeniaTouchControlsOverlayView* touchControlsOverlay;
 @property(nonatomic, strong) XeniaShaderCompileIndicator* shaderCompileIndicator;
+@property(nonatomic, strong) XeniaFrameRateCounter* frameRateCounter;
 @property(nonatomic, strong) XeniaLaunchStatusView* launchStatusView;
 @property(nonatomic, assign) BOOL gameRunning;
 @property(nonatomic, assign) BOOL gameStopInProgress;
@@ -655,6 +659,11 @@ static bool XeJITUsable();
       UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
   self.touchControlsOverlay = touch_overlay;
   touch_overlay.glassTargetView = self.metalView;
+  // Over the game, clear of the touch controls (the fps_overlay setting).
+  XeniaFrameRateCounter* frame_rate_counter =
+      [[[XeniaFrameRateCounter alloc] initWithPictureView:self.metalView] autorelease];
+  frame_rate_counter.controls = touch_overlay;
+  self.frameRateCounter = frame_rate_counter;
   __block XeniaViewController* block_self = self;
   self.touchControlsOverlay.pauseHandler = ^{
     [block_self pauseButtonTapped:nil];
@@ -1521,6 +1530,18 @@ static bool XeJITUsable();
   return self.inGameMenuOverlay && !self.inGameMenuOverlay.hidden;
 }
 
+- (NSArray<NSDictionary*>*)controllerNavigationInGameMenuFocusItems {
+  return [self.inGameMenuOverlay focusItems];
+}
+
+- (BOOL)controllerNavigationDisplayPageVisible {
+  return self.inGameMenuOverlay && self.inGameMenuOverlay.displayPageVisible;
+}
+
+- (void)controllerNavigationDisplayPageInput:(XeniaIOSDisplayPageInput)input {
+  [self.inGameMenuOverlay handleDisplayPageInput:input];
+}
+
 - (BOOL)controllerNavigationInGameMenuActionEnabled:(XeniaIOSInGameMenuAction)action {
   return [self.inGameMenuOverlay isActionEnabled:action];
 }
@@ -2136,8 +2157,9 @@ static bool XeJITUsable() {
   self.inGameMenuOverlay.graphicsHandler = ^{
     [unsafe_self presentQuickSettings];
   };
-  self.inGameMenuOverlay.screenFillToggleHandler = ^{
-    [unsafe_self toggleScreenFill];
+  // The Display page's rows are built as it opens, and again at each change.
+  self.inGameMenuOverlay.displayHandler = ^{
+    [unsafe_self refreshInGameDisplayMenu];
   };
   self.inGameMenuOverlay.pauseEmulatorHandler = ^{
     [unsafe_self setEmulationPausedByUser:!unsafe_self.inGameMenuOverlay.emulatorPaused];
@@ -2155,8 +2177,276 @@ static bool XeJITUsable() {
 }
 
 - (void)refreshInGameDisplayMenu {
-  self.inGameMenuOverlay.displayMenu = [self buildInGameDisplayMenu];
-  [self refreshInGameScreenFillState];
+  self.inGameMenuOverlay.displayRows = [self buildDisplayRows];
+}
+
+// The rows of the in-game menu's Display page, in the order they are shown. Each applies at once
+// and the page is rebuilt from what is set then.
+- (NSArray<XeniaIOSDisplayRow*>*)buildDisplayRows {
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  auto refresh = ^{
+    [unsafe_self refreshInGameDisplayMenu];
+  };
+  NSMutableArray<XeniaIOSDisplayRow*>* rows = [NSMutableArray array];
+  const BOOL fill_available = self.appContext && self.appContext->IsScreenFillAvailable();
+  const XeniaIOSWindowScalingMode mode = [self currentWindowScalingMode];
+
+  [rows addObject:[XeniaIOSDisplayRow
+                      headingWithTitle:NSLocalizedString(@"Picture", @"Display page")]];
+  if (fill_available) {
+    // A game that fills the screen by itself: its own 16:9 picture, or the whole screen.
+    const BOOL fill = XeniaIOSScreenFillEnabled([self isGameAreaPortrait]);
+    [rows
+        addObject:[XeniaIOSDisplayRow
+                      choiceWithTitle:NSLocalizedString(@"Screen", @"Display page row")
+                               symbol:@"rectangle.ratio.16.to.9"
+                              options:@[
+                                NSLocalizedString(@"Fill", @"Display page: Screen choice"), @"16:9"
+                              ]
+                             selected:fill ? 0 : 1
+                              handler:^(NSInteger index) {
+                                if ((index == 0) !=
+                                    XeniaIOSScreenFillEnabled([unsafe_self isGameAreaPortrait])) {
+                                  [unsafe_self toggleScreenFill];
+                                }
+                                refresh();
+                              }]];
+  } else {
+    [rows addObject:[XeniaIOSDisplayRow
+                        choiceWithTitle:NSLocalizedString(@"Scaling", @"Display page row")
+                                 symbol:@"rectangle.on.rectangle"
+                                options:@[
+                                  NSLocalizedString(@"Fit", @"Display page: Scaling choice"),
+                                  NSLocalizedString(@"Stretch", @"Display page: Scaling choice"),
+                                  NSLocalizedString(@"Zoom", @"Display page: Scaling choice")
+                                ]
+                               selected:mode == XeniaIOSWindowScalingModeFit
+                                            ? 0
+                                            : (mode == XeniaIOSWindowScalingModeStretch ? 1 : 2)
+                                handler:^(NSInteger index) {
+                                  [unsafe_self setCurrentWindowScalingMode:
+                                                   index == 0   ? XeniaIOSWindowScalingModeFit
+                                                   : index == 1 ? XeniaIOSWindowScalingModeStretch
+                                                                : XeniaIOSWindowScalingModeZoom];
+                                  refresh();
+                                }]];
+  }
+
+  if (self.appContext && self.appContext->IsPictureSizeAvailable()) {
+    static const char* const kSizes[] = {"auto", "high", "medium", "original"};
+    const std::string current = self.appContext->GetPictureSize();
+    NSInteger selected = 0;
+    for (NSInteger i = 0; i < 4; ++i) {
+      if (current == kSizes[i]) {
+        selected = i;
+      }
+    }
+    [rows addObject:[XeniaIOSDisplayRow
+                        choiceWithTitle:NSLocalizedString(@"Picture Size", @"Display page row")
+                                 symbol:@"square.resize"
+                                options:@[
+                                  NSLocalizedString(@"Auto", @"Picture size"),
+                                  NSLocalizedString(@"High", @"Picture size"),
+                                  NSLocalizedString(@"Medium", @"Picture size"),
+                                  NSLocalizedString(@"Original", @"Picture size")
+                                ]
+                               selected:selected
+                                handler:^(NSInteger index) {
+                                  if (unsafe_self.appContext) {
+                                    unsafe_self.appContext->SetPictureSize(kSizes[index]);
+                                  }
+                                  refresh();
+                                }]];
+  }
+
+  [rows addObject:[XeniaIOSDisplayRow
+                      headingWithTitle:NSLocalizedString(@"Position", @"Display page")]];
+  // Portrait position: only where there is a position to set.
+  const BOOL portrait = [self isGameAreaPortrait];
+  XeniaIOSDisplayRow* position_row = [XeniaIOSDisplayRow
+      actionWithTitle:fill_available
+                          ? NSLocalizedString(@"Size and Position in Portrait...",
+                                              @"Display page row")
+                          : NSLocalizedString(@"Position in Portrait...", @"Display page row")
+               symbol:@"hand.draw"
+              enabled:portrait
+              handler:^{
+                [unsafe_self enterWindowPositionMode];
+              }];
+  if (!portrait) {
+    position_row.subtitle = NSLocalizedString(@"Turn the phone upright to change",
+                                              @"Display page: why Position is off");
+  }
+  [rows addObject:position_row];
+  [rows addObject:[XeniaIOSDisplayRow
+                      actionWithTitle:NSLocalizedString(@"Reset Position", @"Display page row")
+                               symbol:@"arrow.counterclockwise"
+                              enabled:YES
+                              handler:^{
+                                [unsafe_self resetWindowPosition];
+                                refresh();
+                              }]];
+
+  [rows addObject:[XeniaIOSDisplayRow
+                      headingWithTitle:NSLocalizedString(@"Performance", @"Display page")]];
+  if (self.appContext && self.appContext->IsFrameRateLimitAvailable()) {
+    // The screen's own, or a lower limit, cooler and longer on battery. Kept for this game.
+    const uint32_t current = self.appContext->GetFrameRateLimit();
+    UIScreen* screen_object = self.view.window.windowScene.screen ?: UIScreen.mainScreen;
+    const NSInteger screen = screen_object.maximumFramesPerSecond ?: 60;
+    NSMutableArray<NSString*>* titles = [NSMutableArray array];
+    std::vector<uint32_t> limits;
+    for (const uint32_t limit : {0u, 120u, 60u, 30u}) {
+      if (limit && limit > uint32_t(screen)) {
+        continue;
+      }
+      limits.push_back(limit);
+      [titles addObject:limit
+                            ? [NSString stringWithFormat:@"%u", limit]
+                            : NSLocalizedString(@"Screen", @"Frame rate limit: the screen's own")];
+    }
+    NSInteger selected = -1;
+    for (size_t i = 0; i < limits.size(); ++i) {
+      if (limits[i] == current) {
+        selected = NSInteger(i);
+      }
+    }
+    if (selected < 0) {
+      // A limit set elsewhere (the config file, an older version's 45 or 90).
+      limits.push_back(current);
+      [titles addObject:[NSString stringWithFormat:@"%u", current]];
+      selected = NSInteger(limits.size()) - 1;
+    }
+    [rows addObject:[XeniaIOSDisplayRow
+                        choiceWithTitle:NSLocalizedString(@"Frame Rate Limit (FPS)",
+                                                          @"Display page row")
+                                 symbol:@"speedometer"
+                                options:titles
+                               selected:selected
+                                handler:^(NSInteger index) {
+                                  if (unsafe_self.appContext && index >= 0 &&
+                                      index < NSInteger(limits.size())) {
+                                    unsafe_self.appContext->SetFrameRateLimit(limits[index]);
+                                  }
+                                  refresh();
+                                }]];
+  }
+
+  const BOOL counter_on = xe::ui::Presenter::IsFrameRateOverlayOn();
+  [rows addObject:[XeniaIOSDisplayRow
+                      switchWithTitle:NSLocalizedString(@"FPS Counter", @"Display page row")
+                               symbol:@"speedometer"
+                             subtitle:nil
+                                   on:counter_on
+                              enabled:YES
+                              handler:^(BOOL on) {
+                                xe::ui::Presenter::SetFrameRateOverlay(on);
+                                refresh();
+                              }]];
+  if (counter_on) {
+    using Corner = xe::ui::Presenter::FrameRateOverlayCorner;
+    const std::vector<Corner> corners = {Corner::kTopLeft, Corner::kTopRight, Corner::kBottomLeft,
+                                         Corner::kBottomRight};
+    const Corner now = xe::ui::Presenter::GetFrameRateOverlayCorner();
+    NSInteger selected = 0;
+    for (NSInteger i = 0; i < 4; ++i) {
+      if (corners[i] == now) {
+        selected = i;
+      }
+    }
+    [rows addObject:[XeniaIOSDisplayRow
+                        choiceWithTitle:NSLocalizedString(@"FPS Counter Position",
+                                                          @"Display page row")
+                                 symbol:@"rectangle.inset.topleft.filled"
+                                options:@[
+                                  NSLocalizedString(@"Top Left", @"FPS counter position"),
+                                  NSLocalizedString(@"Top Right", @"FPS counter position"),
+                                  NSLocalizedString(@"Bottom Left", @"FPS counter position"),
+                                  NSLocalizedString(@"Bottom Right", @"FPS counter position")
+                                ]
+                               selected:selected
+                                handler:^(NSInteger index) {
+                                  xe::ui::Presenter::SetFrameRateOverlayCorner(corners[index]);
+                                  refresh();
+                                }]];
+  }
+
+  if (self.appContext && self.appContext->IsUpscalingAvailable()) {
+    // Off, MetalFX (one picture at a time) and, where the game's patch supports it, MetalFX
+    // Temporal (over several frames). Each sets its own settings, for this game.
+    const BOOL temporal = self.appContext->IsTemporalUpscalingAvailable();
+    NSMutableArray<NSString*>* titles = [NSMutableArray
+        arrayWithObjects:NSLocalizedString(@"Off", @"Upscaling choice"), @"MetalFX", nil];
+    if (temporal) {
+      [titles addObject:NSLocalizedString(@"Temporal", @"Upscaling choice")];
+    }
+    const int mode = self.appContext->GetUpscalingMode();
+    NSString* note =
+        NSLocalizedString(@"MetalFX: sharper picture from one frame. Light on battery.",
+                          @"Display page: note under Upscaling");
+    if (temporal) {
+      note = [note
+          stringByAppendingFormat:@"\n%@",
+                                  NSLocalizedString(
+                                      @"MetalFX Temporal: sharpest picture, built up over "
+                                      @"several frames. Costs more battery and heat; may show "
+                                      @"trails or glitches in some games.",
+                                      @"Display page: note under Upscaling")];
+    }
+    [rows addObject:[XeniaIOSDisplayRow
+                        choiceWithTitle:NSLocalizedString(@"Upscaling", @"Display page row")
+                                 symbol:@"arrow.up.left.and.arrow.down.right"
+                                options:titles
+                               selected:MIN(mode, NSInteger(titles.count) - 1)
+                                handler:^(NSInteger index) {
+                                  if (unsafe_self.appContext) {
+                                    unsafe_self.appContext->SetUpscalingMode(int(index));
+                                  }
+                                  [unsafe_self applyMetalViewLayout];
+                                  refresh();
+                                }]];
+    [rows.lastObject setSubtitle:note];
+  }
+
+  [rows
+      addObject:[XeniaIOSDisplayRow headingWithTitle:NSLocalizedString(@"More", @"Display page")]];
+  const BOOL letterbox_available = mode != XeniaIOSWindowScalingModeStretch;
+  [rows addObject:[XeniaIOSDisplayRow
+                      switchWithTitle:NSLocalizedString(@"Letterbox", @"Display page row")
+                               symbol:@"rectangle.center.inset.filled"
+                             subtitle:letterbox_available
+                                          ? nil
+                                          : NSLocalizedString(@"Not while Stretch is on",
+                                                              @"Display page: note under Letterbox")
+                                   on:letterbox_available && [self isPresentLetterboxEnabled]
+                              enabled:letterbox_available
+                              handler:^(BOOL on) {
+                                [unsafe_self setPresentLetterboxEnabled:on];
+                                refresh();
+                              }]];
+  [rows
+      addObject:[XeniaIOSDisplayRow switchWithTitle:NSLocalizedString(@"Emulated Display Uncapped",
+                                                                      @"Display page row")
+                                             symbol:@"speedometer"
+                                           subtitle:nil
+                                                 on:[self isGuestDisplayUncapped]
+                                            enabled:YES
+                                            handler:^(BOOL on) {
+                                              [unsafe_self setGuestDisplayUncapped:on];
+                                              refresh();
+                                            }]];
+
+  // Builds with the GPU trace writer only (XENIA_ENABLE_GPU_TRACE, on for iOS).
+  if (self.appContext && self.appContext->CanCaptureFrameTrace()) {
+    [rows addObject:[XeniaIOSDisplayRow headingWithTitle:@"GPU Lab"]];
+    [rows addObject:[XeniaIOSDisplayRow actionWithTitle:@"Capture Frame for GPU Lab"
+                                                 symbol:@"film.stack"
+                                                enabled:YES
+                                                handler:^{
+                                                  [unsafe_self captureFrameTrace];
+                                                }]];
+  }
+  return rows;
 }
 
 // The game area on the device's own screen is upright.
@@ -2164,24 +2454,13 @@ static bool XeJITUsable() {
   return self.view.bounds.size.height >= self.view.bounds.size.width;
 }
 
-- (void)refreshInGameScreenFillState {
-  XeniaIOSScreenFillState state = XeniaIOSScreenFillStateUnavailable;
-  if (self.appContext && self.appContext->IsScreenFillAvailable()) {
-    state = XeniaIOSScreenFillEnabled([self isGameAreaPortrait]) ? XeniaIOSScreenFillStateFill
-                                                                 : XeniaIOSScreenFillStateOriginal;
-  }
-  if (self.inGameMenuOverlay.screenFillState != state) {
-    self.inGameMenuOverlay.screenFillState = state;
-  }
-}
-
-// One tap on the Display tile: fill the screen, or the game's own 16:9 picture. Remembered
-// for upright and for sideways screens separately.
+// Fill the screen, or the game's own 16:9 picture. Remembered for upright and for sideways
+// screens separately.
 - (void)toggleScreenFill {
   const BOOL portrait = [self isGameAreaPortrait];
   XeniaIOSSetScreenFillEnabled(portrait, !XeniaIOSScreenFillEnabled(portrait));
   [self applyMetalViewLayout];
-  [self refreshInGameScreenFillState];
+  [self refreshInGameDisplayMenu];
 }
 
 - (void)toggleInGameMenuTapped:(UITapGestureRecognizer*)recognizer {
@@ -5804,7 +6083,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
     self.appContext->NotifyDisplayAspect(fill ? double(fill_aspect) : 16.0 / 9.0);
   }
   // The Display tile shows the choice for the way the device is held now.
-  [self refreshInGameScreenFillState];
+  [self refreshInGameDisplayMenu];
   XeniaIOSWindowScalingMode mode = [self currentWindowScalingMode];
   // The picture keeps its shape, whatever the Scaling choice, where stretching or cropping it
   // to the screen has no use: on an upright screen, where a 16:9 picture would be stretched to
@@ -5845,6 +6124,8 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
                             : [self.touchControlsOverlay convertRect:frame fromView:self.view];
     [self.touchControlsOverlay layoutIfNeeded];
   }
+  // The frame rate counter, clear of the touch controls where they now are.
+  [self.frameRateCounter setNeedsPlacement];
   [self.windowPositionOverlay setNeedsLayout];
   // On an external display, draw at the display's own resolution (capped at
   // 2160 rows) rather than the 720-row default, so the TV doesn't upscale it.
@@ -5854,6 +6135,15 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
     const CGFloat scale = screen ? screen.nativeScale : 1.0;
     const CGFloat visible_height = MIN(frame.size.height, parent.size.height);
     drawable_height = MIN(MAX(std::round(visible_height * scale), 720.0), 2160.0);
+  } else if (xe::ui::metal::MetalPresenter::IsMetalFXOn()) {
+    // The picture's place in the screen's own pixels, for MetalFX to enlarge to.
+    UIScreen* screen = self.view.window.windowScene.screen;
+    drawable_height = MIN(
+        MAX(std::round(frame.size.height * (screen ? screen.nativeScale : 1.0)), 720.0), 2160.0);
+  } else if (guest_aspect < 16.0 / 9.0 && self.appContext && self.appContext->IsGuestFrameLarge()) {
+    // A 1080p-class view (1920 wide, or what the screen has) for a patch that draws more
+    // pixels than the 720-row default can show. Wider shapes keep 640 to 720 rows.
+    drawable_height = 1080.0;
   }
   self.metalView.xeniaDrawableHeight = drawable_height;
 }
@@ -5977,170 +6267,6 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   }
 }
 
-- (UIMenu*)buildInGameDisplayMenu {
-  __unsafe_unretained XeniaViewController* unsafe_self = self;
-  const XeniaIOSWindowScalingMode current_mode = [self currentWindowScalingMode];
-  NSString* scaling_title = NSLocalizedString(@"Scaling", @"Title of the Scaling submenu");
-  switch (current_mode) {
-    case XeniaIOSWindowScalingModeFit:
-      scaling_title =
-          NSLocalizedString(@"Scaling: Fit", @"Title of the Scaling submenu with Fit active");
-      break;
-    case XeniaIOSWindowScalingModeStretch:
-      scaling_title = NSLocalizedString(@"Scaling: Stretch",
-                                        @"Title of the Scaling submenu with Stretch active");
-      break;
-    case XeniaIOSWindowScalingModeZoom:
-      scaling_title =
-          NSLocalizedString(@"Scaling: Fill", @"Title of the Scaling submenu with Fill active");
-      break;
-  }
-
-  UIAction* fit_action =
-      [UIAction actionWithTitle:NSLocalizedString(@"Fit (Preserve Aspect)", @"Display menu item")
-                          image:[UIImage systemImageNamed:@"rectangle.center.inset.filled"]
-                     identifier:nil
-                        handler:^(__unused UIAction* action) {
-                          [unsafe_self setCurrentWindowScalingMode:XeniaIOSWindowScalingModeFit];
-                          [unsafe_self refreshInGameDisplayMenu];
-                        }];
-  fit_action.state =
-      current_mode == XeniaIOSWindowScalingModeFit ? UIMenuElementStateOn : UIMenuElementStateOff;
-
-  UIAction* stretch_action = [UIAction
-      actionWithTitle:NSLocalizedString(@"Stretch (Fill, Ignore Aspect)", @"Display menu item")
-                image:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"]
-           identifier:nil
-              handler:^(__unused UIAction* action) {
-                [unsafe_self setCurrentWindowScalingMode:XeniaIOSWindowScalingModeStretch];
-                [unsafe_self refreshInGameDisplayMenu];
-              }];
-  stretch_action.state = current_mode == XeniaIOSWindowScalingModeStretch ? UIMenuElementStateOn
-                                                                          : UIMenuElementStateOff;
-
-  UIAction* zoom_action =
-      [UIAction actionWithTitle:NSLocalizedString(@"Zoom (Fill, Crop)", @"Display menu item")
-                          image:[UIImage systemImageNamed:@"rectangle.fill"]
-                     identifier:nil
-                        handler:^(__unused UIAction* action) {
-                          [unsafe_self setCurrentWindowScalingMode:XeniaIOSWindowScalingModeZoom];
-                          [unsafe_self refreshInGameDisplayMenu];
-                        }];
-  zoom_action.state =
-      current_mode == XeniaIOSWindowScalingModeZoom ? UIMenuElementStateOn : UIMenuElementStateOff;
-
-  UIMenu* scaling_submenu =
-      [UIMenu menuWithTitle:scaling_title
-                      image:[UIImage systemImageNamed:@"rectangle.on.rectangle"]
-                 identifier:nil
-                    options:0
-                   children:@[ fit_action, stretch_action, zoom_action ]];
-
-  const BOOL letterbox_available = current_mode != XeniaIOSWindowScalingModeStretch;
-  const BOOL letterbox_enabled = letterbox_available && [self isPresentLetterboxEnabled];
-  NSString* presentation_title =
-      letterbox_enabled
-          ? NSLocalizedString(@"Presentation: Letterbox", @"Title of the Presentation submenu")
-          : NSLocalizedString(@"Presentation", @"Title of the Presentation submenu");
-  UIAction* letterbox_action =
-      [UIAction actionWithTitle:NSLocalizedString(@"Letterbox", @"Display menu item")
-                          image:[UIImage systemImageNamed:@"rectangle.center.inset.filled"]
-                     identifier:nil
-                        handler:^(__unused UIAction* action) {
-                          const BOOL next_enabled = ![unsafe_self isPresentLetterboxEnabled];
-                          [unsafe_self setPresentLetterboxEnabled:next_enabled];
-                          [unsafe_self refreshInGameDisplayMenu];
-                        }];
-  letterbox_action.state = letterbox_enabled ? UIMenuElementStateOn : UIMenuElementStateOff;
-  if (!letterbox_available) {
-    letterbox_action.attributes = UIMenuElementAttributesDisabled;
-  }
-
-  UIMenu* presentation_submenu =
-      [UIMenu menuWithTitle:presentation_title
-                      image:[UIImage systemImageNamed:@"rectangle.center.inset.filled"]
-                 identifier:nil
-                    options:0
-                   children:@[ letterbox_action ]];
-
-  const BOOL display_uncapped = [self isGuestDisplayUncapped];
-  NSString* refresh_title =
-      display_uncapped ? NSLocalizedString(@"Refresh: Uncapped", @"Title of the Refresh submenu")
-                       : NSLocalizedString(@"Refresh", @"Title of the Refresh submenu");
-  UIAction* uncapped_action = [UIAction
-      actionWithTitle:NSLocalizedString(@"Emulated Display Uncapped", @"Display menu item")
-                image:[UIImage systemImageNamed:@"speedometer"]
-           identifier:nil
-              handler:^(__unused UIAction* action) {
-                const BOOL next_uncapped = ![unsafe_self isGuestDisplayUncapped];
-                [unsafe_self setGuestDisplayUncapped:next_uncapped];
-                [unsafe_self refreshInGameDisplayMenu];
-              }];
-  uncapped_action.state = display_uncapped ? UIMenuElementStateOn : UIMenuElementStateOff;
-
-  UIMenu* refresh_submenu = [UIMenu menuWithTitle:refresh_title
-                                            image:[UIImage systemImageNamed:@"speedometer"]
-                                       identifier:nil
-                                          options:0
-                                         children:@[ uncapped_action ]];
-
-  // Portrait position controls are only meaningful in portrait + Fit mode where
-  // there's actual slack to drag the surface within.
-  const BOOL is_portrait = self.view.bounds.size.height >= self.view.bounds.size.width;
-  // Upright, the picture always keeps its shape (see -applyMetalViewLayout), whatever the
-  // Scaling choice.
-  const BOOL position_available = is_portrait;
-  const BOOL resizable = self.appContext && self.appContext->IsScreenFillAvailable();
-  UIAction* position_action =
-      [UIAction actionWithTitle:resizable ? NSLocalizedString(@"Size and Position in Portrait...",
-                                                              @"Display menu item")
-                                          : NSLocalizedString(@"Position in Portrait...",
-                                                              @"Display menu item")
-                          image:[UIImage systemImageNamed:@"hand.draw"]
-                     identifier:nil
-                        handler:^(__unused UIAction* action) {
-                          [unsafe_self enterWindowPositionMode];
-                        }];
-  if (!position_available) {
-    position_action.attributes = UIMenuElementAttributesDisabled;
-  }
-
-  UIAction* reset_action =
-      [UIAction actionWithTitle:NSLocalizedString(@"Reset Position", @"Display menu item")
-                          image:[UIImage systemImageNamed:@"arrow.counterclockwise"]
-                     identifier:nil
-                        handler:^(__unused UIAction* action) {
-                          [unsafe_self resetWindowPosition];
-                        }];
-
-  UIMenu* position_submenu =
-      [UIMenu menuWithTitle:NSLocalizedString(@"Position", @"Title of the Position submenu")
-                      image:[UIImage systemImageNamed:@"hand.draw"]
-                 identifier:nil
-                    options:0
-                   children:@[ position_action, reset_action ]];
-
-  NSMutableArray<UIMenuElement*>* children = [NSMutableArray
-      arrayWithArray:@[ scaling_submenu, presentation_submenu, refresh_submenu, position_submenu ]];
-  // Builds with the GPU trace writer only (XENIA_ENABLE_GPU_TRACE, on for iOS).
-  if (self.appContext && self.appContext->CanCaptureFrameTrace()) {
-    UIAction* capture_action =
-        [UIAction actionWithTitle:@"Capture Frame for GPU Lab"
-                            image:[UIImage systemImageNamed:@"film.stack"]
-                       identifier:nil
-                          handler:^(__unused UIAction* action) {
-                            [unsafe_self captureFrameTrace];
-                          }];
-    [children addObject:[UIMenu menuWithTitle:@""
-                                        image:nil
-                                   identifier:nil
-                                      options:UIMenuOptionsDisplayInline
-                                     children:@[ capture_action ]]];
-  }
-  return [UIMenu menuWithTitle:NSLocalizedString(@"Display", @"Title of the Display menu")
-                      children:children];
-}
-
 // Traces the next frame into GPU Lab's folder, then says where it is.
 - (void)captureFrameTrace {
   if (!self.appContext) {
@@ -6258,7 +6384,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
         XeniaIOSUprightFillHeightForPictureHeight(unsafe_self.view.bounds.size, picture_height));
     XeniaIOSSetScreenFillEnabled(YES, YES);
     [unsafe_self applyMetalViewLayout];
-    [unsafe_self refreshInGameScreenFillState];
+    [unsafe_self refreshInGameDisplayMenu];
   };
   [self.windowPositionOverlay beginInView:self.view
                                 metalView:self.metalView
@@ -6797,6 +6923,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 
 - (void)dealloc {
   [self.jitPollTimer invalidate];
+  [self.frameRateCounter stop];
   [_builtInJITStatusText release];
   [self.controllerNavigationCoordinator invalidate];
   [[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -6811,6 +6938,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   [_windowPositionOverlay release];
   [_touchControlsOverlay release];
   [_shaderCompileIndicator release];
+  [_frameRateCounter release];
   [_launchStatusView release];
   [_achievementNotificationPresenter release];
   [_statusToastPresenter release];

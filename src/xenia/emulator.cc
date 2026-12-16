@@ -366,6 +366,13 @@ class Emulator::PatcherDelegate : public patcher::Patcher::Delegate {
           gpu::SceneInfo::Read(scene_toml));
     }
   }
+  void SetHud(const patcher::PatchHud& hud) override {
+#if XE_PLATFORM_IOS
+    ui::Presenter::SetFrameRateOverlayHud(hud);
+#else
+    static_cast<void>(hud);
+#endif
+  }
   void SetEffects(std::string_view effects_toml,
                   const std::vector<std::string>& wanted) override {
     if (emulator_.graphics_system_) {

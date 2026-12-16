@@ -29,6 +29,11 @@
 - (NSInteger)controllerNavigationLauncherPageStep;
 - (BOOL)controllerNavigationGameRunning;
 - (BOOL)controllerNavigationInGameMenuVisible;
+// The pause menu's shown buttons and where they are (see the overlay's focusItems).
+- (NSArray<NSDictionary*>*)controllerNavigationInGameMenuFocusItems;
+// The in-game menu's Display page is open and takes the controller.
+- (BOOL)controllerNavigationDisplayPageVisible;
+- (void)controllerNavigationDisplayPageInput:(XeniaIOSDisplayPageInput)input;
 - (BOOL)controllerNavigationInGameMenuActionEnabled:(XeniaIOSInGameMenuAction)action;
 // The topmost sheet or alert, or nil when nothing is presented.
 - (UIViewController*)controllerNavigationPresentedController;

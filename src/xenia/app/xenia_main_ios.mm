@@ -27,6 +27,7 @@
 #include <string>
 #include <thread>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -63,6 +64,7 @@
 #include "xenia/ui/ios/shared/ios_session_stats.h"
 #include "xenia/ui/ios/shared/ios_system_utils.h"
 #include "xenia/ui/ios/shared/ios_theme_controls.h"
+#include "xenia/ui/metal/metal_presenter.h"
 #include "xenia/ui/presenter.h"
 #include "xenia/ui/window.h"
 #include "xenia/ui/windowed_app.h"
@@ -99,7 +101,9 @@
 #include "xenia/patcher/patch_db.h"
 #include "xenia/patcher/patcher.h"
 
+DECLARE_string(screen_fill_detail);
 DECLARE_bool(present_letterbox);
+DECLARE_bool(metal_presenter_use_metalfx);
 
 // CVars normally defined in xenia_main.cc (excluded on iOS).
 DEFINE_path(storage_root, "",
@@ -228,6 +232,37 @@ ui::IOSPatchFileSummary BuildIOSPatchFileSummary(const patcher::PatchSourceFile&
     summary.patches.push_back(std::move(patch));
   }
   return summary;
+}
+
+// A patch file is for one module, so a patch of a title with code in several,
+// or with several versions, is in several files. It's shown and switched once.
+void JoinIOSPatchesOfSameName(std::vector<ui::IOSPatchFileSummary>* files) {
+  for (size_t i = 0; i < files->size(); ++i) {
+    for (ui::IOSPatchEntrySummary& patch : (*files)[i].patches) {
+      for (size_t j = i + 1; j < files->size() && !patch.name.empty(); ++j) {
+        std::erase_if((*files)[j].patches, [&](const ui::IOSPatchEntrySummary& other) {
+          if (other.name != patch.name) {
+            return false;
+          }
+          patch.others.emplace_back((*files)[j].filename, other.patch_index);
+          patch.is_enabled |= other.is_enabled;
+          return true;
+        });
+      }
+    }
+  }
+  // Files without any patch were there before; those emptied above go.
+  std::unordered_set<std::string> joined;
+  for (const ui::IOSPatchFileSummary& file : *files) {
+    for (const ui::IOSPatchEntrySummary& patch : file.patches) {
+      for (const auto& other : patch.others) {
+        joined.insert(other.first);
+      }
+    }
+  }
+  std::erase_if(*files, [&](const ui::IOSPatchFileSummary& file) {
+    return file.patches.empty() && joined.contains(file.filename);
+  });
 }
 
 }  // namespace
@@ -422,6 +457,11 @@ class EmulatorAppIOS final : public xe::ui::WindowedApp {
   // workers (except ApplyLiveSettings, bounded).
   void SetEmulationPaused(ui::IOSWindowedAppContext::EmulationPauseReason reason, bool paused);
   void ApplyLiveSettings(const std::function<void()>& apply);
+  // Sets a setting for the running game, at once and for the next time it runs.
+  template <typename T>
+  void SetForThisGame(const char* section, const char* name, const T& value);
+  // Passes the postprocess_antialiasing setting to the GPU worker.
+  void ApplyAntiAliasing();
   void ScheduleEmulationPauseReconcile();
   // Waits for everything queued on pause_queue_ so far. Returns false on timeout.
   bool WaitForEmulationPauseQueue(std::chrono::milliseconds timeout);
@@ -767,6 +807,10 @@ bool EmulatorAppIOS::OnInitialize() {
   // Diagnostics: the game a crash or a session belongs to, and the JIT's code
   // range, where crash frames in guest code fall.
   emulator_->on_launch.AddListener([this](uint32_t title_id, const std::string_view) {
+    // A patch of the title may have lifted the cap.
+    app_context().CallInUIThread([this]() {
+      ApplyGuestDisplayRefreshCapToWindowFromUIThread(IsGuestDisplayRefreshCapped());
+    });
     uint64_t jit_base = 0;
     uint64_t jit_size = 0;
     cpu::Processor* processor = emulator_->processor();
@@ -798,8 +842,7 @@ bool EmulatorAppIOS::OnInitialize() {
   // Register callbacks with the app context.
   auto& ios_context = static_cast<ui::IOSWindowedAppContext&>(app_context());
 
-  ios_context.set_guest_display_refresh_cap_getter(
-      []() { return cvars::guest_display_refresh_cap; });
+  ios_context.set_guest_display_refresh_cap_getter([]() { return IsGuestDisplayRefreshCapped(); });
   ios_context.set_guest_display_refresh_cap_setter([this](bool capped) {
     SetGuestDisplayRefreshCap(capped);
     app_context().CallInUIThread(
@@ -864,9 +907,46 @@ bool EmulatorAppIOS::OnInitialize() {
     StartEmulatorThread({}, false, std::move(extras));
     return true;
   });
+  ios_context.set_upscaling_callbacks(
+      [this]() {
+        auto* graphics = emulator_ ? emulator_->graphics_system() : nullptr;
+        auto* presenter =
+            graphics ? static_cast<ui::metal::MetalPresenter*>(graphics->presenter()) : nullptr;
+        return presenter && presenter->SupportsMetalFX();
+      },
+      []() { return ui::TitlePatchSupportsMetalFX(); },
+      []() {
+        // Temporal where it is on, else one picture at a time where that is, else off.
+        return ui::TitleWantsMetalFX() ? 2 : (cvars::metal_presenter_use_metalfx ? 1 : 0);
+      },
+      [this](int mode) {
+        // Each choice sets its own two settings, for this game: MetalFX is the one-picture
+        // upscale, Temporal is the patch's.
+        SetForThisGame("Metal", "metal_presenter_use_metalfx", mode == 1);
+        SetForThisGame("Display", "patch_metalfx", mode == 2);
+      });
+  ios_context.set_frame_rate_limit_callbacks(
+      []() { return uint32_t(cvars::framerate_limit); },
+      [this](uint32_t limit) { SetForThisGame("GPU", "framerate_limit", limit); });
+  ios_context.set_picture_size_callbacks(
+      [this]() {
+        auto* patcher = emulator_ ? emulator_->patcher() : nullptr;
+        return patcher && patcher->HasPictureSizes();
+      },
+      []() { return cvars::screen_fill_detail; },
+      [this](const std::string& size) {
+        SetForThisGame("General", "screen_fill_detail", size);
+        if (auto* patcher = emulator_ ? emulator_->patcher() : nullptr) {
+          patcher->UpdatePictureSize();
+        }
+      });
   ios_context.set_screen_fill_available_callback([this]() {
     auto* patcher = emulator_ ? emulator_->patcher() : nullptr;
     return patcher && patcher->HasFillPatches();
+  });
+  ios_context.set_large_guest_frame_callback([this]() {
+    auto* patcher = emulator_ ? emulator_->patcher() : nullptr;
+    return patcher && patcher->UsesExtendedEdram();
   });
   ios_context.set_guest_display_aspect_ratio_callback([this]() {
     auto* graphics_system = emulator_ ? emulator_->graphics_system() : nullptr;
@@ -1581,6 +1661,7 @@ bool EmulatorAppIOS::OnInitialize() {
               [](const ui::IOSPatchFileSummary& a, const ui::IOSPatchFileSummary& b) {
                 return a.display_name < b.display_name;
               });
+    JoinIOSPatchesOfSameName(&summaries);
     return summaries;
   });
 
@@ -1653,6 +1734,34 @@ void EmulatorAppIOS::SetEmulationPaused(ui::IOSWindowedAppContext::EmulationPaus
   ScheduleEmulationPauseReconcile();
 }
 
+template <typename T>
+void EmulatorAppIOS::SetForThisGame(const char* section, const char* name, const T& value) {
+  // At the game config's priority, which the next title's config load drops. The saved game
+  // setting takes over for later launches of this one.
+  if (cvar::ConfigVars) {
+    auto it = cvar::ConfigVars->find(name);
+    if (it != cvar::ConfigVars->end()) {
+      if (auto* config_var = dynamic_cast<cvar::ConfigVar<T>*>(it->second)) {
+        config_var->SetGameConfigValue(value);
+      }
+    }
+  }
+  XELOGI("iOS: {} = {} for this game", name, value);
+  std::lock_guard<std::mutex> lock(launch_mutex_);
+  config::SaveGameConfigSetting(emulator_.get(), section, name, value);
+}
+
+void EmulatorAppIOS::ApplyAntiAliasing() {
+  gpu::GraphicsSystem* graphics = emulator_ ? emulator_->graphics_system() : nullptr;
+  if (gpu::CommandProcessor* processor = graphics ? graphics->command_processor() : nullptr) {
+    using Effect = gpu::CommandProcessor::SwapPostEffect;
+    const std::string& name = cvars::postprocess_antialiasing;
+    processor->SetDesiredSwapPostEffect(name == "fxaa"           ? Effect::kFxaa
+                                        : name == "fxaa_extreme" ? Effect::kFxaaExtreme
+                                                                 : Effect::kNone);
+  }
+}
+
 void EmulatorAppIOS::ApplyLiveSettings(const std::function<void()>& apply) {
   bool game_running;
   {
@@ -1674,6 +1783,11 @@ void EmulatorAppIOS::ApplyLiveSettings(const std::function<void()>& apply) {
     XELOGW("iOS: the game did not pause in time; applying live settings anyway");
   }
   apply();
+  if (auto* patcher = emulator_ ? emulator_->patcher() : nullptr) {
+    patcher->UpdatePictureSize();
+  }
+  // The picture's resolution follows MetalFX Upscaling.
+  [static_cast<ui::IOSWindowedAppContext&>(app_context()).view_controller().view setNeedsLayout];
   // The GPU worker caches the occlusion query mode when the game starts. Queued behind the
   // pause, the switch runs on the worker as the game resumes, with the GPU idle.
   dispatch_async(pause_queue_, ^{
@@ -1688,6 +1802,7 @@ void EmulatorAppIOS::ApplyLiveSettings(const std::function<void()>& apply) {
     if (gpu::CommandProcessor* processor = graphics ? graphics->command_processor() : nullptr) {
       processor->ReloadZPDMode();
     }
+    ApplyAntiAliasing();
   });
   auto watchdog = stop_watchdog_;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kLiveSettingsHoldNs), dispatch_get_main_queue(),
@@ -2110,8 +2225,12 @@ void EmulatorAppIOS::OnDestroy() {
   ios_context.set_present_letterbox_setter({});
   ios_context.set_guest_display_aspect_ratio_callback({});
   ios_context.set_screen_fill_available_callback({});
+  ios_context.set_frame_rate_limit_callbacks({}, {});
+  ios_context.set_picture_size_callbacks({}, {}, {});
+  ios_context.set_upscaling_callbacks({}, {}, {}, {});
   ios_context.set_frame_trace_callback({});
   SetGpuLabReplayRunner({});
+  ios_context.set_large_guest_frame_callback({});
   {
     std::lock_guard<std::mutex> lock(launch_mutex_);
     queued_launch_path_.reset();
@@ -2369,6 +2488,7 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
   if (!game_path.empty()) {
     auto abs_path = std::filesystem::absolute(game_path);
     XELOGI("iOS: Launching game: {}", xe::strip_pii(xe::path_to_utf8(abs_path)));
+    ApplyAntiAliasing();
 
     {
       auto xam = emulator_->kernel_state()->GetKernelModule<kernel::xam::XamModule>("xam.xex");

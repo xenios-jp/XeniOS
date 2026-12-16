@@ -11,6 +11,7 @@
 
 #import <GameController/GameController.h>
 
+#import "xenia/ui/ios/app/ios_display_page.h"
 #import "xenia/ui/ios/app/ios_online_panel.h"
 #import "xenia/ui/ios/launcher/ios_game_art.h"
 #import "xenia/ui/ios/shared/ios_live_social_bridge.h"
@@ -20,11 +21,18 @@
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
+#include <algorithm>
+#include <vector>
+
 #include "xenia/base/logging.h"
 
 @interface XeniaIOSInGameMenuOverlay ()
 - (UIStackView*)newRowWithButtons:(NSArray<UIButton*>*)buttons;
-- (void)applyMenuLayoutForCompactLandscape:(BOOL)compact;
+- (void)applyMetricsCompact:(BOOL)compact;
+- (UIStackView*)newGridStack;
+- (UIStackView*)newPaneStack;
+- (NSArray<UIButton*>*)tileButtons;
+- (NSArray<UIButton*>*)secondaryButtons;
 - (void)updateHeader;
 - (void)updateMicrophoneButton;
 - (NSString*)pauseEmulatorTitle;
@@ -39,10 +47,40 @@ constexpr CGFloat kResumeHeightCompact = 44.0;
 constexpr CGFloat kTileHeight = 70.0;
 constexpr CGFloat kTileHeightCompact = 54.0;
 constexpr CGFloat kTileRadius = 20.0;
+constexpr CGFloat kQuitRowHeight = 50.0;
+constexpr CGFloat kQuitRowHeightCompact = 42.0;
 constexpr CGFloat kPanelRadius = 34.0;
 constexpr CGFloat kOnlinePanelGap = 12.0;
 // The narrowest the menu gets to keep the Online panel beside it.
 constexpr CGFloat kMenuWidthBesidePanel = 340.0;
+// Between the small items of a row.
+constexpr CGFloat kSmallSpacing = 4.0;
+// The least a small item is wide (a touch target), and the least between two of them when each
+// takes the width its name needs.
+constexpr CGFloat kSmallMinWidth = 44.0;
+constexpr CGFloat kSmallMinGap = 8.0;
+// The room the small items may shrink their names into: down to this share of the text size.
+constexpr CGFloat kTitleShrinkFloor = 0.8;
+
+// How the small items (Achievements, Friends, Mic, Pause, Log) are laid out in a width: in equal
+// columns (the approved look where they fit), or in rows where each takes the width its name
+// needs, and the rows are balanced and centred.
+struct SmallPlan {
+  NSInteger rows = 1;
+  NSInteger columns = 1;  // equal columns; the longest row's length when natural
+  BOOL natural = NO;
+  CGFloat scale = 1.0;  // of the name's text size, natural only
+};
+
+// Row lengths for items in a number of rows, as even as they go, the longer rows first: 3 + 2.
+std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
+  std::vector<NSUInteger> sizes;
+  const NSUInteger row_count = std::max<NSInteger>(1, std::min<NSInteger>(rows, count));
+  for (NSUInteger i = 0; i < row_count; ++i) {
+    sizes.push_back(count / row_count + (i < count % row_count ? 1 : 0));
+  }
+  return sizes;
+}
 
 }  // namespace
 
@@ -56,9 +94,47 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   UIView* _systemLinkLabel;
   UIStackView* _contentStack;
   UIStackView* _headerStack;
-  UIStackView* _rowOneStack;
-  UIStackView* _rowTwoStack;
-  UIStackView* _footerStack;
+  // The four tiles and the five small items, laid out in as many columns as fit; Resume and Quit
+  // sit in the left pane beside them where the card is short and wide.
+  UIStackView* _tileGrid;
+  UIStackView* _secondaryGrid;
+  UIStackView* _leftStack;
+  UIStackView* _rightStack;
+  UIView* _paneSpacer;
+  UIScrollView* _scroll;
+  NSInteger _tileColumns;
+  NSInteger _secondaryColumns;
+  NSInteger _arrangement;  // 0 sheet, 1 centered card, 2 two panes
+  NSLayoutConstraint* _panelBottomConstraint;
+  NSLayoutConstraint* _panelCenterYConstraint;
+  NSLayoutConstraint* _leftWidthConstraint;
+  NSLayoutConstraint* _scrollHeightConstraint;
+  NSArray<NSLayoutConstraint*>* _tileHeightConstraints;
+  NSLayoutConstraint* _panelLeadingConstraint;
+  NSLayoutConstraint* _panelTrailingConstraint;
+  NSLayoutConstraint* _panelMaxBottomConstraint;
+  // The room the card may use: the window's safe area (not the game view's bounds), as a guide
+  // whose edges are set from it in layoutSubviews.
+  UILayoutGuide* _roomGuide;
+  NSArray<NSLayoutConstraint*>* _roomConstraints;  // top, leading, bottom, trailing
+  UIEdgeInsets _appliedRoomInsets;
+  BOOL _roomRecheckPending;
+  // How the small items are laid out: how many rows, in equal columns or at their own widths.
+  NSInteger _secondaryRows;
+  BOOL _secondaryNatural;
+  CGFloat _secondaryTitleSize;
+  UIView* _grabber;
+  // 1 on a phone, larger on a big screen; and the extra room under a sheet for the home indicator.
+  NSMutableArray<NSLayoutConstraint*>* _smallWidthConstraints;
+  CGFloat _metricScale;
+  CGFloat _appliedScale;
+  CGFloat _sheetBottomInset;
+  CGFloat _appliedSheetInset;
+  XeniaIOSDisplayPage* _displayPage;
+  BOOL _displayPageVisible;
+  NSLayoutConstraint* _displayPageMinHeightConstraint;
+  NSArray<XeniaIOSDisplayRow*>* _displayRows;
+  void (^_displayHandler)(void);
   UIButton* _resumeButton;
   UIButton* _editControlsButton;
   UIButton* _achievementsButton;
@@ -69,24 +145,18 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   UIButton* _friendsButton;
   NSInteger _friendsAttentionCount;
   UIButton* _microphoneButton;
-  // At accessibility text sizes Pause and Log show only their symbols, so Friends fits.
-  BOOL _footerSymbolsOnly;
-  UILargeContentViewerInteraction* _footerLargeContentInteraction;
   UIButton* _pauseEmulatorButton;
   UIButton* _exitButton;
-  UIMenu* _displayMenu;
   NSLayoutConstraint* _panelWidthConstraint;
   NSLayoutConstraint* _coverWidthConstraint;
   NSLayoutConstraint* _resumeHeightConstraint;
-  NSLayoutConstraint* _rowOneHeightConstraint;
-  NSLayoutConstraint* _rowTwoHeightConstraint;
+  NSLayoutConstraint* _quitHeightConstraint;
   NSArray<NSLayoutConstraint*>* _paddingConstraints;
   // Tracks the last applied compact-landscape mode so layoutSubviews doesn't
   // reassign button configurations (which invalidates intrinsic sizes and
   // re-dirties layout, looping at display refresh rate) on every pass.
   BOOL _hasAppliedMenuLayout;
   // The size the tiles' names are set at; 0 until the first layout.
-  CGFloat _tileTitlePointSize;
   BOOL _appliedCompactLandscape;
   BOOL _controllerNavigationEnabled;
   XeniaIOSInGameMenuAction _focusedAction;
@@ -107,7 +177,7 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   }
 
   self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-  self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.3];
+  self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.5];
   // The menu sits over the game, so it keeps the dark look in light mode too.
   self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
   self.hidden = YES;
@@ -186,7 +256,7 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
                                 menuAction:XeniaIOSInGameMenuActionResume
                                     action:@selector(resumePressed:)];
   _editControlsButton =
-      [self newButtonWithTitle:NSLocalizedString(@"Edit Controls", @"In-game menu button")
+      [self newButtonWithTitle:NSLocalizedString(@"Controls", @"In-game menu button")
                      imageName:@"hand.raised"
                     menuAction:XeniaIOSInGameMenuActionEditControls
                         action:@selector(editControlsPressed:)];
@@ -248,89 +318,145 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
                                                name:XeniaMicrophoneStatusDidChangeNotification
                                              object:nil];
 
-  _rowOneStack = [self newRowWithButtons:@[ _editControlsButton, _settingsButton, _exitButton ]];
-  _rowTwoStack =
-      [self newRowWithButtons:@[ _graphicsButton, _displayButton, _achievementsButton ]];
-  _footerStack =
-      [self newRowWithButtons:@[ _friendsButton, _microphoneButton, _pauseEmulatorButton,
-                                 _liveLogButton ]];
-  // The Microphone button is only its symbol, so the three named buttons keep their room.
-  _footerStack.distribution = UIStackViewDistributionFill;
-  [_microphoneButton setContentHuggingPriority:UILayoutPriorityRequired
-                                       forAxis:UILayoutConstraintAxisHorizontal];
-  // The named buttons share the width evenly while it fits, but below their compression
-  // resistance, so at large text Friends takes Pause's and Log's spare room before
-  // truncating. Friends hides while signed in online; its stack-made zero width wins then.
-  NSLayoutConstraint* friends_width =
-      [_friendsButton.widthAnchor constraintEqualToAnchor:_pauseEmulatorButton.widthAnchor];
-  NSLayoutConstraint* log_width =
-      [_liveLogButton.widthAnchor constraintEqualToAnchor:_pauseEmulatorButton.widthAnchor];
-  friends_width.priority = UILayoutPriorityDefaultHigh - 50;
-  log_width.priority = UILayoutPriorityDefaultHigh - 50;
-  [NSLayoutConstraint activateConstraints:@[
-    friends_width,
-    log_width,
-    [_microphoneButton.widthAnchor constraintGreaterThanOrEqualToConstant:44.0],
-  ]];
+  // Quit Game: full width, the symbol beside the name.
+  {
+    UIButtonConfiguration* quit = _exitButton.configuration;
+    quit.imagePlacement = NSDirectionalRectEdgeLeading;
+    quit.imagePadding = 8.0;
+    _exitButton.configuration = quit;
+  }
+  _tileGrid = [self newGridStack];
+  _secondaryGrid = [self newGridStack];
+  _leftStack = [self newPaneStack];
+  _rightStack = [self newPaneStack];
+  _paneSpacer = [[UIView alloc] init];
+  _paneSpacer.translatesAutoresizingMaskIntoConstraints = NO;
+  [_paneSpacer setContentHuggingPriority:UILayoutPriorityDefaultLow - 1
+                                 forAxis:UILayoutConstraintAxisVertical];
 
-  _contentStack = [[UIStackView alloc] initWithArrangedSubviews:@[
-    _headerStack,
-    _thermalLabel,
-    _resumeButton,
-    _rowOneStack,
-    _rowTwoStack,
-    _footerStack,
-  ]];
+  _metricScale = 1.0;
+  _appliedScale = 1.0;
+  _grabber = [[UIView alloc] init];
+  _grabber.translatesAutoresizingMaskIntoConstraints = NO;
+  _grabber.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.35];
+  _grabber.layer.cornerRadius = 2.5;
+  _grabber.hidden = YES;
+  _grabber.isAccessibilityElement = NO;
+  _contentStack = [[UIStackView alloc] init];
   _contentStack.translatesAutoresizingMaskIntoConstraints = NO;
-  _contentStack.axis = UILayoutConstraintAxisVertical;
   _contentStack.alignment = UIStackViewAlignmentFill;
-  _contentStack.spacing = 10.0;
-  [_contentStack setCustomSpacing:18.0 afterView:_headerStack];
-  [_contentStack setCustomSpacing:4.0 afterView:_rowTwoStack];
-  [_panel addSubview:_contentStack];
+  _scroll = [[UIScrollView alloc] init];
+  _scroll.translatesAutoresizingMaskIntoConstraints = NO;
+  _scroll.alwaysBounceVertical = NO;
+  _scroll.showsVerticalScrollIndicator = NO;
+  _scroll.clipsToBounds = YES;
+  _scroll.layer.cornerRadius = kPanelRadius;
+  _scroll.layer.cornerCurve = kCACornerCurveContinuous;
+  [_scroll addSubview:_contentStack];
+  [_panel addSubview:_scroll];
+  [_panel addSubview:_grabber];
+  [NSLayoutConstraint activateConstraints:@[
+    [_grabber.topAnchor constraintEqualToAnchor:_panel.topAnchor constant:8.0],
+    [_grabber.centerXAnchor constraintEqualToAnchor:_panel.centerXAnchor],
+    [_grabber.widthAnchor constraintEqualToConstant:36.0],
+    [_grabber.heightAnchor constraintEqualToConstant:5.0],
+  ]];
+  _displayPage = [[XeniaIOSDisplayPage alloc] init];
+  _displayPage.hidden = YES;
+  __unsafe_unretained XeniaIOSInGameMenuOverlay* unsafe_self = self;
+  _displayPage.backHandler = ^{
+    [unsafe_self hideDisplayPage];
+  };
+  [_panel addSubview:_displayPage];
+  [NSLayoutConstraint activateConstraints:@[
+    [_displayPage.topAnchor constraintEqualToAnchor:_panel.topAnchor],
+    [_displayPage.bottomAnchor constraintEqualToAnchor:_panel.bottomAnchor],
+    [_displayPage.leadingAnchor constraintEqualToAnchor:_panel.leadingAnchor],
+    [_displayPage.trailingAnchor constraintEqualToAnchor:_panel.trailingAnchor],
+  ]];
+  // The page has more rows than the menu: it asks for room, and scrolls where there is none.
+  _displayPageMinHeightConstraint = [[_panel.heightAnchor constraintEqualToConstant:560.0] retain];
+  _displayPageMinHeightConstraint.priority = UILayoutPriorityDefaultHigh + 10;
 
-  _panelCenterXConstraint = [[_panel.centerXAnchor constraintEqualToAnchor:self.centerXAnchor] retain];
+  _roomGuide = [[UILayoutGuide alloc] init];
+  [self addLayoutGuide:_roomGuide];
+  _roomConstraints = [@[
+    [_roomGuide.topAnchor constraintEqualToAnchor:self.topAnchor],
+    [_roomGuide.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+    [self.bottomAnchor constraintEqualToAnchor:_roomGuide.bottomAnchor],
+    [self.trailingAnchor constraintEqualToAnchor:_roomGuide.trailingAnchor],
+  ] retain];
+  [NSLayoutConstraint activateConstraints:_roomConstraints];
+  _panelCenterXConstraint =
+      [[_panel.centerXAnchor constraintEqualToAnchor:_roomGuide.centerXAnchor] retain];
+  _panelCenterYConstraint =
+      [[_panel.centerYAnchor constraintEqualToAnchor:_roomGuide.centerYAnchor] retain];
+  // A sheet sits on the bottom edge, where a thumb reaches.
+  _panelBottomConstraint = [[_panel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor] retain];
+  _panelLeadingConstraint =
+      [[_panel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_roomGuide.leadingAnchor
+                                                         constant:12] retain];
+  _panelTrailingConstraint =
+      [[_panel.trailingAnchor constraintLessThanOrEqualToAnchor:_roomGuide.trailingAnchor
+                                                       constant:-12] retain];
+  _panelMaxBottomConstraint =
+      [[_panel.bottomAnchor constraintLessThanOrEqualToAnchor:_roomGuide.bottomAnchor
+                                                     constant:-8] retain];
+  // The card is sized to fit the room (layoutSubviews); these only keep it there, and give way to
+  // its width rather than squeeze it.
+  _panelLeadingConstraint.priority = UILayoutPriorityDefaultHigh;
+  _panelTrailingConstraint.priority = UILayoutPriorityDefaultHigh;
   [NSLayoutConstraint activateConstraints:@[
     _panelCenterXConstraint,
-    [_panel.centerYAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.centerYAnchor],
-    [_panel.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.safeAreaLayoutGuide.leadingAnchor
-                                                      constant:12],
-    [_panel.trailingAnchor constraintLessThanOrEqualToAnchor:self.safeAreaLayoutGuide.trailingAnchor
-                                                    constant:-12],
-    [_panel.topAnchor constraintGreaterThanOrEqualToAnchor:self.safeAreaLayoutGuide.topAnchor
-                                                  constant:8],
-    [_panel.bottomAnchor constraintLessThanOrEqualToAnchor:self.safeAreaLayoutGuide.bottomAnchor
-                                                  constant:-8],
+    _panelCenterYConstraint,
+    _panelLeadingConstraint,
+    _panelTrailingConstraint,
+    [_panel.topAnchor constraintGreaterThanOrEqualToAnchor:_roomGuide.topAnchor constant:8],
+    _panelMaxBottomConstraint,
   ]];
 
   _panelWidthConstraint = [[_panel.widthAnchor constraintEqualToConstant:420] retain];
-  _panelWidthConstraint.priority = UILayoutPriorityDefaultHigh;
+  _panelWidthConstraint.priority = UILayoutPriorityRequired - 1;
   _coverWidthConstraint = [[_coverView.widthAnchor constraintEqualToConstant:44.0] retain];
   _resumeHeightConstraint =
-      [[_resumeButton.heightAnchor constraintEqualToConstant:kResumeHeight] retain];
-  _rowOneHeightConstraint =
-      [[_rowOneStack.heightAnchor constraintGreaterThanOrEqualToConstant:kTileHeight] retain];
-  _rowTwoHeightConstraint =
-      [[_rowTwoStack.heightAnchor constraintGreaterThanOrEqualToConstant:kTileHeight] retain];
+      [[_resumeButton.heightAnchor constraintGreaterThanOrEqualToConstant:kResumeHeight] retain];
+  _quitHeightConstraint =
+      [[_exitButton.heightAnchor constraintGreaterThanOrEqualToConstant:kQuitRowHeight] retain];
   _resumeHeightConstraint.priority = UILayoutPriorityDefaultHigh;
-  _rowOneHeightConstraint.priority = UILayoutPriorityDefaultHigh;
-  _rowTwoHeightConstraint.priority = UILayoutPriorityDefaultHigh;
+  _quitHeightConstraint.priority = UILayoutPriorityDefaultHigh;
+  _leftWidthConstraint = [[_leftStack.widthAnchor constraintEqualToAnchor:_contentStack.widthAnchor
+                                                               multiplier:0.38] retain];
+  // The scroll view is as tall as its content where there is room, and scrolls where there is not.
+  _scrollHeightConstraint =
+      [[_scroll.heightAnchor constraintEqualToAnchor:_contentStack.heightAnchor
+                                            constant:36] retain];
+  _scrollHeightConstraint.priority = UILayoutPriorityDefaultHigh - 5;
+  // [top, leading, trailing, bottom] distances of the content from the card's edges.
   _paddingConstraints = [@[
-    [_contentStack.topAnchor constraintEqualToAnchor:_panel.topAnchor constant:22],
-    [_contentStack.leadingAnchor constraintEqualToAnchor:_panel.leadingAnchor constant:22],
-    [_panel.trailingAnchor constraintEqualToAnchor:_contentStack.trailingAnchor constant:22],
-    [_panel.bottomAnchor constraintEqualToAnchor:_contentStack.bottomAnchor constant:14],
+    [_contentStack.topAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.topAnchor
+                                            constant:22],
+    [_contentStack.leadingAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.leadingAnchor
+                                                constant:22],
+    [_scroll.frameLayoutGuide.trailingAnchor constraintEqualToAnchor:_contentStack.trailingAnchor
+                                                            constant:22],
+    [_scroll.contentLayoutGuide.bottomAnchor constraintEqualToAnchor:_contentStack.bottomAnchor
+                                                            constant:14],
   ] retain];
   [NSLayoutConstraint activateConstraints:_paddingConstraints];
   [NSLayoutConstraint activateConstraints:@[
+    [_scroll.topAnchor constraintEqualToAnchor:_panel.topAnchor],
+    [_scroll.bottomAnchor constraintEqualToAnchor:_panel.bottomAnchor],
+    [_scroll.leadingAnchor constraintEqualToAnchor:_panel.leadingAnchor],
+    [_scroll.trailingAnchor constraintEqualToAnchor:_panel.trailingAnchor],
+    _scrollHeightConstraint,
     _panelWidthConstraint,
     _coverWidthConstraint,
     [_coverView.heightAnchor constraintEqualToAnchor:_coverView.widthAnchor
                                           multiplier:300.0 / 219.0],
     _resumeHeightConstraint,
-    _rowOneHeightConstraint,
-    _rowTwoHeightConstraint,
+    _quitHeightConstraint,
   ]];
+  [self applyArrangement:0];
   [self updateHeader];
   return self;
 }
@@ -349,20 +475,36 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   [_exitHandler release];
   [_exitToDashboardHandler release];
   [_graphicsHandler release];
-  [_screenFillToggleHandler release];
   [_pauseEmulatorHandler release];
-  [_displayMenu release];
   [_panelWidthConstraint release];
   [_coverWidthConstraint release];
   [_resumeHeightConstraint release];
-  [_rowOneHeightConstraint release];
-  [_rowTwoHeightConstraint release];
+  [_quitHeightConstraint release];
+  [_tileGrid release];
+  [_secondaryGrid release];
+  [_leftStack release];
+  [_rightStack release];
+  [_paneSpacer release];
+  [_scroll release];
+  [_panelLeadingConstraint release];
+  [_panelTrailingConstraint release];
+  [_panelMaxBottomConstraint release];
+  [_roomGuide release];
+  [_roomConstraints release];
+  [_grabber release];
+  [_smallWidthConstraints release];
+  [_panelBottomConstraint release];
+  [_panelCenterYConstraint release];
+  [_leftWidthConstraint release];
+  [_scrollHeightConstraint release];
+  [_tileHeightConstraints release];
+  [_displayPage release];
+  [_displayPageMinHeightConstraint release];
+  [_displayRows release];
+  [_displayHandler release];
   [_paddingConstraints release];
   [_contentStack release];
   [_headerStack release];
-  [_rowOneStack release];
-  [_rowTwoStack release];
-  [_footerStack release];
   [_coverView release];
   [_titleLabel release];
   [_subtitleLabel release];
@@ -376,7 +518,6 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   [_liveLogButton release];
   [_friendsButton release];
   [_microphoneButton release];
-  [_footerLargeContentInteraction release];
   [_onlineAcceptInviteHandler release];
   [_onlineJoinFriendHandler release];
   [_panelCenterXConstraint release];
@@ -388,14 +529,16 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   [super dealloc];
 }
 
-// Resume is the one white button; the six actions are tiles, an icon over a short name; Friends,
-// Pause and Log are quiet text buttons at the foot.
+// Resume is the one white button; Controls, Display, Graphics and Settings are tiles, an icon over
+// a short name; Achievements, Friends, Mic, Pause and Log are quiet buttons in a row of their own;
+// Quit Game is the last row.
 - (UIButton*)newButtonWithTitle:(NSString*)title
                       imageName:(NSString*)imageName
                      menuAction:(XeniaIOSInGameMenuAction)menuAction
                          action:(SEL)action {
   const BOOL resume = menuAction == XeniaIOSInGameMenuActionResume;
   const BOOL footer = menuAction == XeniaIOSInGameMenuActionPauseEmulator ||
+                      menuAction == XeniaIOSInGameMenuActionAchievements ||
                       menuAction == XeniaIOSInGameMenuActionLiveLog ||
                       menuAction == XeniaIOSInGameMenuActionFriends ||
                       menuAction == XeniaIOSInGameMenuActionMicrophone;
@@ -403,7 +546,9 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   UIButtonConfiguration* config = [UIButtonConfiguration plainButtonConfiguration];
   config.title = title;
   config.image = [UIImage systemImageNamed:imageName];
-  config.titleLineBreakMode = resume || footer ? NSLineBreakByTruncatingTail : NSLineBreakByWordWrapping;
+  // A name is never cut short with an ellipsis: it is sized to fit (layoutGrids), and where it
+  // still does not, it takes a second line.
+  config.titleLineBreakMode = NSLineBreakByWordWrapping;
   UIColor* tile_fill = [UIColor colorWithWhite:1.0 alpha:0.1];
   if (resume) {
     config.baseForegroundColor = [UIColor blackColor];
@@ -413,11 +558,13 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
     config.preferredSymbolConfigurationForImage =
         [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleSubheadline];
   } else if (footer) {
+    // Small items: the symbol over the name, no fill.
     config.baseForegroundColor = [XeniaTheme textSecondary];
-    config.imagePadding = 6.0;
-    config.contentInsets = NSDirectionalEdgeInsetsMake(8, 8, 8, 8);
-    config.preferredSymbolConfigurationForImage =
-        [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleFootnote];
+    config.imagePlacement = NSDirectionalRectEdgeTop;
+    config.imagePadding = 4.0;
+    config.contentInsets = NSDirectionalEdgeInsetsMake(8, 2, 8, 2);
+    config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration
+        configurationWithFont:[UIFont systemFontOfSize:18.0 weight:UIFontWeightRegular]];
   } else {
     config.baseForegroundColor = exit ? [XeniaTheme statusError] : [XeniaTheme textPrimary];
     config.background.backgroundColor = tile_fill;
@@ -425,7 +572,7 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
     config.cornerStyle = UIButtonConfigurationCornerStyleFixed;
     config.imagePlacement = NSDirectionalRectEdgeTop;
     config.imagePadding = 5.0;
-    config.contentInsets = NSDirectionalEdgeInsetsMake(8, 6, 8, 6);
+    config.contentInsets = NSDirectionalEdgeInsetsMake(8, 4, 8, 4);
     config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration
         configurationWithFont:[UIFont systemFontOfSize:20.0 weight:UIFontWeightMedium]];
   }
@@ -436,8 +583,9 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   } else {
     xe_apply_button_title_font(button, UIFontTextStyleFootnote, 13.0, UIFontWeightSemibold);
   }
-  if (!resume && !footer) {
+  if (!resume) {
     button.titleLabel.textAlignment = NSTextAlignmentCenter;
+    button.titleLabel.numberOfLines = 2;
   }
   // The controller focus ring follows the button's shape.
   button.layer.cornerRadius = resume ? kResumeHeight / 2.0 : (footer ? 12.0 : kTileRadius);
@@ -458,8 +606,9 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
                                                    @"VoiceOver hint for the Achievements button");
       break;
     case XeniaIOSInGameMenuActionDisplay:
-      button.accessibilityHint = NSLocalizedString(@"Opens display scaling and position options.",
-                                                   @"VoiceOver hint for the Display button");
+      button.accessibilityHint =
+          NSLocalizedString(@"Opens the display options: screen, picture, frame rate and position.",
+                            @"VoiceOver hint for the Display button");
       break;
     case XeniaIOSInGameMenuActionGraphics:
       button.accessibilityHint = NSLocalizedString(@"Opens graphics compatibility settings.",
@@ -513,34 +662,476 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   return row;
 }
 
-- (void)applyMenuLayoutForCompactLandscape:(BOOL)compact {
-  // A phone in landscape is short: smaller tiles and padding keep the panel on screen.
+- (UIStackView*)newGridStack {
+  UIStackView* grid = [[UIStackView alloc] init];
+  grid.translatesAutoresizingMaskIntoConstraints = NO;
+  grid.axis = UILayoutConstraintAxisVertical;
+  grid.alignment = UIStackViewAlignmentFill;
+  grid.spacing = 10.0;
+  return grid;
+}
+
+- (UIStackView*)newPaneStack {
+  UIStackView* pane = [[UIStackView alloc] init];
+  pane.translatesAutoresizingMaskIntoConstraints = NO;
+  pane.axis = UILayoutConstraintAxisVertical;
+  pane.alignment = UIStackViewAlignmentFill;
+  pane.spacing = 10.0;
+  return pane;
+}
+
+- (NSArray<UIButton*>*)tileButtons {
+  return @[ _editControlsButton, _displayButton, _graphicsButton, _settingsButton ];
+}
+
+- (NSArray<UIButton*>*)secondaryButtons {
+  NSMutableArray<UIButton*>* shown = [NSMutableArray array];
+  for (UIButton* button in @[
+         _achievementsButton, _friendsButton, _microphoneButton, _pauseEmulatorButton,
+         _liveLogButton
+       ]) {
+    if (!button.hidden) {
+      [shown addObject:button];
+    }
+  }
+  return shown;
+}
+
+// Where the pieces go. A sheet and a centered card are one column of Resume, the tiles, the
+// small items and Quit; a short wide card is two panes: Resume and Quit on the left, the rest on
+// the right.
+- (void)applyArrangement:(NSInteger)arrangement {
+  _arrangement = arrangement;
+  for (UIStackView* stack in @[ _contentStack, _leftStack, _rightStack ]) {
+    for (UIView* view in [[stack.arrangedSubviews copy] autorelease]) {
+      [stack removeArrangedSubview:view];
+      [view removeFromSuperview];
+    }
+  }
+  if (arrangement == 2) {
+    _contentStack.axis = UILayoutConstraintAxisHorizontal;
+    _contentStack.spacing = 18.0;
+    // The name and cover on top, level with the first row of tiles; Resume and Quit together at
+    // the bottom, level with the last row of small items.
+    for (UIView* view in
+         @[ _headerStack, _thermalLabel, _paneSpacer, _resumeButton, _exitButton ]) {
+      [_leftStack addArrangedSubview:view];
+    }
+    [_rightStack addArrangedSubview:_tileGrid];
+    [_rightStack addArrangedSubview:_secondaryGrid];
+    [_contentStack addArrangedSubview:_leftStack];
+    [_contentStack addArrangedSubview:_rightStack];
+    _leftWidthConstraint.active = YES;
+  } else {
+    _leftWidthConstraint.active = NO;
+    _contentStack.axis = UILayoutConstraintAxisVertical;
+    for (UIView* view in
+         @[ _headerStack, _thermalLabel, _resumeButton, _tileGrid, _secondaryGrid, _exitButton ]) {
+      [_contentStack addArrangedSubview:view];
+    }
+  }
+  [self applyMetricsCompact:_appliedCompactLandscape];
+  _tileColumns = 0;
+  _secondaryColumns = 0;
+  [self setNeedsLayout];
+}
+
+// The padding, spacing and sizes of a card: smaller where the card is short.
+- (void)applyMetricsCompact:(BOOL)compact {
+  self.maximumContentSizeCategory =
+      compact ? UIContentSizeCategoryExtraExtraLarge : UIContentSizeCategoryUnspecified;
   const CGFloat padding = compact ? 16.0 : 22.0;
-  _paddingConstraints[0].constant = padding;
+  const BOOL sheet = _arrangement == 0 && _sheetBottomInset >= 0.0 && _grabber && !_grabber.hidden;
+  const CGFloat bottom = (compact ? 12.0 : 16.0) + _sheetBottomInset;
+  _paddingConstraints[0].constant = padding - (sheet ? 4.0 : 0.0) + (sheet ? 8.0 : 0.0);
   _paddingConstraints[1].constant = padding;
   _paddingConstraints[2].constant = padding;
-  _paddingConstraints[3].constant = compact ? 8.0 : 14.0;
-  _contentStack.spacing = compact ? 8.0 : 10.0;
-  [_contentStack setCustomSpacing:compact ? 12.0 : 18.0 afterView:_headerStack];
-  _rowOneStack.spacing = compact ? 8.0 : 10.0;
-  _rowTwoStack.spacing = compact ? 8.0 : 10.0;
-  _coverWidthConstraint.constant = compact ? 34.0 : 44.0;
-  _resumeHeightConstraint.constant = compact ? kResumeHeightCompact : kResumeHeight;
+  _paddingConstraints[3].constant = bottom;
+  _scrollHeightConstraint.constant = _paddingConstraints[0].constant + bottom;
+  const CGFloat spacing = compact ? 8.0 : 10.0;
+  _contentStack.spacing = _arrangement == 2 ? 18.0 : spacing;
+  _leftStack.spacing = spacing;
+  _rightStack.spacing = compact ? 10.0 : 14.0;
+  _tileGrid.spacing = spacing;
+  _secondaryGrid.spacing = spacing;
+  if (_arrangement != 2) {
+    [_contentStack setCustomSpacing:compact ? 12.0 : 18.0 afterView:_headerStack];
+  } else {
+    [_leftStack setCustomSpacing:compact ? 12.0 : 18.0 afterView:_headerStack];
+  }
+  const CGFloat scale = _metricScale;
+  _coverWidthConstraint.constant = (compact ? 34.0 : 44.0) * scale;
+  _resumeHeightConstraint.constant = (compact ? kResumeHeightCompact : kResumeHeight) * scale;
   _resumeButton.layer.cornerRadius = _resumeHeightConstraint.constant / 2.0;
-  _rowOneHeightConstraint.constant = compact ? kTileHeightCompact : kTileHeight;
-  _rowTwoHeightConstraint.constant = compact ? kTileHeightCompact : kTileHeight;
-  xe_apply_label_font(_titleLabel, UIFontTextStyleTitle3, compact ? 17.0 : 20.0,
+  _quitHeightConstraint.constant = (compact ? kQuitRowHeightCompact : kQuitRowHeight) * scale;
+  xe_apply_label_font(_titleLabel, UIFontTextStyleTitle3, (compact ? 17.0 : 20.0) * scale,
                       UIFontWeightBold);
-  for (UIButton* tile in @[
-         _editControlsButton, _settingsButton, _exitButton, _graphicsButton, _displayButton,
-         _achievementsButton
-       ]) {
+  for (UIButton* tile in [self tileButtons]) {
     UIButtonConfiguration* config = tile.configuration;
     config.imagePadding = compact ? 3.0 : 5.0;
     config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration
-        configurationWithFont:[UIFont systemFontOfSize:compact ? 17.0 : 20.0
+        configurationWithFont:[UIFont systemFontOfSize:(compact ? 17.0 : 20.0) * scale
                                                 weight:UIFontWeightMedium]];
     tile.configuration = config;
+  }
+}
+
+// The names of these buttons at a size (a share of the text size), one line each.
+- (void)setTitleScale:(CGFloat)scale
+                   of:(NSArray<UIButton*>*)buttons
+                style:(UIFontTextStyle)style
+                 size:(CGFloat)point_size {
+  UIFont* base = xe_scaled_system_font(style, point_size, UIFontWeightSemibold);
+  UIFont* font = [base fontWithSize:floor(base.pointSize * scale * 2.0) / 2.0];
+  UIConfigurationTextAttributesTransformer transformer =
+      [[^NSDictionary<NSAttributedStringKey, id>*(NSDictionary<NSAttributedStringKey, id>* in) {
+        NSMutableDictionary<NSAttributedStringKey, id>* out = [[in mutableCopy] autorelease];
+        out[NSFontAttributeName] = font;
+        return out;
+      } copy] autorelease];
+  for (UIButton* button in buttons) {
+    UIButtonConfiguration* config = button.configuration;
+    config.titleTextAttributesTransformer = transformer;
+    button.configuration = config;
+  }
+}
+
+// Whether the longest name among the buttons fits a column room wide at the smallest size it may
+// shrink to (0.8 of the text size, so a name is never wrapped or cut); when apply is set, the
+// names are set at the largest size that fits.
+- (BOOL)fitTitlesOf:(NSArray<UIButton*>*)buttons
+               room:(CGFloat)room
+              style:(UIFontTextStyle)style
+               size:(CGFloat)point_size
+              apply:(BOOL)apply {
+  UIFont* base = xe_scaled_system_font(style, point_size, UIFontWeightSemibold);
+  CGFloat widest = 0.0;
+  for (UIButton* button in buttons) {
+    NSString* title = button.configuration.title ?: button.accessibilityLabel ?: @"";
+    widest = MAX(widest, ceil([title sizeWithAttributes:@{NSFontAttributeName : base}].width));
+  }
+  // The button gives its label a little less than its insets say; small type is drawn wider.
+  room -= 2.0;
+  const BOOL fits = widest * kTitleShrinkFloor <= room;
+  if (apply) {
+    const CGFloat scale = widest > room ? MAX(room / widest, kTitleShrinkFloor) : 1.0;
+    [self setTitleScale:scale of:buttons style:style size:point_size];
+  }
+  return fits;
+}
+
+// The widest text size (a share of the base size, down to 0.8) at which these buttons fit in rows
+// of the given lengths in this width, each as wide as its name needs (and at least a touch
+// target), or 0 when none does.
+- (CGFloat)naturalScaleOf:(NSArray<UIButton*>*)buttons
+                     rows:(const std::vector<NSUInteger>&)rows
+                    width:(CGFloat)width
+                    style:(UIFontTextStyle)style
+                     size:(CGFloat)point_size {
+  UIFont* base = xe_scaled_system_font(style, point_size, UIFontWeightSemibold);
+  std::vector<CGFloat> text;
+  for (UIButton* button in buttons) {
+    NSString* title = button.configuration.title ?: button.accessibilityLabel ?: @"";
+    text.push_back(ceil([title sizeWithAttributes:@{NSFontAttributeName : base}].width));
+  }
+  for (CGFloat scale = 1.0; scale >= kTitleShrinkFloor - 0.001; scale -= 0.05) {
+    BOOL fits = YES;
+    NSUInteger index = 0;
+    for (NSUInteger length : rows) {
+      CGFloat total = kSmallMinGap * (length - 1);
+      for (NSUInteger i = 0; i < length; ++i) {
+        total += MAX(text[index + i] * scale + 8.0, kSmallMinWidth);
+      }
+      index += length;
+      if (total > width) {
+        fits = NO;
+        break;
+      }
+    }
+    if (fits) {
+      return scale;
+    }
+  }
+  return 0.0;
+}
+
+// The columns a grid of these buttons gets in this width: the most that keep every name on one
+// line at its smallest size; one column where none does.
+- (NSInteger)columnsForButtons:(NSArray<UIButton*>*)buttons
+                         width:(CGFloat)width
+                       spacing:(CGFloat)spacing
+                      minWidth:(CGFloat)min_width
+                         style:(UIFontTextStyle)style
+                          size:(CGFloat)point_size {
+  const NSInteger count = (NSInteger)buttons.count;
+  if (count <= 1) {
+    return 1;
+  }
+  for (NSInteger columns : {count, (count + 1) / 2}) {
+    const CGFloat column_width = (width - spacing * (columns - 1)) / columns;
+    if (column_width >= min_width && [self fitTitlesOf:buttons
+                                                  room:column_width - 8.0
+                                                 style:style
+                                                  size:point_size
+                                                 apply:NO]) {
+      return columns;
+    }
+  }
+  return 1;
+}
+
+// The small items in the fewest rows that hold them: all in one row of equal columns where the
+// names fit that (the approved look), or at the widths their names need; else two balanced rows
+// (3 + 2), the same two ways; and so on down to one a row. The names shrink to 0.8 first.
+- (SmallPlan)planSmallButtons:(NSArray<UIButton*>*)buttons width:(CGFloat)width size:(CGFloat)size {
+  SmallPlan plan;
+  const NSInteger count = (NSInteger)buttons.count;
+  if (count <= 1) {
+    return plan;
+  }
+  NSInteger previous_columns = count + 1;
+  for (NSInteger rows = 1; rows <= count; ++rows) {
+    const NSInteger columns = (count + rows - 1) / rows;
+    if (columns >= previous_columns) {
+      continue;
+    }
+    previous_columns = columns;
+    const CGFloat column_width = (width - kSmallSpacing * (columns - 1)) / columns;
+    if ([self fitTitlesOf:buttons
+                     room:column_width - 4.0
+                    style:UIFontTextStyleCaption1
+                     size:size
+                    apply:NO]) {
+      plan.rows = rows;
+      plan.columns = columns;
+      return plan;
+    }
+    const CGFloat scale = [self naturalScaleOf:buttons
+                                          rows:BalancedRows(count, rows)
+                                         width:width
+                                         style:UIFontTextStyleCaption1
+                                          size:size];
+    if (scale > 0.0) {
+      plan.rows = rows;
+      plan.columns = columns;
+      plan.natural = YES;
+      plan.scale = scale;
+      return plan;
+    }
+  }
+  plan.rows = count;
+  plan.columns = 1;
+  return plan;
+}
+
+- (void)fillGrid:(UIStackView*)grid
+     withButtons:(NSArray<UIButton*>*)buttons
+         columns:(NSInteger)columns
+     columnWidth:(CGFloat)column_width
+         spacing:(CGFloat)spacing {
+  if (grid == _secondaryGrid) {
+    if (!_smallWidthConstraints) {
+      _smallWidthConstraints = [[NSMutableArray alloc] init];
+    }
+    [NSLayoutConstraint deactivateConstraints:_smallWidthConstraints];
+    [_smallWidthConstraints removeAllObjects];
+  }
+  for (UIView* row in [[grid.arrangedSubviews copy] autorelease]) {
+    [grid removeArrangedSubview:row];
+    for (UIView* view in row.subviews) {
+      [view removeFromSuperview];
+    }
+    [row removeFromSuperview];
+  }
+  // Equal columns: a button gives way to its column. Rows at natural widths (below) make each name
+  // unsqueezable; kept here, one short name would pull every equal column, and the card, down to
+  // its width.
+  for (UIButton* button in buttons) {
+    [button setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh
+                                            forAxis:UILayoutConstraintAxisHorizontal];
+    [button setContentHuggingPriority:UILayoutPriorityDefaultLow
+                              forAxis:UILayoutConstraintAxisHorizontal];
+  }
+  for (NSUInteger start = 0; start < buttons.count; start += columns) {
+    const NSUInteger count = MIN((NSUInteger)columns, buttons.count - start);
+    UIStackView* row = nil;
+    if (count == (NSUInteger)columns || grid == _tileGrid) {
+      NSMutableArray<UIView*>* cells = [NSMutableArray array];
+      for (NSInteger column = 0; column < columns; ++column) {
+        const NSUInteger index = start + column;
+        if (index < buttons.count) {
+          [cells addObject:buttons[index]];
+        } else {
+          [cells addObject:[[[UIView alloc] init] autorelease]];
+        }
+      }
+      row = [self newRowWithButtons:(NSArray<UIButton*>*)cells];
+    } else {
+      // A last row with fewer items: centred, each as wide as in the full rows.
+      UIView* lead = [[[UIView alloc] init] autorelease];
+      UIView* trail = [[[UIView alloc] init] autorelease];
+      NSMutableArray<UIView*>* cells = [NSMutableArray arrayWithObject:lead];
+      for (NSUInteger i = 0; i < count; ++i) {
+        [cells addObject:buttons[start + i]];
+      }
+      [cells addObject:trail];
+      row = [self newRowWithButtons:(NSArray<UIButton*>*)cells];
+      row.distribution = UIStackViewDistributionFill;
+      [lead.widthAnchor constraintEqualToAnchor:trail.widthAnchor].active = YES;
+      for (NSUInteger i = 0; i < count; ++i) {
+        NSLayoutConstraint* fixed =
+            [buttons[start + i].widthAnchor constraintEqualToConstant:column_width];
+        fixed.active = YES;
+        [_smallWidthConstraints addObject:fixed];
+      }
+    }
+    row.spacing = spacing;
+    [grid addArrangedSubview:row];
+    [row release];
+  }
+}
+
+// The small items in balanced rows, each item as wide as its name needs (and at least a touch
+// target), the row centred, the gaps even.
+- (void)fillSecondaryGridWithButtons:(NSArray<UIButton*>*)buttons
+                                rows:(NSInteger)row_count
+                               width:(CGFloat)width
+                               scale:(CGFloat)scale {
+  if (!_smallWidthConstraints) {
+    _smallWidthConstraints = [[NSMutableArray alloc] init];
+  }
+  [NSLayoutConstraint deactivateConstraints:_smallWidthConstraints];
+  [_smallWidthConstraints removeAllObjects];
+  for (UIView* row in [[_secondaryGrid.arrangedSubviews copy] autorelease]) {
+    [_secondaryGrid removeArrangedSubview:row];
+    for (UIView* view in row.subviews) {
+      [view removeFromSuperview];
+    }
+    [row removeFromSuperview];
+  }
+  UIFont* base =
+      xe_scaled_system_font(UIFontTextStyleCaption1, 11.0 * _metricScale, UIFontWeightSemibold);
+  NSUInteger start = 0;
+  for (NSUInteger length : BalancedRows(buttons.count, row_count)) {
+    CGFloat total = 0.0;
+    NSMutableArray<UIView*>* cells = [NSMutableArray array];
+    UIView* lead = [[[UIView alloc] init] autorelease];
+    UIView* trail = [[[UIView alloc] init] autorelease];
+    [cells addObject:lead];
+    for (NSUInteger i = 0; i < length; ++i) {
+      UIButton* button = buttons[start + i];
+      NSString* title = button.configuration.title ?: button.accessibilityLabel ?: @"";
+      total +=
+          MAX(ceil([title sizeWithAttributes:@{NSFontAttributeName : base}].width) * scale + 8.0,
+              kSmallMinWidth);
+      NSLayoutConstraint* least =
+          [button.widthAnchor constraintGreaterThanOrEqualToConstant:kSmallMinWidth];
+      least.active = YES;
+      [_smallWidthConstraints addObject:least];
+      // A name is never squeezed: the rows were measured to fit.
+      [button setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                              forAxis:UILayoutConstraintAxisHorizontal];
+      [button setContentHuggingPriority:UILayoutPriorityRequired
+                                forAxis:UILayoutConstraintAxisHorizontal];
+      [cells addObject:button];
+    }
+    [cells addObject:trail];
+    UIStackView* row = [self newRowWithButtons:(NSArray<UIButton*>*)cells];
+    row.distribution = UIStackViewDistributionFill;
+    row.spacing = length > 1 ? MIN(24.0, MAX(kSmallMinGap, (width - total) / (length + 1))) : 0.0;
+    // The gaps are between the items only; the room left over goes to the two ends.
+    [row setCustomSpacing:0.0 afterView:lead];
+    [row setCustomSpacing:0.0 afterView:cells[cells.count - 2]];
+    [lead.widthAnchor constraintEqualToAnchor:trail.widthAnchor].active = YES;
+    [_secondaryGrid addArrangedSubview:row];
+    [row release];
+    start += length;
+  }
+}
+
+// The tiles and the small items, in the columns this width gives them.
+- (void)layoutGrids {
+  const CGFloat spacing = _tileGrid.spacing;
+  CGFloat width =
+      _arrangement == 2 ? _rightStack.bounds.size.width : _contentStack.bounds.size.width;
+  if (_arrangement != 2 && fabs(_panel.bounds.size.width - _panelWidthConstraint.constant) > 0.5) {
+    // The panel is not yet the width it was asked to be (a grid held it open or narrow, or the room
+    // just changed): size the grids for the width it is meant to have.
+    width += _panelWidthConstraint.constant - _panel.bounds.size.width;
+  }
+  if (width <= 0.0) {
+    return;
+  }
+  NSArray<UIButton*>* tiles = [self tileButtons];
+  NSArray<UIButton*>* small = [self secondaryButtons];
+  const NSInteger tile_columns =
+      [self columnsForButtons:tiles
+                        width:width
+                      spacing:spacing
+                     minWidth:(_appliedCompactLandscape ? 84.0 : 110.0)style:UIFontTextStyleFootnote
+                         size:13.0 * _metricScale];
+  const SmallPlan plan = [self planSmallButtons:small width:width size:11.0 * _metricScale];
+  const BOOL changed = tile_columns != _tileColumns || plan.columns != _secondaryColumns ||
+                       plan.rows != _secondaryRows || plan.natural != _secondaryNatural ||
+                       plan.scale != _secondaryTitleSize;
+  NSUInteger small_in_grid = 0;
+  for (UIView* row in _secondaryGrid.arrangedSubviews) {
+    for (UIView* view in row.subviews) {
+      if ([view isKindOfClass:[UIButton class]]) {
+        ++small_in_grid;
+      }
+    }
+  }
+  if (changed || small_in_grid != small.count) {
+    _tileColumns = tile_columns;
+    _secondaryColumns = plan.columns;
+    _secondaryRows = plan.rows;
+    _secondaryNatural = plan.natural;
+    _secondaryTitleSize = plan.scale;
+    [self fillGrid:_tileGrid
+        withButtons:tiles
+            columns:tile_columns
+        columnWidth:(width - spacing * (tile_columns - 1)) / tile_columns
+            spacing:spacing];
+    if (plan.natural) {
+      [self fillSecondaryGridWithButtons:small rows:plan.rows width:width scale:plan.scale];
+    } else {
+      [self fillGrid:_secondaryGrid
+          withButtons:small
+              columns:plan.columns
+          columnWidth:(width - kSmallSpacing * (plan.columns - 1)) / plan.columns
+              spacing:kSmallSpacing];
+    }
+  }
+  if (!_tileHeightConstraints) {
+    NSMutableArray<NSLayoutConstraint*>* heights = [NSMutableArray array];
+    for (UIButton* tile in tiles) {
+      NSLayoutConstraint* height =
+          [tile.heightAnchor constraintGreaterThanOrEqualToConstant:kTileHeight];
+      height.priority = UILayoutPriorityDefaultHigh;
+      height.active = YES;
+      [heights addObject:height];
+    }
+    _tileHeightConstraints = [heights retain];
+  }
+  for (NSLayoutConstraint* height in _tileHeightConstraints) {
+    height.constant = (_appliedCompactLandscape ? kTileHeightCompact : kTileHeight) * _metricScale;
+  }
+  const CGFloat tile_width = (width - spacing * (tile_columns - 1)) / tile_columns;
+  const CGFloat small_width = (width - kSmallSpacing * (plan.columns - 1)) / plan.columns;
+  [self fitTitlesOf:tiles
+               room:tile_width - 8.0
+              style:UIFontTextStyleFootnote
+               size:13.0 * _metricScale
+              apply:YES];
+  if (plan.natural) {
+    [self setTitleScale:plan.scale of:small style:UIFontTextStyleCaption1 size:11.0 * _metricScale];
+  } else {
+    [self fitTitlesOf:small
+                 room:small_width - 4.0
+                style:UIFontTextStyleCaption1
+                 size:11.0 * _metricScale
+                apply:YES];
   }
 }
 
@@ -644,7 +1235,7 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
 // the whole status, and the menu's heading says which microphone it is.
 - (void)updateMicrophoneButton {
   UIButtonConfiguration* config = _microphoneButton.configuration;
-  config.title = nil;
+  config.title = NSLocalizedString(@"Mic", @"In-game Microphone button");
   config.image = [UIImage systemImageNamed:xe_ios_microphone_symbol_name()];
   _microphoneButton.configuration = config;
   _microphoneButton.menu = xe_ios_microphone_new_menu();
@@ -657,6 +1248,7 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
     return;
   }
   _friendsButton.hidden = online;
+  [self setNeedsLayout];
   if (online && _focusedAction == XeniaIOSInGameMenuActionFriends) {
     _focusedAction = XeniaIOSInGameMenuActionPauseEmulator;
   }
@@ -709,25 +1301,12 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   _emulatorPaused = emulatorPaused;
   UIButtonConfiguration* config = _pauseEmulatorButton.configuration;
   config.image = [UIImage systemImageNamed:emulatorPaused ? @"play.fill" : @"pause.fill"];
-  config.title = _footerSymbolsOnly ? nil : [self pauseEmulatorTitle];
+  config.title = [self pauseEmulatorTitle];
   _pauseEmulatorButton.configuration = config;
   _pauseEmulatorButton.largeContentTitle = [self pauseEmulatorTitle];
   [self updateHeader];
   _pauseEmulatorButton.accessibilityLabel = [self pauseEmulatorAccessibilityLabel];
   _pauseEmulatorButton.accessibilityHint = [self pauseEmulatorHint];
-}
-
-- (void)setDisplayMenu:(UIMenu*)displayMenu {
-  if (_displayMenu == displayMenu) {
-    return;
-  }
-  [_displayMenu release];
-  _displayMenu = [displayMenu retain];
-  _displayButton.menu = _displayMenu;
-}
-
-- (UIMenu*)displayMenu {
-  return _displayMenu;
 }
 
 - (void)setGraphicsHandler:(void (^)(void))handler {
@@ -772,6 +1351,24 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
     default:
       return nil;
   }
+}
+
+- (NSArray<NSDictionary*>*)focusItems {
+  NSMutableArray<UIButton*>* buttons = [NSMutableArray arrayWithObject:_resumeButton];
+  [buttons addObjectsFromArray:[self tileButtons]];
+  [buttons addObjectsFromArray:[self secondaryButtons]];
+  [buttons addObject:_exitButton];
+  NSMutableArray<NSDictionary*>* items = [NSMutableArray array];
+  for (UIButton* button in buttons) {
+    if (button.hidden || !button.enabled || !button.window) {
+      continue;
+    }
+    [items addObject:@{
+      @"action" : @(button.tag),
+      @"frame" : [NSValue valueWithCGRect:[button convertRect:button.bounds toView:self]]
+    }];
+  }
+  return items;
 }
 
 - (BOOL)isActionEnabled:(XeniaIOSInGameMenuAction)action {
@@ -889,6 +1486,7 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   [self setButton:_microphoneButton
       controllerFocused:_controllerNavigationEnabled &&
                         _focusedAction == XeniaIOSInGameMenuActionMicrophone];
+  _displayPage.controllerFocusShown = _controllerNavigationEnabled && _displayPageVisible;
 }
 
 - (void)setOverlayVisible:(BOOL)visible
@@ -897,6 +1495,7 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   self.userInteractionEnabled = visible;
   if (!visible) {
     [self hideOnlinePanelAnimated:NO];
+    [self hideDisplayPage];
   }
   if (visible) {
     [self updateThermalNotice];
@@ -963,38 +1562,134 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   });
 }
 
-- (void)layoutSubviews {
-  [super layoutSubviews];
-  const BOOL isLandscape = self.bounds.size.width > self.bounds.size.height;
-  CGRect safeFrame = self.safeAreaLayoutGuide.layoutFrame;
-  if (CGRectIsEmpty(safeFrame)) {
-    safeFrame = self.bounds;
+// How far the card keeps in from each edge of this view: the safe area of the window it is in
+// (the home indicator, the camera, a status column down one side), so the card is whole on the
+// screen and as wide as the screen allows, whatever the game view around it has been given for
+// insets. Only a view not yet in a window falls back on its own safe area.
+- (UIEdgeInsets)roomInsets {
+  UIEdgeInsets insets = UIEdgeInsetsZero;
+  UIWindow* window = self.window;
+  if (!window) {
+    insets = self.safeAreaInsets;
+  } else if (!CGRectIsEmpty(self.bounds)) {
+    const CGRect safe = UIEdgeInsetsInsetRect(window.bounds, window.safeAreaInsets);
+    const CGRect mine = [self convertRect:self.bounds toView:window];
+    insets.top = MAX(insets.top, CGRectGetMinY(safe) - CGRectGetMinY(mine));
+    insets.left = MAX(insets.left, CGRectGetMinX(safe) - CGRectGetMinX(mine));
+    insets.bottom = MAX(insets.bottom, CGRectGetMaxY(mine) - CGRectGetMaxY(safe));
+    insets.right = MAX(insets.right, CGRectGetMaxX(mine) - CGRectGetMaxX(safe));
   }
-  // A phone in landscape has a compact vertical size class; the height test also covers short
-  // resizable windows on iPad, where the size class stays regular.
-  const BOOL compactLandscape =
-      isLandscape && (safeFrame.size.height < 460.0 ||
-                      self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassCompact);
-  const BOOL regularWidth =
-      self.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular;
-  // Three tiles to a row read best a little wider than a phone is in portrait.
-  CGFloat menu_width = MIN(regularWidth ? 480.0 : 440.0, MAX(300.0, safeFrame.size.width - 24.0));
+  // A real safe area is a camera, a status column or the home indicator, never most of the
+  // window: whatever the geometry says, the card keeps at least 60% of the width and height.
+  const CGFloat side_cap = self.bounds.size.width * 0.2;
+  const CGFloat edge_cap = self.bounds.size.height * 0.2;
+  insets.top = MIN(MAX(insets.top, 0.0), edge_cap);
+  insets.left = MIN(MAX(insets.left, 0.0), side_cap);
+  insets.bottom = MIN(MAX(insets.bottom, 0.0), edge_cap);
+  insets.right = MIN(MAX(insets.right, 0.0), side_cap);
+  return insets;
+}
+
+- (void)didMoveToWindow {
+  [super didMoveToWindow];
+  [self setNeedsLayout];
+}
+
+- (void)safeAreaInsetsDidChange {
+  [super safeAreaInsetsDidChange];
+  [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+  const UIEdgeInsets insets = [self roomInsets];
+  _roomConstraints[0].constant = insets.top;
+  _roomConstraints[1].constant = insets.left;
+  _roomConstraints[2].constant = insets.bottom;
+  _roomConstraints[3].constant = insets.right;
+  [super layoutSubviews];
+  CGRect safeFrame = UIEdgeInsetsInsetRect(self.bounds, insets);
+  const CGFloat width = safeFrame.size.width;
+  const CGFloat height = safeFrame.size.height;
+  // The card follows the room it has, not the device: a short wide window is two panes, a narrow
+  // one (a phone upright, Split View, Slide Over) a sheet on the bottom edge, any other a centered
+  // card, larger on a big screen.
+  const BOOL short_wide = width > height && height < 460.0 && width >= 560.0;
+  const NSInteger arrangement = short_wide ? 2 : (width < 600.0 ? 0 : 1);
+  const BOOL compact = height < 460.0 && width > height;
+  const CGFloat scale = (arrangement == 1 && MIN(width, height) >= 700.0) ? 1.25 : 1.0;
+  const BOOL sheet = arrangement == 0;
+  const CGFloat sheet_inset = sheet ? insets.bottom : 0.0;
+  // A sheet is as wide as the room beside any status column; a card keeps a margin from it.
+  CGFloat menu_width = arrangement == 2   ? MIN(780.0, width - 24.0)
+                       : arrangement == 0 ? width
+                                          : MIN(520.0 * scale, width - 24.0);
+  menu_width = MAX(menu_width, MIN(280.0, width - 24.0));
   // With the Online panel beside it, the menu gives up the room the panel needs.
   if (_onlinePanelOpen && [self onlinePanelFitsBeside]) {
-    menu_width =
-        MIN(menu_width, safeFrame.size.width - 24.0 - kOnlinePanelGap - kXeniaOnlinePanelWidth);
+    menu_width = MIN(menu_width, width - 24.0 - kOnlinePanelGap - kXeniaOnlinePanelWidth);
   }
   _panelWidthConstraint.constant = menu_width;
-  if (!_hasAppliedMenuLayout || _appliedCompactLandscape != compactLandscape) {
-    _hasAppliedMenuLayout = YES;
-    _appliedCompactLandscape = compactLandscape;
-    [self applyMenuLayoutForCompactLandscape:compactLandscape];
+  // A sheet is flush to the bottom and side edges, rounded at the top; the others float.
+  if (_panelBottomConstraint.active != sheet) {
+    _panelCenterYConstraint.active = !sheet;
+    _panelMaxBottomConstraint.active = !sheet;
+    _panelBottomConstraint.active = sheet;
   }
-  // After the layout: the compact one changes the tiles' insets.
-  [self fitTileTitles];
-  [self fitFooterTitles];
+  _panelLeadingConstraint.constant = sheet ? 0.0 : 12.0;
+  _panelTrailingConstraint.constant = sheet ? 0.0 : -12.0;
+  const CACornerMask corners = sheet ? (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner)
+                                     : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner |
+                                        kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner);
+  _panel.layer.maskedCorners = corners;
+  _panelBackdrop.layer.maskedCorners = corners;
+  _scroll.layer.maskedCorners = corners;
+  _grabber.hidden = !sheet;
+  _displayPage.bottomInset = sheet_inset;
+  // The Display page is as tall as the room allows, up to what its rows need.
+  const CGFloat available =
+      sheet ? self.bounds.size.height - safeFrame.origin.y - 8.0 : height - 16.0;
+  // At a larger text size its rows need more room, so it takes the room there is.
+  const CGFloat text_scale =
+      MAX(1.0, [[UIFontMetrics defaultMetrics] scaledValueForValue:1.0
+                                     compatibleWithTraitCollection:self.traitCollection]);
+  _displayPageMinHeightConstraint.constant = MIN(560.0 * scale * text_scale, MAX(available, 200.0));
+  if (!_hasAppliedMenuLayout || _appliedCompactLandscape != compact ||
+      _arrangement != arrangement || _appliedScale != scale || _appliedSheetInset != sheet_inset) {
+    _hasAppliedMenuLayout = YES;
+    _appliedCompactLandscape = compact;
+    _appliedScale = scale;
+    _metricScale = scale;
+    _appliedSheetInset = sheet_inset;
+    _sheetBottomInset = sheet_inset;
+    if (_arrangement != arrangement) {
+      [self applyArrangement:arrangement];
+    } else {
+      [self applyMetricsCompact:compact];
+    }
+    _tileColumns = 0;
+    _secondaryColumns = 0;
+  }
+  // After the layout, which gives the grids their width.
+  [_panel layoutIfNeeded];
+  [self layoutGrids];
+  [_panel layoutIfNeeded];
+  [_panel layoutIfNeeded];
   if (_onlinePanelOpen && [self onlinePanelFitsBeside] != _onlinePanelBeside) {
     [self placeOnlinePanel];
+  }
+  // The window's geometry can settle after this view's (a rotation, a fold): look again once it
+  // has, and lay out afresh if the room turned out different.
+  _appliedRoomInsets = insets;
+  if (!_roomRecheckPending) {
+    _roomRecheckPending = YES;
+    XeniaIOSInGameMenuOverlay* retained = [self retain];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      retained->_roomRecheckPending = NO;
+      if (!UIEdgeInsetsEqualToEdgeInsets([retained roomInsets], retained->_appliedRoomInsets)) {
+        [retained setNeedsLayout];
+      }
+      [retained release];
+    });
   }
 }
 
@@ -1003,10 +1698,7 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
 // Beside the menu when both fit side by side, the menu a little narrower (a phone in landscape, an
 // iPad); else it drops down under the pill, over the menu (a phone in portrait).
 - (BOOL)onlinePanelFitsBeside {
-  CGRect safe = self.safeAreaLayoutGuide.layoutFrame;
-  if (CGRectIsEmpty(safe)) {
-    safe = self.bounds;
-  }
+  const CGRect safe = UIEdgeInsetsInsetRect(self.bounds, [self roomInsets]);
   return safe.size.width - 24.0 - kOnlinePanelGap - kXeniaOnlinePanelWidth >= kMenuWidthBesidePanel;
 }
 
@@ -1014,7 +1706,7 @@ constexpr CGFloat kMenuWidthBesidePanel = 340.0;
   [NSLayoutConstraint deactivateConstraints:_onlinePanelConstraints];
   [_onlinePanelConstraints release];
   _onlinePanelBeside = [self onlinePanelFitsBeside];
-  UILayoutGuide* safe = self.safeAreaLayoutGuide;
+  UILayoutGuide* safe = _roomGuide;
   NSMutableArray<NSLayoutConstraint*>* constraints = [NSMutableArray array];
   if (_onlinePanelBeside) {
     // The pair is centred: the menu moves left by half the panel.
@@ -1203,41 +1895,71 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
   }
 }
 
+// Display opens its own page in the menu: every display option is a row there.
 - (void)displayPressed:(UIButton*)__unused sender {
-  if (_screenFillState != XeniaIOSScreenFillStateUnavailable && _screenFillToggleHandler) {
-    _screenFillToggleHandler();
-  }
+  [self showDisplayPage];
 }
 
-- (void)setScreenFillState:(XeniaIOSScreenFillState)state {
-  _screenFillState = state;
-  NSString* title = NSLocalizedString(@"Display", @"In-game menu button");
-  NSString* image_name = @"aspectratio";
-  NSString* hint = NSLocalizedString(@"Opens display scaling and position options.",
-                                     @"VoiceOver hint for the Display button");
-  if (state != XeniaIOSScreenFillStateUnavailable) {
-    const BOOL fill = state == XeniaIOSScreenFillStateFill;
-    title = fill ? NSLocalizedString(@"Screen: Fill",
-                                     @"In-game menu button: the game fills the screen; a tap "
-                                     @"switches to its own 16:9 picture")
-                 : NSLocalizedString(@"Screen: 16:9",
-                                     @"In-game menu button: the game shows its own 16:9 "
-                                     @"picture; a tap switches to filling the screen");
-    image_name = fill ? @"arrow.up.left.and.arrow.down.right" : @"rectangle.ratio.16.to.9";
-    hint = NSLocalizedString(@"Switches between filling the screen and the game's own 16:9 "
-                             @"picture. Touch and hold for more display options.",
-                             @"VoiceOver hint for the Display button of a game that fills "
-                             @"the screen");
+- (NSArray<XeniaIOSDisplayRow*>*)displayRows {
+  return _displayRows;
+}
+
+- (void)setDisplayRows:(NSArray<XeniaIOSDisplayRow*>*)rows {
+  [_displayRows autorelease];
+  _displayRows = [rows copy];
+  _displayPage.rows = _displayRows;
+}
+
+- (void (^)(void))displayHandler {
+  return _displayHandler;
+}
+
+- (void)setDisplayHandler:(void (^)(void))handler {
+  [_displayHandler autorelease];
+  _displayHandler = [handler copy];
+}
+
+- (BOOL)displayPageVisible {
+  return _displayPageVisible;
+}
+
+- (void)showDisplayPage {
+  if (_displayPageVisible) {
+    return;
   }
-  UIButtonConfiguration* config = _displayButton.configuration;
-  config.title = title;
-  config.image = [UIImage systemImageNamed:image_name] ?: [UIImage systemImageNamed:@"aspectratio"];
-  _displayButton.configuration = config;
-  _displayButton.accessibilityLabel = title;
-  _displayButton.largeContentTitle = title;
-  _displayButton.accessibilityHint = hint;
-  // A tap toggles and touch and hold opens the menu, or a tap opens the menu.
-  _displayButton.showsMenuAsPrimaryAction = state == XeniaIOSScreenFillStateUnavailable;
+  if (_displayHandler) {
+    // The rows are built as the page opens, so they show what is set now.
+    _displayHandler();
+  }
+  _displayPageVisible = YES;
+  _displayPage.hidden = NO;
+  _scroll.alpha = 0.0;
+  _scroll.userInteractionEnabled = NO;
+  _scroll.accessibilityElementsHidden = YES;
+  _displayPageMinHeightConstraint.active = YES;
+  [_displayPage focusFirstRow];
+  _displayPage.controllerFocusShown = _controllerNavigationEnabled;
+  [self setNeedsLayout];
+  UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, _displayPage);
+}
+
+- (void)hideDisplayPage {
+  if (!_displayPageVisible) {
+    return;
+  }
+  _displayPageVisible = NO;
+  _displayPage.hidden = YES;
+  _displayPage.controllerFocusShown = NO;
+  _scroll.alpha = 1.0;
+  _scroll.userInteractionEnabled = YES;
+  _scroll.accessibilityElementsHidden = NO;
+  _displayPageMinHeightConstraint.active = NO;
+  [self setNeedsLayout];
+  UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, _displayButton);
+}
+
+- (void)handleDisplayPageInput:(XeniaIOSDisplayPageInput)input {
+  [_displayPage handleInput:input];
 }
 
 - (void)friendsPressed:(UIButton*)__unused sender {
@@ -1307,85 +2029,6 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
   }
   _exitsToDashboard = exitsToDashboard;
   [self updateExitMenu];
-}
-
-// One size for every tile's name: the size it's set at (Footnote, with Dynamic Type) when the
-// longest fits the tile, smaller down to three quarters of it when not. A name still too long
-// for that goes on to a second line.
-// Four footer buttons don't fit the menu's width at accessibility text sizes. Pause and Log
-// then show only their symbols (VoiceOver and the large content viewer still name them), so
-// Friends keeps its name.
-- (void)fitFooterTitles {
-  const BOOL symbols_only =
-      UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory);
-  if (symbols_only == _footerSymbolsOnly) {
-    return;
-  }
-  _footerSymbolsOnly = symbols_only;
-  UIButtonConfiguration* pause = _pauseEmulatorButton.configuration;
-  pause.title = symbols_only ? nil : [self pauseEmulatorTitle];
-  _pauseEmulatorButton.configuration = pause;
-  UIButtonConfiguration* log = _liveLogButton.configuration;
-  log.title = symbols_only ? nil
-                           : NSLocalizedString(@"Log",
-                                               @"In-game menu button, opens the live emulator log");
-  _liveLogButton.configuration = log;
-  _liveLogButton.accessibilityLabel =
-      NSLocalizedString(@"Log", @"In-game menu button, opens the live emulator log");
-  _pauseEmulatorButton.largeContentTitle = [self pauseEmulatorTitle];
-  _liveLogButton.largeContentTitle = _liveLogButton.accessibilityLabel;
-  if (symbols_only && !_footerLargeContentInteraction) {
-    _footerLargeContentInteraction = [[UILargeContentViewerInteraction alloc] init];
-    [_footerStack addInteraction:_footerLargeContentInteraction];
-  }
-  for (UIButton* button in @[ _pauseEmulatorButton, _liveLogButton ]) {
-    button.showsLargeContentViewer = symbols_only;
-  }
-}
-
-- (void)fitTileTitles {
-  NSArray<UIButton*>* tiles = @[
-    _editControlsButton, _settingsButton, _exitButton, _graphicsButton, _displayButton,
-    _achievementsButton
-  ];
-  // The rows are laid out now, at this layout's menu width, so the tiles have their widths.
-  [_panel layoutIfNeeded];
-  CGFloat room = CGFLOAT_MAX;
-  for (UIButton* tile in tiles) {
-    const NSDirectionalEdgeInsets insets = tile.configuration.contentInsets;
-    if (tile.bounds.size.width > 0.0) {
-      room = MIN(room, tile.bounds.size.width - insets.leading - insets.trailing);
-    }
-  }
-  if (room == CGFLOAT_MAX || room <= 0.0) {
-    return;
-  }
-  UIFont* base = xe_scaled_system_font(UIFontTextStyleFootnote, 13.0, UIFontWeightSemibold);
-  CGFloat widest = 0.0;
-  for (UIButton* tile in tiles) {
-    NSString* title = tile.configuration.title ?: @"";
-    widest = MAX(widest, ceil([title sizeWithAttributes:@{NSFontAttributeName : base}].width));
-  }
-  CGFloat size = base.pointSize;
-  if (widest > room) {
-    size = MAX(floor(base.pointSize * room / widest * 2.0) / 2.0, base.pointSize * 0.75);
-  }
-  if (fabs(size - _tileTitlePointSize) < 0.01) {
-    return;
-  }
-  _tileTitlePointSize = size;
-  UIFont* font = [base fontWithSize:size];
-  UIConfigurationTextAttributesTransformer transformer =
-      [[^NSDictionary<NSAttributedStringKey, id>*(NSDictionary<NSAttributedStringKey, id>* in) {
-        NSMutableDictionary<NSAttributedStringKey, id>* out = [[in mutableCopy] autorelease];
-        out[NSFontAttributeName] = font;
-        return out;
-      } copy] autorelease];
-  for (UIButton* tile in tiles) {
-    UIButtonConfiguration* config = tile.configuration;
-    config.titleTextAttributesTransformer = transformer;
-    tile.configuration = config;
-  }
 }
 
 - (void)exitPressed:(UIButton*)__unused sender {

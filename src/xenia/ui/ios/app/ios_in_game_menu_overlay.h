@@ -14,6 +14,8 @@
 
 #import <UIKit/UIKit.h>
 
+#import "xenia/ui/ios/app/ios_display_page.h"
+
 typedef NS_ENUM(NSInteger, XeniaIOSInGameMenuAction) {
   XeniaIOSInGameMenuActionNone = -1,
   XeniaIOSInGameMenuActionResume = 0,
@@ -30,17 +32,9 @@ typedef NS_ENUM(NSInteger, XeniaIOSInGameMenuAction) {
   XeniaIOSInGameMenuActionMicrophone,
 };
 
+@class XeniaIOSDisplayRow;
 @class XeniaLiveFriend;
 @class XeniaLiveInvite;
-
-// What the Display tile is. For a game that fills the screen by itself, a tap
-// switches between filling and the game's own 16:9 picture, and touch and hold
-// opens the display menu; for any other game the tile opens the display menu.
-typedef NS_ENUM(NSInteger, XeniaIOSScreenFillState) {
-  XeniaIOSScreenFillStateUnavailable = 0,
-  XeniaIOSScreenFillStateFill,
-  XeniaIOSScreenFillStateOriginal,
-};
 
 @interface XeniaIOSInGameMenuOverlay : UIView
 
@@ -54,15 +48,21 @@ typedef NS_ENUM(NSInteger, XeniaIOSScreenFillState) {
 // Leaves a game the dashboard started for the dashboard (see exitsToDashboard).
 @property(nonatomic, copy) void (^exitToDashboardHandler)(void);
 @property(nonatomic, copy) void (^graphicsHandler)(void);
-@property(nonatomic, copy) void (^screenFillToggleHandler)(void);
-@property(nonatomic) XeniaIOSScreenFillState screenFillState;
+// The Display page's rows, built by the game's view controller. The page opens from the Display
+// tile; displayHandler runs first, so the rows show what is set now.
+@property(nonatomic, copy) NSArray<XeniaIOSDisplayRow*>* displayRows;
+@property(nonatomic, copy) void (^displayHandler)(void);
+@property(nonatomic, readonly) BOOL displayPageVisible;
+- (void)showDisplayPage;
+- (void)hideDisplayPage;
+// A controller's input while the Display page is open.
+- (void)handleDisplayPageInput:(XeniaIOSDisplayPageInput)input;
 @property(nonatomic, copy) void (^pauseEmulatorHandler)(void);
 // Game invites and friend requests waiting; shown beside "Friends".
 @property(nonatomic) NSInteger friendsAttentionCount;
 // The Online panel's Join on a game invite, and Join Game on a friend's card.
 @property(nonatomic, copy) void (^onlineAcceptInviteHandler)(XeniaLiveInvite* invite);
 @property(nonatomic, copy) void (^onlineJoinFriendHandler)(XeniaLiveFriend* peer);
-@property(nonatomic, strong) UIMenu* displayMenu;
 // Whether the user paused the game from the menu: the pause button then offers to resume.
 @property(nonatomic, assign) BOOL emulatorPaused;
 // A game the Xbox 360 Dashboard started: its Quit tile asks where to go, the dashboard or the
@@ -75,6 +75,9 @@ typedef NS_ENUM(NSInteger, XeniaIOSScreenFillState) {
 
 - (BOOL)isOverlayVisible;
 - (BOOL)isActionEnabled:(XeniaIOSInGameMenuAction)action;
+// The shown buttons as @{@"action": action, @"frame": CGRect in this view}, for a controller to
+// move between by where they are, whatever the layout.
+- (NSArray<NSDictionary*>*)focusItems;
 - (void)performAction:(XeniaIOSInGameMenuAction)action;
 - (void)setControllerNavigationEnabled:(BOOL)enabled
                          focusedAction:(XeniaIOSInGameMenuAction)focusedAction;

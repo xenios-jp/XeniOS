@@ -34,7 +34,9 @@
 #include "xenia/ui/shaders/bytecode/metal/guest_output_bilinear_dither_ps.h"
 #include "xenia/ui/shaders/bytecode/metal/guest_output_bilinear_ps.h"
 #include "xenia/ui/shaders/bytecode/metal/guest_output_triangle_strip_rect_vs.h"
-#if !XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS
+#include "xenia/ui/metal/metal_frame_rate_readout.h"
+#else
 #include "xenia/ui/surface_mac.h"
 #endif
 
@@ -282,11 +284,13 @@ void MetalPresenter::Shutdown() {
     guest_output_sampler_ = nullptr;
   }
   guest_output_pipeline_format_ = 0;
+#if !XE_PLATFORM_IOS
   if (frame_rate_overlay_pipeline_) {
     [frame_rate_overlay_pipeline_ release];
     frame_rate_overlay_pipeline_ = nullptr;
   }
   frame_rate_overlay_pipeline_format_ = 0;
+#endif
   if (touch_glass_pipeline_) {
     [touch_glass_pipeline_ release];
     touch_glass_pipeline_ = nullptr;
@@ -618,36 +622,6 @@ double MetalPresenter::GetScreenHighestRefreshRate() {
   return metal_layer_ ? GetLayerRefreshRate(metal_layer_) : 0.0;
 }
 
-void MetalPresenter::EncodeFrameRateOverlay(
-    id render_encoder_id, const std::vector<GuestOutputPaintFlow::ClearRectangle>& overlay,
-    size_t shadow_count, uint32_t drawable_width, uint32_t drawable_height) const {
-  id<MTLRenderCommandEncoder> render_encoder = render_encoder_id;
-  MTLViewport viewport = {0.0, 0.0, double(drawable_width), double(drawable_height), 0.0, 1.0};
-  [render_encoder setViewport:viewport];
-  MTLScissorRect scissor = {0, 0, drawable_width, drawable_height};
-  [render_encoder setScissorRect:scissor];
-  [render_encoder setRenderPipelineState:frame_rate_overlay_pipeline_];
-  const float drawable_size[] = {float(drawable_width), float(drawable_height)};
-  [render_encoder setVertexBytes:drawable_size length:sizeof(drawable_size) atIndex:1];
-  // setVertexBytes is for data under 4 KB.
-  constexpr size_t kRectanglesPerDraw = 128;
-  size_t i = 0;
-  while (i < overlay.size()) {
-    const float shade = i < shadow_count ? 0.0f : 1.0f;
-    const float color[] = {shade, shade, shade, 1.0f};
-    const size_t end =
-        std::min(i < shadow_count ? shadow_count : overlay.size(), i + kRectanglesPerDraw);
-    [render_encoder setVertexBytes:overlay.data() + i
-                            length:(end - i) * sizeof(GuestOutputPaintFlow::ClearRectangle)
-                           atIndex:0];
-    [render_encoder setFragmentBytes:color length:sizeof(color) atIndex:0];
-    [render_encoder drawPrimitives:MTLPrimitiveTypeTriangle
-                       vertexStart:0
-                       vertexCount:(end - i) * 6];
-    i = end;
-  }
-}
-
 bool MetalPresenter::IsMetalFXOn() {
   return cvars::metal_presenter_use_metalfx || TitleWantsMetalFX();
 }
@@ -813,6 +787,15 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawe
                      uint32_t(drawable_texture.pixelFormat));
   }
 
+#if XE_PLATFORM_IOS
+  // The app draws the frame rate counter (ui/ios) with the rate of the frames painted here.
+  if (draw_guest_output && paint_texture) {
+    float frames_per_second;
+    if (GetFrameRateOverlayRate(frames_per_second)) {
+      FrameRateReadout::Get().Set(frames_per_second);
+    }
+  }
+#else
   // The frame rate overlay goes over the guest output, under the UI.
   if (draw_guest_output && paint_texture) {
     size_t shadow_count;
@@ -820,10 +803,33 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawe
         LayOutFrameRateOverlay(drawable_width, drawable_height, shadow_count);
     if (!overlay.empty() &&
         EnsureFrameRateOverlayPipeline(uint32_t(drawable_texture.pixelFormat))) {
-      EncodeFrameRateOverlay(render_encoder, overlay, shadow_count, drawable_width,
-                             drawable_height);
+      MTLViewport viewport = {0.0, 0.0, double(drawable_width), double(drawable_height), 0.0, 1.0};
+      [render_encoder setViewport:viewport];
+      MTLScissorRect scissor = {0, 0, drawable_width, drawable_height};
+      [render_encoder setScissorRect:scissor];
+      [render_encoder setRenderPipelineState:frame_rate_overlay_pipeline_];
+      const float drawable_size[] = {float(drawable_width), float(drawable_height)};
+      [render_encoder setVertexBytes:drawable_size length:sizeof(drawable_size) atIndex:1];
+      // setVertexBytes is for data under 4 KB.
+      constexpr size_t kRectanglesPerDraw = 128;
+      size_t i = 0;
+      while (i < overlay.size()) {
+        const float shade = i < shadow_count ? 0.0f : 1.0f;
+        const float color[] = {shade, shade, shade, 1.0f};
+        const size_t end =
+            std::min(i < shadow_count ? shadow_count : overlay.size(), i + kRectanglesPerDraw);
+        [render_encoder setVertexBytes:overlay.data() + i
+                                length:(end - i) * sizeof(GuestOutputPaintFlow::ClearRectangle)
+                               atIndex:0];
+        [render_encoder setFragmentBytes:color length:sizeof(color) atIndex:0];
+        [render_encoder drawPrimitives:MTLPrimitiveTypeTriangle
+                           vertexStart:0
+                           vertexCount:(end - i) * 6];
+        i = end;
+      }
     }
   }
+#endif
 
   // Execute UI drawers if requested
   if (execute_ui_drawers) {
@@ -1414,75 +1420,6 @@ id<MTLRenderPipelineState> CreateSourcePipeline(void* device_ptr, const char* so
 
 }  // namespace
 
-bool MetalPresenter::EnsureFrameRateOverlayPipeline(uint32_t pixel_format) {
-  // A failed pipeline is only retried for another format.
-  if (frame_rate_overlay_pipeline_format_ == pixel_format) {
-    return frame_rate_overlay_pipeline_ != nullptr;
-  }
-  if (frame_rate_overlay_pipeline_) {
-    [frame_rate_overlay_pipeline_ release];
-    frame_rate_overlay_pipeline_ = nullptr;
-  }
-  frame_rate_overlay_pipeline_format_ = pixel_format;
-
-  id<MTLDevice> mtl_device = (__bridge id<MTLDevice>)device_;
-  if (!mtl_device) {
-    return false;
-  }
-
-  // Fills rectangles given in drawable pixels with one color.
-  static const char kFrameRateOverlayShaderSource[] = R"METAL(
-#include <metal_stdlib>
-using namespace metal;
-
-struct VertexOut {
-  float4 position [[position]];
-};
-
-vertex VertexOut xe_frame_rate_overlay_vs(
-    uint vertex_id [[vertex_id]],
-    constant uint4* rectangles [[buffer(0)]],
-    constant float2& drawable_size [[buffer(1)]]) {
-  uint4 rectangle = rectangles[vertex_id / 6];
-  uint corner = vertex_id % 6;
-  float2 offset = float2(corner == 1 || corner >= 4 ? 1.0 : 0.0,
-                         corner == 2 || corner == 3 || corner == 5 ? 1.0 : 0.0);
-  float2 pixel = float2(rectangle.xy) + offset * float2(rectangle.zw);
-  VertexOut out;
-  out.position = float4(pixel / drawable_size * float2(2.0, -2.0) +
-                            float2(-1.0, 1.0),
-                        0.0, 1.0);
-  return out;
-}
-
-fragment float4 xe_frame_rate_overlay_ps(constant float4& color [[buffer(0)]]) {
-  return color;
-}
-)METAL";
-
-  NSString* source = [[NSString alloc] initWithUTF8String:kFrameRateOverlayShaderSource];
-  NSError* error = nil;
-  id<MTLLibrary> library = [mtl_device newLibraryWithSource:source options:nil error:&error];
-  [source release];
-  if (!library) {
-    XELOGE("Metal presenter: failed to compile the frame rate overlay: {}",
-           error ? error.localizedDescription.UTF8String : "unknown");
-    return false;
-  }
-  id<MTLFunction> vs = [library newFunctionWithName:@"xe_frame_rate_overlay_vs"];
-  id<MTLFunction> ps = [library newFunctionWithName:@"xe_frame_rate_overlay_ps"];
-  [library release];
-  frame_rate_overlay_pipeline_ = CreateGuestOutputPipeline(
-      mtl_device, vs, ps, MTLPixelFormat(pixel_format), "frame rate overlay");
-  if (vs) {
-    [vs release];
-  }
-  if (ps) {
-    [ps release];
-  }
-  return frame_rate_overlay_pipeline_ != nullptr;
-}
-
 bool MetalPresenter::EnsureTouchGlassPipeline(uint32_t pixel_format) {
   // A failed pipeline is only retried for another format.
   if (touch_glass_pipeline_format_ == pixel_format) {
@@ -1572,42 +1509,8 @@ fragment float4 xe_touch_glass_ps(VertexOut in [[stage_in]], texture2d<float> pi
 }
 )METAL";
 
-  NSString* source = [[NSString alloc] initWithUTF8String:kTouchGlassShaderSource];
-  NSError* error = nil;
-  id<MTLLibrary> library = [mtl_device newLibraryWithSource:source options:nil error:&error];
-  [source release];
-  if (!library) {
-    XELOGE("Metal presenter: failed to compile the touch glass: {}",
-           error ? error.localizedDescription.UTF8String : "unknown");
-    return false;
-  }
-  id<MTLFunction> vs = [library newFunctionWithName:@"xe_touch_glass_vs"];
-  id<MTLFunction> ps = [library newFunctionWithName:@"xe_touch_glass_ps"];
-  [library release];
-  if (vs && ps) {
-    MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
-    desc.vertexFunction = vs;
-    desc.fragmentFunction = ps;
-    MTLRenderPipelineColorAttachmentDescriptor* color = desc.colorAttachments[0];
-    color.pixelFormat = MTLPixelFormat(pixel_format);
-    color.blendingEnabled = YES;
-    color.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
-    color.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-    color.sourceAlphaBlendFactor = MTLBlendFactorOne;
-    color.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-    touch_glass_pipeline_ = [mtl_device newRenderPipelineStateWithDescriptor:desc error:&error];
-    [desc release];
-    if (!touch_glass_pipeline_) {
-      XELOGE("Metal presenter: failed to create the touch glass pipeline: {}",
-             error ? error.localizedDescription.UTF8String : "unknown");
-    }
-  }
-  if (vs) {
-    [vs release];
-  }
-  if (ps) {
-    [ps release];
-  }
+  touch_glass_pipeline_ = CreateSourcePipeline(device_, kTouchGlassShaderSource, "xe_touch_glass",
+                                               pixel_format, true);
   return touch_glass_pipeline_ != nullptr;
 }
 
@@ -1617,23 +1520,13 @@ void MetalPresenter::EncodeTouchGlass(id render_encoder_id, const GuestOutputDra
   float view_width, view_height;
   std::vector<TouchGlassPiece> pieces;
   TouchGlass::Get().Take(view_width, view_height, pieces);
-  if (pieces.empty() || view_width <= 0.0f || view_height <= 0.0f || !guest_output_sampler_ ||
-      !EnsureTouchGlassPipeline(drawable_format)) {
+  if (pieces.empty() || view_width <= 0.0f || view_height <= 0.0f) {
     return;
   }
-  struct Piece {
-    float rect[4];
-    float params[4];
-  };
-  struct Frame {
-    float picture[4];
-    float drawable[2];
-    float padding[2];
-  };
   const float to_x = float(drawable_width) / view_width;
   const float to_y = float(drawable_height) / view_height;
   constexpr size_t kMostPieces = 96;  // setVertexBytes takes under 4 KB.
-  Piece gpu[kMostPieces];
+  GlassPiece gpu[kMostPieces];
   size_t count = 0;
   for (const TouchGlassPiece& piece : pieces) {
     if (count == kMostPieces || piece.alpha <= 0.0f || piece.width <= 0.0f ||
@@ -1644,23 +1537,28 @@ void MetalPresenter::EncodeTouchGlass(id render_encoder_id, const GuestOutputDra
                     {piece.corner_radius * std::min(to_x, to_y), std::min(piece.alpha, 1.0f),
                      piece.shade, 0.0f}};
   }
-  if (!count) {
+  if (!count || !guest_output_sampler_ || !EnsureTouchGlassPipeline(drawable_format)) {
     return;
   }
+  struct Frame {
+    float picture[4];
+    float drawable[2];
+    float padding[2];
+  };
   const Frame frame = {{float(draw.output_x), float(draw.output_y), float(draw.output_width),
                         float(draw.output_height)},
                        {float(drawable_width), float(drawable_height)},
                        {0.0f, 0.0f}};
   id<MTLRenderCommandEncoder> render_encoder = render_encoder_id;
   if (cvars::metal_presenter_debug_markers) {
-    [render_encoder pushDebugGroup:@"TouchGlass"];
+    [render_encoder pushDebugGroup:@"Glass"];
   }
   MTLViewport viewport = {0.0, 0.0, double(drawable_width), double(drawable_height), 0.0, 1.0};
   [render_encoder setViewport:viewport];
   MTLScissorRect scissor = {0, 0, drawable_width, drawable_height};
   [render_encoder setScissorRect:scissor];
   [render_encoder setRenderPipelineState:touch_glass_pipeline_];
-  [render_encoder setVertexBytes:gpu length:count * sizeof(Piece) atIndex:0];
+  [render_encoder setVertexBytes:gpu length:count * sizeof(GlassPiece) atIndex:0];
   [render_encoder setVertexBytes:&frame length:sizeof(frame) atIndex:1];
   [render_encoder setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
   [render_encoder setFragmentTexture:(id<MTLTexture>)picture atIndex:0];
@@ -1673,6 +1571,54 @@ void MetalPresenter::EncodeTouchGlass(id render_encoder_id, const GuestOutputDra
     [render_encoder popDebugGroup];
   }
 }
+
+#if !XE_PLATFORM_IOS
+bool MetalPresenter::EnsureFrameRateOverlayPipeline(uint32_t pixel_format) {
+  // A failed pipeline is only retried for another format.
+  if (frame_rate_overlay_pipeline_format_ == pixel_format) {
+    return frame_rate_overlay_pipeline_ != nullptr;
+  }
+  if (frame_rate_overlay_pipeline_) {
+    [frame_rate_overlay_pipeline_ release];
+    frame_rate_overlay_pipeline_ = nullptr;
+  }
+  frame_rate_overlay_pipeline_format_ = pixel_format;
+
+  // Fills rectangles given in drawable pixels with one color.
+  static const char kFrameRateOverlayShaderSource[] = R"METAL(
+#include <metal_stdlib>
+using namespace metal;
+
+struct VertexOut {
+  float4 position [[position]];
+};
+
+vertex VertexOut xe_frame_rate_overlay_vs(
+    uint vertex_id [[vertex_id]],
+    constant uint4* rectangles [[buffer(0)]],
+    constant float2& drawable_size [[buffer(1)]]) {
+  uint4 rectangle = rectangles[vertex_id / 6];
+  uint corner = vertex_id % 6;
+  float2 offset = float2(corner == 1 || corner >= 4 ? 1.0 : 0.0,
+                         corner == 2 || corner == 3 || corner == 5 ? 1.0 : 0.0);
+  float2 pixel = float2(rectangle.xy) + offset * float2(rectangle.zw);
+  VertexOut out;
+  out.position = float4(pixel / drawable_size * float2(2.0, -2.0) +
+                            float2(-1.0, 1.0),
+                        0.0, 1.0);
+  return out;
+}
+
+fragment float4 xe_frame_rate_overlay_ps(constant float4& color [[buffer(0)]]) {
+  return color;
+}
+)METAL";
+
+  frame_rate_overlay_pipeline_ = CreateSourcePipeline(
+      device_, kFrameRateOverlayShaderSource, "xe_frame_rate_overlay", pixel_format, false);
+  return frame_rate_overlay_pipeline_ != nullptr;
+}
+#endif  // !XE_PLATFORM_IOS
 
 bool MetalPresenter::EnsureGuestOutputPaintResources(uint32_t pixel_format) {
   if (guest_output_pipeline_bilinear_ && guest_output_pipeline_bilinear_dither_ &&

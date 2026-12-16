@@ -80,8 +80,12 @@ UPDATE_from_bool(patch_metalfx, 2026, 12, 11, 14, true);
 UPDATE_from_bool(patch_metalfx, 2026, 12, 14, 12, true);
 
 DEFINE_bool(fps_overlay, false,
-            "Show the frame rate in the top left corner of the window.",
+            "Show the frame rate and the time of a frame over the game.",
             "Display");
+DEFINE_int32(fps_overlay_corner, 0,
+             "Where the frame rate overlay is: 0 top left, 1 top right, 2 "
+             "bottom left, 3 bottom right.",
+             "Display");
 
 namespace xe {
 namespace ui {
@@ -1177,6 +1181,52 @@ void Presenter::ExecuteUIDrawersFromUIThread(UIDrawContext& ui_draw_context) {
 
 void Presenter::ToggleFrameRateOverlay() {
   OVERRIDE_PERSIST_bool(fps_overlay, !cvars::fps_overlay);
+}
+
+void Presenter::SetFrameRateOverlay(bool on) {
+  if (cvars::fps_overlay != on) {
+    OVERRIDE_PERSIST_bool(fps_overlay, on);
+  }
+}
+
+bool Presenter::IsFrameRateOverlayOn() { return cvars::fps_overlay; }
+
+void Presenter::SetFrameRateOverlayCorner(FrameRateOverlayCorner corner) {
+  if (cvars::fps_overlay_corner != int32_t(corner)) {
+    OVERRIDE_PERSIST_int32(fps_overlay_corner, int32_t(corner));
+  }
+}
+
+Presenter::FrameRateOverlayCorner Presenter::GetFrameRateOverlayCorner() {
+  const int32_t corner = cvars::fps_overlay_corner;
+  return corner >= 0 && corner <= int32_t(FrameRateOverlayCorner::kBottomRight)
+             ? FrameRateOverlayCorner(corner)
+             : FrameRateOverlayCorner::kTopLeft;
+}
+
+#if XE_PLATFORM_IOS
+namespace {
+std::mutex frame_rate_overlay_hud_mutex;
+Presenter::FrameRateOverlayHud frame_rate_overlay_hud = {};
+}  // namespace
+
+void Presenter::SetFrameRateOverlayHud(const FrameRateOverlayHud& hud) {
+  std::lock_guard<std::mutex> lock(frame_rate_overlay_hud_mutex);
+  frame_rate_overlay_hud = hud;
+}
+
+Presenter::FrameRateOverlayHud Presenter::GetFrameRateOverlayHud() {
+  std::lock_guard<std::mutex> lock(frame_rate_overlay_hud_mutex);
+  return frame_rate_overlay_hud;
+}
+#endif
+
+bool Presenter::GetFrameRateOverlayRate(float& frames_per_second_out) const {
+  if (!cvars::fps_overlay || !frame_rate_source_) {
+    return false;
+  }
+  frames_per_second_out = frame_rate_source_();
+  return true;
 }
 
 const std::vector<Presenter::GuestOutputPaintFlow::ClearRectangle>&
