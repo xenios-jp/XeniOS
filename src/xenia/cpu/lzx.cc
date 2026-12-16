@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cstddef>
 #include <cstring>
 
 #include "xenia/base/byte_order.h"
@@ -198,16 +199,30 @@ bool LzxFrameDecoder::Decompress(const void* source, size_t source_size,
 }
 
 int lzxdelta_apply_patch(xe::xex2_delta_patch* patch, size_t patch_len,
-                         uint32_t window_size, void* dest) {
+                         uint32_t window_size, void* dest, size_t dest_size) {
   void* patch_end = (char*)patch + patch_len;
   auto* cur_patch = patch;
+  constexpr size_t kRecordSize = offsetof(xe::xex2_delta_patch, patch_data);
 
   while (patch_end > cur_patch) {
     int patch_sz = -4;  // 0 byte patches need us to remove 4 byte from next
                         // patch addr because of patch_data field
+    if (size_t((char*)patch_end - (char*)cur_patch) < kRecordSize) {
+      return 1;
+    }
     if (cur_patch->compressed_len == 0 && cur_patch->uncompressed_len == 0 &&
         cur_patch->new_addr == 0 && cur_patch->old_addr == 0) {
       break;
+    }
+    // Where it writes, and reads from for a copy or a delta.
+    const uint64_t length = cur_patch->uncompressed_len;
+    if (cur_patch->new_addr + length > dest_size ||
+        (cur_patch->compressed_len != 0 &&
+         cur_patch->old_addr + length > dest_size) ||
+        (cur_patch->compressed_len > 1 &&
+         cur_patch->compressed_len >
+             size_t((char*)patch_end - (char*)cur_patch) - kRecordSize)) {
+      return 1;
     }
     switch (cur_patch->compressed_len) {
       case 0:  // fill with 0

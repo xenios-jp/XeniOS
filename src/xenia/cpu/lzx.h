@@ -50,7 +50,9 @@ class LzxFrameDecoder {
   lzxd_stream* stream_ = nullptr;
 };
 
+// Applies delta records to |dest|, |dest_size| bytes. Nonzero if a record
+// doesn't fit the patch or the destination, or doesn't decompress.
 int lzxdelta_apply_patch(xe::xex2_delta_patch* patch, size_t patch_len,
-                         uint32_t window_size, void* dest);
+                         uint32_t window_size, void* dest, size_t dest_size);
 
 #endif  // XENIA_CPU_LZX_H_

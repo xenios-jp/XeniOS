@@ -40,6 +40,7 @@ constexpr fourcc_t kElfSignature = make_fourcc(0x7F, 'E', 'L', 'F');
 constexpr fourcc_t kXBESignature = make_fourcc("XBEH");
 
 class Runtime;
+struct XexHostImage;
 struct InfoCacheFlags {
   uint32_t was_resolved : 1;  // has this address ever been called/requested
                               // via resolvefunction?
@@ -235,6 +236,18 @@ class XexModule : public xe::cpu::Module {
   uint32_t GetProcAddress(const std::string_view name) const;
 
   int ApplyPatch(XexModule* module);
+  // Applies a delta title update (an .xexp) to an executable read on the host,
+  // as ApplyPatch applies it to a loaded one: |image|'s headers, data and base
+  // become the updated executable's. In place, with no second copy of the
+  // image: on an error (ApplyPatch's code) its data can be part patched, so
+  // the image is to be dropped.
+  static int ApplyPatchToHostImage(XexHostImage& image,
+                                   std::span<const uint8_t> xexp);
+  // Whether |image| matches the page digest chain of |security|, with pages
+  // of |page_size|: whether it is the image the headers describe.
+  static bool PageDigestsMatch(const xex2_security_info& security,
+                               std::span<const uint8_t> image,
+                               uint32_t page_size);
   // Whether this patch's image key fits |module|, the check ApplyPatch makes
   // once the headers are patched. A region's own headers change the base's
   // signature but not its key so this also passes for the same build released
@@ -308,6 +321,13 @@ class XexModule : public xe::cpu::Module {
   // the first page region with its descriptor and each data_digest hashes the
   // next region with its descriptor.
   bool PageDigestsMatch() const;
+  // The image half of ApplyPatch, on |image|: the original image, room for the
+  // patched one. Returns 0 or ApplyPatch's error code.
+  static int ApplyImageDelta(const xex2_opt_delta_patch_descriptor& descriptor,
+                             const xex2_opt_file_format_info& format,
+                             const uint8_t* session_key,
+                             std::span<const uint8_t> patch_data,
+                             std::span<uint8_t> image, uint32_t new_image_size);
 
   int ReadImage(const void* xex_addr, size_t xex_length, const uint8_t* key);
   bool AllocImage(uint32_t size);
@@ -367,6 +387,8 @@ void DecryptXex2ImageKey(const uint8_t* encrypted_key, uint8_t* key);
 // built-in gamer pictures from the installed xam this way).
 struct XexHostImage {
   uint32_t base_address = 0;
+  // Decrypted with the devkit key.
+  bool dev_kit = false;
   std::vector<uint8_t> data;
   std::vector<xex2_resource> resources;
   // The executable's headers, header_size bytes.

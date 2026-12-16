@@ -361,9 +361,9 @@ int XexModule::PatchHeaders(const xex2_opt_delta_patch_descriptor& descriptor,
   uint32_t headerpatch_size = patch_header->size;
 
   // lzxdelta_apply_patch only reads the patch.
-  int result_code =
-      lzxdelta_apply_patch(const_cast<xex2_delta_patch*>(&patch_header->info),
-                           headerpatch_size, window_size, header_ptr);
+  int result_code = lzxdelta_apply_patch(
+      const_cast<xex2_delta_patch*>(&patch_header->info), headerpatch_size,
+      window_size, header_ptr, headers.size());
   if (result_code) {
     XELOGE("XEX header patch application failed, error code {}", result_code);
     return result_code;
@@ -381,28 +381,32 @@ bool XexModule::PageDigestsMatch() const {
   if (xex_format_ != kFormatXex2) {
     return true;
   }
-  const auto* security =
-      static_cast<const xex2_security_info*>(GetSecurityInfo(xex_header()));
-  const uint32_t page_size = memory()->LookupHeap(base_address_)->page_size();
-  const uint8_t* image = memory()->TranslateVirtual<uint8_t*>(base_address_);
   // The image was allocated by this size, which the regions mustn't run past.
-  const size_t total = image_size();
-  const char* expected = security->section_digest;
+  return PageDigestsMatch(
+      *static_cast<const xex2_security_info*>(GetSecurityInfo(xex_header())),
+      {memory()->TranslateVirtual<const uint8_t*>(base_address_), image_size()},
+      memory()->LookupHeap(base_address_)->page_size());
+}
+
+bool XexModule::PageDigestsMatch(const xex2_security_info& security,
+                                 std::span<const uint8_t> image,
+                                 uint32_t page_size) {
+  const char* expected = security.section_digest;
   size_t offset = 0;
-  for (uint32_t i = 0; i < security->page_descriptor_count; ++i) {
-    const xex2_page_descriptor& entry = security->page_descriptors[i];
+  for (uint32_t i = 0; i < security.page_descriptor_count; ++i) {
+    const xex2_page_descriptor& entry = security.page_descriptors[i];
     // Byteswap the bitfield manually.
     xex2_page_descriptor descriptor;
     descriptor.value = xe::byte_swap(entry.value);
     const size_t length = size_t(descriptor.page_count) * page_size;
-    if (length > total - offset) {
+    if (length > image.size() - offset) {
       return false;
     }
     uint8_t digest[0x14];
     mbedtls_sha1_context context;
     mbedtls_sha1_init(&context);
     mbedtls_sha1_starts(&context);
-    mbedtls_sha1_update(&context, image + offset, length);
+    mbedtls_sha1_update(&context, image.data() + offset, length);
     mbedtls_sha1_update(&context, reinterpret_cast<const uint8_t*>(&entry),
                         sizeof(entry));
     mbedtls_sha1_finish(&context, digest);
@@ -414,6 +418,167 @@ bool XexModule::PageDigestsMatch() const {
     offset += length;
   }
   return true;
+}
+
+int XexModule::ApplyImageDelta(
+    const xex2_opt_delta_patch_descriptor& descriptor,
+    const xex2_opt_file_format_info& format, const uint8_t* session_key,
+    std::span<const uint8_t> patch_data, std::span<uint8_t> image,
+    uint32_t new_image_size) {
+  const uint64_t source_offset = descriptor.delta_image_source_offset;
+  const uint64_t source_size = descriptor.delta_image_source_size;
+  const uint64_t target_offset = descriptor.delta_image_target_offset;
+  if (source_offset + source_size > image.size() ||
+      target_offset + source_size > new_image_size ||
+      new_image_size > image.size()) {
+    return 11;
+  }
+
+  // Decrypt (if needed).
+  std::vector<uint8_t> decrypted;
+  std::span<const uint8_t> input = patch_data;
+  switch (format.encryption_type) {
+    case XEX_ENCRYPTION_NONE:
+      break;
+    case XEX_ENCRYPTION_NORMAL:
+      decrypted.resize(patch_data.size());
+      aes_decrypt_buffer(session_key, patch_data.data(), patch_data.size(),
+                         decrypted.data(), decrypted.size());
+      input = decrypted;
+      break;
+    default:
+      return 8;
+  }
+
+  // Same buffer at both ends, so the ranges can overlap - see the note in
+  // lzxdelta_apply_patch. The rest of the image is zeros, which reused pages
+  // don't hold.
+  uint8_t* base_exe = image.data();
+  memmove(base_exe + target_offset, base_exe + source_offset, source_size);
+  std::memset(base_exe, 0, target_offset);
+  std::memset(base_exe + target_offset + source_size, 0,
+              new_image_size - target_offset - source_size);
+
+  // Now loop through each block and apply the delta patches inside
+  xex2_compressed_block_info block = format.compression_info.normal.first_block;
+  size_t p = 0;
+  while (block.block_size) {
+    if (block.block_size < sizeof(block) ||
+        block.block_size > input.size() - p) {
+      XELOGE("XEX patch block runs past the patch");
+      return 9;
+    }
+    // Compare block hash, if no match we probably used wrong decrypt key
+    uint8_t digest[0x14];
+    mbedtls_sha1(input.data() + p, block.block_size, digest);
+    if (memcmp(digest, block.block_hash, 0x14) != 0) {
+      XELOGE("XEX patch block hash doesn't match hash inside block info!");
+      return 9;
+    }
+    xex2_compressed_block_info next_block;
+    std::memcpy(&next_block, input.data() + p, sizeof(next_block));
+
+    // Apply delta patch, after the block info
+    const uint32_t block_data_size = block.block_size - sizeof(block);
+    const int result = lzxdelta_apply_patch(
+        (xex2_delta_patch*)(input.data() + p + sizeof(block)), block_data_size,
+        format.compression_info.normal.window_size, base_exe, image.size());
+    if (result) {
+      return result;
+    }
+    p += block.block_size;
+    block = next_block;
+  }
+  return 0;
+}
+
+int XexModule::ApplyPatchToHostImage(XexHostImage& image,
+                                     std::span<const uint8_t> xexp) {
+  // Everything is read from a file here, so every offset is checked.
+  if (xexp.size() < sizeof(xex2_header)) {
+    return 1;
+  }
+  const auto* patch = reinterpret_cast<const xex2_header*>(xexp.data());
+  if (patch->header_size > xexp.size()) {
+    return 1;
+  }
+  const std::span<const uint8_t> patch_headers = xexp.first(patch->header_size);
+  const auto* descriptor = FindDeltaDescriptor(patch_headers);
+  const auto* format = reinterpret_cast<const xex2_opt_file_format_info*>(
+      FindXexOptHeader(patch_headers, XEX_HEADER_FILE_FORMAT_INFO,
+                       sizeof(xex2_opt_file_format_info)));
+  if (!descriptor || !format ||
+      size_t(reinterpret_cast<const uint8_t*>(&descriptor->info) -
+             patch_headers.data()) +
+              descriptor->size >
+          patch_headers.size() ||
+      size_t(patch->security_offset) + sizeof(xex2_security_info) >
+          patch_headers.size()) {
+    return 1;
+  }
+  const auto* patch_security = reinterpret_cast<const xex2_security_info*>(
+      patch_headers.data() + patch->security_offset);
+
+  // The base's security info, before and after the header delta.
+  const xex2_security_info* original = FindXexSecurityInfo(image.headers);
+  if (!original || original->image_size != image.data.size()) {
+    return 1;
+  }
+  const uint8_t* key = image.dev_kit ? xe_xex2_devkit_key : xe_xex2_retail_key;
+  uint8_t original_session_key[0x10];
+  aes_decrypt_buffer(key, reinterpret_cast<const uint8_t*>(original->aes_key),
+                     16, original_session_key, 16);
+
+  std::vector<uint8_t> headers = image.headers;
+  if (const int result = PatchHeaders(
+          *descriptor, format->compression_info.normal.window_size, headers)) {
+    return result;
+  }
+  const xex2_security_info* security = FindXexSecurityInfo(headers);
+  if (!security) {
+    return 2;
+  }
+  uint32_t base_address = security->load_address;
+  if (const auto* base = reinterpret_cast<const xe::be<uint32_t>*>(
+          FindXexOptHeader(headers, XEX_HEADER_IMAGE_BASE_ADDRESS, 4))) {
+    base_address = *base;
+  }
+  // The patched image has to fit its heap too (see ReadXexHostImage).
+  const uint32_t new_image_size = security->image_size;
+  if (!XexImageFitsHeap(base_address, new_image_size)) {
+    return 6;
+  }
+
+  // Header patch updated the base XEX key, need to redecrypt it
+  uint8_t session_key[0x10];
+  aes_decrypt_buffer(key, reinterpret_cast<const uint8_t*>(security->aes_key),
+                     16, session_key, 16);
+  // Decrypt the patch XEX's key using base XEX key
+  uint8_t patch_session_key[0x10];
+  aes_decrypt_buffer(session_key,
+                     reinterpret_cast<const uint8_t*>(patch_security->aes_key),
+                     16, patch_session_key, 16);
+  if (!DeltaImageKeyMatches(session_key, descriptor->image_key_source,
+                            original_session_key)) {
+    return 7;
+  }
+
+  // In place: a check holds one image at a time.
+  std::vector<uint8_t>& data = image.data;
+  data.resize(std::max<size_t>(data.size(), new_image_size), 0);
+  if (const int result = ApplyImageDelta(
+          *descriptor, *format, patch_session_key,
+          xexp.subspan(patch->header_size), data, new_image_size)) {
+    return result;
+  }
+  data.resize(new_image_size);
+  if (!PageDigestsMatch(*security, data,
+                        GetXexImageHeap(base_address)->page_size)) {
+    return 10;
+  }
+  image.headers = std::move(headers);
+  image.base_address = base_address;
+  return 0;
 }
 
 bool XexModule::PatchImageKeyMatches(const XexModule& module) const {
@@ -630,74 +795,14 @@ int XexModule::ApplyPatch(XexModule* module) {
     return 7;
   }
 
-  // Decrypt (if needed).
-  bool free_input = false;
-  const uint8_t* patch_buffer = xexp_data_mem_.data();
-  const size_t patch_length = xexp_data_mem_.size();
-
-  const uint8_t* input_buffer = patch_buffer;
-
-  switch (file_format_header->encryption_type) {
-    case XEX_ENCRYPTION_NONE:
-      // No-op.
-      break;
-    case XEX_ENCRYPTION_NORMAL:
-      // TODO: a way to do without a copy/alloc?
-      free_input = true;
-      input_buffer = (const uint8_t*)calloc(1, patch_length);
-      aes_decrypt_buffer(session_key_, patch_buffer, patch_length,
-                         (uint8_t*)input_buffer, patch_length);
-      break;
-    default:
-      assert_always();
-      release_growth();
-      return 8;
-  }
-
-  const xex2_compressed_block_info* cur_block =
-      &file_format_header->compression_info.normal.first_block;
-
-  const uint8_t* p = input_buffer;
-  uint8_t* base_exe = memory()->TranslateVirtual(module->base_address_);
-
-  // Same buffer at both ends, so the ranges can overlap - see the note in
-  // lzxdelta_apply_patch. The rest of the image is zeros, which reused pages
-  // don't hold.
-  memmove(base_exe + target_offset, base_exe + source_offset, source_size);
-  std::memset(base_exe, 0, target_offset);
-  std::memset(base_exe + target_offset + source_size, 0,
-              new_image_size - target_offset - source_size);
-
-  uint8_t digest[0x14];
-  // Now loop through each block and apply the delta patches inside
-  while (cur_block->block_size) {
-    const auto* next_block = (const xex2_compressed_block_info*)p;
-
-    // Compare block hash, if no match we probably used wrong decrypt key
-    mbedtls_sha1(p, cur_block->block_size, digest);
-
-    if (memcmp(digest, cur_block->block_hash, 0x14) != 0) {
-      result_code = 9;
-      XELOGE("XEX patch block hash doesn't match hash inside block info!");
-      break;
-    }
-
-    // skip block info
-    p += 20;
-    p += 4;
-
-    uint32_t block_data_size = cur_block->block_size - 20 - 4;
-
-    // Apply delta patch
-    result_code = lzxdelta_apply_patch(
-        (xex2_delta_patch*)p, block_data_size,
-        file_format_header->compression_info.normal.window_size, base_exe);
-    if (result_code) {
-      break;
-    }
-
-    p += block_data_size;
-    cur_block = next_block;
+  result_code = ApplyImageDelta(
+      *patch_header, *file_format_header, session_key_, xexp_data_mem_,
+      {memory()->TranslateVirtual(module->base_address_),
+       std::max(original_image_size, new_image_size)},
+      new_image_size);
+  if (result_code == 8) {
+    release_growth();
+    return result_code;
   }
 
   // A patch made for other code can apply without an error and still build an
@@ -737,9 +842,6 @@ int XexModule::ApplyPatch(XexModule* module) {
     release_growth();
   }
 
-  if (free_input) {
-    free((void*)input_buffer);
-  }
   return result_code;
 }
 
@@ -2825,6 +2927,7 @@ std::optional<XexHostImage> ReadXexHostImage(std::span<const uint8_t> xex) {
   result.data.resize(security->image_size);
   for (const uint8_t* key : {xe_xex2_retail_key, xe_xex2_devkit_key}) {
     if (DecodeXexHostImage(xex, header, security, format, key, &result.data)) {
+      result.dev_kit = key == xe_xex2_devkit_key;
       return result;
     }
   }
