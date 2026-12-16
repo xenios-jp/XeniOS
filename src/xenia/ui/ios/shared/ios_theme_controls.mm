@@ -15,10 +15,12 @@
 
 @implementation XeniaPaddedLabel
 
-- (CGSize)intrinsicContentSize {
-  CGSize size = [super intrinsicContentSize];
-  return CGSizeMake(size.width + _padding.left + _padding.right,
-                    size.height + _padding.top + _padding.bottom);
+// UILabel sizes itself (intrinsicContentSize, sizeThatFits:) through textRectForBounds:, which
+// adds the padding once; adding it here as well left a pill's text off centre, with the extra
+// space on the right.
+- (void)setPadding:(UIEdgeInsets)padding {
+  _padding = padding;
+  [self invalidateIntrinsicContentSize];
 }
 
 - (void)drawTextInRect:(CGRect)rect {
