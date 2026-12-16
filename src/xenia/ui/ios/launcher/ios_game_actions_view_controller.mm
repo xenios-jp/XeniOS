@@ -208,12 +208,16 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   // The Patches tab's list of patches for other versions of the game is open.
   BOOL panel_others_open_;
   uint64_t patches_generation_;
+  std::string copy_path_;
+  // Why the copy's patch check couldn't check it (a CopyCheckFailure name), or empty.
+  std::string copy_failure_;
 }
 
 @synthesize actionHandler = action_handler_;
 @synthesize statusText = status_text_;
 @synthesize statusColor = status_color_;
 @synthesize appContext = app_context_;
+@synthesize copyPath = copy_path_;
 @synthesize showsRowsOnly = shows_rows_only_;
 @synthesize discLabels = disc_labels_;
 @synthesize discDetails = disc_details_;
@@ -384,6 +388,10 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
     [self partReady];
   } else if (supports_patches_ && app_context_ && page_part_ == XeniaGamePagePartAll) {
     [self loadPatches];
+  }
+  if (supports_patches_ &&
+      (page_part_ == XeniaGamePagePartAll || page_part_ == XeniaGamePagePartPatches)) {
+    [self checkCopyPatches];
   }
   if (supports_manage_content_ && page_part_ != XeniaGamePagePartPatches &&
       page_part_ != XeniaGamePagePartOnline) {
@@ -930,9 +938,45 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
 
 - (void)loadPatches {
   const BOOL have = app_context_ && title_id_;
-  [self applyPatchFiles:have ? app_context_->ListPatchFiles(title_id_)
+  if (have) {
+    copy_failure_ = app_context_->CopyPatchFailure(copy_path_);
+  }
+  [self applyPatchFiles:have ? app_context_->ListPatchFiles(title_id_, copy_path_)
                              : std::vector<xe::ui::IOSPatchFileSummary>()
        titleUpdateInstalled:have && XeniaTitleUpdateInstalled(title_id_)];
+}
+
+// Checks the copy against its patches now, off the main thread (the result of an earlier check
+// shows until then), and shows the patches again if the result changed.
+- (void)checkCopyPatches {
+  if (!app_context_ || !title_id_ || copy_path_.empty()) {
+    return;
+  }
+  // Kept until the check is done; let go on the main queue, where a view controller ends.
+  std::shared_ptr<void> keep([self retain], [](void* owner) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [static_cast<id>(owner) release];
+    });
+  });
+  __unsafe_unretained XeniaIOSGameActionsViewController* unsafe_self = self;
+  const uint32_t title_id = title_id_;
+  app_context_->CheckCopyPatches(copy_path_, [keep, unsafe_self, title_id](bool changed) {
+    if (!changed) {
+      return;
+    }
+    [unsafe_self copyPatchesChecked];
+    [[NSNotificationCenter defaultCenter] postNotificationName:XeniaGamePatchesDidChangeNotification
+                                                        object:@(title_id)];
+  });
+}
+
+- (void)copyPatchesChecked {
+  if (page_part_ == XeniaGamePagePartPatches) {
+    [self loadPanelPatches];
+  } else if (patches_loaded_) {
+    [self loadPatches];
+    [self refreshChildrenForAction:XeniaIOSGameActionPatches];
+  }
 }
 
 // A panel's patches: read off the main thread (a game's file can be thousands of lines), shown
@@ -947,13 +991,16 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
   const uint64_t generation = ++patches_generation_;
   xe::ui::IOSWindowedAppContext* context = app_context_;
   const uint32_t title_id = title_id_;
+  const std::string copy = copy_path_;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     auto files = std::make_shared<std::vector<xe::ui::IOSPatchFileSummary>>(
-        context->ListPatchFiles(title_id));
+        context->ListPatchFiles(title_id, copy));
+    auto failure = std::make_shared<std::string>(context->CopyPatchFailure(copy));
     // Read with the files, so the tab is laid out once.
     const BOOL title_update = XeniaTitleUpdateInstalled(title_id);
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation == patches_generation_) {
+        copy_failure_ = *failure;
         [self applyPatchFiles:*files titleUpdateInstalled:title_update];
         [self refreshPanelPatches];
         [self partReady];
@@ -1470,6 +1517,31 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
 #pragma mark - A Mac panel's Patches tab
 
 // The builds a patch is for, as the file names them ("tu10, tu26"), or nil for every build.
+// The note over the patches while the copy's version isn't known: why, from its patch check's
+// reason (a CopyCheckFailure name; empty while it hasn't been checked).
+static NSString* XeniaCopyNotCheckedNote(const std::string& failure) {
+  if (failure == "missing") {
+    return NSLocalizedString(@"Your copy wasn't found. Its patches are checked when the game "
+                             @"starts.",
+                             @"game panel: Patches tab; the game's file is gone");
+  }
+  if (failure == "unreadable" || failure == "executable_unreadable" ||
+      failure == "executable_damaged") {
+    return NSLocalizedString(@"Your copy couldn't be read here. Its patches are checked when the "
+                             @"game starts.",
+                             @"game panel: Patches tab; the game's file couldn't be read");
+  }
+  if (failure == "update_fails") {
+    return NSLocalizedString(@"Your game's update couldn't be read here. Its patches are checked "
+                             @"when the game starts.",
+                             @"game panel: Patches tab; the installed title update couldn't be "
+                             @"read");
+  }
+  return NSLocalizedString(@"Checked against your copy when the game starts.",
+                           @"game panel: Patches tab (Mac); shown before the game's "
+                           @"first run, when its version isn't known yet");
+}
+
 static NSString* XeniaPatchBuildsText(const xe::ui::IOSPatchEntrySummary& patch) {
   if (patch.builds.empty()) {
     return nil;
@@ -1514,10 +1586,7 @@ static NSString* XeniaPatchBuildsText(const xe::ui::IOSPatchEntrySummary& patch)
   if (!module_hash_) {
     [sections addObject:@{
       @"rows" : @[ [self newChild:XeniaGameRowChildKindInfo
-                            title:NSLocalizedString(
-                                      @"Checked against your copy when the game starts.",
-                                      @"game panel: Patches tab (Mac); shown before the game's "
-                                      @"first run, when its version isn't known yet")
+                            title:XeniaCopyNotCheckedNote(copy_failure_)
                            detail:nil] ]
     }];
   }

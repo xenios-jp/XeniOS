@@ -24,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <chrono>
 #include <set>
 #include <sstream>
 #include <string>
@@ -40,6 +41,7 @@
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
+#include "xenia/app/copy_patch_store.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
 #include "xenia/base/threading.h"
@@ -165,6 +167,45 @@ std::string DisplayNameForPatchFile(const patcher::PatchSourceFile& bundled) {
   return patcher::PatchDisplayName(bundled);
 }
 
+
+// The patch checks of the library's copies (app::CopyPatchStore): one store, kept with the
+// caches; a page that opens checks its copy at once, and after a scan every copy is checked one at
+// a time at low priority, paused while a game runs or a scan reads the library. A check whose read
+// blocks (a drive that stops answering) holds only its own thread: nothing waits for it.
+struct IOSCopyPatchChecks {
+  std::unique_ptr<app::CopyPatchStore> store;
+  // The patch files' folder and the profile-less content folder updates are installed in, as
+  // they are when a check starts.
+  std::function<std::pair<std::filesystem::path, std::filesystem::path>()> folders;
+  std::function<bool()> game_running;
+  dispatch_queue_t pass_queue = nullptr;
+  std::atomic<int> scans{0};
+  std::atomic<uint64_t> pass{0};
+  std::mutex mutex;
+  std::set<std::string> page_checks;  // mutex
+
+  bool Paused() const { return scans.load() > 0 || (game_running && game_running()); }
+
+  // One copy, on the calling thread.
+  app::CopyPatchCheck Check(const std::string& copy, bool* changed) {
+    const auto [patches_dir, content_root] = folders();
+    patcher::Patcher patcher(patches_dir);
+    bool ran = false;
+    const auto start = std::chrono::steady_clock::now();
+    // The Metal backend gives a title the extended EDRAM it asks for.
+    auto check = app::CheckCopyThroughStore(
+        *store, patcher, std::filesystem::path(copy), content_root,
+        [](bool needed) { return needed; }, &ran, changed);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count();
+    // The version, never the path.
+    XELOGI("Patch check: {:08X} {:016X} {} in {} ms ({})", check.title_id, check.module_hash,
+           app::CopyCheckFailureName(check.failure), ms,
+           !ran ? "kept" : (changed && *changed) ? "checked, changed" : "checked");
+    return check;
+  }
+};
 
 std::filesystem::path PatchStatePath(const std::filesystem::path& storage_root, uint32_t title_id) {
   char filename[16];
@@ -755,6 +796,8 @@ class EmulatorAppIOS final : public xe::ui::WindowedApp {
   std::atomic<bool> boot_animation_pending_{false};
   bool title_update_install_in_progress_ = false;
   std::atomic<bool> emulator_initialized_{false};
+  // Set up with the patch callbacks; shared with the blocks that run checks.
+  std::shared_ptr<IOSCopyPatchChecks> copy_patch_checks_;
   std::atomic<bool> emulator_cpu_initialized_{false};
 
   // Pause reasons currently wanted (the context's EmulationPauseReason bits plus
@@ -2045,7 +2088,97 @@ bool EmulatorAppIOS::OnInitialize() {
     return snapshot;
   });
 
-  ios_context.set_patch_files_list_callback([this](uint32_t title_id) {
+  {
+    auto checks = std::make_shared<IOSCopyPatchChecks>();
+    checks->store =
+        std::make_unique<app::CopyPatchStore>(xe_get_ios_caches_path() / "patch-checks.json");
+    checks->folders = [this]() {
+      std::lock_guard<std::mutex> lock(launch_mutex_);
+      return std::make_pair(IOSPatchesDirectory(GetStorageRootForCallbacks()),
+                            emulator_ ? emulator_->content_root() / "0000000000000000"
+                                      : std::filesystem::path());
+    };
+    checks->game_running = [this]() { return emulator_ && emulator_->is_title_open(); };
+    checks->pass_queue = dispatch_queue_create(
+        "jp.xenios.patch-check-pass",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+    copy_patch_checks_ = checks;
+  }
+  ios_context.set_copy_patch_callbacks(
+      // A page that opens: its copy now, each on a thread of its own.
+      [checks = copy_patch_checks_](const std::string& copy, std::function<void(bool)> done) {
+        {
+          std::lock_guard<std::mutex> lock(checks->mutex);
+          if (!checks->page_checks.insert(copy).second) {
+            return;
+          }
+        }
+        auto done_copy = std::make_shared<std::function<void(bool)>>(std::move(done));
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+          bool changed = false;
+          (void)checks->Check(copy, &changed);
+          {
+            std::lock_guard<std::mutex> lock(checks->mutex);
+            checks->page_checks.erase(copy);
+          }
+          dispatch_async(dispatch_get_main_queue(), ^{
+            if (*done_copy) {
+              (*done_copy)(changed);
+            }
+          });
+        });
+      },
+      [checks = copy_patch_checks_](const std::string& copy) {
+        const auto last = checks->store->Last(copy);
+        return last ? std::string(app::CopyCheckFailureName(last->failure)) : std::string();
+      },
+      // After a scan: every copy, a few at a time (each holds an executable's
+      // image); a newer pass replaces it.
+      [checks = copy_patch_checks_](std::vector<std::string> copies,
+                                    std::function<void(uint32_t)> changed) {
+        const uint64_t pass = ++checks->pass;
+        auto list = std::make_shared<std::vector<std::string>>(std::move(copies));
+        auto on_change = std::make_shared<std::function<void(uint32_t)>>(std::move(changed));
+        dispatch_async(checks->pass_queue, ^{
+          checks->store->Keep(std::set<std::string>(list->begin(), list->end()));
+          const auto start = std::chrono::steady_clock::now();
+          auto next = std::make_shared<std::atomic<size_t>>(0);
+          auto done = std::make_shared<std::atomic<size_t>>(0);
+          const size_t workers = std::clamp<size_t>(std::thread::hardware_concurrency() / 3, 1, 4);
+          dispatch_apply(workers, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t) {
+            for (size_t i; (i = (*next)++) < list->size();) {
+              // Waits while a game runs or a scan reads the library.
+              while (checks->Paused() && pass == checks->pass.load()) {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+              }
+              if (pass != checks->pass.load()) {
+                return;
+              }
+              bool changed_copy = false;
+              const auto check = checks->Check((*list)[i], &changed_copy);
+              ++*done;
+              if (changed_copy && check.title_id) {
+                const uint32_t title_id = check.title_id;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                  if (*on_change) {
+                    (*on_change)(title_id);
+                  }
+                });
+              }
+            }
+          });
+          if (pass != checks->pass.load()) {
+            return;
+          }
+          XELOGI("Patch check: library pass, {} copies in {} ms", done->load(),
+                 std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now() - start)
+                     .count());
+        });
+      },
+      [checks = copy_patch_checks_](bool running) { checks->scans += running ? 1 : -1; });
+
+  ios_context.set_patch_files_list_callback([this](uint32_t title_id, const std::string& copy) {
     std::filesystem::path storage_root;
     {
       std::lock_guard<std::mutex> lock(launch_mutex_);
@@ -2062,9 +2195,16 @@ bool EmulatorAppIOS::OnInitialize() {
       summaries.push_back(BuildIOSPatchFileSummary(patch_file));
     }
     // The patcher reports one outcome per file and patch name. Attach the
-    // current title's outcomes to the saved switches shown in this sheet.
+    // current title's outcomes to the saved switches shown in this sheet: the
+    // running game's, else the copy's check, else the title's last run.
     {
       auto states = LoadPatchStates(storage_root, title_id);
+      if (!copy.empty() && copy_patch_checks_) {
+        if (auto check = copy_patch_checks_->store->Last(copy);
+            check && check->checked() && check->title_id == title_id) {
+          states = std::move(check->patches);
+        }
+      }
       if (emulator_ && emulator_->patcher()) {
         auto live_states = emulator_->patcher()->PatchStates();
         if (std::any_of(live_states.begin(), live_states.end(),

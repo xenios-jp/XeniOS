@@ -33,7 +33,9 @@
 #include <filesystem>
 #include <sys/sysctl.h>
 #include <sys/time.h>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <system_error>
@@ -383,6 +385,9 @@ static bool XeJITUsable();
   CGSize last_collection_layout_size_;
   // Ends the library scans asked for so far early.
   std::shared_ptr<std::atomic<bool>> library_scan_stop_;
+  // Title ID to the path of its copy in the library (copyPathForTitleId:).
+  std::mutex title_copies_mutex_;
+  std::shared_ptr<const std::map<uint32_t, std::string>> title_copies_;
   // Ends the reading of game names after a scan (fillLibraryNames).
   std::shared_ptr<std::atomic<bool>> library_names_stop_;
   // The saved list shown at launch: how many games, how long after the launch (for the log).
@@ -2078,7 +2083,8 @@ static bool XeJITUsable() {
     for (const IOSInstalledContentEntry& entry : xe_list_installed_content(titleId)) {
       title_update |= entry.kind == IOSInstalledContentKind::kTitleUpdate;
     }
-    return [XeniaPatchChips chipsForFiles:app_context->ListPatchFiles(titleId)
+    return [XeniaPatchChips chipsForFiles:app_context->ListPatchFiles(
+                                              titleId, [unsafe_self copyPathForTitleId:titleId])
                      titleUpdateInstalled:title_update];
   };
   self.launcherOverlayView.tilePickedHandler = ^(NSInteger item) {
@@ -3940,11 +3946,16 @@ static bool XeJITUsable() {
   void (^completion_copy)(const std::vector<IOSDiscoveredGame>&) = [completion copy];
 
   __unsafe_unretained XeniaViewController* unsafe_self = self;
+  xe::ui::IOSWindowedAppContext* app_context = self.appContext;
   dispatch_async(scan_queue, ^{
     if (refresh != newest_refresh && !completion_copy) {
       // The refresh asked for after this one, while another scan ran, covers it.
       [names_path_copy release];
       return;
+    }
+    // The library's patch checks wait while a scan reads the drives.
+    if (app_context) {
+      app_context->SetLibraryScanRunning(true);
     }
     NSDictionary* title_name_cache =
         [[NSDictionary dictionaryWithContentsOfFile:names_path_copy] retain];
@@ -3990,6 +4001,14 @@ static bool XeJITUsable() {
       unsafe_self->discovered_games_ = std::move(*scanned_games);
       delete scanned_games;
       [unsafe_self finishImportedGamesRefresh];
+      if (app_context) {
+        app_context->SetLibraryScanRunning(false);
+      }
+      // The scan at launch starts before the view controller has its app context; the check
+      // asks for the context now.
+      if (complete && !*stop) {
+        [unsafe_self checkLibraryPatches];
+      }
       XELOGI("iOS library: showing {} games", unsafe_self->discovered_games_.size());
       if (unsafe_self->library_saved_shown_count_ != SIZE_MAX) {
         XELOGI("iOS library: showed {} saved games {} ms after launch (read from {} ms)",
@@ -4098,9 +4117,50 @@ static bool XeJITUsable() {
   });
 }
 
+// The copy each title's cover stands for (its first in the library), for its chips: read off the
+// main thread, so swapped whole.
+- (std::string)copyPathForTitleId:(uint32_t)title_id {
+  std::lock_guard<std::mutex> lock(title_copies_mutex_);
+  if (!title_copies_) {
+    return {};
+  }
+  const auto it = title_copies_->find(title_id);
+  return it != title_copies_->end() ? it->second : std::string();
+}
+
+- (void)updateTitleCopies {
+  auto copies = std::make_shared<std::map<uint32_t, std::string>>();
+  for (const IOSDiscoveredGame& game : discovered_games_) {
+    if (game.title_id) {
+      copies->emplace(game.title_id, game.path.string());
+    }
+  }
+  std::lock_guard<std::mutex> lock(title_copies_mutex_);
+  title_copies_ = std::move(copies);
+}
+
+// Checks every copy of the library against its patches in the background (a few at a time, while
+// no game runs and no scan reads), and gives a title new chips when its result changes.
+- (void)checkLibraryPatches {
+  if (!self.appContext) {
+    return;
+  }
+  std::vector<std::string> copies;
+  for (const IOSDiscoveredGame& game : discovered_games_) {
+    if (game.title_id) {
+      copies.push_back(game.path.string());
+    }
+  }
+  self.appContext->CheckLibraryPatches(std::move(copies), [](uint32_t title_id) {
+    [[NSNotificationCenter defaultCenter] postNotificationName:XeniaGamePatchesDidChangeNotification
+                                                        object:@(title_id)];
+  });
+}
+
 - (void)finishImportedGamesRefresh {
   [self applyCompatDataToDiscoveredGames];
   SortDiscoveredGames(&discovered_games_);
+  [self updateTitleCopies];
   // The dashboard lists the library as its games.
   xe::ui::PublishIOSLibraryToDashboard(discovered_games_);
 
@@ -5653,6 +5713,7 @@ static bool XeJITUsable() {
     actions_controller.statusColor = xe_compat_status_color(status);
   }
   actions_controller.appContext = self.appContext;
+  actions_controller.copyPath = game.path.string();
   actions_controller.contentHost = self;
   actions_controller.deleteTitle =
       XeniaGameHasImportedDisc(game)
@@ -6853,6 +6914,7 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
       [[XeniaGamePatchesViewController alloc] initWithTitleID:game.title_id
                                                         title:game_title
                                                    appContext:self.appContext];
+  patches_controller.copyPath = game.path.string();
   XeniaLandscapeNavigationController* navigation_controller =
       [[XeniaLandscapeNavigationController alloc] initWithRootViewController:patches_controller];
   [self presentGameScreen:navigation_controller preferredSize:CGSizeMake(600.0, 680.0)];

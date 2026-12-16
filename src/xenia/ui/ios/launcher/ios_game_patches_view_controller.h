@@ -13,6 +13,7 @@
 #import <UIKit/UIKit.h>
 
 #include <cstdint>
+#include <string>
 
 #include "xenia/ui/ios/shared/ios_view_helpers.h"
 
@@ -37,6 +38,9 @@ NSString* XeniaPatchStateText(const xe::ui::IOSPatchEntrySummary& patch);
 - (instancetype)initWithTitleID:(uint32_t)titleID
                           title:(NSString*)title
                      appContext:(xe::ui::IOSWindowedAppContext*)appContext;
+// The copy of the game the sheet is for: its patch states are that copy's patch check. Set
+// before the view loads.
+@property(nonatomic) std::string copyPath;
 @end
 
 #endif  // XENIA_UI_IOS_GAME_PATCHES_VIEW_CONTROLLER_H_

@@ -15,6 +15,7 @@
 #import <UIKit/UIKit.h>
 
 #include <cstdint>
+#include <string>
 
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
@@ -55,6 +56,9 @@ extern NSNotificationName const XeniaGamePatchesDidChangeNotification;
 @property(nonatomic, retain) UIColor* statusColor;
 // Where the Patches row reads and saves its switches when it opens in place.
 @property(nonatomic, assign) xe::ui::IOSWindowedAppContext* appContext;
+// The copy of the game this page is for (its path in the library): its patches are checked
+// against it as the page opens. Set before the view loads.
+@property(nonatomic) std::string copyPath;
 // Just the rows, for the Library to show in place of its grid beside art it already shows. Set
 // before the view loads.
 @property(nonatomic, assign) BOOL showsRowsOnly;

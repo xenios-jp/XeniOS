@@ -143,9 +143,12 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
   uint32_t title_id_;
   NSString* game_title_;
   xe::ui::IOSWindowedAppContext* app_context_;
+  std::string copy_path_;
   std::vector<xe::ui::IOSPatchFileSummary> patch_files_;
   xe::ui::IOSPatchDiscoverySummary discovery_summary_;
 }
+
+@synthesize copyPath = copy_path_;
 
 - (instancetype)initWithTitleID:(uint32_t)titleID
                           title:(NSString*)title
@@ -184,7 +187,7 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
 }
 
 - (void)reloadPatches {
-  patch_files_ = app_context_ ? app_context_->ListPatchFiles(title_id_)
+  patch_files_ = app_context_ ? app_context_->ListPatchFiles(title_id_, copy_path_)
                               : std::vector<xe::ui::IOSPatchFileSummary>();
   discovery_summary_ = app_context_ ? app_context_->GetPatchDiscoverySummary(title_id_)
                                     : xe::ui::IOSPatchDiscoverySummary();

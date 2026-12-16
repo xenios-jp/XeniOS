@@ -190,7 +190,21 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   using OnlinePanelPromptCallback = std::function<bool(uint32_t)>;
   using AchievementNotificationCallback =
       std::function<bool(const AchievementNotificationPayload&)>;
-  using PatchFilesListCallback = std::function<std::vector<IOSPatchFileSummary>(uint32_t)>;
+  // The title's patch files; with a copy's path, its version and patch states are that copy's
+  // patch check (CheckCopyPatches), when it has one.
+  using PatchFilesListCallback =
+      std::function<std::vector<IOSPatchFileSummary>(uint32_t, const std::string&)>;
+  // Checks a copy's patches off the calling thread; |done| runs on the main queue with whether
+  // what ListPatchFiles gives for it changed. Never blocks.
+  using CopyPatchCheckCallback =
+      std::function<void(const std::string& copy, std::function<void(bool changed)> done)>;
+  // Why a copy's last check couldn't check it (a CopyCheckFailure name), or empty.
+  using CopyPatchFailureCallback = std::function<std::string(const std::string& copy)>;
+  // After a library scan: checks every copy in the background, one at a time; |changed| runs on
+  // the main queue for each title whose result changed.
+  using LibraryPatchCheckCallback =
+      std::function<void(std::vector<std::string> copies, std::function<void(uint32_t)> changed)>;
+  using LibraryScanRunningCallback = std::function<void(bool)>;
   using PatchDiscoverySummaryCallback = std::function<IOSPatchDiscoverySummary(uint32_t)>;
   using PatchSetEnabledCallback =
       std::function<bool(uint32_t, const std::string&, size_t, bool, std::string*)>;
@@ -406,11 +420,41 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   }
   // False until the app has set up patch reading (ListPatchFiles returns nothing before then).
   bool CanListPatchFiles() const { return bool(patch_files_list_callback_); }
-  std::vector<IOSPatchFileSummary> ListPatchFiles(uint32_t title_id) const {
+  std::vector<IOSPatchFileSummary> ListPatchFiles(uint32_t title_id,
+                                                  const std::string& copy = {}) const {
     if (!patch_files_list_callback_) {
       return {};
     }
-    return patch_files_list_callback_(title_id);
+    return patch_files_list_callback_(title_id, copy);
+  }
+
+  void set_copy_patch_callbacks(CopyPatchCheckCallback check, CopyPatchFailureCallback failure,
+                                LibraryPatchCheckCallback library,
+                                LibraryScanRunningCallback scan_running) {
+    copy_patch_check_callback_ = std::move(check);
+    copy_patch_failure_callback_ = std::move(failure);
+    library_patch_check_callback_ = std::move(library);
+    library_scan_running_callback_ = std::move(scan_running);
+  }
+  void CheckCopyPatches(const std::string& copy, std::function<void(bool)> done) const {
+    if (copy_patch_check_callback_ && !copy.empty()) {
+      copy_patch_check_callback_(copy, std::move(done));
+    }
+  }
+  std::string CopyPatchFailure(const std::string& copy) const {
+    return copy_patch_failure_callback_ && !copy.empty() ? copy_patch_failure_callback_(copy)
+                                                         : std::string();
+  }
+  void CheckLibraryPatches(std::vector<std::string> copies,
+                           std::function<void(uint32_t)> changed) const {
+    if (library_patch_check_callback_) {
+      library_patch_check_callback_(std::move(copies), std::move(changed));
+    }
+  }
+  void SetLibraryScanRunning(bool running) const {
+    if (library_scan_running_callback_) {
+      library_scan_running_callback_(running);
+    }
   }
 
   void set_patch_discovery_summary_callback(PatchDiscoverySummaryCallback callback) {
@@ -771,6 +815,10 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   PatchFilesListCallback patch_files_list_callback_;
   PatchDiscoverySummaryCallback patch_discovery_summary_callback_;
   PatchSetEnabledCallback patch_set_enabled_callback_;
+  CopyPatchCheckCallback copy_patch_check_callback_;
+  CopyPatchFailureCallback copy_patch_failure_callback_;
+  LibraryPatchCheckCallback library_patch_check_callback_;
+  LibraryScanRunningCallback library_scan_running_callback_;
   ControllerStateCallback controller_state_callback_;
   InputDevicesCallback input_devices_callback_;
   SetInputDevicePlayerCallback set_input_device_player_callback_;

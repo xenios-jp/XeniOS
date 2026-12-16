@@ -63,6 +63,11 @@ target_sources(xenia-app PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/game_identity.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/game_title.cc
 )
+# The patch checks of the library's copies, without running them.
+target_sources(xenia-app PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/copy_patch_check.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/copy_patch_store.cc
+)
 # GPU Lab: Trace Bench's replay viewer for frames captured in games, and the
 # per-pass metrics.
 target_sources(xenia-app PRIVATE
