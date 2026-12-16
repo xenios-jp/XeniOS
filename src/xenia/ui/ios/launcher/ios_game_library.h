@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -84,14 +85,44 @@ void ImproveIOSGameTitle(IOSDiscoveredGame* game, const std::string& title,
 void EnsureDiscoveredGameDiscList(IOSDiscoveredGame* game);
 void MergeDiscoveredGameDisc(IOSDiscoveredGame* game,
                              const IOSDiscoveredGame& disc_game);
-// Names the games by the titles in their own executables, reading those not
-// read before (slow on a network share) and keeping them for
-// BuildDiscoveredGameFromPath. Stops early when |stop| is set.
-void ReadIOSGameOwnNames(std::vector<IOSDiscoveredGame>* games,
-                         const std::atomic<bool>& stop);
+// Reads the titles in the executables of the games on this device (not on a
+// server) that weren't read before, once per version of each file, and keeps
+// them for BuildDiscoveredGameFromPath and NameIOSLocalGameFromMemory. on_named
+// gets each game whose name changed. Stops early when |stop| is set. Returns
+// the reads. Blocks: call it on a low-priority queue.
+size_t FillIOSLocalGameNames(
+    const std::vector<IOSDiscoveredGame>& games, const std::atomic<bool>& stop,
+    const std::function<void(const IOSDiscoveredGame& named)>& on_named);
+
+// A local game's own name, if FillIOSLocalGameNames read it for this version
+// of its file.
+void NameIOSLocalGameFromMemory(IOSDiscoveredGame* game);
 
 bool BuildDiscoveredGameFromPath(const std::filesystem::path& path,
                                  IOSDiscoveredGame* game_out);
+
+// A server game's own name, if FillIOSServerGameNames read it for this version
+// of its file (size and time as listed). Asks the server nothing.
+void NameIOSServerGameFromMemory(IOSDiscoveredGame* game, uint64_t size,
+                                 int64_t modified_ns);
+
+// A game on a server with its file's size and time as listed.
+struct IOSServerGameFile {
+  IOSDiscoveredGame game;
+  uint64_t size = 0;
+  int64_t modified_ns = 0;
+};
+
+// Reads the own name of each server game the title database doesn't name,
+// once per version of its file, one game at a time; the names are kept for
+// NameIOSServerGameFromMemory. A disc image's or package's executable is
+// compressed and encrypted inside it, so the whole executable is read (at most
+// 128 MB); nothing else of the game is. on_named gets each game whose name
+// changed. Stops early when |stop| is set, or at a read that doesn't answer.
+// Returns the reads. Blocks: call it on a low-priority queue.
+size_t FillIOSServerGameNames(
+    const std::vector<IOSServerGameFile>& games, const std::atomic<bool>& stop,
+    const std::function<void(const IOSDiscoveredGame& named)>& on_named);
 
 }  // namespace ui
 }  // namespace xe

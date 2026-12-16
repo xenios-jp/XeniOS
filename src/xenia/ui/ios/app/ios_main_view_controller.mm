@@ -30,7 +30,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <sys/sysctl.h>
+#include <sys/time.h>
 #include <memory>
+#include <set>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -156,6 +159,21 @@ NSString* const kXeniaPendingStikDebugAutomationPromptPreferenceKey =
     @"ios_pending_stikdebug_automation_prompt";
 
 NSTimeInterval GetUnixTimeSeconds() { return [[NSDate date] timeIntervalSince1970]; }
+
+// How long the app has run, for the library's timing log; -1 if unknown.
+static int64_t xe_ms_since_launch() {
+  struct kinfo_proc info = {};
+  size_t size = sizeof(info);
+  int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+  if (sysctl(mib, 4, &info, &size, nullptr, 0) != 0 || size == 0) {
+    return -1;
+  }
+  struct timeval now = {};
+  gettimeofday(&now, nullptr);
+  const struct timeval& start = info.kp_proc.p_starttime;
+  return (static_cast<int64_t>(now.tv_sec) - start.tv_sec) * 1000 +
+         (static_cast<int64_t>(now.tv_usec) - start.tv_usec) / 1000;
+}
 
 static BOOL xe_game_system_supports_compatibility(xe::ui::IOSGameSystem system) {
   return system == xe::ui::IOSGameSystem::kXbox360;
@@ -344,6 +362,19 @@ static bool XeJITUsable();
   CGSize last_collection_layout_size_;
   // Ends the library scans asked for so far early.
   std::shared_ptr<std::atomic<bool>> library_scan_stop_;
+  // Ends the reading of game names after a scan (fillLibraryNames).
+  std::shared_ptr<std::atomic<bool>> library_names_stop_;
+  // The app went to the background since the last library scan began: what is in the folders
+  // may have changed (games added in Files), so the next return scans them again.
+  BOOL library_left_since_scan_;
+  // A scan that couldn't read a network folder is tried again after this long, longer each
+  // time it fails (0: none waiting), so a server that answers again is read without a restart.
+  NSTimeInterval library_retry_delay_;
+  // The saved list shown at launch: how many games, how long after the launch (for the log).
+  size_t library_saved_shown_count_;
+  int64_t library_saved_shown_ms_;
+  int64_t library_saved_read_from_ms_;
+  BOOL library_retry_pending_;
   BOOL pruned_game_art_;
   BOOL compat_fetch_started_;
   BOOL update_check_started_;
@@ -681,10 +712,15 @@ static bool XeJITUsable();
   discovered_games_ = xe::ui::LoadCachedIOSGameLibrary();
   [self finishImportedGamesRefresh];
   xe::ui::InstallIOSNetworkFileRecovery();
+  xe::ui::StartIOSMainThreadWatchdogForTest();
   [self refreshImportedGamesAsync];
 
+  library_saved_read_from_ms_ = xe_ms_since_launch();
   // Start polling for JIT.
   [self startJITPoll];
+  // Logged with the first scan's result: the log isn't open yet.
+  library_saved_shown_ms_ = xe_ms_since_launch();
+  library_saved_shown_count_ = discovered_games_.size();
   [self startNetworkPathMonitor];
   [self.controllerNavigationCoordinator start];
 
@@ -695,6 +731,10 @@ static bool XeJITUsable();
   [[NSNotificationCenter defaultCenter] addObserver:self
                                            selector:@selector(handleAppDidBecomeActive:)
                                                name:UIApplicationDidBecomeActiveNotification
+                                             object:nil];
+  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(handleAppDidEnterBackground:)
+                                               name:UIApplicationDidEnterBackgroundNotification
                                              object:nil];
   [[NSNotificationCenter defaultCenter]
       addObserver:self
@@ -885,10 +925,25 @@ static bool XeJITUsable();
   if (!self.jitAcquired && !self.jitPollTimer) {
     [self startJITPoll];
   }
-  if (!self.gameRunning && self.launcherOverlayView.hidden == NO) {
+  // Only after a trip to the background (the Files app, say) can the folders have changed; a
+  // pulled-down Control Center or a system alert also ends here. A Mac's window comes back to
+  // the front without going to the background.
+  if (!self.gameRunning && self.launcherOverlayView.hidden == NO &&
+      library_left_since_scan_) {
     [self refreshImportedGamesAsync];
   }
   [self presentPendingTouchLayoutInstallIfReady];
+}
+
+// A scan doesn't go on while the library isn't on screen: on a network folder it would hold the
+// connection for nothing. The return scans again (handleAppDidBecomeActive).
+- (void)handleAppDidEnterBackground:(NSNotification* __unused)note {
+  library_left_since_scan_ = YES;
+  [self stopFillingLibraryNames];
+  if (library_scan_stop_ && !*library_scan_stop_) {
+    XELOGI("iOS library: stopping the scan, the app went to the background");
+    *library_scan_stop_ = true;
+  }
 }
 
 - (void)handleControllerConnectionChanged:(NSNotification*)note {
@@ -3126,6 +3181,8 @@ static bool XeJITUsable() {
       }
       break;
     case XeniaSettingsHubActionRefreshLibrary:
+      // Asked for: every folder is listed, not only those whose dates changed.
+      xe::ui::RequestIOSLibraryFullListing();
       [self refreshImportedGamesAsync];
       break;
     case XeniaSettingsHubActionConvertLibraryToZar:
@@ -3629,6 +3686,9 @@ static bool XeJITUsable() {
   }
   static std::atomic<uint64_t> newest_refresh = 0;
   const uint64_t refresh = ++newest_refresh;
+  library_left_since_scan_ = NO;
+  // The scan names what it can without reading; the names it can't are read after it.
+  [self stopFillingLibraryNames];
   if (!library_scan_stop_ || *library_scan_stop_) {
     library_scan_stop_ = std::make_shared<std::atomic<bool>>(false);
   }
@@ -3652,10 +3712,33 @@ static bool XeJITUsable() {
     NSDictionary* title_name_cache =
         [[NSDictionary dictionaryWithContentsOfFile:names_path_copy] retain];
     [names_path_copy release];
-    const auto progress = [unsafe_self](const std::vector<IOSDiscoveredGame>& games) {
+    const auto progress = [unsafe_self](const std::vector<IOSDiscoveredGame>& games,
+                                        bool partial) {
       auto* found_games = new std::vector<IOSDiscoveredGame>(games);
       dispatch_async(dispatch_get_main_queue(), ^{
         std::unique_ptr<std::vector<IOSDiscoveredGame>> found_games_owner(found_games);
+        if (partial) {
+          // Only the games not shown yet: the ones shown keep their names and discs until the
+          // scan is done.
+          const size_t shown = unsafe_self->discovered_games_.size();
+          std::set<uint32_t> shown_title_ids;
+          std::set<std::filesystem::path> shown_paths;
+          for (const IOSDiscoveredGame& game : unsafe_self->discovered_games_) {
+            shown_title_ids.insert(game.title_id);
+            shown_paths.insert(game.path);
+          }
+          for (IOSDiscoveredGame& game : *found_games) {
+            if (!shown_paths.contains(game.path) &&
+                !(game.title_id && shown_title_ids.contains(game.title_id))) {
+              shown_title_ids.insert(game.title_id);
+              unsafe_self->discovered_games_.push_back(std::move(game));
+            }
+          }
+          if (unsafe_self->discovered_games_.size() != shown) {
+            [unsafe_self finishImportedGamesRefresh];
+          }
+          return;
+        }
         xe::ui::AddMissingIOSGames(unsafe_self->discovered_games_, found_games);
         unsafe_self->discovered_games_ = std::move(*found_games);
         [unsafe_self finishImportedGamesRefresh];
@@ -3674,10 +3757,20 @@ static bool XeJITUsable() {
       // The Storage screen reads the saved list, which the scan updated.
       [[NSNotificationCenter defaultCenter] postNotificationName:XeniaStorageDidChangeNotification
                                                           object:nil];
+      [unsafe_self scheduleLibraryRetryAfterScanComplete:complete stopped:*stop];
+      if (!*stop) {
+        [unsafe_self fillLibraryNames];
+      }
       // Prune covers against a finished scan only. The saved list shown at launch can be
       // missing games, and their covers would be deleted.
       if (!unsafe_self->pruned_game_art_ && complete) {
         unsafe_self->pruned_game_art_ = YES;
+      if (unsafe_self->library_saved_shown_count_ != SIZE_MAX) {
+        XELOGI("iOS library: showed {} saved games {} ms after launch (read from {} ms)",
+               unsafe_self->library_saved_shown_count_, unsafe_self->library_saved_shown_ms_,
+               unsafe_self->library_saved_read_from_ms_);
+        unsafe_self->library_saved_shown_count_ = SIZE_MAX;
+      }
         NSMutableSet<NSNumber*>* keep = [NSMutableSet set];
         for (const IOSDiscoveredGame& game : unsafe_self->discovered_games_) {
           [keep addObject:@(game.title_id)];
@@ -3688,6 +3781,82 @@ static bool XeJITUsable() {
         completion_copy(unsafe_self->discovered_games_);
       }
       [completion_copy release];
+    });
+  });
+}
+
+// After a scan that couldn't read a folder (not one that was stopped), scans again in
+// 20 s, then 40 s, up to 5 minutes, while the library is on screen. Each costs at most a quick
+// check of the server (ScanIOSGameLibrary) until the server answers.
+- (void)scheduleLibraryRetryAfterScanComplete:(bool)complete stopped:(bool)stopped {
+  if (complete) {
+    library_retry_delay_ = 0;
+    return;
+  }
+  if (stopped || library_retry_pending_) {
+    return;
+  }
+  library_retry_delay_ = library_retry_delay_ > 0 ? MIN(library_retry_delay_ * 2, 300.0) : 20.0;
+  library_retry_pending_ = YES;
+  XELOGI("LibraryScan: retry in {} s (a folder couldn't be read)",
+         static_cast<int>(library_retry_delay_));
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                               static_cast<int64_t>(library_retry_delay_ * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   unsafe_self->library_retry_pending_ = NO;
+                   // A Mac's window can show the library while another app is in front.
+                   if (!unsafe_self.gameRunning && !unsafe_self.launcherOverlayView.hidden &&
+                       (xe_host_is_mac() || UIApplication.sharedApplication.applicationState ==
+                                                UIApplicationStateActive)) {
+                     [unsafe_self refreshImportedGamesAsync];
+                   }
+                 });
+}
+
+- (void)stopFillingLibraryNames {
+  if (library_names_stop_) {
+    *library_names_stop_ = true;
+    library_names_stop_.reset();
+  }
+}
+
+// Reads, behind everything else, the names games give themselves (on a server only for those
+// the title database doesn't know), and renames their tiles where they are. Never while a game runs: a launch, the
+// app going to the background and the next scan stop it; the next scan's end starts it again,
+// and what it read is kept (FillIOSGameNames).
+- (void)fillLibraryNames {
+  [self stopFillingLibraryNames];
+  if (self.gameRunning ||
+      UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+    return;
+  }
+  library_names_stop_ = std::make_shared<std::atomic<bool>>(false);
+  const std::shared_ptr<std::atomic<bool>> stop = library_names_stop_;
+  auto* games = new std::vector<IOSDiscoveredGame>(discovered_games_);
+  static dispatch_queue_t names_queue = dispatch_queue_create(
+      "jp.xenios.library-names",
+      dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_BACKGROUND, 0));
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  dispatch_async(names_queue, ^{
+    std::unique_ptr<std::vector<IOSDiscoveredGame>> games_owner(games);
+    xe::ui::FillIOSGameNames(*games, *stop, [unsafe_self, stop](const IOSDiscoveredGame& named) {
+      auto* renamed = new IOSDiscoveredGame(named);
+      dispatch_async(dispatch_get_main_queue(), ^{
+        std::unique_ptr<IOSDiscoveredGame> renamed_owner(renamed);
+        if (*stop) {
+          return;
+        }
+        for (IOSDiscoveredGame& game : unsafe_self->discovered_games_) {
+          if (game.path == renamed->path) {
+            game.title = renamed->title;
+            game.title_source = renamed->title_source;
+            // In place: the list is sorted again by the next scan.
+            [unsafe_self refreshLauncherGameSnapshots];
+            break;
+          }
+        }
+      });
     });
   });
 }
@@ -4975,11 +5144,16 @@ static bool XeJITUsable() {
             @"This GOD package needs its matching .data folder in the same directory. Transfer "
             @"both the GOD file and its .data folder, then try again.",
             @"Alert message: GOD package lacks its .data folder"));
+    // The library's last look at that folder may be out of date: list it again.
+    xe::ui::ListIOSLibraryFolderAgain(launch_path.parent_path());
+    [self refreshImportedGamesAsync];
     return;
   }
   if (preparation.problem) {
     [self presentLaunchProblemAlertWithMessage:preparation.problem];
     if (preparation.refresh_library) {
+      // A game file gone or changed: the scan lists its folder again, whatever its date says.
+      xe::ui::ListIOSLibraryFolderAgain(launch_path.parent_path());
       [self refreshImportedGamesAsync];
     }
     return;
@@ -7065,6 +7239,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   self.launchStatusView.active = gameRunning;
   if (gameRunning) {
     xe_ios_resource_pressure_game_started();
+    [self stopFillingLibraryNames];
   }
   [self setNeedsUpdateOfHomeIndicatorAutoHidden];
   [self setNeedsUpdateOfScreenEdgesDeferringSystemGestures];

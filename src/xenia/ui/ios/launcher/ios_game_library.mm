@@ -12,14 +12,17 @@
 #include "xenia/ui/ios/launcher/ios_game_library.h"
 
 #include <fcntl.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <mutex>
+#include <map>
 #include <optional>
 #include <utility>
 
@@ -29,7 +32,10 @@
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
+#include "xenia/base/utf8.h"
 #include "xenia/ui/ios/launcher/ios_content_management.h"
+#include "xenia/ui/ios/launcher/ios_game_library_store.h"
+#include "xenia/ui/ios/launcher/ios_library_walk.h"
 #include "xenia/ui/ios/shared/ios_view_helpers.h"
 #include "xenia/vfs/iso_metadata.h"
 #include "xenia/vfs/stfs_metadata.h"
@@ -216,7 +222,7 @@ namespace {
 
 // The title database's name for the title ID, then the folder's or file's.
 // Reading a game's own name decodes its whole executable, so the scan doesn't:
-// ReadIOSGameOwnNames reads each file once per version of it and console
+// FillIOSLocalGameNames reads each file once per version of it and console
 // language, after the games are shown; the names are kept in Caches.
 std::mutex g_own_names_mutex;
 NSMutableDictionary<NSString*, NSString*>* g_own_names = nil;
@@ -262,9 +268,10 @@ bool CanHaveOwnName(const IOSDiscoveredGame& game) {
   return game.system == IOSGameSystem::kXbox360 && !game.original_xbox && !game.install_disc;
 }
 
-// The name the game gave itself, if ReadIOSGameOwnNames has read it.
+// The name the game gave itself, if FillIOSLocalGameNames has read it.
 void NameGameFromItsExecutable(IOSDiscoveredGame* game) {
-  if (!CanHaveOwnName(*game)) {
+  // On a server, no request just for a name (see FillIOSServerGameNames).
+  if (!CanHaveOwnName(*game) || IsIOSSlowLibraryPath(game->path)) {
     return;
   }
   @autoreleasepool {
@@ -691,18 +698,40 @@ bool BuildDiscoveredGameFromPath(const std::filesystem::path& path, IOSDiscovere
   return true;
 }
 
-void ReadIOSGameOwnNames(std::vector<IOSDiscoveredGame>* games, const std::atomic<bool>& stop) {
+void NameIOSLocalGameFromMemory(IOSDiscoveredGame* game) { NameGameFromItsExecutable(game); }
+
+size_t FillIOSLocalGameNames(const std::vector<IOSDiscoveredGame>& games,
+                             const std::atomic<bool>& stop,
+                             const std::function<void(const IOSDiscoveredGame& named)>& on_named) {
+  // Kept every few reads, so a fill that is stopped (a game starts) loses little.
+  constexpr size_t kSaveEvery = 8;
   const xe::XLanguage language = ConsoleLanguage();
-  bool changed = false;
-  for (IOSDiscoveredGame& game : *games) {
+  const auto start = std::chrono::steady_clock::now();
+  size_t reads = 0;
+  size_t unsaved = 0;
+  const auto save = [&]() {
+    if (unsaved) {
+      unsaved = 0;
+      std::lock_guard<std::mutex> lock(g_own_names_mutex);
+      @autoreleasepool {
+        [OwnNames() writeToFile:OwnNamesPath() atomically:YES];
+      }
+    }
+  };
+  for (const IOSDiscoveredGame& listed : games) {
     if (stop) {
       break;
     }
-    if (!CanHaveOwnName(game) || game.title_source == xe::app::GameTitleSource::kGame) {
+    if (!CanHaveOwnName(listed) || listed.title_source == xe::app::GameTitleSource::kGame) {
+      continue;
+    }
+    // A game's own name takes its whole executable, too much for a server:
+    // FillIOSServerGameNames reads those, one at a time with timeouts.
+    if (IsIOSSlowLibraryPath(listed.path)) {
       continue;
     }
     @autoreleasepool {
-      NSString* key = OwnNameKey(game.path, language);
+      NSString* key = OwnNameKey(listed.path, language);
       if (!key) {
         continue;
       }
@@ -712,19 +741,152 @@ void ReadIOSGameOwnNames(std::vector<IOSDiscoveredGame>* games, const std::atomi
         known = [[OwnNames()[key] retain] autorelease];
       }
       if (!known) {
-        const std::string name = xe::app::ReadGameTitle(game.path, language);
+        const std::string name = xe::app::ReadGameTitle(listed.path, language);
         known = [NSString stringWithUTF8String:name.c_str()] ?: @"";
-        std::lock_guard<std::mutex> lock(g_own_names_mutex);
-        OwnNames()[key] = known;
-        changed = true;
+        {
+          std::lock_guard<std::mutex> lock(g_own_names_mutex);
+          OwnNames()[key] = known;
+        }
+        ++reads;
+        if (++unsaved >= kSaveEvery) {
+          save();
+        }
       }
+      IOSDiscoveredGame game = listed;
       ImproveIOSGameTitle(&game, std::string(known.UTF8String), xe::app::GameTitleSource::kGame);
+      if (game.title != listed.title) {
+        on_named(game);
+      }
     }
   }
-  if (changed) {
-    std::lock_guard<std::mutex> lock(g_own_names_mutex);
-    [OwnNames() writeToFile:OwnNamesPath() atomically:YES];
+  save();
+  if (reads) {
+    XELOGI("iOS library names: read {} local games' own names in {} ms", reads,
+           std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                                 start)
+               .count());
   }
+  return reads;
+}
+
+namespace {
+
+// A read of a whole executable on a server, given up on after this long.
+constexpr std::chrono::seconds kServerNameReadTimeout{120};
+
+// A server game's name is kept under the file's size and time as listed, so
+// finding it again asks the server nothing.
+NSString* ServerOwnNameKey(const std::filesystem::path& path, uint64_t size, int64_t modified_ns,
+                           xe::XLanguage language) {
+  return [NSString
+      stringWithUTF8String:IOSLibraryNameKey(path, size, modified_ns,
+                                             static_cast<unsigned>(language))
+                               .c_str()];
+}
+
+}  // namespace
+
+void NameIOSServerGameFromMemory(IOSDiscoveredGame* game, uint64_t size, int64_t modified_ns) {
+  if (!CanHaveOwnName(*game) || game->title_source == xe::app::GameTitleSource::kGame) {
+    return;
+  }
+  @autoreleasepool {
+    NSString* key = ServerOwnNameKey(game->path, size, modified_ns, ConsoleLanguage());
+    std::lock_guard<std::mutex> lock(g_own_names_mutex);
+    NSString* known = OwnNames()[key];
+    if (known.length) {
+      ImproveIOSGameTitle(game, std::string(known.UTF8String), xe::app::GameTitleSource::kGame);
+    }
+  }
+}
+
+size_t FillIOSServerGameNames(const std::vector<IOSServerGameFile>& games,
+                              const std::atomic<bool>& stop,
+                              const std::function<void(const IOSDiscoveredGame& named)>& on_named) {
+  const xe::XLanguage language = ConsoleLanguage();
+  std::vector<IOSLibraryNameWant> wants;
+  std::vector<const IOSServerGameFile*> wanted;
+  std::map<std::string, std::string> known;
+  @autoreleasepool {
+    std::lock_guard<std::mutex> lock(g_own_names_mutex);
+    for (const IOSServerGameFile& file : games) {
+      if (!CanHaveOwnName(file.game) ||
+          file.game.title_source >= xe::app::GameTitleSource::kTitleDatabase) {
+        continue;
+      }
+      std::string key = IOSLibraryNameKey(file.game.path, file.size, file.modified_ns,
+                                          static_cast<unsigned>(language));
+      if (NSString* name = OwnNames()[[NSString stringWithUTF8String:key.c_str()]]) {
+        known[key] = name.UTF8String;
+      }
+      wants.push_back({std::move(key), file.game.path});
+      wanted.push_back(&file);
+    }
+  }
+  if (wants.empty()) {
+    return 0;
+  }
+  const size_t known_before = known.size();
+  uint64_t bytes = 0;
+  const auto start = std::chrono::steady_clock::now();
+  const size_t reads = FillIOSLibraryNames(
+      wants, &known, stop,
+      [&](const std::filesystem::path& path) -> std::optional<std::string> {
+        auto read = CallIOSLibraryIOWithTimeout(
+            [path, language]() {
+              // Behind everything else the app does, the game included.
+              pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
+              DelayIOSLibraryIOForTest();
+              std::optional<std::string> name;
+              @autoreleasepool {
+                std::string read_name = xe::app::ReadGameTitle(path, language);
+                // No name and no file: the server went away; read it next time.
+                if (!read_name.empty() || access(path.c_str(), R_OK) == 0) {
+                  name = std::move(read_name);
+                }
+              }
+              return name;
+            },
+            kServerNameReadTimeout);
+        if (!read || !*read) {
+          XELOGW("iOS library names: couldn't read the name of '{}'; trying next time",
+                 xe::strip_pii(path.string()));
+          return std::nullopt;
+        }
+        // A loose default.xex is read whole; inside a disc or package, only its executable.
+        if (xe::utf8::equal_case(xe::path_to_utf8(path.filename()), "default.xex")) {
+          for (const IOSServerGameFile* file : wanted) {
+            if (file->game.path == path) {
+              bytes += file->size;
+            }
+          }
+        }
+        return std::move(**read);
+      },
+      [&](size_t index, const std::string& name) {
+        IOSDiscoveredGame game = wanted[index]->game;
+        ImproveIOSGameTitle(&game, name, xe::app::GameTitleSource::kGame);
+        if (game.title != wanted[index]->game.title) {
+          on_named(game);
+        }
+      });
+  if (known.size() != known_before) {
+    std::lock_guard<std::mutex> lock(g_own_names_mutex);
+    @autoreleasepool {
+      for (const auto& [key, name] : known) {
+        OwnNames()[[NSString stringWithUTF8String:key.c_str()]] =
+            [NSString stringWithUTF8String:name.c_str()] ?: @"";
+      }
+      [OwnNames() writeToFile:OwnNamesPath() atomically:YES];
+    }
+  }
+  XELOGI("iOS library names: {} server games the title database doesn't name; read {} "
+         "({} bytes of loose executables) in {} ms",
+         wants.size(), reads, bytes,
+         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                               start)
+             .count());
+  return reads;
 }
 
 }  // namespace ui

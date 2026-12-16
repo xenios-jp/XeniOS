@@ -16,6 +16,7 @@
 
 #import "xenia/ui/ios/app/ios_app_delegate.h"
 #import "xenia/ui/ios/app/ios_main_view_controller_private.h"
+#import "xenia/ui/ios/launcher/ios_game_library_store.h"
 
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_microphone.h"
@@ -358,6 +359,8 @@ void XeniaInstallMainMenu() {
 }
 
 - (void)refreshLibraryCommand:(id)__unused sender {
+  // Asked for: every folder is listed, not only those whose dates changed.
+  xe::ui::RequestIOSLibraryFullListing();
   [self refreshImportedGamesAsync];
 }
 

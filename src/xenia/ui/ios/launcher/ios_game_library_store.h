@@ -13,6 +13,7 @@
 #import <Foundation/Foundation.h>
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <vector>
@@ -73,6 +74,23 @@ bool CachedIOSExternalLibraryLocations(std::vector<IOSExternalLibraryLocation>* 
 // Whether a path is on a server connected in the Files app.
 bool IsIOSNetworkSharePath(const std::filesystem::path& path);
 
+// How long the library scan waits for one call to a server (list a folder,
+// read a game's header) before it gives up on that server for this scan.
+constexpr std::chrono::seconds kIOSLibraryServerCallTimeout{15};
+
+// Whether the scan treats a path as on a server: with timeouts, off the scan's
+// own thread. A network share, or, in Simulator and debug builds, any path when
+// the XENIA_IOS_DEBUG_LIBRARY_DELAY_MS test hook is set (in the environment, or
+// as the launch argument "-XENIA_IOS_DEBUG_LIBRARY_DELAY_MS N").
+bool IsIOSSlowLibraryPath(const std::filesystem::path& path);
+// In Simulator and debug builds, with XENIA_IOS_DEBUG_LIBRARY_DELAY_MS=N, waits
+// N ms ("stall": an hour; "file": an hour while Documents/debug-library-stall
+// exists), as a slow or stalled server would. Otherwise nothing.
+void DelayIOSLibraryIOForTest();
+// In Simulator and debug builds, with XENIA_IOS_DEBUG_MAIN_WATCHDOG=1, logs every
+// time the main thread doesn't answer for more than 250 ms. Otherwise nothing.
+void StartIOSMainThreadWatchdogForTest();
+
 #ifdef __OBJC__
 
 // Call on the main thread, where completion runs too; a server may be slow, so
@@ -109,13 +127,38 @@ NSArray<XeniaIOSExternalLibraryAccess*>* StartIOSExternalLibraryAccessForAllLoca
 //
 // Once stop is set the scan ends early. Games it didn't get to, then or because
 // a network folder couldn't be read, are taken from the last result, and
-// complete is false. progress gets the games found so far, every second or so
-// while a network folder is scanned.
-std::vector<IOSDiscoveredGame> ScanIOSGameLibrary(
-    NSDictionary* title_name_cache, const std::atomic<bool>& stop, bool* complete,
-    const std::function<void(const std::vector<IOSDiscoveredGame>&)>& progress);
+// complete is false. A network folder that doesn't answer a call within
+// kIOSLibraryServerCallTimeout is given up on for this scan, the same way.
+//
+// progress gets the games found so far: partial while a network folder is
+// scanned, every second or so, to show only the games not shown yet (their
+// names may still change); then once, not partial, when every folder is read.
+using IOSGameLibraryScanProgress =
+    std::function<void(const std::vector<IOSDiscoveredGame>& games, bool partial)>;
+std::vector<IOSDiscoveredGame> ScanIOSGameLibrary(NSDictionary* title_name_cache,
+                                                  const std::atomic<bool>& stop, bool* complete,
+                                                  const IOSGameLibraryScanProgress& progress);
 
-// Adds the games of from that games doesn't have.
+// The next scan lists every folder of every server, whatever their dates say:
+// for a scan the user asks for (Refresh Library). Other scans skip a server's
+// folders whose dates say nothing in them changed, and list everything once a
+// day.
+void RequestIOSLibraryFullListing();
+// The next scan lists this folder and every folder above it, whatever their
+// dates say: a game there couldn't be launched because its file is gone or
+// incomplete.
+void ListIOSLibraryFolderAgain(const std::filesystem::path& folder);
+
+// After a scan: reads the own name of each game on this device, and of each
+// game on a server that the title database doesn't name, once per version of
+// its file, and keeps it, so later scans name it without reading it again (see
+// FillIOSLocalGameNames and FillIOSServerGameNames). Blocks;
+// run it on a low-priority queue, never while a game runs.
+size_t FillIOSGameNames(const std::vector<IOSDiscoveredGame>& games, const std::atomic<bool>& stop,
+                        const std::function<void(const IOSDiscoveredGame& named)>& on_named);
+
+// Adds the games of from that games doesn't have, and the discs of a game it
+// has that it lacks.
 void AddMissingIOSGames(const std::vector<IOSDiscoveredGame>& from,
                         std::vector<IOSDiscoveredGame>* games);
 

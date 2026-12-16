@@ -21,6 +21,8 @@
 #include <set>
 #include <string>
 #include <system_error>
+#include <ctime>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -234,7 +236,9 @@ NSURL* HeldExternalLibraryURL(NSString* path) {
       }
     }
   }
-  if (url && access(url.fileSystemRepresentation, R_OK) != 0) {
+  // The check asks the server, which can block for as long as it is stalled:
+  // never on the main thread. A folder that went away fails when it is used.
+  if (url && ![NSThread isMainThread] && access(url.fileSystemRepresentation, R_OK) != 0) {
     XELOGW("iOS: A linked folder that was open can't be read: errno {}", errno);
     return nil;
   }
@@ -525,6 +529,14 @@ NSURL* ResolveExternalLibraryBookmark(NSDictionary* record,
 
 // Tries the saved bookmarks only, and keeps the folder open.
 NSURL* ResolveExternalLibraryBookmarks(NSDictionary* record, NSError** error) {
+  // Resolving a network folder's bookmark asks the server: never on the main
+  // thread. The scans resolve it, and keep it open, in the background.
+  NSString* saved_path = [record objectForKey:kExternalLibraryPathKey];
+  if ([NSThread isMainThread] && [saved_path isKindOfClass:[NSString class]] &&
+      IsNetworkSharePath([saved_path UTF8String])) {
+    XELOGW("iOS: Not resolving a network folder's bookmark on the main thread");
+    return nil;
+  }
   const bool may_connect = MayTryConnectingExternalLibrary(record);
   for (const ExternalLibraryResolution& resolution : kExternalLibraryResolutions) {
     const bool quiet = &resolution == &kExternalLibraryResolutions[0];
@@ -551,6 +563,13 @@ NSURL* ResolveExternalLibraryBookmarks(NSDictionary* record, NSError** error) {
   return nil;
 }
 
+NSURL* ResolveExternalLibraryRecordNow(NSDictionary* record, NSError** error) {
+  if (NSURL* held = HeldExternalLibraryURL([record objectForKey:kExternalLibraryPathKey])) {
+    return held;
+  }
+  return ResolveExternalLibraryBookmarks(record, error);
+}
+
 NSURL* ResolveExternalLibraryRecord(NSDictionary* record, BOOL* stale, NSError** error) {
   if (stale) {
     *stale = NO;
@@ -558,10 +577,35 @@ NSURL* ResolveExternalLibraryRecord(NSDictionary* record, BOOL* stale, NSError**
   if (![record isKindOfClass:[NSDictionary class]]) {
     return nil;
   }
-  if (NSURL* held = HeldExternalLibraryURL([record objectForKey:kExternalLibraryPathKey])) {
-    return held;
+  NSString* path = [record objectForKey:kExternalLibraryPathKey];
+  // On the main thread a network folder isn't asked at all (see HeldExternalLibraryURL and
+  // ResolveExternalLibraryBookmarks). Elsewhere a server that doesn't answer is given up on.
+  if ([NSThread isMainThread] || ![path isKindOfClass:[NSString class]] ||
+      !IsNetworkSharePath([path UTF8String])) {
+    return ResolveExternalLibraryRecordNow(record, error);
   }
-  return ResolveExternalLibraryBookmarks(record, error);
+  [record retain];
+  auto resolved = CallIOSLibraryIOWithTimeout(
+      [record]() {
+        NSURL* url = nil;
+        NSError* resolve_error = nil;
+        @autoreleasepool {
+          url = [ResolveExternalLibraryRecordNow(record, &resolve_error) retain];
+          [resolve_error retain];
+        }
+        [record release];
+        return std::make_pair(url, resolve_error);
+      },
+      kIOSLibraryServerCallTimeout);
+  if (!resolved) {
+    XELOGW("iOS: A network folder didn't answer in {} s", kIOSLibraryServerCallTimeout.count());
+    return nil;
+  }
+  if (error) {
+    *error = [[resolved->second retain] autorelease];
+  }
+  [resolved->second release];
+  return [resolved->first autorelease];
 }
 
 NSString* ExternalLibraryRecordName(NSDictionary* record, NSURL* resolved_url) {
@@ -893,6 +937,100 @@ std::filesystem::path ImportGameIntoIOSLibrary(NSURL* source_url, XeniaIOSFileTr
 
 bool IsIOSNetworkSharePath(const std::filesystem::path& path) {
   return IsNetworkSharePath(path.string());
+}
+
+namespace {
+
+#if TARGET_OS_SIMULATOR || !defined(NDEBUG)
+// A test hook's value: from the environment, or a launch argument ("-NAME value", which
+// NSUserDefaults reads without saving).
+std::string DebugHookValue(const char* name) {
+  if (const char* value = getenv(name)) {
+    return value;
+  }
+  NSString* argument = [[NSUserDefaults standardUserDefaults] stringForKey:@(name)];
+  return argument ? std::string([argument UTF8String]) : std::string();
+}
+
+// XENIA_IOS_DEBUG_LIBRARY_DELAY_MS: N, "stall" for an hour, or "file": an hour
+// for each call that starts while Documents/debug-library-stall exists (a
+// server that stops answering, then answers again, with the calls made while
+// it didn't still blocked); -1 when unset. Set, even to 0, every folder is
+// scanned as a server's.
+bool DebugLibraryStallFile() {
+  static const bool stall_file =
+      DebugHookValue("XENIA_IOS_DEBUG_LIBRARY_DELAY_MS") == "file";
+  return stall_file;
+}
+
+int64_t DebugLibraryDelayMs() {
+  static const int64_t delay_ms = [] {
+    const std::string hook = DebugHookValue("XENIA_IOS_DEBUG_LIBRARY_DELAY_MS");
+    const char* value = hook.c_str();
+    if (!*value) {
+      return int64_t(-1);
+    }
+    if (!strcmp(value, "stall")) {
+      return int64_t(3600000);
+    }
+    if (!strcmp(value, "file")) {
+      return int64_t(0);
+    }
+    return std::max(int64_t(0), int64_t(strtoll(value, nullptr, 10)));
+  }();
+  return delay_ms;
+}
+#else
+bool DebugLibraryStallFile() { return false; }
+int64_t DebugLibraryDelayMs() { return -1; }
+#endif
+
+}  // namespace
+
+bool IsIOSSlowLibraryPath(const std::filesystem::path& path) {
+  return DebugLibraryDelayMs() >= 0 || IsIOSNetworkSharePath(path);
+}
+
+void DelayIOSLibraryIOForTest() {
+  if (DebugLibraryStallFile()) {
+    std::error_code ec;
+    if (std::filesystem::exists(xe_get_ios_documents_path() / "debug-library-stall", ec)) {
+      std::this_thread::sleep_for(std::chrono::hours(1));
+    }
+    return;
+  }
+  if (const int64_t delay_ms = DebugLibraryDelayMs(); delay_ms > 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+  }
+}
+
+void StartIOSMainThreadWatchdogForTest() {
+#if TARGET_OS_SIMULATOR || !defined(NDEBUG)
+  if (DebugHookValue("XENIA_IOS_DEBUG_MAIN_WATCHDOG") != "1") {
+    return;
+  }
+  XELOGI("iOS debug: main thread watchdog on");
+  std::thread([] {
+    while (true) {
+      auto answered = std::make_shared<std::atomic<bool>>(false);
+      const auto asked = std::chrono::steady_clock::now();
+      dispatch_async(dispatch_get_main_queue(), ^{
+        *answered = true;
+      });
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
+      if (*answered) {
+        continue;
+      }
+      while (!*answered) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      XELOGW("iOS debug: main thread blocked for {} ms",
+             std::chrono::duration_cast<std::chrono::milliseconds>(
+                 std::chrono::steady_clock::now() - asked)
+                 .count());
+    }
+  }).detach();
+#endif
 }
 
 // The record to save for a folder, or nil. Can block on a server.
@@ -1328,10 +1466,32 @@ namespace {
 
 NSString* const kScanCacheVersionKey = @"version";
 NSString* const kScanCacheGamesKey = @"games";
+// What each file read gave, by path, with the size and time it had then (see
+// ScanFileMemo). Older builds ignore it.
+NSString* const kScanCacheFilesKey = @"files";
+// What each folder of a server held (IOSLibraryFolderMemo), and when every folder was last listed.
+NSString* const kScanCacheFoldersKey = @"folders";
+NSString* const kScanCacheListedAllAtKey = @"listed_all_at";
 // 2: games carry original_xbox, and same-numbered discs their own labels.
 // 4: names ranked by where they come from, discs counted once.
 // 5: games' own names, from their executables.
 constexpr int kScanCacheVersion = 5;
+// The oldest saved list still shown at launch: every version's games read
+// (GameFromCacheDictionary takes what is there), so a new build never starts
+// with an empty library; the scan then puts it right.
+constexpr int kScanCacheOldestShown = 1;
+// The oldest whose file reads are reused: from 4 on, a game's name carries
+// where it came from, and the names read since are added back as the scan
+// goes (NameIOSLocalGameFromMemory, NameIOSServerGameFromMemory).
+constexpr int kScanCacheOldestReused = 4;
+
+int ScanCacheVersion(NSDictionary* root) {
+  return [root isKindOfClass:[NSDictionary class]] ? [root[kScanCacheVersionKey] intValue] : 0;
+}
+
+// A file's game as read from it before its scan root's details were added, or
+// none for a file that is no game.
+using ScanFileMemo = IOSLibraryFileMemo<std::optional<IOSDiscoveredGame>>;
 
 NSString* ScanCachePath() {
   NSString* caches = @(xe_get_ios_caches_path().c_str());
@@ -1440,18 +1600,154 @@ bool GameFromCacheDictionary(NSDictionary* dictionary, IOSDiscoveredGame* game) 
   return true;
 }
 
-void SaveCachedIOSGameLibrary(const std::vector<IOSDiscoveredGame>& games) {
+void SaveCachedIOSGameLibrary(const std::vector<IOSDiscoveredGame>& games,
+                              ScanFileMemo& files, IOSLibraryFolderMemo& folders,
+                              int64_t listed_all_at) {
   @autoreleasepool {
     NSMutableArray* entries = [NSMutableArray arrayWithCapacity:games.size()];
     for (const IOSDiscoveredGame& game : games) {
       [entries addObject:CacheDictionaryForGame(game)];
     }
+    NSMutableDictionary* file_entries =
+        [NSMutableDictionary dictionaryWithCapacity:files.known().size()];
+    for (const auto& [path, known] : files.known()) {
+      NSMutableDictionary* entry = [NSMutableDictionary dictionary];
+      entry[@"sz"] = @(known.size);
+      entry[@"mt"] = @(known.modified_ns);
+      if (known.data_folder) {
+        entry[@"df"] = @YES;
+      }
+      if (known.value) {
+        entry[@"g"] = CacheDictionaryForGame(*known.value);
+      }
+      file_entries[ToNSString(path.string())] = entry;
+    }
+    NSMutableDictionary* folder_entries =
+        [NSMutableDictionary dictionaryWithCapacity:folders.known().size()];
+    for (const auto& [path, known] : folders.known()) {
+      NSMutableArray* children = [NSMutableArray arrayWithCapacity:known.children.size()];
+      for (const std::filesystem::path& child : known.children) {
+        [children addObject:ToNSString(child.filename().string())];
+      }
+      NSMutableArray* folder_files = [NSMutableArray arrayWithCapacity:known.files.size()];
+      for (const IOSLibraryWalkEntry& file : known.files) {
+        [folder_files addObject:@{
+          @"n" : ToNSString(file.path.filename().string()),
+          @"sz" : @(file.size),
+          @"mt" : @(file.modified_ns),
+          @"a" : @(file.has_attributes),
+          @"df" : @(file.has_data_folder),
+        }];
+      }
+      NSMutableDictionary* entry = [NSMutableDictionary dictionary];
+      if (known.has_time) {
+        entry[@"mt"] = @(known.modified_ns);
+      }
+      if (known.holds_game) {
+        entry[@"g"] = @YES;
+      }
+      entry[@"fi"] = folder_files;
+      entry[@"ch"] = children;
+      folder_entries[ToNSString(path.string())] = entry;
+    }
     NSDictionary* root = @{
       kScanCacheVersionKey : @(kScanCacheVersion),
       kScanCacheGamesKey : entries,
+      kScanCacheFilesKey : file_entries,
+      kScanCacheFoldersKey : folder_entries,
+      kScanCacheListedAllAtKey : @(listed_all_at),
     };
     [root writeToFile:ScanCachePath() atomically:YES];
   }
+}
+
+IOSLibraryFolderMemo LoadScanFolderMemo(int64_t* listed_all_at) {
+  IOSLibraryFolderMemo folders;
+  *listed_all_at = 0;
+  @autoreleasepool {
+    NSDictionary* root = [NSDictionary dictionaryWithContentsOfFile:ScanCachePath()];
+    // Folders were first kept in version 5.
+    if (ScanCacheVersion(root) < kScanCacheVersion) {
+      return folders;
+    }
+    NSDictionary* folder_entries = root[kScanCacheFoldersKey];
+    if (![folder_entries isKindOfClass:[NSDictionary class]]) {
+      return folders;
+    }
+    *listed_all_at = [root[kScanCacheListedAllAtKey] longLongValue];
+    for (NSString* path in folder_entries) {
+      NSDictionary* entry = folder_entries[path];
+      if (![path isKindOfClass:[NSString class]] || ![entry isKindOfClass:[NSDictionary class]]) {
+        continue;
+      }
+      const std::filesystem::path folder{std::string([path UTF8String])};
+      std::vector<std::filesystem::path> children;
+      NSArray* names = entry[@"ch"];
+      if ([names isKindOfClass:[NSArray class]]) {
+        for (NSString* name in names) {
+          if ([name isKindOfClass:[NSString class]]) {
+            children.push_back(folder / std::string([name UTF8String]));
+          }
+        }
+      }
+      // A folder saved before its files were kept is listed again.
+      NSArray* folder_files = entry[@"fi"];
+      if (![folder_files isKindOfClass:[NSArray class]]) {
+        continue;
+      }
+      IOSLibraryFolderMemo::Known known;
+      for (NSDictionary* item in folder_files) {
+        NSString* name = [item isKindOfClass:[NSDictionary class]] ? item[@"n"] : nil;
+        if (![name isKindOfClass:[NSString class]]) {
+          continue;
+        }
+        IOSLibraryWalkEntry file{folder / std::string([name UTF8String]),
+                                 IOSLibraryWalkEntry::Type::kFile, false};
+        file.size = [item[@"sz"] unsignedLongLongValue];
+        file.modified_ns = [item[@"mt"] longLongValue];
+        file.has_attributes = [item[@"a"] boolValue];
+        file.has_data_folder = [item[@"df"] boolValue];
+        known.files.push_back(std::move(file));
+      }
+      NSNumber* modified = entry[@"mt"];
+      known.has_time = [modified isKindOfClass:[NSNumber class]];
+      known.modified_ns = known.has_time ? modified.longLongValue : 0;
+      known.holds_game = [entry[@"g"] boolValue];
+      known.children = std::move(children);
+      folders.Put(folder, std::move(known));
+    }
+  }
+  // Loaded, not seen by this scan.
+  IOSLibraryFolderMemo loaded;
+  loaded.known() = std::move(folders.known());
+  return loaded;
+}
+
+ScanFileMemo LoadScanFileMemo() {
+  ScanFileMemo files;
+  @autoreleasepool {
+    NSDictionary* root = [NSDictionary dictionaryWithContentsOfFile:ScanCachePath()];
+    NSDictionary* file_entries =
+        ScanCacheVersion(root) >= kScanCacheOldestReused ? root[kScanCacheFilesKey] : nil;
+    if (![file_entries isKindOfClass:[NSDictionary class]]) {
+      return files;
+    }
+    for (NSString* path in file_entries) {
+      NSDictionary* entry = file_entries[path];
+      if (![path isKindOfClass:[NSString class]] || ![entry isKindOfClass:[NSDictionary class]]) {
+        continue;
+      }
+      auto& known = files.known()[std::filesystem::path(std::string([path UTF8String]))];
+      known.size = [entry[@"sz"] unsignedLongLongValue];
+      known.modified_ns = [entry[@"mt"] longLongValue];
+      known.data_folder = [entry[@"df"] boolValue];
+      IOSDiscoveredGame game;
+      if (GameFromCacheDictionary(entry[@"g"], &game)) {
+        known.value = std::move(game);
+      }
+    }
+  }
+  return files;
 }
 
 }  // namespace
@@ -1460,8 +1756,7 @@ std::vector<IOSDiscoveredGame> LoadCachedIOSGameLibrary() {
   std::vector<IOSDiscoveredGame> games;
   @autoreleasepool {
     NSDictionary* root = [NSDictionary dictionaryWithContentsOfFile:ScanCachePath()];
-    if (![root isKindOfClass:[NSDictionary class]] ||
-        [root[kScanCacheVersionKey] intValue] != kScanCacheVersion) {
+    if (ScanCacheVersion(root) < kScanCacheOldestShown) {
       return games;
     }
     for (NSDictionary* dictionary in root[kScanCacheGamesKey]) {
@@ -1514,8 +1809,9 @@ std::string DescribePathAccessForLog(const std::filesystem::path& path) {
   return text;
 }
 
-// Lists through Foundation, which can read folders of a file provider that
-// readdir and stat can't.
+// Lists through Foundation in one enumeration, with each entry's type, size
+// and last change asked for up front, so no entry costs a request of its own.
+// Also reads folders of a file provider that readdir and stat can't.
 std::error_code ListLinkedFolderWithFoundation(const std::filesystem::path& folder,
                                                std::vector<IOSLibraryWalkEntry>* entries,
                                                std::string* error_text) {
@@ -1525,7 +1821,8 @@ std::error_code ListLinkedFolderWithFoundation(const std::filesystem::path& fold
           contentsOfDirectoryAtURL:[NSURL fileURLWithPath:ToNSString(folder.string())
                                               isDirectory:YES]
         includingPropertiesForKeys:@[
-          NSURLIsDirectoryKey, NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey
+          NSURLIsDirectoryKey, NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey, NSURLFileSizeKey,
+          NSURLContentModificationDateKey
         ]
                            options:0
                              error:&error];
@@ -1534,33 +1831,58 @@ std::error_code ListLinkedFolderWithFoundation(const std::filesystem::path& fold
       return std::make_error_code(std::errc::io_error);
     }
     for (NSURL* url in urls) {
-      NSNumber* is_directory = nil;
-      NSNumber* is_file = nil;
-      NSNumber* is_symlink = nil;
-      [url getResourceValue:&is_directory forKey:NSURLIsDirectoryKey error:&error];
-      [url getResourceValue:&is_file forKey:NSURLIsRegularFileKey error:nil];
-      [url getResourceValue:&is_symlink forKey:NSURLIsSymbolicLinkKey error:nil];
-      auto type = IOSLibraryWalkEntry::Type::kOther;
+      NSDictionary<NSURLResourceKey, id>* values = [url
+          resourceValuesForKeys:@[
+            NSURLIsDirectoryKey, NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey, NSURLFileSizeKey,
+            NSURLContentModificationDateKey
+          ]
+                          error:&error];
+      NSNumber* is_directory = values[NSURLIsDirectoryKey];
+      NSNumber* is_file = values[NSURLIsRegularFileKey];
+      NSNumber* size = values[NSURLFileSizeKey];
+      NSDate* modified = values[NSURLContentModificationDateKey];
+      IOSLibraryWalkEntry entry{folder / std::string([url.lastPathComponent UTF8String]),
+                                IOSLibraryWalkEntry::Type::kOther,
+                                static_cast<bool>([values[NSURLIsSymbolicLinkKey] boolValue])};
       if (is_directory.boolValue) {
-        type = IOSLibraryWalkEntry::Type::kFolder;
+        entry.type = IOSLibraryWalkEntry::Type::kFolder;
+        if (modified) {
+          entry.modified_ns = static_cast<int64_t>(modified.timeIntervalSince1970 * 1e9);
+          entry.has_attributes = true;
+        }
       } else if (is_file.boolValue) {
-        type = IOSLibraryWalkEntry::Type::kFile;
-      } else if (!is_directory && error_text->empty()) {
+        entry.type = IOSLibraryWalkEntry::Type::kFile;
+        if (size && modified) {
+          entry.size = size.unsignedLongLongValue;
+          entry.modified_ns = static_cast<int64_t>(modified.timeIntervalSince1970 * 1e9);
+          entry.has_attributes = true;
+        }
+      } else if (!values && error_text->empty()) {
         *error_text = "entry: " + DescribeErrorForLog(error);
       }
-      entries->push_back({folder / std::string([url.lastPathComponent UTF8String]), type,
-                          static_cast<bool>(is_symlink.boolValue)});
+      entries->push_back(std::move(entry));
     }
   }
   return {};
 }
 
-// One folder of a linked folder. readdir gives the types without a request per
-// entry; where it fails or leaves types unknown, Foundation lists the folder.
+// One folder of a linked folder: Foundation first; where it fails, readdir,
+// which gives the types but not the sizes and times (so those files are read
+// again at every scan).
 std::error_code ListLinkedFolder(const std::filesystem::path& folder, bool log,
                                  std::vector<IOSLibraryWalkEntry>* entries) {
   using Type = IOSLibraryWalkEntry::Type;
-  std::error_code ec;
+  std::string error_text;
+  std::error_code ec = ListLinkedFolderWithFoundation(folder, entries, &error_text);
+  if (log || ec) {
+    XELOGI("iOS library scan: Foundation gave {} entries, error {}", entries->size(),
+           error_text.empty() ? "none" : error_text);
+  }
+  if (!ec) {
+    return ec;
+  }
+  entries->clear();
+  ec.clear();
   size_t unknown = 0;
   if (DIR* directory = opendir(folder.c_str())) {
     errno = 0;
@@ -1592,45 +1914,69 @@ std::error_code ListLinkedFolder(const std::filesystem::path& folder, bool log,
   } else {
     ec.assign(errno, std::generic_category());
   }
-  if (log) {
-    XELOGI("iOS library scan: readdir gave {} entries, {} of unknown type, error {} '{}'",
-           entries->size(), unknown, ec.value(), ec ? ec.message() : "none");
-  }
-  if (ec || unknown || (log && entries->empty())) {
-    std::vector<IOSLibraryWalkEntry> foundation_entries;
-    std::string error_text;
-    const std::error_code foundation_ec =
-        ListLinkedFolderWithFoundation(folder, &foundation_entries, &error_text);
-    if (log || foundation_ec) {
-      XELOGI("iOS library scan: Foundation gave {} entries, error {}", foundation_entries.size(),
-             error_text.empty() ? "none" : error_text);
+  XELOGI("iOS library scan: readdir gave {} entries, {} of unknown type, error {} '{}'",
+         entries->size(), unknown, ec.value(), ec ? ec.message() : "none");
+  // What the folder's entries allow, when even listing it is a problem.
+  size_t shown = 0;
+  for (const IOSLibraryWalkEntry& entry : *entries) {
+    if (++shown > 5) {
+      break;
     }
-    if (!foundation_ec && foundation_entries.size() >= entries->size()) {
-      *entries = std::move(foundation_entries);
-      ec.clear();
-    }
-  }
-  if (log) {
-    size_t shown = 0;
-    for (const IOSLibraryWalkEntry& entry : *entries) {
-      if (++shown > 5) {
-        break;
-      }
-      XELOGI("iOS library scan: entry {} is a {}{}; {}", shown,
-             entry.type == Type::kFolder ? "folder"
-             : entry.type == Type::kFile ? "file"
-                                         : "thing of unknown type",
-             entry.is_symlink ? " (link)" : "", DescribePathAccessForLog(entry.path));
-    }
+    XELOGI("iOS library scan: entry {} is a {}{}; {}", shown,
+           entry.type == Type::kFolder ? "folder"
+           : entry.type == Type::kFile ? "file"
+                                       : "thing of unknown type",
+           entry.is_symlink ? " (link)" : "", DescribePathAccessForLog(entry.path));
   }
   return ec;
+}
+
+// Calls to servers that timed out and are still blocked, past which the scan
+// leaves servers alone: each holds a thread.
+constexpr int kMaxStuckServerCalls = 32;
+// How long the check whether a server answers again may take.
+constexpr std::chrono::seconds kServerProbeTimeout{3};
+// A server's folders listed at once, and its game files read at once. Each listing costs round
+// trips through the system's SMB client, not bandwidth, and SMB2 serves many requests at once on
+// one connection, but iOS's SMB client serves listings mostly one after another: on an iPhone an
+// unchanged rescan of 213 folders took 8.5 s at 1, 3.8 s at 4, 3.0 s at 8, 2.3 s at 16 and 3.7 s
+// at 32.
+// TODO(xenios-jp): settle these from the LibraryScan lines of more devices.
+constexpr size_t kServerListingsAtOnce = 16;
+// How often a scan lists every folder of a server, dates or not.
+constexpr std::chrono::seconds kListAllFoldersEvery{24 * 60 * 60};
+constexpr size_t kServerReadsAtOnce = 8;
+// A call to a local drive (a listing, a game file's header) is given up on after this long.
+constexpr std::chrono::seconds kLocalLibraryCallTimeout{60};
+
+// Listings at once (reads at once are half). XENIA_IOS_DEBUG_LIBRARY_PARALLEL gives another
+// number in the Simulator and debug builds, to find where more stops helping.
+size_t ServerListingsAtOnce() {
+#if TARGET_OS_SIMULATOR || !defined(NDEBUG)
+  const int hook = std::atoi(DebugHookValue("XENIA_IOS_DEBUG_LIBRARY_PARALLEL").c_str());
+  if (hook > 0) {
+    return static_cast<size_t>(std::min(hook, 64));
+  }
+#endif
+  return kServerListingsAtOnce;
+}
+
+// XENIA_IOS_DEBUG_LIBRARY_DESCRIBE=1: logs which calls work on the first network game file of
+// each kind (stat, access, open, fstat, read, map). Each is a round trip to the server, so
+// they are off by default.
+bool DebugDescribeNetworkFiles() {
+#if TARGET_OS_SIMULATOR || !defined(NDEBUG)
+  static const bool describe = DebugHookValue("XENIA_IOS_DEBUG_LIBRARY_DESCRIBE") == "1";
+  return describe;
+#else
+  return false;
+#endif
 }
 
 // Asks the file provider for a folder on a server, which connects it if it can,
 // and waits until it can be read. Blocks; the scan then goes on either way.
 void PrepareNetworkFolderForScan(const IOSGameLibraryScanRoot& root) {
   if (access(root.path.c_str(), R_OK) == 0) {
-    XELOGI("iOS library scan: network folder is open: {}", DescribePathAccessForLog(root.path));
     return;
   }
   for (int attempt = 0; attempt < 4; ++attempt) {
@@ -1661,10 +2007,83 @@ void PrepareNetworkFolderForScan(const IOSGameLibraryScanRoot& root) {
 
 }  // namespace
 
+// A file the scan reads as a game, by its name alone. A hidden file is no game: "._NAME" is the
+// resource-fork copy macOS writes beside NAME on a drive without its own (exFAT, FAT, SMB), and
+// has NAME's extension.
+static bool IsLibraryGameFile(const std::filesystem::path& path) {
+  return !path.filename().string().starts_with('.') && path.extension() != ".part" &&
+         (IsISOPath(path) || IsZarPath(path) || IsDefaultXexPath(path) ||
+          IsDefaultXbePath(path) || IsLikelyGodContainerFile(path));
+}
+
+// Folders of servers to list again whatever their dates say, at the next scan.
+static std::mutex g_list_again_mutex;
+static bool g_list_everything_again = false;
+static std::vector<std::filesystem::path> g_folders_to_list_again;
+
+void RequestIOSLibraryFullListing() {
+  std::lock_guard<std::mutex> lock(g_list_again_mutex);
+  g_list_everything_again = true;
+}
+
+void ListIOSLibraryFolderAgain(const std::filesystem::path& folder) {
+  std::lock_guard<std::mutex> lock(g_list_again_mutex);
+  g_folders_to_list_again.push_back(folder);
+}
+
+// A scan's own figures, logged on one "LibraryScan:" line.
+struct LibraryScanNumbers {
+  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+  size_t roots = 0;
+  size_t network_roots = 0;
+  size_t folders_listed = 0;
+  size_t entries_listed = 0;
+  size_t game_files = 0;
+  size_t files_read = 0;
+  size_t files_unchanged = 0;
+  size_t timeouts = 0;
+  // A folder on this device stopped answering (a sleeping or busy drive) or couldn't be listed,
+  // so the scan missed games there that are still on it.
+  bool local_root_stalled = false;
+  size_t probes = 0;
+  size_t probes_answered = 0;
+  int stuck_at_start = 0;
+  size_t folders_skipped_by_date = 0;
+  // Listing the folders, with the reads of new game files going on beside it.
+  int64_t walk_ms = 0;
+  // The games of the folders near the top of each linked folder were shown this long after the
+  // start; the deeper folders (deferred) were walked after that.
+  int64_t found_ms = 0;
+  size_t folders_deferred = 0;
+  size_t folders_not_games = 0;
+  // Waiting for the last reads once every folder was listed.
+  int64_t reads_after_walk_ms = 0;
+  // What one call to a server costs: the root's access check, and the listings and header
+  // reads (each on its own thread, so summed here).
+  int64_t access_us = 0;
+  std::shared_ptr<std::atomic<int64_t>> list_us = std::make_shared<std::atomic<int64_t>>(0);
+  std::shared_ptr<std::atomic<int64_t>> lists = std::make_shared<std::atomic<int64_t>>(0);
+  std::shared_ptr<std::atomic<int64_t>> read_us = std::make_shared<std::atomic<int64_t>>(0);
+  std::shared_ptr<std::atomic<int64_t>> reads = std::make_shared<std::atomic<int64_t>>(0);
+};
+
+static int64_t MicrosecondsSince(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
+                                                               start)
+      .count();
+}
+
 static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
     NSDictionary* title_name_cache, const std::atomic<bool>& stop, bool* share_failed,
-    const std::function<void(const std::vector<IOSDiscoveredGame>&)>& progress) {
+    const IOSGameLibraryScanProgress& progress, ScanFileMemo* files,
+    IOSLibraryFolderMemo* folder_memo, bool trust_dates, LibraryScanNumbers* numbers) {
   std::vector<IOSDiscoveredGame> games;
+  // The files listed, and how many of them were read: a rescan of files that
+  // didn't change reads none.
+  std::set<std::filesystem::path> files_seen;
+  size_t files_read = 0;
+  size_t files_unchanged = 0;
+  size_t folders_listed = 0;
 
   NSMutableArray<XeniaIOSExternalLibraryAccess*>* external_accesses = [NSMutableArray array];
   std::vector<IOSGameLibraryScanRoot> scan_roots;
@@ -1728,94 +2147,169 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
     return group && !group->empty() ? group->front() : title_id;
   };
   std::map<uint32_t, size_t> title_id_to_index;
-  for (const auto& root : scan_roots) {
-    if (stop) {
-      break;
+  auto last_partial = std::chrono::steady_clock::now();
+  const size_t server_listings_at_once = ServerListingsAtOnce();
+  const size_t server_reads_at_once = server_listings_at_once == kServerListingsAtOnce
+                                          ? kServerReadsAtOnce
+                                          : std::max<size_t>(server_listings_at_once / 2, 1);
+  // Breadth first: the folders near the top of every root first (their games are shown), then
+  // the deeper ones, behind everything else (see kIOSLibraryShallowDepth).
+  std::vector<std::vector<detail::IOSLibraryWalkFolder>> deferred(scan_roots.size());
+  for (int pass = 0; pass < 2; ++pass) {
+    const bool deep = pass == 1;
+    if (deep) {
+      numbers->found_ms = MicrosecondsSince(numbers->start) / 1000;
+      XELOGI("iOS library scan: found {} games near the top of the folders in {} ms; walking "
+             "the deeper folders",
+             games.size(), numbers->found_ms);
+      if (progress && !stop) {
+        std::vector<IOSDiscoveredGame> found = games;
+        SortDiscoveredGames(&found);
+        progress(found, false);
+      }
     }
-    std::error_code ec;
-    if (root.is_network_share) {
-      PrepareNetworkFolderForScan(root);
-    }
-    // A linked folder is listed whatever this says: Foundation may still read it.
-    if (!std::filesystem::exists(root.path, ec) && !root.is_external) {
-      XELOGD("iOS library scan: skipping missing root path='{}' external={} "
-             "error='{}'",
-             xe::strip_pii(root.path.string()), BoolForLog(root.is_external),
-             ec ? ec.message() : "none");
-      continue;
-    }
-
-    size_t candidate_files = 0;
-    size_t added_games = 0;
-    size_t merged_games = 0;
-    size_t duplicate_paths = 0;
-    size_t hidden_paths = 0;
-    size_t hidden_identities = 0;
-    size_t build_failures = 0;
-    const bool is_documents_fallback_root =
-        !root.is_external && WeaklyCanonicalOrAbsolute(root.path) == normalized_documents_root &&
-        normalized_documents_root != normalized_library_root;
-    XELOGD("iOS library scan: scanning root path='{}' external={} documents_fallback={}",
-           xe::strip_pii(root.path.string()), BoolForLog(root.is_external),
-           BoolForLog(is_documents_fallback_root));
-#if TARGET_OS_SIMULATOR
-    // UI work in the simulator links games from the Mac into Documents.
-    constexpr bool kFollowFolderSymlinks = true;
-#else
-    constexpr bool kFollowFolderSymlinks = false;
-#endif
-    const auto prune_folder = [&](const std::filesystem::path& folder) {
+    for (size_t root_index = 0; root_index < scan_roots.size(); ++root_index) {
+      const auto& root = scan_roots[root_index];
       if (stop) {
-        return true;
+        break;
       }
-      const std::string name = ToLowerAsciiCopy(folder.filename().string());
-      // A hidden folder holds no games. Documents/.Trash is where the Files app
-      // keeps what was deleted there until Recently Deleted is emptied. A
-      // ".part" folder is an import or conversion in flight (or a stale one the
-      // sweep above missed).
-      return name.starts_with('.') || folder.extension() == ".part" || name.ends_with(".data") ||
-             name == "cache" || name == "cache_host" ||
-             (is_documents_fallback_root &&
-              PathIsInDirectory(WeaklyCanonicalOrAbsolute(folder), normalized_library_root));
-    };
-    const auto is_game_executable = [](const std::filesystem::path& path) {
-      return IsDefaultXexPath(path) || IsDefaultXbePath(path);
-    };
-    bool described_iso = false;
-    bool described_executable = false;
-    bool described_other = false;
-    // Time spent reading game files for their titles, and listing folders.
-    std::chrono::steady_clock::duration reading_time{};
-    std::chrono::steady_clock::duration listing_time{};
-    const auto add_candidate = [&](const std::filesystem::path& path) {
-      ++candidate_files;
-      // One of each kind: these are the calls a game needs to start.
-      bool* const described = IsISOPath(path)            ? &described_iso
-                              : is_game_executable(path) ? &described_executable
-                                                         : &described_other;
-      if (root.is_network_share && !*described) {
-        *described = true;
-        XELOGI("iOS library scan: network game file ({}): {}", LibraryCandidateKindForLog(path),
-               DescribePathAccessForLog(path));
+      if (deep && deferred[root_index].empty()) {
+        continue;
       }
-      const std::filesystem::path canonical_path = std::filesystem::weakly_canonical(path, ec);
-      const std::filesystem::path unique_path =
-          ec ? std::filesystem::absolute(path, ec) : canonical_path;
-      ec.clear();
-      XELOGD("iOS library scan: candidate kind={} external={} path='{}'",
-             LibraryCandidateKindForLog(unique_path), BoolForLog(root.is_external),
-             xe::strip_pii(unique_path.string()));
+      std::error_code ec;
+      // A root on a server is read with timeouts, off this thread: once a call
+      // to it times out, the rest of it is skipped, and its games are kept from
+      // the last scan.
+      const bool slow_root = IsIOSSlowLibraryPath(root.path);
+      // A local drive gets longer: a disk that went to sleep takes seconds to spin up.
+      const auto call_timeout =
+          slow_root ? std::chrono::duration_cast<std::chrono::seconds>(kIOSLibraryServerCallTimeout)
+                    : kLocalLibraryCallTimeout;
+      bool root_stalled = false;
+      const auto give_up_on_root = [&](const char* what) {
+        root_stalled = true;
+        *share_failed = true;
+        numbers->local_root_stalled |= !slow_root;
+        ++numbers->timeouts;
+        XELOGW("iOS library scan: {} didn't answer in {} s; skipping the rest of the folder ({} "
+               "calls still blocked)",
+               what, kIOSLibraryServerCallTimeout.count(), StuckIOSLibraryIOCalls());
+      };
+      if (!deep && slow_root && StuckIOSLibraryIOCalls() > 0) {
+        // A call of an earlier scan is still blocked: ask the server once, briefly, before
+        // anything slower. If it answers, it is back, and the calls still blocked from before
+        // no longer hold it up; if not, its games stay as they were, and the next scan (see
+        // the retries in refreshImportedGamesAsync) asks again.
+        if (AllStuckIOSLibraryIOCalls() >= kMaxStuckServerCalls) {
+          give_up_on_root("too many earlier calls");
+          continue;
+        }
+        const std::filesystem::path root_path = root.path;
+        ++numbers->probes;
+        const auto answered = CallIOSLibraryIOWithTimeout(
+            [root_path]() {
+              DelayIOSLibraryIOForTest();
+              return access(root_path.c_str(), R_OK) == 0;
+            },
+            kServerProbeTimeout);
+        if (!answered) {
+          give_up_on_root("the server, asked again");
+          continue;
+        }
+        XELOGI("iOS library scan: the server answers again ({} calls of before still blocked)",
+               AllStuckIOSLibraryIOCalls());
+        ++numbers->probes_answered;
+        ForgiveStuckIOSLibraryIOCalls();
+      }
+      if (!deep && root.is_network_share) {
+        const std::filesystem::path root_path = root.path;
+        NSURL* root_url = [root.url retain];
+        const auto prepare_start = std::chrono::steady_clock::now();
+        const bool prepared =
+            CallIOSLibraryIOWithTimeout(
+                [root_path, root_url]() {
+                  @autoreleasepool {
+                    PrepareNetworkFolderForScan({root_path, true, true, root_url, {}});
+                  }
+                  [root_url release];
+                  return true;
+                },
+                kIOSLibraryServerCallTimeout)
+                .has_value();
+        numbers->access_us = MicrosecondsSince(prepare_start);
+        if (!prepared) {
+          give_up_on_root("the network folder");
+          continue;
+        }
+      }
+      // A linked folder is listed whatever this says: Foundation may still read it.
+      if (!deep && !root.is_external && !std::filesystem::exists(root.path, ec)) {
+        XELOGD("iOS library scan: skipping missing root path='{}' external={} "
+               "error='{}'",
+               xe::strip_pii(root.path.string()), BoolForLog(root.is_external),
+               ec ? ec.message() : "none");
+        continue;
+      }
 
-      if (root.is_external && IsHiddenExternalGamePath(unique_path, hidden_external_game_paths)) {
-        ++hidden_paths;
-        XELOGD("iOS library scan: skipping hidden external path='{}'",
-               xe::strip_pii(unique_path.string()));
-        return;
-      }
-
-      if (seen_paths.insert(unique_path).second) {
-        IOSDiscoveredGame game;
-        if (!BuildDiscoveredGameFromPath(unique_path, &game)) {
+      size_t candidate_files = 0;
+      size_t added_games = 0;
+      size_t merged_games = 0;
+      size_t duplicate_paths = 0;
+      size_t hidden_paths = 0;
+      size_t hidden_identities = 0;
+      size_t build_failures = 0;
+      const bool is_documents_fallback_root =
+          !root.is_external && WeaklyCanonicalOrAbsolute(root.path) == normalized_documents_root &&
+          normalized_documents_root != normalized_library_root;
+      XELOGD("iOS library scan: scanning root path='{}' external={} documents_fallback={}",
+             xe::strip_pii(root.path.string()), BoolForLog(root.is_external),
+             BoolForLog(is_documents_fallback_root));
+#if TARGET_OS_SIMULATOR
+      // UI work in the simulator links games from the Mac into Documents.
+      constexpr bool kFollowFolderSymlinks = true;
+#else
+      constexpr bool kFollowFolderSymlinks = false;
+#endif
+      const auto prune_folder = [&](const std::filesystem::path& folder) {
+        if (stop) {
+          return true;
+        }
+        const std::string name = ToLowerAsciiCopy(folder.filename().string());
+        // A hidden folder holds no games. Documents/.Trash is where the Files app
+        // keeps what was deleted there until Recently Deleted is emptied. A
+        // ".part" folder is an import or conversion in flight (or a stale one the
+        // sweep above missed).
+        return name.starts_with('.') || folder.extension() == ".part" || name.ends_with(".data") ||
+               name == "cache" || name == "cache_host" ||
+               (is_documents_fallback_root &&
+                PathIsInDirectory(WeaklyCanonicalOrAbsolute(folder), normalized_library_root));
+      };
+      const auto is_game_executable = [](const std::filesystem::path& path) {
+        return IsDefaultXexPath(path) || IsDefaultXbePath(path);
+      };
+      bool described_iso = false;
+      bool described_executable = false;
+      bool described_other = false;
+      // A server's game files are read while its folders are listed: these are in flight.
+      struct PendingRead {
+        IOSLibraryWalkEntry file;
+        std::filesystem::path unique_path;
+        IOSLibraryIOCall<std::pair<bool, IOSDiscoveredGame>> call;
+        std::chrono::steady_clock::time_point deadline;
+      };
+      std::vector<PendingRead> reads;
+      const auto signal = std::make_shared<IOSLibraryIOSignal>();
+      // The rest of a file's handling, once it is read (or known from the memo).
+      const auto finish_game = [&](const IOSLibraryWalkEntry& file,
+                                   const std::filesystem::path& unique_path, bool built,
+                                   IOSDiscoveredGame game) {
+        // The name read for it before (FillIOSGameNames).
+        if (built && slow_root && file.has_attributes) {
+          NameIOSServerGameFromMemory(&game, file.size, file.modified_ns);
+        } else if (built && !slow_root) {
+          NameIOSLocalGameFromMemory(&game);
+        }
+        if (!built) {
           ++build_failures;
           XELOGD("iOS library scan: failed building game metadata kind={} "
                  "path='{}'",
@@ -1871,68 +2365,236 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
         }
         ++added_games;
         games.push_back(std::move(game));
-        // No partial list is published: a game's name and its merge with its other
-        // copies (a disc, its package, a re-release) are only final once every
-        // folder has been read, and a list that gains, loses and renames games
-        // while it is on screen flickers. The saved list stays until this one is done.
-      } else {
-        ++duplicate_paths;
-        XELOGD("iOS library scan: skipping duplicate path='{}'",
-               xe::strip_pii(unique_path.string()));
-      }
-    };
-    const auto add_file = [&](const std::filesystem::path& path) {
-      if (stop || path.extension() == ".part" ||
-          !(IsISOPath(path) || IsZarPath(path) || is_game_executable(path) ||
-            IsLikelyGodContainerFile(path))) {
-        return;
-      }
-      const auto start = std::chrono::steady_clock::now();
-      add_candidate(path);
-      reading_time += std::chrono::steady_clock::now() - start;
-    };
-    IOSLibraryWalkStats walk;
-    const auto walk_start = std::chrono::steady_clock::now();
-    const auto list_folder = [&](const std::filesystem::path& folder,
-                                 std::vector<IOSLibraryWalkEntry>* entries) {
-      const auto start = std::chrono::steady_clock::now();
-      const std::error_code ec =
-          root.is_external
-              ? ListLinkedFolder(folder, root.is_network_share && walk.folders_listed == 1, entries)
-              : ListIOSLibraryFolder(folder, entries);
-      listing_time += std::chrono::steady_clock::now() - start;
-      return ec;
-    };
-    // TODO(xenios-jp): listing a network share's folders on several threads
-    // would cut most of a share scan, but the one
-    // device run stalled after the root listing.
-    WalkIOSLibraryFolder(root.path, kFollowFolderSymlinks, list_folder, prune_folder,
-                         is_game_executable, add_file, &walk);
-    if (root.is_network_share && walk.folder_errors) {
-      *share_failed = true;
-    }
-    XELOGD("iOS library scan: finished root path='{}' external={} "
-           "candidates={} added={} merged={} duplicate_paths={} "
-           "hidden_paths={} hidden_identities={} build_failures={} "
-           "pruned_directories={} unreadable_folders={} scan_error='{}'",
-           xe::strip_pii(root.path.string()), BoolForLog(root.is_external), candidate_files,
-           added_games, merged_games, duplicate_paths, hidden_paths, hidden_identities,
-           build_failures, walk.folders_pruned, walk.folder_errors,
-           walk.last_error ? walk.last_error.message() : "none");
-    if (root.is_external) {
-      const auto ms = [](std::chrono::steady_clock::duration duration) {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
+        // On a server, the games found so far are shown every second, but only
+        // as new games (see IOSGameLibraryScanProgress): a game's name and its
+        // merge with its other copies (a disc, its package, a re-release) are
+        // only final once every folder has been read, and a list that loses and
+        // renames games while it is on screen flickers.
+        const auto now = std::chrono::steady_clock::now();
+        if (progress && now - last_partial > std::chrono::seconds(1)) {
+          last_partial = now;
+          progress(games, true);
+        }
       };
-      XELOGI("iOS library scan: linked folder ({}) listed {} folders in {} ms ({} ms listing, {} "
-             "ms reading games): {} entries ({} folders, {} files), {} folders skipped, {} game "
-             "folders, {} candidates, {} games, {} duplicates, {} hidden, {} not a game, {} "
-             "unreadable folders, last error '{}'",
-             root.is_network_share ? "network" : "local", walk.folders_listed,
-             ms(std::chrono::steady_clock::now() - walk_start), ms(listing_time), ms(reading_time),
-             walk.entries_seen, walk.folders_seen, walk.files_seen, walk.folders_pruned,
-             walk.game_folders, candidate_files, added_games + merged_games, duplicate_paths,
-             hidden_paths + hidden_identities, build_failures, walk.folder_errors,
+      // Finishes the reads that returned; with `wait`, waits for at least one. A read that
+      // doesn't return in time gives up on the root, and the rest are dropped.
+      const auto drain_reads = [&](bool wait) {
+        while (!reads.empty()) {
+          const uint64_t seen = signal->count();
+          const auto now = std::chrono::steady_clock::now();
+          bool finished = false;
+          for (size_t i = 0; i < reads.size();) {
+            if (!root_stalled && !reads[i].call.Ready() && reads[i].deadline > now) {
+              ++i;
+              continue;
+            }
+            PendingRead read = std::move(reads[i]);
+            reads.erase(reads.begin() + i);
+            auto result = read.call.Wait(now);
+            if (!result) {
+              if (!root_stalled) {
+                give_up_on_root("a game file");
+              }
+              continue;
+            }
+            files->Put(read.file, result->first ? std::optional<IOSDiscoveredGame>(result->second)
+                                                : std::nullopt);
+            finish_game(read.file, read.unique_path, result->first, std::move(result->second));
+            finished = true;
+          }
+          if (finished || !wait || reads.empty()) {
+            return;
+          }
+          auto earliest = std::chrono::steady_clock::time_point::max();
+          for (const PendingRead& read : reads) {
+            earliest = std::min(earliest, read.deadline);
+          }
+          signal->WaitUntil(seen, earliest);
+        }
+      };
+      const auto add_candidate = [&](const IOSLibraryWalkEntry& file) {
+        const std::filesystem::path& path = file.path;
+        ++candidate_files;
+        files_seen.insert(path);
+        // On a server the listed path is used as it is: resolving it would ask
+        // the server about every folder above it, for every file.
+        std::filesystem::path unique_path;
+        if (slow_root) {
+          unique_path = path.lexically_normal();
+        } else {
+          std::error_code canonical_ec;
+          unique_path = std::filesystem::weakly_canonical(path, canonical_ec);
+          if (canonical_ec) {
+            unique_path = std::filesystem::absolute(path, canonical_ec);
+          }
+        }
+        XELOGD("iOS library scan: candidate kind={} external={} path='{}'",
+               LibraryCandidateKindForLog(unique_path), BoolForLog(root.is_external),
+               xe::strip_pii(unique_path.string()));
+
+        if (root.is_external && IsHiddenExternalGamePath(unique_path, hidden_external_game_paths)) {
+          ++hidden_paths;
+          XELOGD("iOS library scan: skipping hidden external path='{}'",
+                 xe::strip_pii(unique_path.string()));
+          return;
+        }
+
+        if (!seen_paths.insert(unique_path).second) {
+          ++duplicate_paths;
+          XELOGD("iOS library scan: skipping duplicate path='{}'",
+                 xe::strip_pii(unique_path.string()));
+          return;
+        }
+        if (const std::optional<IOSDiscoveredGame>* known = files->Find(file)) {
+          // Unchanged since it was read (failures included): no request to the server. A GOD
+          // package whose ".data" folder hasn't arrived yet (a copy in progress) is read again
+          // once the listing shows that folder (has_data_folder).
+          ++files_unchanged;
+          finish_game(file, unique_path, known->has_value(),
+                      known->has_value() ? **known : IOSDiscoveredGame());
+          return;
+        }
+        ++files_read;
+        // One of each kind: these are the calls a game needs to start.
+        bool* const described = IsISOPath(path)            ? &described_iso
+                                : is_game_executable(path) ? &described_executable
+                                                           : &described_other;
+        if (root.is_network_share && !*described && DebugDescribeNetworkFiles()) {
+          *described = true;
+          const auto described_path = path;
+          CallIOSLibraryIOWithTimeout(
+              [described_path]() {
+                XELOGI("iOS library scan: network game file ({}): {}",
+                       LibraryCandidateKindForLog(described_path),
+                       DescribePathAccessForLog(described_path));
+                return true;
+              },
+              kIOSLibraryServerCallTimeout);
+        }
+        // Read while the folders are still being listed, a few files at once.
+        reads.push_back(
+            {file, unique_path,
+             IOSLibraryIOCall<std::pair<bool, IOSDiscoveredGame>>(
+                 [unique_path, deep, read_us = numbers->read_us, read_count = numbers->reads]() {
+                   if (deep) {
+                     pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+                   }
+                   const auto start = std::chrono::steady_clock::now();
+                   DelayIOSLibraryIOForTest();
+                   IOSDiscoveredGame read_game;
+                   bool read_ok = false;
+                   @autoreleasepool {
+                     read_ok = BuildDiscoveredGameFromPath(unique_path, &read_game);
+                   }
+                   *read_us += MicrosecondsSince(start);
+                   ++*read_count;
+                   return std::make_pair(read_ok, std::move(read_game));
+                 },
+                 signal),
+             std::chrono::steady_clock::now() + call_timeout});
+        while (reads.size() >= server_reads_at_once) {
+          drain_reads(true);
+        }
+      };
+      const auto add_file = [&](const IOSLibraryWalkEntry& file) {
+        const std::filesystem::path& path = file.path;
+        // A hidden file is no game: "._NAME" is the resource-fork copy macOS writes beside NAME
+        // on a drive without its own (exFAT, FAT, SMB), and has NAME's extension.
+        if (stop || root_stalled || !IsLibraryGameFile(path)) {
+          return;
+        }
+        add_candidate(file);
+      };
+      IOSLibraryWalkStats walk;
+      const auto walk_start = std::chrono::steady_clock::now();
+      const bool external = root.is_external || slow_root;
+      const auto list = [external](const std::filesystem::path& folder, bool log) {
+        IOSLibraryListedFolder result;
+        result.error = external ? ListLinkedFolder(folder, log, &result.entries)
+                                : ListIOSLibraryFolder(folder, &result.entries);
+        return result;
+      };
+      // Many listings at once, each with a timeout, and the game files read as they are found (see
+      // WalkIOSLibraryFolderPipelined): a server answers each call slowly, and a local drive
+      // lists faster this way too.
+      auto log_listing = std::make_shared<std::atomic<bool>>(root.is_network_share && !deep);
+      WalkIOSLibraryFolderPipelined(
+          root.path, kFollowFolderSymlinks, server_listings_at_once, call_timeout, signal,
+          [list, log_listing, deep, list_us = numbers->list_us,
+           lists = numbers->lists](const std::filesystem::path& folder) {
+            if (deep) {
+              pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+            }
+            const auto start = std::chrono::steady_clock::now();
+            DelayIOSLibraryIOForTest();
+            @autoreleasepool {
+              IOSLibraryListedFolder listed = list(folder, log_listing->exchange(false));
+              *list_us += MicrosecondsSince(start);
+              ++*lists;
+              return listed;
+            }
+          },
+          [&]() { return !stop && !root_stalled; }, prune_folder, is_game_executable, add_file,
+          [&]() { give_up_on_root("a folder"); }, [&]() { drain_reads(false); }, folder_memo,
+          trust_dates, &walk, deep ? &deferred[root_index] : nullptr,
+          deep ? nullptr : &deferred[root_index]);
+      numbers->folders_skipped_by_date += walk.folders_skipped_by_date;
+      numbers->folders_deferred += walk.folders_deferred;
+      numbers->folders_not_games += walk.folders_not_games;
+      const auto reads_start = std::chrono::steady_clock::now();
+      while (!reads.empty()) {
+        drain_reads(true);
+      }
+      numbers->reads_after_walk_ms += std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::steady_clock::now() - reads_start)
+                                          .count();
+      if (root_stalled) {
+        // The rest of a root that stopped answering isn't walked in this scan.
+        deferred[root_index].clear();
+      }
+      numbers->walk_ms += std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - walk_start)
+                              .count();
+      folders_listed += walk.folders_listed;
+      numbers->entries_listed += walk.entries_seen;
+      if (!deep) {
+        ++numbers->roots;
+        numbers->network_roots += slow_root ? 1 : 0;
+      }
+      if (root.is_network_share && walk.folder_errors) {
+        *share_failed = true;
+      }
+      // A linked folder that couldn't be listed at all (the app lost its access to the drive) has
+      // games the scan never saw, not none.
+      if (!deep && walk.folder_errors && !walk.entries_seen &&
+          walk.last_error != std::errc::no_such_file_or_directory) {
+        *share_failed = true;
+        numbers->local_root_stalled |= !slow_root;
+      }
+      XELOGD("iOS library scan: finished root path='{}' external={} "
+             "candidates={} added={} merged={} duplicate_paths={} "
+             "hidden_paths={} hidden_identities={} build_failures={} "
+             "pruned_directories={} unreadable_folders={} scan_error='{}'",
+             xe::strip_pii(root.path.string()), BoolForLog(root.is_external), candidate_files,
+             added_games, merged_games, duplicate_paths, hidden_paths, hidden_identities,
+             build_failures, walk.folders_pruned, walk.folder_errors,
              walk.last_error ? walk.last_error.message() : "none");
+      if (root.is_external) {
+        const auto ms = [](std::chrono::steady_clock::duration duration) {
+          return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
+        };
+        XELOGI(
+            "iOS library scan: linked folder ({}, {}) listed {} folders in {} ms: {} entries ({} "
+            "folders, {} files), {} folders skipped, {} game "
+            "folders, {} candidates, {} games, {} duplicates, {} hidden, {} not a game, {} "
+            "unreadable folders, last error '{}'",
+            root.is_network_share ? "network" : "local", deep ? "deeper folders" : "top",
+            walk.folders_listed, ms(std::chrono::steady_clock::now() - walk_start),
+            walk.entries_seen, walk.folders_seen, walk.files_seen, walk.folders_pruned,
+            walk.game_folders, candidate_files, added_games + merged_games, duplicate_paths,
+            hidden_paths + hidden_identities, build_failures, walk.folder_errors,
+            walk.last_error ? walk.last_error.message() : "none");
+      }
     }
   }
 
@@ -1948,21 +2610,38 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
 
   SortDiscoveredGames(&games);
   XELOGI("iOS library scan: complete games={}", games.size());
+  XELOGI("iOS library scan: listed {} folders; of {} game files, {} read, {} unchanged",
+         folders_listed, files_seen.size(), files_read, files_unchanged);
+  numbers->folders_listed = folders_listed;
+  numbers->game_files = files_seen.size();
+  numbers->files_read = files_read;
+  numbers->files_unchanged = files_unchanged;
+  if (!stop && !*share_failed) {
+    // Every file was listed: forget the ones that are gone.
+    files->KeepOnly(files_seen);
+  }
   return games;
 }
 
 void AddMissingIOSGames(const std::vector<IOSDiscoveredGame>& from,
                         std::vector<IOSDiscoveredGame>* games) {
-  std::set<uint32_t> title_ids;
+  std::map<uint32_t, size_t> title_ids;
   std::set<std::filesystem::path> paths;
-  for (const IOSDiscoveredGame& game : *games) {
-    title_ids.insert(game.title_id);
-    paths.insert(game.path);
+  for (size_t i = 0; i < games->size(); ++i) {
+    title_ids.emplace((*games)[i].title_id, i);
+    paths.insert((*games)[i].path);
   }
   for (const IOSDiscoveredGame& game : from) {
-    if (!paths.contains(game.path) && !(game.title_id && title_ids.contains(game.title_id))) {
-      games->push_back(game);
+    if (paths.contains(game.path)) {
+      continue;
     }
+    // A scan that stopped early can have found only some of a game's discs, so
+    // the ones it missed are kept with them.
+    if (auto found = title_ids.find(game.title_id); game.title_id && found != title_ids.end()) {
+      MergeDiscoveredGameDisc(&(*games)[found->second], game);
+      continue;
+    }
+    games->push_back(game);
   }
 }
 
@@ -1979,7 +2658,7 @@ static std::vector<IOSDiscoveredGame> GamesAScanMissed(bool only_network) {
   }
   std::vector<IOSDiscoveredGame> missed = LoadCachedIOSGameLibrary();
   std::erase_if(missed, [&](const IOSDiscoveredGame& game) {
-    if (only_network && !IsIOSNetworkSharePath(game.path)) {
+    if (only_network && !IsIOSSlowLibraryPath(game.path)) {
       return true;
     }
     const std::string path = StableExternalLibraryPath(ToNSString(game.path.string()));
@@ -1990,35 +2669,136 @@ static std::vector<IOSDiscoveredGame> GamesAScanMissed(bool only_network) {
   return missed;
 }
 
-std::vector<IOSDiscoveredGame> ScanIOSGameLibrary(
-    NSDictionary* title_name_cache, const std::atomic<bool>& stop, bool* complete,
-    const std::function<void(const std::vector<IOSDiscoveredGame>&)>& progress) {
+std::vector<IOSDiscoveredGame> ScanIOSGameLibrary(NSDictionary* title_name_cache,
+                                                  const std::atomic<bool>& stop, bool* complete,
+                                                  const IOSGameLibraryScanProgress& progress) {
   std::vector<IOSDiscoveredGame> games;
+  const auto scan_start = std::chrono::steady_clock::now();
+  // What the last scan read from each file; only new and changed files are read.
+  ScanFileMemo files = LoadScanFileMemo();
+  const size_t memo_files = files.known().size();
+  // A server's folders whose date says nothing in them changed aren't listed again
+  // (IOSLibraryFolderMemo), except once a day, when every folder is listed: a change the dates
+  // don't show (a game copied over another in place) is found by then at the latest.
+  int64_t listed_all_at = 0;
+  IOSLibraryFolderMemo folders = LoadScanFolderMemo(&listed_all_at);
+  const int64_t now_seconds = static_cast<int64_t>(std::time(nullptr));
+  bool list_everything = false;
+  {
+    std::lock_guard<std::mutex> lock(g_list_again_mutex);
+    list_everything = std::exchange(g_list_everything_again, false);
+    for (const std::filesystem::path& folder : g_folders_to_list_again) {
+      folders.Forget(folder);
+    }
+    g_folders_to_list_again.clear();
+  }
+  folders.set_keep_file(
+      [](const IOSLibraryWalkEntry& file) { return IsLibraryGameFile(file.path); });
+  const bool trust_dates = !list_everything && !folders.known().empty() && listed_all_at > 0 &&
+                           now_seconds - listed_all_at < kListAllFoldersEvery.count() &&
+                           now_seconds >= listed_all_at;
+  LibraryScanNumbers numbers;
+  numbers.start = scan_start;
+  numbers.stuck_at_start = AllStuckIOSLibraryIOCalls();
+  const std::time_t start_time = std::time(nullptr);
+  size_t found_ms = 0;
+  size_t deep_ms = 0;
   // The pool drains the security-scope holders created by the scan, so every
   // scope starts and stops on the thread that ran it.
   @autoreleasepool {
     bool share_failed = false;
-    games = ScanIOSGameLibraryImpl(title_name_cache, stop, &share_failed, progress);
-    // Show what was found, then read the names games give themselves.
-    if (progress && !stop) {
-      progress(games);
-    }
-    ReadIOSGameOwnNames(&games, stop);
+    games = ScanIOSGameLibraryImpl(title_name_cache, stop, &share_failed, progress, &files,
+                                   &folders, trust_dates, &numbers);
+    // The games near the top were shown at found_ms (see ScanIOSGameLibraryImpl). The names
+    // games give themselves are read after the scan, behind everything else (FillIOSGameNames).
+    found_ms = static_cast<size_t>(numbers.found_ms);
+    deep_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - scan_start)
+                  .count();
+    XELOGI("iOS library scan: found {} games in {} ms, the deeper folders walked by {} ms",
+           games.size(), found_ms, deep_ms);
     // Refresh the cached folder availability while still off the main thread.
     ListIOSExternalLibraryLocations();
     const bool stopped = stop;
     *complete = !stopped && !share_failed;
     if (!*complete) {
       const size_t found = games.size();
-      AddMissingIOSGames(GamesAScanMissed(!stopped), &games);
+      AddMissingIOSGames(GamesAScanMissed(!stopped && !numbers.local_root_stalled), &games);
       SortDiscoveredGames(&games);
       XELOGI("iOS library scan: {}: found {} games, kept {} from the last scan",
-             stopped ? "stopped early" : "a network folder couldn't be read", found,
+             stopped ? "stopped early" : "a folder couldn't be read", found,
              games.size() - found);
     }
   }
-  SaveCachedIOSGameLibrary(games);
+  if (*complete) {
+    folders.KeepOnlySeen();
+    if (!trust_dates) {
+      listed_all_at = now_seconds;
+    }
+  }
+  SaveCachedIOSGameLibrary(games, files, folders, listed_all_at);
+  const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - scan_start)
+                            .count();
+  XELOGI("iOS library scan: took {} ms for {} games", total_ms, games.size());
+  // kind: cold (nothing remembered), unchanged (no file read), changed, or how it ended early.
+  // calls: the app's calls to the folders (listings, file reads, probes); a reconnect after the
+  // share's own cache was dropped costs the server more requests per call.
+  char start_text[16] = {};
+  char end_text[16] = {};
+  const std::time_t end_time = std::time(nullptr);
+  std::strftime(start_text, sizeof(start_text), "%H:%M:%S", std::localtime(&start_time));
+  std::strftime(end_text, sizeof(end_text), "%H:%M:%S", std::localtime(&end_time));
+  const char* kind = stop                    ? "stopped"
+                     : !complete || !*complete ? "failed"
+                     : !memo_files           ? "cold"
+                     : !numbers.files_read   ? "unchanged"
+                                             : "changed";
+  XELOGI("LibraryScan: kind={} start={} end={} ms={} found_ms={} games={} roots={} net_roots={} "
+         "folders={} entries={} game_files={} read={} unchanged={} calls={} timeouts={} "
+         "probes={}/{} stuck_before={} stuck_now={} remembered={} at_once={} walk_ms={} "
+         "reads_after_ms={} after_ms={} access_ms={:.1f} list_avg_ms={:.1f} read_avg_ms={:.1f} "
+         "skipped_by_date={} listed_all={} deep_ms={} deferred={} not_games={}",
+         kind, start_text, end_text, total_ms, found_ms, games.size(), numbers.roots,
+         numbers.network_roots, numbers.folders_listed, numbers.entries_listed,
+         numbers.game_files, numbers.files_read, numbers.files_unchanged,
+         numbers.folders_listed + numbers.files_read + numbers.probes, numbers.timeouts,
+         numbers.probes_answered, numbers.probes, numbers.stuck_at_start,
+         AllStuckIOSLibraryIOCalls(), memo_files, ServerListingsAtOnce(), numbers.walk_ms,
+         numbers.reads_after_walk_ms, total_ms - static_cast<int64_t>(found_ms),
+         numbers.access_us / 1000.0,
+         *numbers.lists ? *numbers.list_us / 1000.0 / *numbers.lists : 0.0,
+         *numbers.reads ? *numbers.read_us / 1000.0 / *numbers.reads : 0.0,
+         numbers.folders_skipped_by_date, trust_dates ? 0 : 1, deep_ms, numbers.folders_deferred,
+         numbers.folders_not_games);
   return games;
+}
+
+size_t FillIOSGameNames(const std::vector<IOSDiscoveredGame>& games,
+                        const std::atomic<bool>& stop,
+                        const std::function<void(const IOSDiscoveredGame& named)>& on_named) {
+  // This device's games first: their files answer quickly.
+  size_t reads = FillIOSLocalGameNames(games, stop, on_named);
+  std::vector<IOSServerGameFile> server_games;
+  bool any = false;
+  for (const IOSDiscoveredGame& game : games) {
+    any |= IsIOSSlowLibraryPath(game.path) &&
+           game.title_source < xe::app::GameTitleSource::kTitleDatabase;
+  }
+  if (!any || stop) {
+    return reads;
+  }
+  ScanFileMemo files = LoadScanFileMemo();
+  for (const IOSDiscoveredGame& game : games) {
+    if (!IsIOSSlowLibraryPath(game.path)) {
+      continue;
+    }
+    auto found = files.known().find(game.path);
+    if (found != files.known().end()) {
+      server_games.push_back({game, found->second.size, found->second.modified_ns});
+    }
+  }
+  return reads + FillIOSServerGameNames(server_games, stop, on_named);
 }
 
 // See xe::filesystem::LostFileHandler.
