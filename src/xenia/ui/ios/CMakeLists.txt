@@ -96,8 +96,6 @@ target_sources(xenia-ui-ios PRIVATE
   launcher/ios_game_compatibility_cells.mm
   launcher/ios_game_compatibility_discussion_controller.h
   launcher/ios_game_compatibility_discussion_controller.mm
-  launcher/ios_game_compatibility_hero_view.h
-  launcher/ios_game_compatibility_hero_view.mm
   launcher/ios_game_compatibility_view_controller.h
   launcher/ios_game_compatibility_view_controller.mm
   launcher/ios_game_actions_view_controller.h

@@ -1214,8 +1214,7 @@
 /* settings hub view controller: title */
 "Community" = "Community";
 
-/* game compatibility hero view: title
-   game compatibility view controller: title
+/* game compatibility view controller: title
    game page: compatibility status line
    game page: row */
 "Compatibility" = "Compatibility";
@@ -3565,9 +3564,6 @@
 /* Toast: there is no saved layout to rename */
 "No saved local layouts to rename." = "No saved local layouts to rename.";
 
-/* game compatibility hero view: title */
-"No title ID available" = "No title ID available";
-
 /* game content view controller: empty title */
 "No Updates or Add-ons" = "No Updates or Add-ons";
 
@@ -4124,9 +4120,6 @@
 
 /* Pause menu row */
 "Performance Overlay" = "Performance Overlay";
-
-/* game compatibility hero: performance pill */
-"Performance: %@" = "Performance: %@";
 
 /* settings hub view controller: title */
 "Performs this settings action." = "Performs this settings action.";
@@ -5963,9 +5956,6 @@
 /* compat report cells: label text */
 "Title ID" = "Title ID";
 
-/* game compatibility hero view: title */
-"Title ID %08X" = "Title ID %08X";
-
 /* Alert message; %08X is the title ID in hexadecimal */
 "Title ID %08X was not found in Library." = "Title ID %08X was not found in Library.";
 
@@ -6206,9 +6196,6 @@
 /* Blocked players: a row with no name */
 "Unknown Player" = "Unknown Player";
 
-/* game compatibility hero view: title */
-"Unknown Title" = "Unknown Title";
-
 /* launcher overlay view: on a Dashboard tile's art, a system software version that can't be read
    system software view controller: a version that can't be read */
 "Unknown Version" = "Unknown Version";
@@ -6270,8 +6257,7 @@
 /* settings hub view controller: footer of the Online Features switch */
 "Update checks, cover art, compatibility data, discussions and reports, System Link over the internet, and which game you're playing (counted without your name or device). Games still run with this off. Turning this on doesn't turn on Share Diagnostics." = "Update checks, cover art, compatibility data, discussions and reports, System Link over the internet, and which game you're playing (counted without your name or device). Games still run with this off. Turning this on doesn't turn on Share Diagnostics.";
 
-/* compatibility: header; %@ is a date
-   game compatibility hero view: label text */
+/* compatibility: header; %@ is a date */
 "Updated %@" = "Updated %@";
 
 /* settings hub view controller: label text */
