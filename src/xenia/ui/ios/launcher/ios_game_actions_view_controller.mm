@@ -1608,18 +1608,23 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
                                                    count:shown_children_[open].count]];
   }
   __block NSInteger heading_row = NSNotFound;
-  __block NSArray<NSIndexPath*>* paths = nil;
+  const NSUInteger count = children.count;
   [table_view_ performBatchUpdates:^{
     [shown_children_ removeObjectsForKeys:closing];
     [table_view_ deleteRowsAtIndexPaths:removed withRowAnimation:UITableViewRowAnimationFade];
     heading_row = [self tableRowForAction:action];
     if (!shown) {
       shown_children_[@(action)] = children;
-      paths = [self childPathsFromRow:heading_row count:children.count];
-      [table_view_ insertRowsAtIndexPaths:paths withRowAnimation:UITableViewRowAnimationFade];
+      [table_view_ insertRowsAtIndexPaths:[self childPathsFromRow:heading_row count:count]
+                         withRowAnimation:UITableViewRowAnimationFade];
     }
   }
-                        completion:nil];
+                        completion:^(BOOL) {
+                          // After the rows have their real heights, or the page moves twice.
+                          if (count) {
+                            [self revealHeadingRow:heading_row childCount:count];
+                          }
+                        }];
   // The headings keep their places, so their chevrons and summaries change in place.
   for (NSNumber* closed in closing) {
     if (closed.integerValue != action) {
@@ -1628,19 +1633,32 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
   }
   [self refreshHeadingForAction:action animated:YES];
   [self updateSeparators];
-  if (children.count) {
-    // The rows read under their heading, so it goes to the top when they don't fit.
-    const CGFloat needed = table_view_.estimatedRowHeight * (paths.count + 1);
-    if (needed > CGRectGetHeight(table_view_.bounds) - table_view_.contentInset.bottom) {
-      [table_view_ scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:heading_row inSection:0]
-                         atScrollPosition:UITableViewScrollPositionTop
-                                 animated:YES];
-    } else {
-      [table_view_ scrollToRowAtIndexPath:paths.lastObject
-                         atScrollPosition:UITableViewScrollPositionNone
-                                 animated:YES];
-    }
+}
+
+// Shows the rows just opened under a heading: all of them, or the heading at the top when
+// they don't fit.
+- (void)revealHeadingRow:(NSInteger)heading_row childCount:(NSUInteger)count {
+  const CGFloat needed = table_view_.estimatedRowHeight * (count + 1);
+  if (needed <= CGRectGetHeight(table_view_.bounds) - table_view_.contentInset.bottom) {
+    [table_view_
+        scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:heading_row + NSInteger(count)
+                                                  inSection:0]
+              atScrollPosition:UITableViewScrollPositionNone
+                      animated:YES];
+    return;
   }
+  // Under the page's title bar, which comes in as the page scrolls and covers the top.
+  const CGRect heading =
+      [table_view_ rectForRowAtIndexPath:[NSIndexPath indexPathForRow:heading_row inSection:0]];
+  const CGFloat bar = table_view_.tableHeaderView == header_
+                          ? MAX(CGRectGetMaxY(top_bar_.frame), table_view_.adjustedContentInset.top)
+                          : table_view_.adjustedContentInset.top;
+  const CGFloat bottom =
+      MAX(-table_view_.adjustedContentInset.top,
+          table_view_.contentSize.height - CGRectGetHeight(table_view_.bounds) +
+              table_view_.adjustedContentInset.bottom);
+  [table_view_ setContentOffset:CGPointMake(0.0, MIN(CGRectGetMinY(heading) - bar, bottom))
+                       animated:YES];
 }
 
 // What's open under a heading changed: the rows follow, in place when there are as many.
