@@ -59,15 +59,16 @@ NSString* XeniaBundleValue(NSString* key) {
   return [value isKindOfClass:[NSString class]] ? value : nil;
 }
 
+// The app's own icon is the dark one, and Light is the other choice. AppIconDark, the same
+// picture, was a choice of its own while the app's icon followed the system appearance, and
+// stays for whoever chose it.
 static NSString* const kXeniaAppIconLightName = @"AppIconLight";
 static NSString* const kXeniaAppIconDarkName = @"AppIconDark";
+constexpr NSInteger kXeniaAppIconCount = 2;
 
 NSString* XeniaAppIconNameForRow(NSInteger row) {
   if (row == 1) {
     return kXeniaAppIconLightName;
-  }
-  if (row == 2) {
-    return kXeniaAppIconDarkName;
   }
   return nil;
 }
@@ -76,10 +77,7 @@ NSString* XeniaAppIconTitleForRow(NSInteger row) {
   if (row == 1) {
     return NSLocalizedString(@"Light", @"settings hub view controller: user-visible text");
   }
-  if (row == 2) {
-    return NSLocalizedString(@"Dark", @"settings hub view controller: user-visible text");
-  }
-  return NSLocalizedString(@"Automatic", @"settings hub view controller: user-visible text");
+  return NSLocalizedString(@"Dark", @"settings hub view controller: user-visible text");
 }
 
 NSString* XeniaAppIconSubtitleForRow(NSInteger row) {
@@ -87,11 +85,7 @@ NSString* XeniaAppIconSubtitleForRow(NSInteger row) {
     return NSLocalizedString(@"Use the light icon.",
                              @"settings hub view controller: user-visible text");
   }
-  if (row == 2) {
-    return NSLocalizedString(@"Use the dark icon.",
-                             @"settings hub view controller: user-visible text");
-  }
-  return NSLocalizedString(@"Light or dark, following the system appearance.",
+  return NSLocalizedString(@"Use the dark icon.",
                            @"settings hub view controller: user-visible text");
 }
 
@@ -99,14 +93,10 @@ NSString* XeniaAppIconSymbolForRow(NSInteger row) {
   if (row == 1) {
     return @"sun.max.fill";
   }
-  if (row == 2) {
-    return @"moon.fill";
-  }
-  return @"app.fill";
+  return @"moon.fill";
 }
 
-// The icon itself, small and with the Home Screen's rounded corners. Automatic is the light
-// icon with its lower right half dark, since it follows the system appearance.
+// The icon itself, small and with the Home Screen's rounded corners.
 UIImage* XeniaAppIconPreviewForRow(NSInteger row) {
   UIImage* light = [UIImage imageNamed:@"AppIconPreviewLight"];
   UIImage* dark = [UIImage imageNamed:@"AppIconPreviewDark"];
@@ -121,16 +111,7 @@ UIImage* XeniaAppIconPreviewForRow(NSInteger row) {
     UIBezierPath* shape = [UIBezierPath bezierPathWithRoundedRect:bounds
                                                      cornerRadius:side * 0.2237];
     [shape addClip];
-    [(row == 2 ? dark : light) drawInRect:bounds];
-    if (row == 0) {
-      UIBezierPath* half = [UIBezierPath bezierPath];
-      [half moveToPoint:CGPointMake(side, 0.0)];
-      [half addLineToPoint:CGPointMake(side, side)];
-      [half addLineToPoint:CGPointMake(0.0, side)];
-      [half closePath];
-      [half addClip];
-      [dark drawInRect:bounds];
-    }
+    [(row == 0 ? dark : light) drawInRect:bounds];
     [[UIColor colorWithWhite:0.5 alpha:0.3] setStroke];
     shape.lineWidth = 1.0 / UIScreen.mainScreen.scale;
     [shape stroke];
@@ -138,6 +119,13 @@ UIImage* XeniaAppIconPreviewForRow(NSInteger row) {
 }
 
 BOOL XeniaAppIconNamesEqual(NSString* lhs, NSString* rhs) {
+  // The earlier Dark choice is the app's own icon now.
+  if ([lhs isEqualToString:kXeniaAppIconDarkName]) {
+    lhs = nil;
+  }
+  if ([rhs isEqualToString:kXeniaAppIconDarkName]) {
+    rhs = nil;
+  }
   if (!lhs.length && !rhs.length) {
     return YES;
   }
@@ -460,7 +448,14 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
 }
 
 - (NSInteger)tableView:(UITableView* __unused)tableView numberOfRowsInSection:(NSInteger)section {
-  return section == kAppearanceMotion ? 2 : 3;
+  switch (section) {
+    case kAppearanceMotion:
+      return 2;
+    case kAppearanceIcon:
+      return kXeniaAppIconCount;
+    default:
+      return 3;
+  }
 }
 
 - (NSString*)tableView:(UITableView* __unused)tableView titleForHeaderInSection:(NSInteger)section {
@@ -637,12 +632,11 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
                         }
                         return;
                       }
-                      // Only the checkmarks move, so reload the three rows, not the table.
+                      // Only the checkmarks move, so reload the two rows, not the table.
                       [self.tableView
                           reloadRowsAtIndexPaths:@[
                             [NSIndexPath indexPathForRow:0 inSection:kAppearanceIcon],
                             [NSIndexPath indexPathForRow:1 inSection:kAppearanceIcon],
-                            [NSIndexPath indexPathForRow:2 inSection:kAppearanceIcon],
                           ]
                             withRowAnimation:UITableViewRowAnimationNone];
                       if (on_status_) {

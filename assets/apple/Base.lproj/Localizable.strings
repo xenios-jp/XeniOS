@@ -808,8 +808,7 @@
 /* Toast: automatic StikDebug JIT was turned on */
 "Auto-enable JIT is on." = "Auto-enable JIT is on.";
 
-/* settings hub view controller: user-visible text
-   system software view controller: build choice */
+/* system software view controller: build choice */
 "Automatic" = "Automatic";
 
 /* Gamertag field: message */
@@ -3185,9 +3184,6 @@
 
 /* settings hub view controller: user-visible text */
 "Light" = "Light";
-
-/* settings hub view controller: user-visible text */
-"Light or dark, following the system appearance." = "Light or dark, following the system appearance.";
 
 /* compat report view controller: title */
 "Limit Reached" = "Limit Reached";
