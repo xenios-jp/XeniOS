@@ -29,8 +29,11 @@
 #include "xenia/ui/ios/touch/touch_overlay_edit_history_ios.h"
 #include "xenia/ui/ios/touch/touch_overlay_geometry_ios.h"
 #include "xenia/ui/ios/touch/touch_overlay_style_ios.h"
+#include "xenia/ui/metal/metal_touch_glass.h"
 
 DECLARE_bool(ios_touch_haptics);
+DECLARE_bool(ios_touch_live_glass);
+DECLARE_bool(ios_touch_glass_drawn);
 
 namespace {
 
@@ -142,6 +145,16 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
 @interface XeniaTouchControlsOverlayView () <XeniaTouchOverlayEditChromeIOSDelegate,
                                              XeniaTouchEditCommandBarDelegate,
                                              XeniaTouchUprightAreaProvider>
+
+// Where a control is on screen, and back: anchored layouts by their anchors, others by fractions of
+// the view.
+- (xe::hid::touch::IOSTouchRect)resolveFrame:(const xe::hid::touch::IOSTouchRect&)frame
+                                     control:
+                                         (const xe::hid::touch::IOSTouchControlDefinition&)control;
+- (xe::hid::touch::IOSTouchRect)
+    frameForResolved:(const xe::hid::touch::IOSTouchRect&)resolved
+             control:(const xe::hid::touch::IOSTouchControlDefinition&)control
+       keepAnchorsOf:(const xe::hid::touch::IOSTouchRect*)keep_anchors_of;
 
 - (void)finalizeTouches:(NSSet<UITouch*>*)touches cancelled:(BOOL)cancelled;
 - (BOOL)copySelectedAnalogTuningForPanel:(xe::hid::touch::IOSTouchAnalogTuning*)tuning
@@ -861,6 +874,9 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   XeniaTouchEditCommandBar* edit_command_bar_;
   UIView* edit_resize_handle_;
   UIView* move_knob_;
+  // Upright, under the picture: the dark ground the controls stand on.
+  CALayer* deck_ground_;
+  BOOL touch_glass_publish_pending_;
   CADisplayLink* display_link_;
   std::vector<xe::hid::touch::IOSTouchRect> resolved_control_frames_;
   std::vector<bool> conflicting_control_indices_;
@@ -1071,10 +1087,13 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
 
   move_knob_ = [[UIView alloc] initWithFrame:CGRectZero];
   move_knob_.hidden = YES;
-  move_knob_.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.18];
-  move_knob_.layer.borderWidth = 1.0;
-  move_knob_.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.72].CGColor;
+  xe::ui::XeniaTouchStyleMoveKnob(move_knob_);
   [self addSubview:move_knob_];
+
+  // Without the ground, the space between the picture and the controls upright reads as a hole.
+  deck_ground_ = xe::ui::XeniaTouchNewDeckGroundLayer();
+  deck_ground_.hidden = YES;
+  [self.layer insertSublayer:deck_ground_ atIndex:0];
 
   [self createDisplayLinkIfNeeded];
 
@@ -1402,6 +1421,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   [edit_chrome_ release];
   [edit_safe_area_guide_ release];
   [move_knob_ release];
+  [deck_ground_ release];
   [control_views_ release];
   [super dealloc];
 }
@@ -1583,6 +1603,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   recent_move_vectors_.assign(controls.size(), CGPointZero);
   recent_move_motion_times_.assign(controls.size(), 0.0);
   NSUInteger control_index = 0;
+  [XeniaTouchControlShellView setLiveGlassEnabled:cvars::ios_touch_live_glass];
   for (const auto& control : controls) {
     XeniaTouchControlShellView* shell_view =
         [[XeniaTouchControlShellView alloc] initWithControl:control];
@@ -3032,8 +3053,10 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   [self beginEditLayoutChangeIfNeeded];
   xe::hid::touch::IOSTouchRect& match_active_frame =
       xe::hid::touch::MutableActiveControlFrameForOrientation(match_control, commit_is_portrait);
-  match_active_frame = NormalizedControlFrameFromResolvedFrame(candidate_frame, position_space,
-                                                               size_space, match_control.type);
+  const xe::hid::touch::IOSTouchRect match_anchors = match_active_frame;
+  match_active_frame = [self frameForResolved:candidate_frame
+                                      control:match_control
+                                keepAnchorsOf:&match_anchors];
   const xe::hid::touch::IOSTouchRect committed_match_frame = match_active_frame;
 
   for (TouchCaptureState& capture : active_captures_) {
@@ -3774,8 +3797,8 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   const CGFloat current_distance = std::hypot(point_a.x - point_b.x, point_a.y - point_b.y);
   const float scale =
       std::clamp(static_cast<float>(current_distance / edit_pinch_initial_distance_), 0.45f, 2.75f);
-  xe::hid::touch::IOSTouchRect initial_resolved = ResolveNormalizedControlFrame(
-      edit_pinch_initial_frame_, position_space, size_space, pinch_control.type);
+  xe::hid::touch::IOSTouchRect initial_resolved = [self resolveFrame:edit_pinch_initial_frame_
+                                                             control:pinch_control];
   const float center_x = initial_resolved.x + initial_resolved.width * 0.5f;
   const float center_y = initial_resolved.y + initial_resolved.height * 0.5f;
   xe::hid::touch::IOSTouchRect candidate = initial_resolved;
@@ -3796,8 +3819,9 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   xe::hid::touch::IOSTouchRect& pinch_active_frame =
       xe::hid::touch::MutableActiveControlFrameForOrientation(pinch_control,
                                                               pinch_commit_is_portrait);
-  pinch_active_frame = NormalizedControlFrameFromResolvedFrame(snapped, position_space, size_space,
-                                                               pinch_control.type);
+  pinch_active_frame = [self frameForResolved:snapped
+                                      control:pinch_control
+                                keepAnchorsOf:&edit_pinch_initial_frame_];
   const xe::hid::touch::IOSTouchRect committed_pinch_frame = pinch_active_frame;
 
   UITouch* pinch_touch_a = edit_pinch_touch_a_;
@@ -3930,6 +3954,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   }
 
   editing_controls_enabled_ = enabled;
+  [self applyTouchGlassMode];
   edit_opacity_slider_active_ = NO;
   direct_touch_view_.isAccessibilityElement = !enabled;
   [self resetInteractionState];
@@ -4231,8 +4256,9 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   }
 
   [self beginEditLayoutChangeIfNeeded];
-  xe::hid::touch::IOSTouchRect next_frame = ResolveNormalizedControlFrame(
-      capture.normalized_frame_at_capture, position_space, size_space, drag_control.type);
+  xe::hid::touch::IOSTouchRect next_frame = [self resolveFrame:capture.normalized_frame_at_capture
+                                                       control:drag_control];
+  const xe::hid::touch::IOSTouchRect captured_resolved = next_frame;
   if (capture.edit_gesture_mode == TouchCaptureState::EditGestureMode::kResize) {
     next_frame.width += static_cast<float>(new_point.x - capture.anchor_point.x);
     next_frame.height += static_cast<float>(new_point.y - capture.anchor_point.y);
@@ -4255,8 +4281,20 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   xe::hid::touch::IOSTouchRect& drag_active_frame =
       xe::hid::touch::MutableActiveControlFrameForOrientation(drag_control,
                                                               drag_commit_is_portrait);
-  drag_active_frame = NormalizedControlFrameFromResolvedFrame(snapped, position_space, size_space,
-                                                              drag_control.type);
+  // A moved control anchors to the corner, edge or middle it is now nearest; the frame it was
+  // picked up at is measured from there too, so the rest of the drag continues from it.
+  drag_active_frame = [self
+      frameForResolved:snapped
+               control:drag_control
+         keepAnchorsOf:(capture.edit_gesture_mode == TouchCaptureState::EditGestureMode::kResize
+                            ? &capture.normalized_frame_at_capture
+                            : nullptr)];
+  if (drag_active_frame.anchor_x != capture.normalized_frame_at_capture.anchor_x ||
+      drag_active_frame.anchor_y != capture.normalized_frame_at_capture.anchor_y) {
+    capture.normalized_frame_at_capture = [self frameForResolved:captured_resolved
+                                                         control:drag_control
+                                                   keepAnchorsOf:&drag_active_frame];
+  }
 }
 
 - (void)applyCaptureVisualState {
@@ -4320,7 +4358,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
     delta.y *= scale;
   }
 
-  const CGFloat knob_size = MIN(move_frame.width, move_frame.height) * 0.28f;
+  const CGFloat knob_size = MIN(move_frame.width, move_frame.height) * 0.34f;
   move_knob_.bounds = CGRectMake(0.0f, 0.0f, knob_size, knob_size);
   move_knob_.center =
       CGPointMake(move_capture->anchor_point.x + delta.x, move_capture->anchor_point.y + delta.y);
@@ -4637,6 +4675,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
 
 - (void)setGameplayOverlayVisible:(BOOL)visible animated:(BOOL)animated {
   gameplay_overlay_active_ = visible;
+  [self touchGlassChanged];
 
   if (visible) {
     if (self.hidden) {
@@ -5154,6 +5193,69 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   [self finalizeTouches:touches cancelled:YES];
 }
 
+// Which controls have their glass drawn into the game's picture: all over the picture during play;
+// none in the editor (it moves them every frame) or on the controls' own ground below an upright
+// picture (the ground is drawn over the game view).
+- (void)applyTouchGlassMode {
+  const BOOL drawn =
+      cvars::ios_touch_live_glass && cvars::ios_touch_glass_drawn && !editing_controls_enabled_;
+  const BOOL ground = !deck_ground_.hidden;
+  const CGFloat ground_top = CGRectGetMaxY(_pictureFrame);
+  for (XeniaTouchControlShellView* view in control_views_) {
+    [view setDrawnGlass:drawn && (!ground || CGRectGetMinY(view.frame) < ground_top)];
+  }
+  [self touchGlassChanged];
+}
+
+- (void)touchGlassChanged {
+  if (touch_glass_publish_pending_) {
+    return;
+  }
+  touch_glass_publish_pending_ = YES;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    touch_glass_publish_pending_ = NO;
+    [self publishTouchGlass];
+  });
+}
+
+- (void)publishTouchGlass {
+  UIView* target = self.glassTargetView ?: self.superview;
+  std::vector<xe::ui::metal::TouchGlassPiece> pieces;
+  const CGFloat overlay_alpha = self.alpha;
+  if (target && self.window && !self.hidden && overlay_alpha > 0.01 && gameplay_overlay_active_) {
+    for (XeniaTouchControlShellView* view in control_views_) {
+      CGRect rect;
+      CGFloat radius, shade;
+      if (![view drawnGlassRect:&rect radius:&radius shade:&shade inView:target]) {
+        continue;
+      }
+      const CGFloat alpha = view.alpha * overlay_alpha;
+      if (alpha <= 0.01) {
+        continue;
+      }
+      pieces.push_back({float(rect.origin.x), float(rect.origin.y), float(rect.size.width),
+                        float(rect.size.height), float(radius), float(alpha), float(shade)});
+    }
+  }
+  const CGSize size = target ? target.bounds.size : CGSizeZero;
+  xe::ui::metal::TouchGlass::Get().Set(float(size.width), float(size.height), std::move(pieces));
+}
+
+- (void)setHidden:(BOOL)hidden {
+  [super setHidden:hidden];
+  [self touchGlassChanged];
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+  [super setAlpha:alpha];
+  [self touchGlassChanged];
+}
+
+- (void)didMoveToWindow {
+  [super didMoveToWindow];
+  [self touchGlassChanged];
+}
+
 - (void)setPictureFrame:(CGRect)pictureFrame {
   if (CGRectEqualToRect(_pictureFrame, pictureFrame)) {
     return;
@@ -5162,16 +5264,64 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   [self setNeedsLayout];
 }
 
-- (BOOL)xeniaTouchUsesUprightControlsArea {
-  return runtime_model_ && runtime_model_->layout().portrait_controls_area;
+- (BOOL)xeniaTouchUsesAnchoredPlacement {
+  return runtime_model_ && runtime_model_->layout().anchored_placement;
+}
+
+- (xe::hid::touch::IOSTouchRect)resolveFrame:(const xe::hid::touch::IOSTouchRect&)frame
+                                     control:
+                                         (const xe::hid::touch::IOSTouchControlDefinition&)control {
+  xe::ui::TouchAnchoredSpace anchored;
+  if (xe::ui::TouchAnchoredSpaceForView(self, control.type, &anchored)) {
+    return xe::ui::ResolveAnchoredControlFrame(frame, anchored);
+  }
+  return ResolveNormalizedControlFrame(
+      frame, TouchControlPositionSpaceForControlType(self, control.type),
+      TouchControlSizeSpaceForControlType(self, control.type), control.type);
+}
+
+- (xe::hid::touch::IOSTouchRect)
+    frameForResolved:(const xe::hid::touch::IOSTouchRect&)resolved
+             control:(const xe::hid::touch::IOSTouchControlDefinition&)control
+       keepAnchorsOf:(const xe::hid::touch::IOSTouchRect*)keep_anchors_of {
+  xe::ui::TouchAnchoredSpace anchored;
+  if (xe::ui::TouchAnchoredSpaceForView(self, control.type, &anchored)) {
+    return xe::ui::AnchoredControlFrameFromResolvedFrame(resolved, anchored, control.type,
+                                                         keep_anchors_of);
+  }
+  return NormalizedControlFrameFromResolvedFrame(
+      resolved, TouchControlPositionSpaceForControlType(self, control.type),
+      TouchControlSizeSpaceForControlType(self, control.type), control.type);
 }
 
 - (CGRect)xeniaTouchPictureFrame {
   return _pictureFrame;
 }
 
+- (void)layoutDeckGround {
+  const CGRect bounds = self.bounds;
+  const CGFloat top = CGRectGetMaxY(_pictureFrame);
+  const BOOL show = [self xeniaTouchUsesAnchoredPlacement] &&
+                    bounds.size.height > bounds.size.width && !CGRectIsEmpty(_pictureFrame) &&
+                    top < bounds.size.height - 44.0;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  deck_ground_.hidden = !show;
+  if (show) {
+    xe::ui::XeniaTouchLayoutDeckGroundLayer(
+        deck_ground_, CGRectMake(0.0, top, bounds.size.width, bounds.size.height - top),
+        self.traitCollection.displayScale);
+  }
+  [CATransaction commit];
+}
+
 - (void)layoutSubviews {
   [super layoutSubviews];
+  [self layoutDeckGround];
+  // After this layout has placed the controls.
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self applyTouchGlassMode];
+  });
 
   direct_touch_view_.frame = self.bounds;
   direct_touch_view_.isAccessibilityElement = !editing_controls_enabled_;
@@ -5236,8 +5386,9 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
         TouchControlPositionSpaceForControlType(self, control.type);
     xe::hid::touch::IOSTouchLayoutSpace size_space =
         TouchControlSizeSpaceForControlType(self, control.type);
-    xe::hid::touch::IOSTouchRect frame =
-        ResolveNormalizedControlFrame(active_frame, position_space, size_space, control.type);
+    static_cast<void>(position_space);
+    static_cast<void>(size_space);
+    xe::hid::touch::IOSTouchRect frame = [self resolveFrame:active_frame control:control];
     resolved_control_frames_[control_index] = frame;
     control_view.frame = CGRectIntegral(CGRectFromTouchRect(frame));
     if (!editing_controls_enabled_ && control_index == pause_control_index_) {

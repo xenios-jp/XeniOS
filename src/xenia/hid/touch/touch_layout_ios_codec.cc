@@ -406,6 +406,10 @@ void EncodeControlFrame(const IOSTouchRect& rect, toml::table* table) {
   table->insert_or_assign("y", rect.y);
   table->insert_or_assign("width", rect.width);
   table->insert_or_assign("height", rect.height);
+  if (rect.anchor_x || rect.anchor_y) {
+    table->insert_or_assign("anchor_x", static_cast<int64_t>(rect.anchor_x));
+    table->insert_or_assign("anchor_y", static_cast<int64_t>(rect.anchor_y));
+  }
 }
 
 void ApplyControlFrame(const toml::table& table, IOSTouchRect* rect,
@@ -426,6 +430,14 @@ void ApplyControlFrame(const toml::table& table, IOSTouchRect* rect,
   }
   if (auto value = table["height"].value<double>()) {
     next_rect.height = static_cast<float>(*value);
+  }
+  if (auto value = table["anchor_x"].value<int64_t>()) {
+    next_rect.anchor_x =
+        static_cast<int8_t>(std::clamp<int64_t>(*value, -1, 1));
+  }
+  if (auto value = table["anchor_y"].value<int64_t>()) {
+    next_rect.anchor_y =
+        static_cast<int8_t>(std::clamp<int64_t>(*value, -1, 1));
   }
   *rect = ClampNormalizedRect(next_rect, control_type);
 }
@@ -814,8 +826,8 @@ toml::table EncodeIOSTouchLayoutModel(const IOSTouchLayoutModel& layout) {
   table.insert_or_assign("display_name", layout.display_name);
   table.insert_or_assign("author", layout.author);
   table.insert_or_assign("base_template", layout.base_template);
-  if (layout.portrait_controls_area) {
-    table.insert_or_assign("portrait_controls_area", true);
+  if (layout.anchored_placement) {
+    table.insert_or_assign("anchored_placement", true);
   }
 
   toml::array controls_array;
@@ -908,10 +920,10 @@ bool ApplyIOSTouchLayoutModel(const toml::table& table,
   }
   // A layout that brings its own controls brings their meaning too; without
   // the key, they were saved before the controls area existed.
-  if (auto value = table["portrait_controls_area"].value<bool>()) {
-    layout->portrait_controls_area = *value;
+  if (auto value = table["anchored_placement"].value<bool>()) {
+    layout->anchored_placement = *value;
   } else if (table["controls"].as_array()) {
-    layout->portrait_controls_area = false;
+    layout->anchored_placement = false;
   }
 
   const toml::array* controls_array = table["controls"].as_array();

@@ -296,6 +296,8 @@ bool MirrorIOSTouchLayoutControlHorizontally(IOSTouchLayoutModel* layout,
       MutableActiveControlFrameForOrientation(control, is_portrait);
   active_frame.x =
       std::clamp(1.0f - active_frame.x - active_frame.width, 0.0f, 1.0f);
+  // Anchored layouts measure from the other side now.
+  active_frame.anchor_x = static_cast<int8_t>(-active_frame.anchor_x);
   return true;
 }
 

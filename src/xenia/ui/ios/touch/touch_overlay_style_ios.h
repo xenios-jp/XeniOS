@@ -33,6 +33,14 @@ NSString* XeniaTouchConfiguredControlLabelText(
 NSString* XeniaTouchVisibleControlLabelText(
     const xe::hid::touch::IOSTouchControlDefinition& control, BOOL fallback_to_identifier);
 
+// The ground under the touch controls upright, as in the PlayStation app: near-black ink with the
+// app's colour glowing very faintly from the lower left and the right, and a hairline along the
+// top. Make it once; lay it out over the deck (the screen under the picture) whenever that changes.
+CALayer* XeniaTouchNewDeckGroundLayer();
+void XeniaTouchLayoutDeckGroundLayer(CALayer* ground, CGRect deck, CGFloat display_scale);
+// The thumb drawn under the finger on the move stick.
+void XeniaTouchStyleMoveKnob(UIView* knob);
+
 }  // namespace ui
 }  // namespace xe
 

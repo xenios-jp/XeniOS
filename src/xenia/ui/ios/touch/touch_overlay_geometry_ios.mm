@@ -91,100 +91,193 @@ xe::hid::touch::IOSTouchLayoutSpace TouchSafeAreaSpaceForView(UIView* view) {
   };
 }
 
-void TouchUprightControlsSpaces(CGRect bounds, UIEdgeInsets safe_insets, CGRect picture,
-                                xe::hid::touch::IOSTouchLayoutSpace* position_space,
-                                xe::hid::touch::IOSTouchLayoutSpace* size_space) {
-  const CGFloat width = MAX(bounds.size.width, 1.0);
-  const CGFloat bottom = CGRectGetMaxY(bounds) - safe_insets.bottom;
-  const CGFloat top_limit = CGRectGetMinY(bounds) + safe_insets.top;
-  const CGFloat picture_bottom =
-      CGRectIsEmpty(picture) ? top_limit : MAX(CGRectGetMaxY(picture), top_limit);
-  const CGFloat available = MAX(bottom - picture_bottom, 0.0);
-  // As big as on the reference phone scaled to the screen's width, up to 1.3 times (an iPad's
-  // points are bigger than a phone's), and smaller, down to 0.8 of that, to stay below the
-  // picture. When even that does not fit (a tall picture, a square screen), the controls lie
-  // over the picture's lower part, growing back to full size as the space below shrinks
-  // (a picture filling the whole screen has them at full size, as before).
-  const CGFloat full_scale = MIN(width / kTouchUprightDesignWidth, 1.3);
-  const CGFloat least_scale = 0.8 * full_scale;
-  const CGFloat least_height = kTouchUprightDesignHeight * least_scale;
-  CGFloat scale = full_scale;
-  if (available >= least_height) {
-    scale = MIN(available / kTouchUprightDesignHeight, full_scale);
-  } else {
-    scale = least_scale + (full_scale - least_scale) * (1.0 - available / least_height);
-  }
-  // Room left over spreads the controls a little, then they keep to the bottom.
-  const CGFloat area_height = std::clamp<CGFloat>(available, kTouchUprightDesignHeight * scale,
-                                                  kTouchUprightDesignHeight * scale * 1.15);
-  if (position_space) {
-    *position_space = xe::hid::touch::IOSTouchLayoutSpace{
-        static_cast<float>(CGRectGetMinX(bounds) + safe_insets.left),
-        static_cast<float>(bottom - area_height),
-        static_cast<float>(MAX(width - safe_insets.left - safe_insets.right, 1.0)),
-        static_cast<float>(area_height),
-    };
-  }
-  if (size_space) {
-    *size_space = xe::hid::touch::IOSTouchLayoutSpace{
-        0.0f,
-        0.0f,
-        static_cast<float>(kTouchUprightDesignWidth * scale),
-        static_cast<float>(kTouchUprightDesignHeight * scale),
-    };
-  }
-}
-
-xe::hid::touch::IOSTouchRect TouchUprightAreaFrameFromScreenFrame(
-    const xe::hid::touch::IOSTouchRect& screen_frame) {
-  constexpr float kScreen = static_cast<float>(kTouchUprightDesignScreenHeight);
-  constexpr float kTop = static_cast<float>(kTouchUprightDesignAreaTop);
-  constexpr float kHeight = static_cast<float>(kTouchUprightDesignHeight);
-  return xe::hid::touch::IOSTouchRect{
-      screen_frame.x,
-      (screen_frame.y * kScreen - kTop) / kHeight,
-      screen_frame.width,
-      screen_frame.height * kScreen / kHeight,
-  };
-}
-
 namespace {
 
-// The overlay answers for the controls area: only it knows the layout and where the picture
-// is. Swipe-to-look zones keep the whole screen.
-bool UprightAreaSpacesForView(UIView* view, xe::hid::touch::IOSTouchControlType control_type,
-                              xe::hid::touch::IOSTouchLayoutSpace* position_space,
-                              xe::hid::touch::IOSTouchLayoutSpace* size_space) {
-  if (control_type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone ||
-      !TouchOverlayIsPortraitForView(view) ||
-      ![view conformsToProtocol:@protocol(XeniaTouchUprightAreaProvider)]) {
-    return false;
+// The PlayStation app's unit: about a face button across.
+CGFloat UprightUnit(CGFloat width, CGFloat height) {
+  return std::clamp<CGFloat>(std::min(width / 7.7, height / 8.4), 36.0, 64.0);
+}
+// Sideways the controls fill the safe area's height in 6.2 units (the built-in layouts fit in it),
+// and the unit grows on large screens (Pro Max, an unfolded Duo, an iPad) up to 72 points.
+CGFloat SidewaysUnit(CGFloat width, CGFloat height) {
+  return std::clamp<CGFloat>(std::min(height / 6.2, width / 10.0), 44.0, 72.0);
+}
+
+CGFloat AnchorPoint(CGFloat origin, CGFloat extent, int anchor) {
+  return origin + extent * 0.5 * static_cast<CGFloat>(anchor + 1);
+}
+
+int AnchorForCentre(CGFloat centre, CGFloat origin, CGFloat extent) {
+  if (centre < origin + extent / 3.0) {
+    return -1;
   }
-  id<XeniaTouchUprightAreaProvider> provider = (id<XeniaTouchUprightAreaProvider>)view;
-  if (![provider xeniaTouchUsesUprightControlsArea]) {
-    return false;
+  if (centre > origin + extent * 2.0 / 3.0) {
+    return 1;
   }
-  TouchUprightControlsSpaces(view.bounds, view.safeAreaInsets, [provider xeniaTouchPictureFrame],
-                             position_space, size_space);
-  return true;
+  return 0;
 }
 
 }  // namespace
 
+CGFloat TouchUprightPictureHeightAboveControls(CGRect bounds, UIEdgeInsets safe_insets) {
+  const CGRect safe = UIEdgeInsetsInsetRect(bounds, safe_insets);
+  if (CGRectIsEmpty(safe)) {
+    return 0.0;
+  }
+  // The controls area is 8.4 units high (TouchAnchoredSpaceFor).
+  return MAX(safe.size.height - 8.4 * UprightUnit(safe.size.width, CGFLOAT_MAX), 0.0);
+}
+
+TouchAnchoredSpace TouchAnchoredSpaceFor(CGRect bounds, UIEdgeInsets safe_insets, CGRect picture,
+                                         bool portrait) {
+  TouchAnchoredSpace space;
+  space.bounds = bounds;
+  const CGRect safe = UIEdgeInsetsInsetRect(bounds, safe_insets);
+  if (CGRectIsEmpty(safe)) {
+    return space;
+  }
+  if (!portrait) {
+    space.area = safe;
+    space.unit = SidewaysUnit(safe.size.width, safe.size.height);
+    space.ref_unit = SidewaysUnit(kTouchSidewaysRefWidth, kTouchSidewaysRefHeight);
+    space.ref_width = kTouchSidewaysRefWidth;
+    space.ref_height = kTouchSidewaysRefHeight;
+    return space;
+  }
+  // Upright: the space below the picture. Too little of it (a tall picture, a square screen) and
+  // the controls lie over the picture's lower part instead, growing back to their full size as the
+  // space shrinks, so a picture filling the screen has them as big as the screen's width allows.
+  const CGFloat bottom = CGRectGetMaxY(safe);
+  const CGFloat deck_top = CGRectIsEmpty(picture)
+                               ? CGRectGetMinY(safe)
+                               : MAX(CGRectGetMaxY(picture), CGRectGetMinY(safe));
+  const CGFloat deck = MAX(bottom - deck_top, 0.0);
+  const CGFloat width_unit = UprightUnit(safe.size.width, CGFLOAT_MAX);
+  constexpr CGFloat kLeastUnit = 36.0;
+  constexpr CGFloat kDeckUnits = 8.4;
+  CGFloat unit = UprightUnit(safe.size.width, deck);
+  if (deck / kDeckUnits < kLeastUnit) {
+    const CGFloat t = 1.0 - deck / (kDeckUnits * kLeastUnit);
+    unit = kLeastUnit + (width_unit - kLeastUnit) * t;
+  }
+  const CGFloat area_height = MAX(deck, kDeckUnits * unit);
+  space.area = CGRectMake(CGRectGetMinX(safe), bottom - area_height, safe.size.width, area_height);
+  space.unit = unit;
+  space.ref_unit = UprightUnit(kTouchUprightRefWidth, kTouchUprightRefHeight);
+  space.ref_width = kTouchUprightRefWidth;
+  space.ref_height = kTouchUprightRefHeight;
+  return space;
+}
+
+bool TouchAnchoredSpaceForView(UIView* view, xe::hid::touch::IOSTouchControlType control_type,
+                               TouchAnchoredSpace* space) {
+  if (!view || control_type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone ||
+      ![view conformsToProtocol:@protocol(XeniaTouchUprightAreaProvider)]) {
+    return false;
+  }
+  id<XeniaTouchUprightAreaProvider> provider = (id<XeniaTouchUprightAreaProvider>)view;
+  if (![provider xeniaTouchUsesAnchoredPlacement]) {
+    return false;
+  }
+  if (space) {
+    *space = TouchAnchoredSpaceFor(view.bounds, view.safeAreaInsets, [provider xeniaTouchPictureFrame],
+                                   TouchOverlayIsPortraitForView(view));
+  }
+  return true;
+}
+
+xe::hid::touch::IOSTouchRect ResolveAnchoredControlFrame(const xe::hid::touch::IOSTouchRect& frame,
+                                                         const TouchAnchoredSpace& space) {
+  if (CGRectIsEmpty(space.area) || space.unit <= 0.0) {
+    return {};
+  }
+  const CGFloat s = space.scale();
+  const CGFloat width = frame.width * space.ref_width * s;
+  const CGFloat height = frame.height * space.ref_height * s;
+  const CGFloat ref_cx = (frame.x + frame.width * 0.5) * space.ref_width;
+  const CGFloat ref_cy = (frame.y + frame.height * 0.5) * space.ref_height;
+  CGFloat cx = AnchorPoint(CGRectGetMinX(space.area), space.area.size.width, frame.anchor_x) +
+               (ref_cx - AnchorPoint(0.0, space.ref_width, frame.anchor_x)) * s;
+  CGFloat cy = AnchorPoint(CGRectGetMinY(space.area), space.area.size.height, frame.anchor_y) +
+               (ref_cy - AnchorPoint(0.0, space.ref_height, frame.anchor_y)) * s;
+  // Never off the glass, whatever screen the layout was made on.
+  const CGRect b = space.bounds;
+  cx = std::clamp<CGFloat>(cx, CGRectGetMinX(b) + MIN(width, b.size.width) * 0.5,
+                           MAX(CGRectGetMaxX(b) - width * 0.5, CGRectGetMidX(b)));
+  cy = std::clamp<CGFloat>(cy, CGRectGetMinY(b) + MIN(height, b.size.height) * 0.5,
+                           MAX(CGRectGetMaxY(b) - height * 0.5, CGRectGetMidY(b)));
+  xe::hid::touch::IOSTouchRect result;
+  result.x = static_cast<float>(cx - width * 0.5);
+  result.y = static_cast<float>(cy - height * 0.5);
+  result.width = static_cast<float>(width);
+  result.height = static_cast<float>(height);
+  return result;
+}
+
+xe::hid::touch::IOSTouchRect AnchoredControlFrameFromResolvedFrame(
+    const xe::hid::touch::IOSTouchRect& resolved, const TouchAnchoredSpace& space,
+    xe::hid::touch::IOSTouchControlType control_type,
+    const xe::hid::touch::IOSTouchRect* keep_anchors_of) {
+  if (CGRectIsEmpty(space.area) || space.unit <= 0.0) {
+    return {};
+  }
+  const CGFloat s = space.scale();
+  const CGFloat cx = resolved.x + resolved.width * 0.5;
+  const CGFloat cy = resolved.y + resolved.height * 0.5;
+  xe::hid::touch::IOSTouchRect frame;
+  frame.anchor_x = static_cast<int8_t>(
+      keep_anchors_of ? keep_anchors_of->anchor_x
+                      : AnchorForCentre(cx, CGRectGetMinX(space.area), space.area.size.width));
+  frame.anchor_y = static_cast<int8_t>(
+      keep_anchors_of ? keep_anchors_of->anchor_y
+                      : AnchorForCentre(cy, CGRectGetMinY(space.area), space.area.size.height));
+  const CGFloat ref_cx =
+      AnchorPoint(0.0, space.ref_width, frame.anchor_x) +
+      (cx - AnchorPoint(CGRectGetMinX(space.area), space.area.size.width, frame.anchor_x)) / s;
+  const CGFloat ref_cy =
+      AnchorPoint(0.0, space.ref_height, frame.anchor_y) +
+      (cy - AnchorPoint(CGRectGetMinY(space.area), space.area.size.height, frame.anchor_y)) / s;
+  frame.width = static_cast<float>(resolved.width / (space.ref_width * s));
+  frame.height = static_cast<float>(resolved.height / (space.ref_height * s));
+  frame.x = static_cast<float>(ref_cx / space.ref_width) - frame.width * 0.5f;
+  frame.y = static_cast<float>(ref_cy / space.ref_height) - frame.height * 0.5f;
+  return ClampNormalizedControlFrame(frame, control_type);
+}
+
+xe::hid::touch::IOSTouchRect TouchAnchoredReferenceFrame(bool portrait, int anchor_x, int anchor_y,
+                                                         float x, float y, float width,
+                                                         float height) {
+  const CGFloat ref_width = portrait ? kTouchUprightRefWidth : kTouchSidewaysRefWidth;
+  const CGFloat ref_height = portrait ? kTouchUprightRefHeight : kTouchSidewaysRefHeight;
+  const CGFloat unit =
+      portrait ? UprightUnit(ref_width, ref_height) : SidewaysUnit(ref_width, ref_height);
+  const CGFloat cx = AnchorPoint(0.0, ref_width, anchor_x) + x * unit;
+  const CGFloat cy = AnchorPoint(0.0, ref_height, anchor_y) + y * unit;
+  xe::hid::touch::IOSTouchRect frame;
+  frame.width = static_cast<float>(width * unit / ref_width);
+  frame.height = static_cast<float>(height * unit / ref_height);
+  frame.x = static_cast<float>(cx / ref_width) - frame.width * 0.5f;
+  frame.y = static_cast<float>(cy / ref_height) - frame.height * 0.5f;
+  frame.anchor_x = static_cast<int8_t>(anchor_x);
+  frame.anchor_y = static_cast<int8_t>(anchor_y);
+  return frame;
+}
+
 xe::hid::touch::IOSTouchLayoutSpace TouchControlPositionSpaceForControlType(
     UIView* view, xe::hid::touch::IOSTouchControlType control_type) {
-  xe::hid::touch::IOSTouchLayoutSpace position_space;
-  if (UprightAreaSpacesForView(view, control_type, &position_space, nullptr)) {
-    return position_space;
-  }
+  static_cast<void>(control_type);
   return TouchLayoutSpaceForView(view);
 }
 
+// Anchored layouts size every control in the screen's unit: the reference area at this screen's
+// scale. The position space stays the whole view (edit snapping and clamping work there).
 xe::hid::touch::IOSTouchLayoutSpace TouchControlSizeSpaceForControlType(
     UIView* view, xe::hid::touch::IOSTouchControlType control_type) {
-  xe::hid::touch::IOSTouchLayoutSpace size_space;
-  if (UprightAreaSpacesForView(view, control_type, nullptr, &size_space)) {
-    return size_space;
+  TouchAnchoredSpace space;
+  if (TouchAnchoredSpaceForView(view, control_type, &space) && space.unit > 0.0) {
+    return xe::hid::touch::IOSTouchLayoutSpace{
+        0.0f, 0.0f, static_cast<float>(space.ref_width * space.scale()),
+        static_cast<float>(space.ref_height * space.scale())};
   }
   return TouchLayoutSpaceForView(view);
 }

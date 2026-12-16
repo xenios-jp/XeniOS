@@ -62,6 +62,10 @@ CGFloat XeniaIOSUprightFillHeight(void) {
   return std::clamp<CGFloat>([defaults doubleForKey:kXeniaIOSUprightFillHeightKey], 0.0, 1.0);
 }
 
+BOOL XeniaIOSUprightFillHeightChosen(void) {
+  return [[NSUserDefaults standardUserDefaults] objectForKey:kXeniaIOSUprightFillHeightKey] != nil;
+}
+
 void XeniaIOSSetUprightFillHeight(CGFloat height) {
   [[NSUserDefaults standardUserDefaults] setDouble:std::clamp<CGFloat>(height, 0.0, 1.0)
                                             forKey:kXeniaIOSUprightFillHeightKey];

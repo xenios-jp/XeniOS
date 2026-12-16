@@ -32,6 +32,9 @@ void XeniaIOSSetScreenFillEnabled(BOOL portrait, BOOL enabled);
 // to the whole screen (1, the default). The game draws at exactly that shape.
 CGFloat XeniaIOSUprightFillHeight(void);
 void XeniaIOSSetUprightFillHeight(CGFloat height);
+// Whether the user has chosen that height; until then the view controller picks one (the
+// picture down to the touch controls when they are in use).
+BOOL XeniaIOSUprightFillHeightChosen(void);
 // The width / height of that picture on an upright screen of `parent` size.
 CGFloat XeniaIOSUprightFillAspect(CGSize parent, CGFloat height);
 // The height choice for a picture `picture_height` points tall on that screen.

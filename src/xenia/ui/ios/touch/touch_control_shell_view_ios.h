@@ -16,6 +16,18 @@
 
 @interface XeniaTouchControlShellView : UIView
 
+// Whether buttons are pieces of the system's live glass (the default) or painted stand-ins.
+// Set before controls are made, or apply their definitions again after.
++ (void)setLiveGlassEnabled:(BOOL)enabled;
+// With it on, the glass is drawn by the presenter into the game's own picture
+// (metal_touch_glass.h) and the shells only keep their outlines and marks.
+- (void)setDrawnGlass:(BOOL)drawn;
+// The glass under this control, in |view|'s points; NO when it has none.
+- (BOOL)drawnGlassRect:(CGRect*)rect
+                radius:(CGFloat*)radius
+                 shade:(CGFloat*)shade
+                inView:(UIView*)view;
+- (void)updateLiveGlass;
 - (instancetype)initWithControl:(const xe::hid::touch::IOSTouchControlDefinition&)control;
 - (void)applyControlDefinition:(const xe::hid::touch::IOSTouchControlDefinition&)control;
 - (void)setBehaviorAnnotationsVisible:(BOOL)visible;

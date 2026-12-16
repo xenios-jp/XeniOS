@@ -129,6 +129,11 @@ struct IOSTouchRect {
   float y = 0.0f;
   float width = 0.0f;
   float height = 0.0f;
+  // In a layout with `anchored_placement`, the edge of the controls area the
+  // control keeps its distance to: -1 leading / top, 0 the middle, 1 trailing /
+  // bottom. Unused otherwise.
+  int8_t anchor_x = 0;
+  int8_t anchor_y = 0;
 };
 
 struct IOSTouchAnalogTuning {
@@ -228,11 +233,13 @@ struct IOSTouchLayoutModel {
   std::string display_name;
   std::string author;
   std::string base_template;
-  // Upright frames are placed in the controls area below the game picture and
-  // sized in one unit for width and height (see TouchUprightControlsSpaces),
-  // instead of across the whole screen. Layouts saved before this keep the old
-  // meaning.
-  bool portrait_controls_area = false;
+  // Frames are fractions of a reference phone's controls area (see
+  // TouchAnchoredSpace), placed on any screen at the same distance from their
+  // anchor edge in units of a button's size, and sized in that unit: a cluster
+  // stays together under the thumb, and nothing is stretched. Upright, the
+  // controls area is the space below the picture. Layouts saved before this
+  // place by fractions of the whole screen.
+  bool anchored_placement = false;
   std::vector<IOSTouchControlDefinition> controls;
 };
 

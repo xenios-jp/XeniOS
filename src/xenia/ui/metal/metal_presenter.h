@@ -163,6 +163,9 @@ class MetalPresenter : public Presenter {
     bool dither = false;
     uint32_t output_width = 0;
     uint32_t output_height = 0;
+    // Where the picture is in the drawable, in its pixels.
+    int32_t output_x = 0;
+    int32_t output_y = 0;
   };
 
   bool LayOutGuestOutput(
@@ -181,6 +184,11 @@ class MetalPresenter : public Presenter {
       const std::vector<GuestOutputPaintFlow::ClearRectangle>& overlay,
       size_t shadow_count, uint32_t drawable_width,
       uint32_t drawable_height) const;
+  // The glass under the touch controls (metal_touch_glass.h), over the picture.
+  bool EnsureTouchGlassPipeline(uint32_t pixel_format);
+  void EncodeTouchGlass(id render_encoder_id, const GuestOutputDraw& draw,
+                        id picture, uint32_t drawable_width,
+                        uint32_t drawable_height, uint32_t drawable_format);
 
   // Metal's blit encoder copyFromTexture:toTexture requires identical pixel
   // formats. The swap surface may be 10-bit or BGRA while the guest output is
@@ -229,6 +237,8 @@ class MetalPresenter : public Presenter {
   uint32_t guest_output_pipeline_format_ = 0;
   id frame_rate_overlay_pipeline_ = nullptr;  // id<MTLRenderPipelineState>
   uint32_t frame_rate_overlay_pipeline_format_ = 0;
+  id touch_glass_pipeline_ = nullptr;  // id<MTLRenderPipelineState>
+  uint32_t touch_glass_pipeline_format_ = 0;
 
   std::unique_ptr<MetalHdrOutput> hdr_;
   std::atomic<bool> hdr_wanted_{false};

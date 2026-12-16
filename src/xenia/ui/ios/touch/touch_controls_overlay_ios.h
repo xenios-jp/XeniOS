@@ -27,6 +27,10 @@ class IOSTouchRuntimeModel;
 @interface XeniaTouchControlsOverlayView : UIView
 
 @property(nonatomic, copy) void (^pauseHandler)(void);
+// The view showing the game's picture: the glass drawn into it is placed in its points.
+@property(nonatomic, assign) UIView* glassTargetView;
+// A control's glass moved, faded or changed (from its shell view).
+- (void)touchGlassChanged;
 @property(nonatomic, copy) void (^doneEditingHandler)(void);
 @property(nonatomic, copy) void (^layoutLibraryHandler)(void);
 @property(nonatomic, copy) void (^layoutLibraryLoadHandler)(NSString* localID);

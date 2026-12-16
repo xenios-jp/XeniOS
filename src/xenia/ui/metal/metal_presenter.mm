@@ -30,6 +30,7 @@
 #include "xenia/gpu/shaders/bytecode/metal/fxaa_extreme_cs.h"
 #include "xenia/ui/metal/metal_provider.h"
 #include "xenia/ui/metal/metal_scene_upscaler.h"
+#include "xenia/ui/metal/metal_touch_glass.h"
 #include "xenia/ui/shaders/bytecode/metal/guest_output_bilinear_dither_ps.h"
 #include "xenia/ui/shaders/bytecode/metal/guest_output_bilinear_ps.h"
 #include "xenia/ui/shaders/bytecode/metal/guest_output_triangle_strip_rect_vs.h"
@@ -285,6 +286,11 @@ void MetalPresenter::Shutdown() {
     frame_rate_overlay_pipeline_ = nullptr;
   }
   frame_rate_overlay_pipeline_format_ = 0;
+  if (touch_glass_pipeline_) {
+    [touch_glass_pipeline_ release];
+    touch_glass_pipeline_ = nullptr;
+  }
+  touch_glass_pipeline_format_ = 0;
   enlarger_.reset();
   for (id& guest_output_texture : guest_output_textures_) {
     if (guest_output_texture) {
@@ -488,6 +494,8 @@ bool MetalPresenter::LayOutGuestOutput(const GuestOutputProperties& guest_output
   draw.constants.rect_offset[1] = 1.0f - float(output_y) * y_to_ndc;
   draw.output_width = output_size.first;
   draw.output_height = output_size.second;
+  draw.output_x = output_x;
+  draw.output_y = output_y;
   guest_output_drawn_size_.store(uint64_t(output_size.first) << 32 | output_size.second,
                                  std::memory_order_relaxed);
   draw.constants.rect_size[0] = float(output_size.first) * x_to_ndc;
@@ -753,6 +761,12 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawe
     if (cvars::metal_presenter_debug_markers) {
       [render_encoder popDebugGroup];
     }
+  }
+
+  // The touch controls' glass, made from the picture under it.
+  if (draw_guest_output && paint_texture) {
+    EncodeTouchGlass(render_encoder, draw, paint_texture, drawable_width, drawable_height,
+                     uint32_t(drawable_texture.pixelFormat));
   }
 
   // The frame rate overlay goes over the guest output, under the UI.
@@ -1290,14 +1304,22 @@ id<MTLRenderPipelineState> CreateGuestOutputPipeline(id<MTLDevice> device,
                                                      id<MTLFunction> vertex_function,
                                                      id<MTLFunction> fragment_function,
                                                      MTLPixelFormat pixel_format,
-                                                     const char* label) {
+                                                     const char* label, bool blend = false) {
   if (!device || !vertex_function || !fragment_function) {
     return nil;
   }
   MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
   desc.vertexFunction = vertex_function;
   desc.fragmentFunction = fragment_function;
-  desc.colorAttachments[0].pixelFormat = pixel_format;
+  MTLRenderPipelineColorAttachmentDescriptor* color = desc.colorAttachments[0];
+  color.pixelFormat = pixel_format;
+  if (blend) {
+    color.blendingEnabled = YES;
+    color.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+    color.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    color.sourceAlphaBlendFactor = MTLBlendFactorOne;
+    color.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+  }
 
   NSError* error = nil;
   id<MTLRenderPipelineState> pipeline = [device newRenderPipelineStateWithDescriptor:desc
@@ -1307,6 +1329,31 @@ id<MTLRenderPipelineState> CreateGuestOutputPipeline(id<MTLDevice> device,
            error ? error.localizedDescription.UTF8String : "unknown");
   }
   [desc release];
+  return pipeline;
+}
+
+// From MSL source with the functions <name>_vs and <name>_ps.
+id<MTLRenderPipelineState> CreateSourcePipeline(void* device_ptr, const char* source,
+                                                const char* name, uint32_t pixel_format,
+                                                bool blend) {
+  id<MTLDevice> device = (__bridge id<MTLDevice>)device_ptr;
+  if (!device) {
+    return nil;
+  }
+  NSError* error = nil;
+  id<MTLLibrary> library = [device newLibraryWithSource:@(source) options:nil error:&error];
+  if (!library) {
+    XELOGE("Metal presenter: failed to compile {}: {}", name,
+           error ? error.localizedDescription.UTF8String : "unknown");
+    return nil;
+  }
+  id<MTLFunction> vs = [library newFunctionWithName:[NSString stringWithFormat:@"%s_vs", name]];
+  id<MTLFunction> ps = [library newFunctionWithName:[NSString stringWithFormat:@"%s_ps", name]];
+  [library release];
+  id<MTLRenderPipelineState> pipeline =
+      CreateGuestOutputPipeline(device, vs, ps, MTLPixelFormat(pixel_format), name, blend);
+  [vs release];
+  [ps release];
   return pipeline;
 }
 
@@ -1379,6 +1426,197 @@ fragment float4 xe_frame_rate_overlay_ps(constant float4& color [[buffer(0)]]) {
     [ps release];
   }
   return frame_rate_overlay_pipeline_ != nullptr;
+}
+
+bool MetalPresenter::EnsureTouchGlassPipeline(uint32_t pixel_format) {
+  // A failed pipeline is only retried for another format.
+  if (touch_glass_pipeline_format_ == pixel_format) {
+    return touch_glass_pipeline_ != nullptr;
+  }
+  if (touch_glass_pipeline_) {
+    [touch_glass_pipeline_ release];
+    touch_glass_pipeline_ = nullptr;
+  }
+  touch_glass_pipeline_format_ = pixel_format;
+
+  // One rounded piece of clear glass per instance, in drawable pixels: the picture under it, bent
+  // in towards the middle near the edge as a lens does, a little softened and shaded, with a thin
+  // rim of light that is brightest at the top.
+  static const char kTouchGlassShaderSource[] = R"METAL(
+#include <metal_stdlib>
+using namespace metal;
+
+struct Piece {
+  float4 rect;    // x, y, width, height
+  float4 params;  // corner radius, alpha, shade
+};
+struct Frame {
+  float4 picture;  // where the picture is: x, y, width, height
+  float2 drawable;
+};
+struct VertexOut {
+  float4 position [[position]];
+  float2 pixel;
+  float4 rect [[flat]];
+  float4 params [[flat]];
+};
+
+vertex VertexOut xe_touch_glass_vs(uint vertex_id [[vertex_id]], uint instance [[instance_id]],
+                                   constant Piece* pieces [[buffer(0)]],
+                                   constant Frame& frame [[buffer(1)]]) {
+  Piece piece = pieces[instance];
+  uint corner = vertex_id % 6;
+  float2 offset = float2(corner == 1 || corner >= 4 ? 1.0 : 0.0,
+                         corner == 2 || corner == 3 || corner == 5 ? 1.0 : 0.0);
+  float2 pixel = piece.rect.xy - 1.0 + offset * (piece.rect.zw + 2.0);
+  VertexOut out;
+  out.position = float4(pixel / frame.drawable * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+  out.pixel = pixel;
+  out.rect = piece.rect;
+  out.params = piece.params;
+  return out;
+}
+
+float3 xe_touch_glass_picture(texture2d<float> picture, sampler s, constant Frame& frame,
+                              float2 pixel) {
+  float2 uv = (pixel - frame.picture.xy) / frame.picture.zw;
+  float inside = all(uv >= 0.0) && all(uv <= 1.0) ? 1.0 : 0.0;
+  return picture.sample(s, saturate(uv)).rgb * inside;
+}
+
+fragment float4 xe_touch_glass_ps(VertexOut in [[stage_in]], texture2d<float> picture [[texture(0)]],
+                                  sampler s [[sampler(0)]], constant Frame& frame [[buffer(0)]]) {
+  float2 half_size = in.rect.zw * 0.5;
+  float2 centre = in.rect.xy + half_size;
+  float radius = min(in.params.x, min(half_size.x, half_size.y));
+  float2 from_centre = in.pixel - centre;
+  float2 q = abs(from_centre) - (half_size - radius);
+  float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+  float cover = saturate(0.5 - distance);
+  if (cover <= 0.0) {
+    discard_fragment();
+  }
+  // Outward direction of the nearest edge.
+  float2 normal = q.x > 0.0 || q.y > 0.0 ? max(q, 0.0) : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
+  normal = normalize(normal + 1e-5) * sign(from_centre + 1e-5);
+  float depth = -distance;
+  float band = max(min(half_size.x, half_size.y) * 0.4, 2.0);
+  float bend = pow(1.0 - saturate(depth / band), 2.0);
+  float2 at = in.pixel - normal * bend * band * 0.5;
+  float3 color = xe_touch_glass_picture(picture, s, frame, at) * 0.4;
+  color += xe_touch_glass_picture(picture, s, frame, at + float2(1.5, 0.0)) * 0.15;
+  color += xe_touch_glass_picture(picture, s, frame, at - float2(1.5, 0.0)) * 0.15;
+  color += xe_touch_glass_picture(picture, s, frame, at + float2(0.0, 1.5)) * 0.15;
+  color += xe_touch_glass_picture(picture, s, frame, at - float2(0.0, 1.5)) * 0.15;
+  color = color * (1.0 - in.params.z) + 0.025;
+  float lit = 0.3 + 0.7 * saturate(-normal.y);
+  float rim = saturate(1.0 - abs(depth - 0.8));
+  color += rim * lit * 0.5;
+  color += 0.07 * bend * saturate(-normal.y);
+  return float4(color, cover * in.params.y);
+}
+)METAL";
+
+  NSString* source = [[NSString alloc] initWithUTF8String:kTouchGlassShaderSource];
+  NSError* error = nil;
+  id<MTLLibrary> library = [mtl_device newLibraryWithSource:source options:nil error:&error];
+  [source release];
+  if (!library) {
+    XELOGE("Metal presenter: failed to compile the touch glass: {}",
+           error ? error.localizedDescription.UTF8String : "unknown");
+    return false;
+  }
+  id<MTLFunction> vs = [library newFunctionWithName:@"xe_touch_glass_vs"];
+  id<MTLFunction> ps = [library newFunctionWithName:@"xe_touch_glass_ps"];
+  [library release];
+  if (vs && ps) {
+    MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction = vs;
+    desc.fragmentFunction = ps;
+    MTLRenderPipelineColorAttachmentDescriptor* color = desc.colorAttachments[0];
+    color.pixelFormat = MTLPixelFormat(pixel_format);
+    color.blendingEnabled = YES;
+    color.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+    color.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    color.sourceAlphaBlendFactor = MTLBlendFactorOne;
+    color.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    touch_glass_pipeline_ = [mtl_device newRenderPipelineStateWithDescriptor:desc error:&error];
+    [desc release];
+    if (!touch_glass_pipeline_) {
+      XELOGE("Metal presenter: failed to create the touch glass pipeline: {}",
+             error ? error.localizedDescription.UTF8String : "unknown");
+    }
+  }
+  if (vs) {
+    [vs release];
+  }
+  if (ps) {
+    [ps release];
+  }
+  return touch_glass_pipeline_ != nullptr;
+}
+
+void MetalPresenter::EncodeTouchGlass(id render_encoder_id, const GuestOutputDraw& draw, id picture,
+                                      uint32_t drawable_width, uint32_t drawable_height,
+                                      uint32_t drawable_format) {
+  float view_width, view_height;
+  std::vector<TouchGlassPiece> pieces;
+  TouchGlass::Get().Take(view_width, view_height, pieces);
+  if (pieces.empty() || view_width <= 0.0f || view_height <= 0.0f || !guest_output_sampler_ ||
+      !EnsureTouchGlassPipeline(drawable_format)) {
+    return;
+  }
+  struct Piece {
+    float rect[4];
+    float params[4];
+  };
+  struct Frame {
+    float picture[4];
+    float drawable[2];
+    float padding[2];
+  };
+  const float to_x = float(drawable_width) / view_width;
+  const float to_y = float(drawable_height) / view_height;
+  constexpr size_t kMostPieces = 96;  // setVertexBytes takes under 4 KB.
+  Piece gpu[kMostPieces];
+  size_t count = 0;
+  for (const TouchGlassPiece& piece : pieces) {
+    if (count == kMostPieces || piece.alpha <= 0.0f || piece.width <= 0.0f ||
+        piece.height <= 0.0f) {
+      continue;
+    }
+    gpu[count++] = {{piece.x * to_x, piece.y * to_y, piece.width * to_x, piece.height * to_y},
+                    {piece.corner_radius * std::min(to_x, to_y), std::min(piece.alpha, 1.0f),
+                     piece.shade, 0.0f}};
+  }
+  if (!count) {
+    return;
+  }
+  const Frame frame = {{float(draw.output_x), float(draw.output_y), float(draw.output_width),
+                        float(draw.output_height)},
+                       {float(drawable_width), float(drawable_height)},
+                       {0.0f, 0.0f}};
+  id<MTLRenderCommandEncoder> render_encoder = render_encoder_id;
+  if (cvars::metal_presenter_debug_markers) {
+    [render_encoder pushDebugGroup:@"TouchGlass"];
+  }
+  MTLViewport viewport = {0.0, 0.0, double(drawable_width), double(drawable_height), 0.0, 1.0};
+  [render_encoder setViewport:viewport];
+  MTLScissorRect scissor = {0, 0, drawable_width, drawable_height};
+  [render_encoder setScissorRect:scissor];
+  [render_encoder setRenderPipelineState:touch_glass_pipeline_];
+  [render_encoder setVertexBytes:gpu length:count * sizeof(Piece) atIndex:0];
+  [render_encoder setVertexBytes:&frame length:sizeof(frame) atIndex:1];
+  [render_encoder setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
+  [render_encoder setFragmentTexture:(id<MTLTexture>)picture atIndex:0];
+  [render_encoder setFragmentSamplerState:(id<MTLSamplerState>)guest_output_sampler_ atIndex:0];
+  [render_encoder drawPrimitives:MTLPrimitiveTypeTriangle
+                     vertexStart:0
+                     vertexCount:6
+                   instanceCount:count];
+  if (cvars::metal_presenter_debug_markers) {
+    [render_encoder popDebugGroup];
+  }
 }
 
 bool MetalPresenter::EnsureGuestOutputPaintResources(uint32_t pixel_format) {

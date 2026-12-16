@@ -20,7 +20,7 @@
 
 // A view that shows a touch layout and knows where the game picture is.
 @protocol XeniaTouchUprightAreaProvider <NSObject>
-- (BOOL)xeniaTouchUsesUprightControlsArea;
+- (BOOL)xeniaTouchUsesAnchoredPlacement;
 - (CGRect)xeniaTouchPictureFrame;
 @end
 
@@ -63,23 +63,49 @@ struct TouchEditSnapResult {
 
 CGRect CGRectFromTouchRect(const xe::hid::touch::IOSTouchRect& rect);
 
-// Upright layouts marked `portrait_controls_area` are drawn for a reference
-// phone (402 x 874 points, the 16:9 picture under the status area, the
-// controls in the 552-point area below it) and placed on any screen in the
-// area below the picture: x and y are fractions of that area, width and height
-// fractions of the reference area scaled by one factor, so a circle stays a
-// circle on every screen. `picture` is the game picture in `bounds`.
-constexpr CGFloat kTouchUprightDesignWidth = 402.0;
-constexpr CGFloat kTouchUprightDesignHeight = 552.0;
-constexpr CGFloat kTouchUprightDesignScreenHeight = 874.0;
-constexpr CGFloat kTouchUprightDesignAreaTop = 288.0;
-void TouchUprightControlsSpaces(CGRect bounds, UIEdgeInsets safe_insets, CGRect picture,
-                                xe::hid::touch::IOSTouchLayoutSpace* position_space,
-                                xe::hid::touch::IOSTouchLayoutSpace* size_space);
-// Converts an upright frame authored over the whole reference phone screen to
-// the controls area (for the built-in layouts).
-xe::hid::touch::IOSTouchRect TouchUprightAreaFrameFromScreenFrame(
-    const xe::hid::touch::IOSTouchRect& screen_frame);
+// Layouts marked `anchored_placement` are drawn for a reference phone (402 x 874 points) and placed
+// on any screen the way the PlayStation app places its controls: each control keeps its distance to
+// the corner, edge or middle it is anchored to, in units of about a face button's size, and is
+// sized in that unit. Upright, the controls area is the space below the picture (the reference: 552
+// points under a 16:9 picture); sideways, the safe area (the reference: 750 x 381).
+constexpr CGFloat kTouchUprightRefWidth = 402.0;
+constexpr CGFloat kTouchUprightRefHeight = 552.0;
+constexpr CGFloat kTouchSidewaysRefWidth = 750.0;
+constexpr CGFloat kTouchSidewaysRefHeight = 381.0;
+struct TouchAnchoredSpace {
+  // The controls area on this screen, and the view, which no control leaves.
+  CGRect area = CGRectZero;
+  CGRect bounds = CGRectZero;
+  // Points per unit here and on the reference phone.
+  CGFloat unit = 0.0;
+  CGFloat ref_unit = 1.0;
+  CGFloat ref_width = 1.0;
+  CGFloat ref_height = 1.0;
+  CGFloat scale() const { return unit / ref_unit; }
+};
+// The controls area and unit of a screen: `picture` is the game picture in `bounds`.
+// Upright, how tall a picture starting under the status area can be while the anchored controls
+// keep their full size below it; 0 when the screen has no room for that.
+CGFloat TouchUprightPictureHeightAboveControls(CGRect bounds, UIEdgeInsets safe_insets);
+TouchAnchoredSpace TouchAnchoredSpaceFor(CGRect bounds, UIEdgeInsets safe_insets, CGRect picture,
+                                         bool portrait);
+// For a view that shows an anchored layout (see XeniaTouchUprightAreaProvider); false otherwise,
+// and for swipe-to-look zones, which keep the whole screen.
+bool TouchAnchoredSpaceForView(UIView* view, xe::hid::touch::IOSTouchControlType control_type,
+                               TouchAnchoredSpace* space);
+xe::hid::touch::IOSTouchRect ResolveAnchoredControlFrame(const xe::hid::touch::IOSTouchRect& frame,
+                                                         const TouchAnchoredSpace& space);
+// The frame for a control placed at `resolved`, anchored to the nearest corner, edge or middle
+// (by thirds of the area), or keeping the anchors of `keep_anchors_of` when given.
+xe::hid::touch::IOSTouchRect AnchoredControlFrameFromResolvedFrame(
+    const xe::hid::touch::IOSTouchRect& resolved, const TouchAnchoredSpace& space,
+    xe::hid::touch::IOSTouchControlType control_type,
+    const xe::hid::touch::IOSTouchRect* keep_anchors_of = nullptr);
+// A built-in control authored the PlayStation app's way: centre `x`, `y` units from the anchor,
+// `width` x `height` units, as a frame of the reference phone.
+xe::hid::touch::IOSTouchRect TouchAnchoredReferenceFrame(bool portrait, int anchor_x, int anchor_y,
+                                                         float x, float y, float width,
+                                                         float height);
 bool TouchOverlayIsPortraitForView(UIView* view);
 xe::hid::touch::IOSTouchLayoutSpace TouchLayoutSpaceForView(UIView* view);
 xe::hid::touch::IOSTouchLayoutSpace TouchSafeAreaSpaceForView(UIView* view);

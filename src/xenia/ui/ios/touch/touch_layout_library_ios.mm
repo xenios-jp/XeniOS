@@ -14,6 +14,7 @@
 #include <iterator>
 #include <sstream>
 #include <utility>
+#include <vector>
 
 #include "xenia/config.h"
 #include "xenia/ui/ios/touch/touch_overlay_geometry_ios.h"
@@ -160,27 +161,21 @@ xe::hid::touch::IOSTouchControlDefinition MakeOfficialTouchActionButton(
 void AddTopSystemButtons(xe::hid::touch::IOSTouchLayoutModel* layout, bool beside_dpad = false) {
   using namespace xe::hid::touch;
   AddOfficialTouchControl(
-      layout,
-      MakeOfficialTouchPauseButton(IOSTouchRect{0.040f, 0.045f, 0.120f,
-                                                0.112f}),
+      layout, MakeOfficialTouchPauseButton(IOSTouchRect{0.040f, 0.045f, 0.120f, 0.112f}),
       beside_dpad ? IOSTouchRect{0.385f, 0.500f, 0.100f, 0.058f}
                   : IOSTouchRect{0.055f, 0.500f, 0.180f, 0.058f});
   AddOfficialTouchControl(
       layout,
       MakeOfficialTouchActionButton("back_button", IOSTouchAction::kBack,
-                                    IOSTouchRect{0.390f, 0.045f, 0.080f,
-                                                 0.112f},
-                                    250, IOSTouchTintStyle::kSlate,
-                                    IOSTouchControlShape::kRoundedRect),
+                                    IOSTouchRect{0.390f, 0.045f, 0.080f, 0.112f}, 250,
+                                    IOSTouchTintStyle::kSlate, IOSTouchControlShape::kRoundedRect),
       beside_dpad ? IOSTouchRect{0.490f, 0.503f, 0.095f, 0.052f}
                   : IOSTouchRect{0.300f, 0.503f, 0.100f, 0.052f});
   AddOfficialTouchControl(
       layout,
       MakeOfficialTouchActionButton("start_button", IOSTouchAction::kStart,
-                                    IOSTouchRect{0.495f, 0.045f, 0.085f,
-                                                 0.112f},
-                                    250, IOSTouchTintStyle::kSlate,
-                                    IOSTouchControlShape::kRoundedRect),
+                                    IOSTouchRect{0.495f, 0.045f, 0.085f, 0.112f}, 250,
+                                    IOSTouchTintStyle::kSlate, IOSTouchControlShape::kRoundedRect),
       beside_dpad ? IOSTouchRect{0.590f, 0.503f, 0.100f, 0.052f}
                   : IOSTouchRect{0.410f, 0.503f, 0.105f, 0.052f});
 }
@@ -190,20 +185,16 @@ void AddShoulderPair(xe::hid::touch::IOSTouchLayoutModel* layout, float y = 0.05
   using namespace xe::hid::touch;
   AddOfficialTouchControl(
       layout,
-      MakeOfficialTouchActionButton("left_bumper_button",
-                                    IOSTouchAction::kLeftBumper,
-                                    IOSTouchRect{0.660f, y, 0.085f, 0.112f},
-                                    242, IOSTouchTintStyle::kSky,
-                                    IOSTouchControlShape::kRoundedRect),
+      MakeOfficialTouchActionButton("left_bumper_button", IOSTouchAction::kLeftBumper,
+                                    IOSTouchRect{0.660f, y, 0.085f, 0.112f}, 242,
+                                    IOSTouchTintStyle::kSky, IOSTouchControlShape::kRoundedRect),
       beside_dpad ? IOSTouchRect{0.695f, 0.500f, 0.095f, 0.058f}
                   : IOSTouchRect{0.605f, 0.500f, 0.110f, 0.058f});
   AddOfficialTouchControl(
       layout,
-      MakeOfficialTouchActionButton("right_bumper_button",
-                                    IOSTouchAction::kRightBumper,
-                                    IOSTouchRect{0.765f, y, 0.085f, 0.112f},
-                                    243, IOSTouchTintStyle::kSky,
-                                    IOSTouchControlShape::kRoundedRect),
+      MakeOfficialTouchActionButton("right_bumper_button", IOSTouchAction::kRightBumper,
+                                    IOSTouchRect{0.765f, y, 0.085f, 0.112f}, 243,
+                                    IOSTouchTintStyle::kSky, IOSTouchControlShape::kRoundedRect),
       beside_dpad ? IOSTouchRect{0.800f, 0.500f, 0.100f, 0.058f}
                   : IOSTouchRect{0.785f, 0.500f, 0.110f, 0.058f});
 }
@@ -218,33 +209,26 @@ void AddFaceDiamond(xe::hid::touch::IOSTouchLayoutModel* layout, float center_x,
   AddOfficialTouchControl(
       layout,
       MakeOfficialTouchActionButton("swap_button", IOSTouchAction::kButtonY,
-                                    IOSTouchRect{center_x, center_y - height,
-                                                 width, height},
+                                    IOSTouchRect{center_x, center_y - height, width, height},
                                     base_priority, IOSTouchTintStyle::kAmber),
       IOSTouchRect{0.720f, t, 0.125f, 0.075f});
   AddOfficialTouchControl(
       layout,
       MakeOfficialTouchActionButton("reload_button", IOSTouchAction::kButtonX,
-                                    IOSTouchRect{center_x - width * 0.95f,
-                                                 center_y, width, height},
-                                    base_priority + 1,
-                                    IOSTouchTintStyle::kSky),
+                                    IOSTouchRect{center_x - width * 0.95f, center_y, width, height},
+                                    base_priority + 1, IOSTouchTintStyle::kSky),
       IOSTouchRect{0.610f, t + 0.085f, 0.125f, 0.075f});
   AddOfficialTouchControl(
       layout,
       MakeOfficialTouchActionButton("melee_button", IOSTouchAction::kButtonB,
-                                    IOSTouchRect{center_x + width * 0.95f,
-                                                 center_y, width, height},
-                                    base_priority + 2,
-                                    IOSTouchTintStyle::kRose),
+                                    IOSTouchRect{center_x + width * 0.95f, center_y, width, height},
+                                    base_priority + 2, IOSTouchTintStyle::kRose),
       IOSTouchRect{0.830f, t + 0.085f, 0.125f, 0.075f});
   AddOfficialTouchControl(
       layout,
       MakeOfficialTouchActionButton("jump_button", IOSTouchAction::kButtonA,
-                                    IOSTouchRect{center_x, center_y + height,
-                                                 width, height},
-                                    base_priority + 3,
-                                    IOSTouchTintStyle::kMint),
+                                    IOSTouchRect{center_x, center_y + height, width, height},
+                                    base_priority + 3, IOSTouchTintStyle::kMint),
       IOSTouchRect{0.720f, t + 0.170f, 0.125f, 0.075f});
 }
 
@@ -481,21 +465,15 @@ xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSDrivingLayoutModel() {
   AddShoulderPair(&layout, 0.140f);
   AddOfficialTouchControl(
       &layout,
-      MakeOfficialTouchActionButton("brake_button",
-                                    IOSTouchAction::kLeftTrigger,
-                                    IOSTouchRect{0.580f, 0.620f, 0.170f,
-                                                 0.180f},
-                                    240, IOSTouchTintStyle::kMint,
-                                    IOSTouchControlShape::kRoundedRect),
+      MakeOfficialTouchActionButton("brake_button", IOSTouchAction::kLeftTrigger,
+                                    IOSTouchRect{0.580f, 0.620f, 0.170f, 0.180f}, 240,
+                                    IOSTouchTintStyle::kMint, IOSTouchControlShape::kRoundedRect),
       IOSTouchRect{0.530f, 0.845f, 0.190f, 0.095f});
   AddOfficialTouchControl(
       &layout,
-      MakeOfficialTouchActionButton("throttle_button",
-                                    IOSTouchAction::kRightTrigger,
-                                    IOSTouchRect{0.790f, 0.620f, 0.170f,
-                                                 0.180f},
-                                    244, IOSTouchTintStyle::kCoral,
-                                    IOSTouchControlShape::kRoundedRect),
+      MakeOfficialTouchActionButton("throttle_button", IOSTouchAction::kRightTrigger,
+                                    IOSTouchRect{0.790f, 0.620f, 0.170f, 0.180f}, 244,
+                                    IOSTouchTintStyle::kCoral, IOSTouchControlShape::kRoundedRect),
       IOSTouchRect{0.770f, 0.845f, 0.190f, 0.095f});
   AddFaceDiamond(&layout, 0.760f, 0.390f, 0.064f, 0.112f, 232);
   return layout;
@@ -515,9 +493,7 @@ xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSMinimalStarterLayoutModel() {
   AddOfficialTouchControl(&layout, MakeOfficialTouchLookBackdrop(),
                           IOSTouchRect{0.0f, 0.0f, 1.0f, 1.0f});
   AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchPauseButton(IOSTouchRect{0.040f, 0.050f, 0.110f,
-                                                0.112f}),
+      &layout, MakeOfficialTouchPauseButton(IOSTouchRect{0.040f, 0.050f, 0.110f, 0.112f}),
       IOSTouchRect{0.055f, 0.500f, 0.180f, 0.058f});
   AddOfficialTouchControl(
       &layout,
@@ -537,9 +513,8 @@ xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSMinimalStarterLayoutModel() {
   AddOfficialTouchControl(
       &layout,
       MakeOfficialTouchActionButton("jump_button", IOSTouchAction::kButtonA,
-                                    IOSTouchRect{0.780f, 0.705f, 0.070f,
-                                                 0.120f},
-                                    238, IOSTouchTintStyle::kMint),
+                                    IOSTouchRect{0.780f, 0.705f, 0.070f, 0.120f}, 238,
+                                    IOSTouchTintStyle::kMint),
       IOSTouchRect{0.700f, 0.760f, 0.125f, 0.075f});
   AddOfficialTouchControl(&layout,
                           MakeOfficialTouchActionButton(
@@ -548,6 +523,194 @@ xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSMinimalStarterLayoutModel() {
                               IOSTouchTintStyle::kCoral, IOSTouchControlShape::kRoundedRect, true),
                           IOSTouchRect{0.850f, 0.770f, 0.145f, 0.080f});
   return layout;
+}
+
+// Where the built-in layouts put their controls, the PlayStation app's way: each control's centre
+// so many units (about a face button across) from the corner, edge or middle it keeps to, and its
+// size in units. Upright the units are of the controls area under the picture, 7.7 across; sideways
+// of the safe area, 6.2 high. (anchor x: -1 left, 0 middle, 1 right; anchor y: -1 top, 1 bottom.)
+struct AnchoredPlace {
+  const char* identifier;
+  int anchor_x;
+  int anchor_y;
+  float x;
+  float y;
+  float width;
+  float height;
+};
+
+using AnchoredPlaces = std::vector<AnchoredPlace>;
+
+void AppendPlaces(AnchoredPlaces* places, const AnchoredPlaces& more) {
+  places->insert(places->end(), more.begin(), more.end());
+}
+
+// The face buttons in their diamond about a centre measured from the bottom right corner.
+AnchoredPlaces FaceDiamond(float x, float y, float reach = 0.97f, float size = 1.0f) {
+  return {
+      {"swap_button", 1, 1, x, y - reach, size, size},
+      {"reload_button", 1, 1, x - reach, y, size, size},
+      {"melee_button", 1, 1, x + reach, y, size, size},
+      {"jump_button", 1, 1, x, y + reach, size, size},
+  };
+}
+
+// The D-pad as a cross of four squared keys about a centre measured from the bottom left corner:
+// 2.7 units across upright, 2.4 sideways, where it has to fit between the bumper and the stick.
+AnchoredPlaces DpadCross(float x, float y, bool portrait) {
+  const float across = portrait ? 0.92f : 0.82f, along = portrait ? 0.86f : 0.76f;
+  const float reach = across * 0.5f + along * 0.5f + 0.05f;
+  return {
+      {"dpad_up_button", -1, 1, x, y - reach, across, along},
+      {"dpad_left_button", -1, 1, x - reach, y, along, across},
+      {"dpad_right_button", -1, 1, x + reach, y, along, across},
+      {"dpad_down_button", -1, 1, x, y + reach, across, along},
+  };
+}
+
+// Bumpers in the top corners, Pause between them, Back and Start beside Pause: for layouts that
+// keep the triggers by the thumbs.
+AnchoredPlaces BumperRow(bool portrait) {
+  if (portrait) {
+    constexpr float y = -7.3f;
+    return {
+        {"left_bumper_button", -1, 1, 1.0f, y, 1.5f, 0.9f},
+        {"right_bumper_button", 1, 1, -1.0f, y, 1.5f, 0.9f},
+        {"back_button", 0, 1, -1.33f, y, 1.1f, 0.78f},
+        {"pause_button", 0, 1, 0.0f, y, 1.25f, 0.82f},
+        {"start_button", 0, 1, 1.33f, y, 1.1f, 0.78f},
+    };
+  }
+  return {
+      {"left_bumper_button", -1, -1, 1.1f, 0.68f, 1.6f, 0.9f},
+      {"right_bumper_button", 1, -1, -1.1f, 0.68f, 1.6f, 0.9f},
+      {"pause_button", 0, -1, 0.0f, 0.66f, 1.3f, 0.82f},
+      {"back_button", 0, 1, -0.75f, -0.64f, 1.15f, 0.78f},
+      {"start_button", 0, 1, 0.75f, -0.64f, 1.15f, 0.78f},
+  };
+}
+
+// Triggers outside, bumpers inside, in the top corners; Pause between, Back and Start under it.
+AnchoredPlaces ShoulderRow(bool portrait) {
+  if (portrait) {
+    constexpr float y = -7.3f;
+    return {
+        {"aim_button", -1, 1, 0.9f, y, 1.3f, 0.9f},
+        {"left_bumper_button", -1, 1, 2.3f, y, 1.3f, 0.9f},
+        {"right_bumper_button", 1, 1, -2.3f, y, 1.3f, 0.9f},
+        {"fire_button", 1, 1, -0.9f, y, 1.3f, 0.9f},
+        {"pause_button", 0, 1, 0.0f, y, 1.25f, 0.82f},
+        {"back_button", 0, 1, -0.7f, -6.2f, 1.1f, 0.78f},
+        {"start_button", 0, 1, 0.7f, -6.2f, 1.1f, 0.78f},
+    };
+  }
+  return {
+      {"aim_button", -1, -1, 1.05f, 0.68f, 1.5f, 0.9f},
+      {"left_bumper_button", -1, -1, 2.7f, 0.68f, 1.5f, 0.9f},
+      {"right_bumper_button", 1, -1, -2.7f, 0.68f, 1.5f, 0.9f},
+      {"fire_button", 1, -1, -1.05f, 0.68f, 1.5f, 0.9f},
+      {"pause_button", 0, -1, 0.0f, 0.66f, 1.3f, 0.82f},
+      {"back_button", 0, 1, -0.75f, -0.64f, 1.15f, 0.78f},
+      {"start_button", 0, 1, 0.75f, -0.64f, 1.15f, 0.78f},
+  };
+}
+
+AnchoredPlaces OfficialPlaces(const std::string& id, bool portrait) {
+  AnchoredPlaces places;
+  // Sideways the stick is larger and nearer the corner, where the thumb rests.
+  const AnchoredPlace move = portrait
+                                 ? AnchoredPlace{"move_stick", -1, 1, 1.75f, -1.75f, 2.8f, 2.8f}
+                                 : AnchoredPlace{"move_stick", -1, 1, 1.85f, -1.85f, 3.2f, 3.2f};
+  if (id == kOfficialTouchLayoutFPSCompactLocalID || id == kOfficialTouchLayoutFPSFullLocalID) {
+    // Shooters, as the PlayStation app lays out a pad: the stick and Fire under the thumbs, the
+    // face buttons above Fire, Aim above the stick (or beside it, under the D-pad). Fire and Aim
+    // are upright rounded keys, the shape of a trigger. Sideways Fire sits in the corner and the
+    // face buttons up and in from it, where the thumb reaches them, under the bumper.
+    AppendPlaces(&places, BumperRow(portrait));
+    places.push_back(move);
+    if (portrait) {
+      places.push_back({"fire_button", 1, 1, -1.85f, -1.6f, 1.5f, 1.8f});
+      AppendPlaces(&places, FaceDiamond(-1.85f, -4.45f, 1.05f, 1.12f));
+    } else {
+      places.push_back({"fire_button", 1, 1, -1.2f, -1.3f, 1.5f, 1.8f});
+      AppendPlaces(&places, FaceDiamond(-2.6f, -3.3f, 1.0f, 1.08f));
+    }
+    if (id == kOfficialTouchLayoutFPSFullLocalID) {
+      if (portrait) {
+        places.push_back({"aim_button", -1, 1, 3.6f, -3.15f, 1.1f, 1.3f});
+        AppendPlaces(&places, DpadCross(1.75f, -4.8f, portrait));
+        places.push_back({"left_thumb_button", 0, 1, -0.55f, -0.62f, 0.8f, 0.8f});
+        places.push_back({"right_thumb_button", 0, 1, 0.55f, -0.62f, 0.8f, 0.8f});
+      } else {
+        // Aim above the stick, the D-pad beside it; the left stick click beside Aim, the right one
+        // under RB, clear of Back and Start on a narrow screen.
+        places.push_back({"aim_button", -1, 1, 1.85f, -4.35f, 1.3f, 1.5f});
+        AppendPlaces(&places, DpadCross(4.55f, -2.45f, portrait));
+        places.push_back({"left_thumb_button", -1, 1, 3.6f, -4.3f, 0.8f, 0.8f});
+        places.push_back({"right_thumb_button", 1, -1, -1.1f, 1.75f, 0.8f, 0.8f});
+      }
+    } else {
+      places.push_back({"aim_button", -1, 1, portrait ? 1.75f : 1.85f, portrait ? -4.4f : -4.35f,
+                        1.3f, portrait ? 1.55f : 1.5f});
+    }
+  } else if (id == kOfficialTouchLayoutDrivingLocalID) {
+    AppendPlaces(&places, BumperRow(portrait));
+    places.push_back(move);
+    places.push_back({"brake_button", 1, 1, -3.1f, -1.6f, 1.4f, 2.2f});
+    places.push_back({"throttle_button", 1, 1, -1.25f, -1.85f, 1.6f, 2.7f});
+    if (portrait) {
+      AppendPlaces(&places, FaceDiamond(-1.95f, -4.9f, 0.86f, 0.9f));
+    } else {
+      AppendPlaces(&places, FaceDiamond(-2.6f, -4.1f, 0.72f, 0.75f));
+    }
+  } else if (id == kOfficialTouchLayoutMinimalStarterLocalID) {
+    if (portrait) {
+      places.push_back({"aim_button", -1, 1, 1.05f, -6.3f, 1.5f, 0.9f});
+      places.push_back({"fire_button", 1, 1, -1.05f, -6.3f, 1.5f, 0.9f});
+      places.push_back({"pause_button", 0, 1, 0.0f, -6.3f, 1.25f, 0.82f});
+    } else {
+      places.push_back({"aim_button", -1, -1, 1.1f, 0.68f, 1.6f, 0.9f});
+      places.push_back({"fire_button", 1, -1, -1.1f, 0.68f, 1.6f, 0.9f});
+      places.push_back({"pause_button", 0, -1, 0.0f, 0.66f, 1.3f, 0.82f});
+    }
+    places.push_back(move);
+    places.push_back({"reload_button", 1, 1, -2.95f, -2.75f, 1.2f, 1.2f});
+    places.push_back({"jump_button", 1, 1, -1.8f, -1.65f, 1.3f, 1.3f});
+  } else {
+    // Action / Adventure and Arcade / D-Pad: the shoulders in the corners as on a pad.
+    AppendPlaces(&places, ShoulderRow(portrait));
+    places.push_back(move);
+    if (portrait) {
+      AppendPlaces(&places, FaceDiamond(-1.85f, -2.2f, 1.05f, 1.12f));
+    } else {
+      AppendPlaces(&places, FaceDiamond(-2.1f, -2.15f, 1.05f, 1.1f));
+    }
+  }
+  return places;
+}
+
+void PlaceOfficialTouchLayout(xe::hid::touch::IOSTouchLayoutModel* layout) {
+  const std::string id = layout->base_template;
+  for (bool portrait : {false, true}) {
+    for (const AnchoredPlace& place : OfficialPlaces(id, portrait)) {
+      for (auto& control : layout->controls) {
+        if (control.identifier != place.identifier) {
+          continue;
+        }
+        const xe::hid::touch::IOSTouchRect frame = TouchAnchoredReferenceFrame(
+            portrait, place.anchor_x, place.anchor_y, place.x, place.y, place.width, place.height);
+        if (portrait) {
+          control.portrait_normalized_frame = frame;
+          control.has_portrait_frame = true;
+        } else {
+          control.normalized_frame = frame;
+        }
+      }
+    }
+  }
+  // Every control keeps its own shape and colour: the pad's A, B, X and Y round, the triggers
+  // squared like triggers in mint and coral, an amber Pause.
+  layout->anchored_placement = true;
 }
 
 const IOSTouchOfficialLayoutPreset kOfficialTouchLayoutPresets[] = {
@@ -681,16 +844,7 @@ xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSTouchLayoutModelForLocalID(
   const auto* preset = FindOfficialTouchLayoutPreset(local_id);
   xe::hid::touch::IOSTouchLayoutModel layout =
       preset ? preset->factory() : MakeOfficialIOSFPSCompactLayoutModel();
-  // The upright frames above are written for the whole reference phone screen; shown, they
-  // keep to the area below the picture and keep their shape on every screen.
-  for (auto& control : layout.controls) {
-    if (control.has_portrait_frame &&
-        control.type != xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
-      control.portrait_normalized_frame =
-          TouchUprightAreaFrameFromScreenFrame(control.portrait_normalized_frame);
-    }
-  }
-  layout.portrait_controls_area = true;
+  PlaceOfficialTouchLayout(&layout);
   return layout;
 }
 

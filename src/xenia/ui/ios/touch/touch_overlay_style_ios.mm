@@ -114,5 +114,61 @@ NSString* XeniaTouchVisibleControlLabelText(
   return XeniaTouchDisplayLabel(control, label);
 }
 
+CALayer* XeniaTouchNewDeckGroundLayer() {
+  CALayer* ground = [[CALayer alloc] init];
+  ground.backgroundColor = [UIColor colorWithRed:0.020 green:0.030 blue:0.040 alpha:1.0].CGColor;
+  UIColor* low = [XeniaTheme accent];
+  UIColor* high = [XeniaTheme accentHover];
+  for (NSArray* colours : @[
+         @[
+           (id)[low colorWithAlphaComponent:0.09].CGColor,
+           (id)[low colorWithAlphaComponent:0.0].CGColor
+         ],
+         @[
+           (id)[high colorWithAlphaComponent:0.06].CGColor,
+           (id)[high colorWithAlphaComponent:0.0].CGColor
+         ]
+       ]) {
+    CAGradientLayer* glow = [CAGradientLayer layer];
+    glow.type = kCAGradientLayerRadial;
+    glow.colors = colours;
+    [ground addSublayer:glow];
+  }
+  CALayer* hairline = [CALayer layer];
+  hairline.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.10].CGColor;
+  [ground addSublayer:hairline];
+  return ground;
+}
+
+void XeniaTouchStyleMoveKnob(UIView* knob) {
+  // A faint lit thumb on the glass: a breath of the app's colour, a light rim and a soft shadow.
+  knob.backgroundColor = [[XeniaTheme accent] colorWithAlphaComponent:0.30];
+  knob.layer.borderWidth = 1.5;
+  knob.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.55].CGColor;
+  knob.layer.shadowColor = [UIColor blackColor].CGColor;
+  knob.layer.shadowOpacity = 0.28f;
+  knob.layer.shadowRadius = 6.0;
+  knob.layer.shadowOffset = CGSizeZero;
+}
+
+void XeniaTouchLayoutDeckGroundLayer(CALayer* ground, CGRect deck, CGFloat display_scale) {
+  NSArray<CALayer*>* parts = ground.sublayers;
+  if (parts.count < 3 || deck.size.width <= 0.0 || deck.size.height <= 0.0) {
+    return;
+  }
+  ground.frame = deck;
+  const CGSize size = deck.size;
+  // Centre and reach of each glow, the reach a circle of so many points.
+  const CGFloat glows[2][3] = {{0.08, 0.92, 320.0}, {0.94, 0.72, 290.0}};
+  for (int i = 0; i < 2; ++i) {
+    CAGradientLayer* glow = (CAGradientLayer*)parts[i];
+    glow.frame = CGRectMake(0.0, 0.0, size.width, size.height);
+    glow.startPoint = CGPointMake(glows[i][0], glows[i][1]);
+    glow.endPoint = CGPointMake(glows[i][0] + glows[i][2] / size.width,
+                                glows[i][1] + glows[i][2] / size.height);
+  }
+  parts[2].frame = CGRectMake(0.0, 0.0, size.width, 1.0 / std::max<CGFloat>(display_scale, 1.0));
+}
+
 }  // namespace ui
 }  // namespace xe

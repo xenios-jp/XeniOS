@@ -114,6 +114,7 @@
 #import "xenia/ui/ios/touch/touch_layout_library_ios.h"
 #import "xenia/ui/ios/touch/touch_layout_store_ios.h"
 #import "xenia/ui/ios/touch/touch_layout_ui_coordinator_ios.h"
+#import "xenia/ui/ios/touch/touch_overlay_geometry_ios.h"
 
 DECLARE_bool(ios_touch_overlay);
 DECLARE_bool(present_letterbox);
@@ -503,6 +504,8 @@ static bool XeJITUsable();
   std::filesystem::path deferred_jit_prompt_persisted_launch_path_;
   std::unique_ptr<xe::hid::touch::IOSTouchRuntimeModel> touch_runtime_model_;
   BOOL touch_layout_edit_mode_active_;
+  // Whether the upright picture was last sized to stop above the touch controls.
+  BOOL upright_picture_above_touch_controls_;
   BOOL gameplay_modal_presentation_pending_;
   // The next delete confirmation was asked for by the Storage screen, which
   // stays open after it.
@@ -649,6 +652,7 @@ static bool XeJITUsable();
   touch_overlay.autoresizingMask =
       UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
   self.touchControlsOverlay = touch_overlay;
+  touch_overlay.glassTargetView = self.metalView;
   __block XeniaViewController* block_self = self;
   self.touchControlsOverlay.pauseHandler = ^{
     [block_self pauseButtonTapped:nil];
@@ -5844,10 +5848,21 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
                                                                                 : 16.0 / 9.0;
 }
 
+// Upright, with no height chosen by the user: whether the built-in style of touch layout is in
+// use, so that the picture stops above its controls. Not whether the controls show right now:
+// the in-game menu hides them, and the picture must not change shape for that.
+- (BOOL)uprightPictureKeepsAboveTouchControls {
+  return !XeniaIOSUprightFillHeightChosen() && cvars::ios_touch_overlay &&
+         ![self hasConnectedGameplayController] && self.touchControlsOverlay &&
+         [(id<XeniaTouchUprightAreaProvider>)
+                 self.touchControlsOverlay xeniaTouchUsesAnchoredPlacement];
+}
+
 - (void)applyMetalViewLayout {
   if (!self.metalView) {
     return;
   }
+  upright_picture_above_touch_controls_ = [self uprightPictureKeepsAboveTouchControls];
   UIView* host = self.metalView.superview;
   const BOOL on_external_display = host && host != self.view;
   const CGRect parent = on_external_display ? host.bounds : self.view.bounds;
@@ -5864,7 +5879,18 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
         on_external_display || XeniaIOSScreenFillEnabled(parent.size.height >= parent.size.width);
     CGFloat fill_aspect = parent_aspect;
     if (upright_device) {
-      fill_aspect = XeniaIOSUprightFillAspect(parent.size, XeniaIOSUprightFillHeight());
+      // Until the user drags the picture to a height of their own: down to the touch controls
+      // while they are in use and the screen has room for a 16:9 picture above them, so the
+      // picture is as big as it can be with nothing over it; the whole screen otherwise.
+      CGFloat height = XeniaIOSUprightFillHeight();
+      if (upright_picture_above_touch_controls_) {
+        const CGFloat above =
+            xe::ui::TouchUprightPictureHeightAboveControls(parent, self.view.safeAreaInsets);
+        if (above >= parent.size.width * 9.0 / 16.0) {
+          height = XeniaIOSUprightFillHeightForPictureHeight(parent.size, above);
+        }
+      }
+      fill_aspect = XeniaIOSUprightFillAspect(parent.size, height);
     }
     self.appContext->NotifyDisplayAspect(fill ? double(fill_aspect) : 16.0 / 9.0);
   }
@@ -6914,6 +6940,10 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 }
 
 - (void)updateTouchControlsOverlayVisibilityAnimated:(BOOL)animated {
+  // A controller connecting or leaving changes where the upright picture ends.
+  if ([self uprightPictureKeepsAboveTouchControls] != upright_picture_above_touch_controls_) {
+    [self applyMetalViewLayout];
+  }
   const BOOL overlay_visible = [self shouldShowTouchControlsOverlay];
   if (self.touchControlsOverlay) {
     [self.touchControlsOverlay setGameplayOverlayVisible:overlay_visible animated:animated];

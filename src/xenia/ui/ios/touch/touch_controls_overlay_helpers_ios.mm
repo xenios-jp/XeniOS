@@ -25,6 +25,17 @@ DEFINE_bool(ios_touch_overlay, true,
             "Show the on-screen iOS touch controls during gameplay when no hardware controller is "
             "connected. Disable to remove the gameplay overlay while leaving the editor available.",
             "iOS");
+DEFINE_bool(ios_touch_live_glass, true,
+            "Draw the on-screen touch buttons as pieces of the system's live glass. Disable to "
+            "draw painted pieces instead, which cost the GPU nothing while a game runs.",
+            "iOS");
+DEFINE_bool(
+    ios_touch_glass_drawn, true,
+    "With ios_touch_live_glass: draw the glass under the on-screen buttons into the game's own "
+    "picture, from that picture, instead of having the system blur the game under every button "
+    "on every frame. The system's glass is still used in the layout editor and over the "
+    "controls' own ground below an upright picture.",
+    "iOS");
 DEFINE_double(ios_touch_look_points_per_full_scale, 4.0,
               "Points of swipe motion needed to drive the touch look zone to full stick output. "
               "Lower values make the camera swipe more sensitive.",

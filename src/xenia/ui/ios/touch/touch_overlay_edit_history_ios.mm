@@ -22,7 +22,8 @@ bool TouchFloatNear(float left, float right) { return std::abs(left - right) < 0
 bool TouchRectsEqual(const xe::hid::touch::IOSTouchRect& left,
                      const xe::hid::touch::IOSTouchRect& right) {
   return TouchFloatNear(left.x, right.x) && TouchFloatNear(left.y, right.y) &&
-         TouchFloatNear(left.width, right.width) && TouchFloatNear(left.height, right.height);
+         TouchFloatNear(left.width, right.width) && TouchFloatNear(left.height, right.height) &&
+         left.anchor_x == right.anchor_x && left.anchor_y == right.anchor_y;
 }
 
 bool TouchInteractionBehaviorsEqual(const xe::hid::touch::IOSTouchInteractionBehavior& left,
@@ -94,7 +95,7 @@ bool TouchLayoutModelsEqual(const xe::hid::touch::IOSTouchLayoutModel& left,
                             const xe::hid::touch::IOSTouchLayoutModel& right) {
   if (left.layout_id != right.layout_id || left.display_name != right.display_name ||
       left.author != right.author || left.base_template != right.base_template ||
-      left.portrait_controls_area != right.portrait_controls_area ||
+      left.anchored_placement != right.anchored_placement ||
       left.controls.size() != right.controls.size()) {
     return false;
   }
