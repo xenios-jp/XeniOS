@@ -17,7 +17,6 @@
 #include "xenia/base/string.h"
 #include "xenia/base/string_util.h"
 #include "xenia/base/utf8.h"
-#include "xenia/base/xxhash.h"
 #include "xenia/cpu/elf_module.h"
 #include "xenia/emulator.h"
 #include "xenia/vfs/devices/disc_image_device.h"
@@ -1402,36 +1401,16 @@ void UserModule::CalculateHash() {
     return;
   }
 
-  const uint32_t page_size = module_heap->page_size();
   auto security_info = xex_module()->xex_security_info();
-
-  auto find_code_section_page = [&security_info](bool from_bottom) {
-    for (uint32_t i = 0; i < security_info->page_descriptor_count; i++) {
-      const uint32_t page_index =
-          from_bottom ? i : (security_info->page_descriptor_count - 1) - i;
-      xex2_page_descriptor page_descriptor;
-      page_descriptor.value =
-          xe::byte_swap(security_info->page_descriptors[page_index].value);
-      if (page_descriptor.info != XEX_SECTION_CODE) {
-        continue;
-      }
-      return page_index;
-    }
-    return UINT32_MAX;
-  };
-
-  const uint32_t start_address =
-      xex_module()->base_address() + (find_code_section_page(true) * page_size);
-  const uint32_t end_address =
-      xex_module()->base_address() +
-      ((find_code_section_page(false) + 1) * page_size);
-
-  uint8_t* base_code_adr = memory()->TranslateVirtual(start_address);
-
-  XXH3_state_t hash_state;
-  XXH3_64bits_reset(&hash_state);
-  XXH3_64bits_update(&hash_state, base_code_adr, end_address - start_address);
-  hash_ = XXH3_64bits_digest(&hash_state);
+  const auto range = cpu::GetModuleCodeRange(
+      {security_info->page_descriptors, security_info->page_descriptor_count},
+      module_heap->page_size());
+  if (!range) {
+    return;
+  }
+  hash_ = cpu::HashModuleCode(
+      {memory()->TranslateVirtual(xex_module()->base_address() + range->offset),
+       range->size});
 }
 }  // namespace kernel
 }  // namespace xe

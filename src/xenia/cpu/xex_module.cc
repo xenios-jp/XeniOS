@@ -24,6 +24,8 @@
 #include "xenia/base/math.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/pe_image.h"
+#include "xenia/base/utf8.h"
+#include "xenia/base/xxhash.h"
 
 #include "xenia/cpu/cpu_flags.h"
 #include "xenia/cpu/export_resolver.h"
@@ -121,6 +123,26 @@ const uint8_t* FindXexOptHeader(std::span<const uint8_t> headers,
     *listed = false;
   }
   return nullptr;
+}
+
+const xex2_security_info* FindXexSecurityInfo(
+    std::span<const uint8_t> headers) {
+  if (headers.size() < sizeof(xex2_header)) {
+    return nullptr;
+  }
+  const size_t offset =
+      reinterpret_cast<const xex2_header*>(headers.data())->security_offset;
+  constexpr size_t kFixedSize = offsetof(xex2_security_info, page_descriptors);
+  if (offset > headers.size() || headers.size() - offset < kFixedSize) {
+    return nullptr;
+  }
+  const auto* security =
+      reinterpret_cast<const xex2_security_info*>(headers.data() + offset);
+  if (security->page_descriptor_count >
+      (headers.size() - offset - kFixedSize) / sizeof(xex2_page_descriptor)) {
+    return nullptr;
+  }
+  return security;
 }
 
 std::optional<XexImageHeap> GetXexImageHeap(uint32_t base_address) {
@@ -1689,11 +1711,7 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
         //     blr
         //     nop
         //     nop
-        uint8_t* p = memory()->TranslateVirtual(record_addr);
-        xe::store_and_swap<uint32_t>(p + 0x0, 0x44000042);
-        xe::store_and_swap<uint32_t>(p + 0x4, 0x4E800020);
-        xe::store_and_swap<uint32_t>(p + 0x8, 0x60000000);
-        xe::store_and_swap<uint32_t>(p + 0xC, 0x60000000);
+        WriteImportSyscallThunk(memory()->TranslateVirtual(record_addr));
 
         // Note that we may not have a handler registered - if not, eventually
         // we'll get directed to UndefinedImport.
@@ -2785,6 +2803,7 @@ std::optional<XexHostImage> ReadXexHostImage(std::span<const uint8_t> xex) {
     }
   }
 
+  result.headers.assign(xex.begin(), xex.begin() + header->header_size);
   result.data.resize(security->image_size);
   for (const uint8_t* key : {xe_xex2_retail_key, xe_xex2_devkit_key}) {
     if (DecodeXexHostImage(xex, header, security, format, key, &result.data)) {
@@ -2792,6 +2811,169 @@ std::optional<XexHostImage> ReadXexHostImage(std::span<const uint8_t> xex) {
     }
   }
   return std::nullopt;
+}
+
+std::optional<ModuleCodeRange> GetModuleCodeRange(
+    std::span<const xex2_page_descriptor> page_descriptors,
+    uint32_t page_size) {
+  std::optional<uint32_t> first, last;
+  for (uint32_t i = 0; i < page_descriptors.size(); ++i) {
+    // Byteswap the bitfield manually.
+    xex2_page_descriptor descriptor;
+    descriptor.value = xe::byte_swap(page_descriptors[i].value);
+    if (descriptor.info != XEX_SECTION_CODE) {
+      continue;
+    }
+    if (!first) {
+      first = i;
+    }
+    last = i;
+  }
+  if (!first) {
+    return std::nullopt;
+  }
+  // Within the 32-bit address space, as a loaded module's is.
+  const uint64_t offset = uint64_t(*first) * page_size;
+  const uint64_t size = uint64_t(*last + 1 - *first) * page_size;
+  if (offset + size > UINT32_MAX) {
+    return std::nullopt;
+  }
+  return ModuleCodeRange{uint32_t(offset), uint32_t(size)};
+}
+
+uint64_t HashModuleCode(std::span<const uint8_t> code) {
+  XXH3_state_t state;
+  XXH3_64bits_reset(&state);
+  XXH3_64bits_update(&state, code.data(), code.size());
+  return XXH3_64bits_digest(&state);
+}
+
+void WriteImportSyscallThunk(uint8_t* thunk) {
+  xe::store_and_swap<uint32_t>(thunk + 0x0, 0x44000042);
+  xe::store_and_swap<uint32_t>(thunk + 0x4, 0x4E800020);
+  xe::store_and_swap<uint32_t>(thunk + 0x8, 0x60000000);
+  xe::store_and_swap<uint32_t>(thunk + 0xC, 0x60000000);
+}
+
+namespace {
+
+// The code range of |image| and the offsets in it of the import thunks the
+// loader rewrites as system calls; nothing when the code once loaded can't be
+// known without loading (see LoadXexHostImageCode).
+struct ImportThunks {
+  ModuleCodeRange range;
+  std::vector<uint32_t> offsets;
+};
+std::optional<ImportThunks> FindImportThunks(const XexHostImage& image) {
+  const std::span<const uint8_t> headers(image.headers);
+  const xex2_security_info* security = FindXexSecurityInfo(headers);
+  const auto heap = GetXexImageHeap(image.base_address);
+  if (!security || !heap) {
+    return std::nullopt;
+  }
+  const auto range = GetModuleCodeRange(
+      {security->page_descriptors, security->page_descriptor_count},
+      heap->page_size);
+  if (!range || range->offset > image.data.size() ||
+      range->size > image.data.size() - range->offset) {
+    return std::nullopt;
+  }
+  ImportThunks thunks{*range, {}};
+
+  // The import records, as XexModule::LoadContinue and SetupLibraryImports
+  // read and rewrite them. Offsets read here are checked: any file can be
+  // read.
+  bool listed = false;
+  const auto* libraries = reinterpret_cast<const xex2_opt_import_libraries*>(
+      FindXexOptHeader(headers, XEX_HEADER_IMPORT_LIBRARIES, 12, &listed));
+  if (!libraries && listed) {
+    return std::nullopt;
+  }
+  if (libraries) {
+    const uint8_t* data = reinterpret_cast<const uint8_t*>(libraries);
+    const size_t available = headers.size() - size_t(data - headers.data());
+    const size_t total = std::min<size_t>(libraries->size, available);
+    const size_t strings_size = libraries->string_table.size;
+    if (total < 12 || strings_size > total - 12) {
+      return std::nullopt;
+    }
+    std::vector<std::string_view> names;
+    for (size_t i = 0;
+         i < strings_size && names.size() < libraries->string_table.count;) {
+      const char* name = &libraries->string_table.data[i];
+      const size_t length = strnlen(name, strings_size - i);
+      names.emplace_back(name, length);
+      i += length + 1;
+      // Padding
+      if ((i % 4) != 0) {
+        i += 4 - (i % 4);
+      }
+    }
+    size_t offset = strings_size + 12;
+    while (offset + offsetof(xex2_import_library, import_table) <= total) {
+      const auto* library =
+          reinterpret_cast<const xex2_import_library*>(data + offset);
+      const size_t library_size = library->size;
+      if (!library_size) {
+        break;
+      }
+      if (library_size < offsetof(xex2_import_library, import_table) ||
+          library_size > total - offset ||
+          library->count >
+              (library_size - offsetof(xex2_import_library, import_table)) /
+                  4) {
+        return std::nullopt;
+      }
+      const size_t name_index = library->name_index & 0xFF;
+      const std::string_view name =
+          name_index < names.size() ? names[name_index] : std::string_view();
+      // Nothing exports to these but the kernel, so every thunk becomes a
+      // system call.
+      const bool kernel = xe::utf8::equal_case(name, "xboxkrnl.exe") ||
+                          xe::utf8::equal_case(name, "xam.xex") ||
+                          xe::utf8::equal_case(name, "xbdm.xex");
+      for (uint32_t i = 0; i < library->count; ++i) {
+        const uint32_t address = library->import_table[i];
+        if (address < image.base_address) {
+          continue;
+        }
+        const uint64_t at = uint64_t(address - image.base_address);
+        if (at + 16 <= range->offset ||
+            at >= uint64_t(range->offset) + range->size) {
+          continue;
+        }
+        if (at < range->offset ||
+            at + 16 > uint64_t(range->offset) + range->size ||
+            at + 4 > image.data.size()) {
+          return std::nullopt;
+        }
+        const uint32_t record =
+            xe::load_and_swap<uint32_t>(image.data.data() + at);
+        // A variable's value, and a thunk to another module, depend on what
+        // is loaded.
+        if ((record >> 24) != 1 || !kernel) {
+          return std::nullopt;
+        }
+        thunks.offsets.push_back(uint32_t(at));
+      }
+      offset += library_size;
+    }
+  }
+  return thunks;
+}
+
+}  // namespace
+
+std::optional<uint64_t> LoadXexHostImageCode(XexHostImage& image) {
+  const auto thunks = FindImportThunks(image);
+  if (!thunks) {
+    return std::nullopt;
+  }
+  for (uint32_t at : thunks->offsets) {
+    WriteImportSyscallThunk(image.data.data() + at);
+  }
+  const ModuleCodeRange& range = thunks->range;
+  return HashModuleCode({image.data.data() + range.offset, size_t(range.size)});
 }
 
 }  // namespace cpu

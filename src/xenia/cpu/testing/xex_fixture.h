@@ -55,11 +55,22 @@ struct XexFixture {
 
   void ResizeImage() {
     image.assign(pages.size() * size_t(page_size), 0);
-    image[0] = 'M';
-    image[1] = 'Z';
-    for (size_t i = 2; i < image.size(); ++i) {
+    for (size_t i = 0x200; i < image.size(); ++i) {
       image[i] = uint8_t(i * 7 + (i >> 9));
     }
+    // A PE header the loader takes: no sections.
+    auto le16 = [&](size_t at, uint16_t v) {
+      image[at] = uint8_t(v);
+      image[at + 1] = uint8_t(v >> 8);
+    };
+    le16(0, 0x5A4D);   // MZ
+    le16(0x3C, 0x80);  // e_lfanew
+    std::memcpy(image.data() + 0x80, "PE\0\0", 4);
+    le16(0x84, 0x01F2);   // Machine: PowerPC big-endian
+    le16(0x94, 224);      // SizeOfOptionalHeader
+    le16(0x96, 0x0100);   // 32-bit machine
+    le16(0x98, 0x010B);   // optional header magic
+    le16(0x98 + 68, 14);  // subsystem: Xbox
   }
 
   // Writes an import record (type 0 variable, 1 thunk) at |address|.
@@ -99,9 +110,9 @@ struct XexFixture {
       for (const auto& library : imports) {
         strings.insert(strings.end(), library.name.begin(), library.name.end());
         strings.push_back(0);
-      }
-      while (strings.size() % 4) {
-        strings.push_back(0);
+        while (strings.size() % 4) {
+          strings.push_back(0);
+        }
       }
       PutBE32(h, at + 4, uint32_t(strings.size()));
       PutBE32(h, at + 8, uint32_t(imports.size()));

@@ -367,6 +367,8 @@ struct XexHostImage {
   uint32_t base_address = 0;
   std::vector<uint8_t> data;
   std::vector<xex2_resource> resources;
+  // The executable's headers, header_size bytes.
+  std::vector<uint8_t> headers;
 
   // A resource's bytes by name, or empty if there's none in the image.
   std::span<const uint8_t> Resource(std::string_view name) const;
@@ -378,6 +380,9 @@ struct XexHostImage {
 const uint8_t* FindXexOptHeader(std::span<const uint8_t> headers,
                                 xex2_header_keys key, size_t size,
                                 bool* listed = nullptr);
+// The security info in an executable's |headers|, with all of its page
+// descriptors in them. Null if the headers are broken.
+const xex2_security_info* FindXexSecurityInfo(std::span<const uint8_t> headers);
 
 // The executable heap a module based at |base_address| loads in, as Memory
 // lays them out: 64 KB pages from 0x80000000, 4 KB pages from 0x90000000,
@@ -394,6 +399,29 @@ bool XexImageFitsHeap(uint32_t base_address, uint32_t image_size);
 // Retail or devkit keys; none, basic or normal (LZX) compression. Nothing if
 // the file isn't such an XEX2 or doesn't decrypt.
 std::optional<XexHostImage> ReadXexHostImage(std::span<const uint8_t> xex);
+
+// What UserModule's hash covers of a loaded module, from its base: from its
+// first code page descriptor to its last, each descriptor counted as one page
+// of |page_size|, the page size of the heap it is loaded in. Patch files name
+// builds by this hash, so it stays as it is. Nothing if there's no code.
+struct ModuleCodeRange {
+  uint32_t offset = 0;
+  uint32_t size = 0;
+};
+std::optional<ModuleCodeRange> GetModuleCodeRange(
+    std::span<const xex2_page_descriptor> page_descriptors, uint32_t page_size);
+uint64_t HashModuleCode(std::span<const uint8_t> code);
+
+// The thunk the loader puts in place of an import no loaded module exports:
+// sc 2; blr; nop; nop.
+void WriteImportSyscallThunk(uint8_t* thunk);
+
+// Rewrites |image|'s import thunks in its code as the loader does, so that its
+// code reads as it does once loaded, and gives UserModule's hash of it.
+// Nothing, and |image| unchanged, when that can't be known without loading:
+// the headers don't describe the image, or an import whose value depends on
+// what else is loaded is in the hashed range.
+std::optional<uint64_t> LoadXexHostImageCode(XexHostImage& image);
 
 }  // namespace cpu
 }  // namespace xe
