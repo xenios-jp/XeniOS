@@ -91,6 +91,51 @@ namespace cpu {
 
 using xe::kernel::KernelState;
 
+const uint8_t* FindXexOptHeader(std::span<const uint8_t> headers,
+                                xex2_header_keys key, size_t size,
+                                bool* listed) {
+  const auto* header = reinterpret_cast<const xex2_header*>(headers.data());
+  if (listed) {
+    *listed = true;
+  }
+  if (headers.size() < sizeof(xex2_header) || header->magic != kXEX2Signature ||
+      offsetof(xex2_header, headers) +
+              size_t(header->header_count) * sizeof(xex2_opt_header) >
+          headers.size()) {
+    return nullptr;
+  }
+  for (uint32_t i = 0; i < header->header_count; ++i) {
+    const xex2_opt_header& opt = header->headers[i];
+    if (opt.key != key) {
+      continue;
+    }
+    if ((key & 0xFF) <= 0x01) {
+      return reinterpret_cast<const uint8_t*>(&opt.value);
+    }
+    if (opt.offset > headers.size() || size > headers.size() - opt.offset) {
+      return nullptr;
+    }
+    return headers.data() + opt.offset;
+  }
+  if (listed) {
+    *listed = false;
+  }
+  return nullptr;
+}
+
+std::optional<XexImageHeap> GetXexImageHeap(uint32_t base_address) {
+  if (base_address < 0x80000000 || base_address >= 0xA0000000) {
+    return std::nullopt;
+  }
+  return base_address < 0x90000000 ? XexImageHeap{0x90000000, 64 * 1024}
+                                   : XexImageHeap{0xA0000000, 4 * 1024};
+}
+
+bool XexImageFitsHeap(uint32_t base_address, uint32_t image_size) {
+  const auto heap = GetXexImageHeap(base_address);
+  return heap && image_size && image_size <= heap->end - base_address;
+}
+
 void DecryptXex2ImageKey(const uint8_t* encrypted_key, uint8_t* key) {
   aes_decrypt_buffer(xe_xex2_retail_key, encrypted_key, 16, key, 16);
 }
@@ -2709,45 +2754,30 @@ std::optional<XexHostImage> ReadXexHostImage(std::span<const uint8_t> xex) {
     return std::nullopt;
   }
   // Optional headers point inside the header.
-  auto opt = [&](xex2_header_keys key, size_t min_size) -> const void* {
-    for (uint32_t i = 0; i < header->header_count; ++i) {
-      const auto& h = header->headers[i];
-      if (h.key != key) {
-        continue;
-      }
-      if ((key & 0xFF) <= 0x01 || h.offset > header->header_size ||
-          min_size > header->header_size - h.offset) {
-        return nullptr;
-      }
-      return xex.data() + h.offset;
-    }
-    return nullptr;
-  };
+  const std::span<const uint8_t> headers = xex.first(header->header_size);
   const auto* security = reinterpret_cast<const xex2_security_info*>(
       xex.data() + header->security_offset);
-  const auto* format = static_cast<const xex2_opt_file_format_info*>(opt(
-      XEX_HEADER_FILE_FORMAT_INFO, 8 + sizeof(xex2_compressed_block_info) + 4));
+  const auto* format = reinterpret_cast<const xex2_opt_file_format_info*>(
+      FindXexOptHeader(headers, XEX_HEADER_FILE_FORMAT_INFO,
+                       8 + sizeof(xex2_compressed_block_info) + 4));
   if (!format || format->info_size < 8 ||
       format->info_size >
           header->header_size -
               (reinterpret_cast<const uint8_t*>(format) - xex.data())) {
     return std::nullopt;
   }
-  // xam's image is about 6 MB; nothing a module of ours reads is near this.
-  constexpr uint32_t kMaxImageSize = 64 * 1024 * 1024;
-  if (!security->image_size || security->image_size > kMaxImageSize) {
-    return std::nullopt;
-  }
-
   XexHostImage result;
   result.base_address = security->load_address;
-  for (uint32_t i = 0; i < header->header_count; ++i) {
-    if (header->headers[i].key == XEX_HEADER_IMAGE_BASE_ADDRESS) {
-      result.base_address = header->headers[i].value;
-    }
+  if (const auto* base = reinterpret_cast<const xe::be<uint32_t>*>(
+          FindXexOptHeader(headers, XEX_HEADER_IMAGE_BASE_ADDRESS, 4))) {
+    result.base_address = *base;
   }
-  if (const auto* info = static_cast<const xex2_opt_resource_info*>(
-          opt(XEX_HEADER_RESOURCE_INFO, 4))) {
+  // The image has to fit the executable heap it loads into.
+  if (!XexImageFitsHeap(result.base_address, security->image_size)) {
+    return std::nullopt;
+  }
+  if (const auto* info = reinterpret_cast<const xex2_opt_resource_info*>(
+          FindXexOptHeader(headers, XEX_HEADER_RESOURCE_INFO, 4))) {
     const uint32_t count = info->size >= 4 ? (info->size - 4) / 16 : 0;
     const size_t at = reinterpret_cast<const uint8_t*>(info) - xex.data();
     if (4 + size_t(count) * 16 <= header->header_size - at) {

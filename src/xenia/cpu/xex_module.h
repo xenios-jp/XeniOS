@@ -371,6 +371,26 @@ struct XexHostImage {
   // A resource's bytes by name, or empty if there's none in the image.
   std::span<const uint8_t> Resource(std::string_view name) const;
 };
+// An optional header's data in an executable's |headers|, checked to hold
+// |size| bytes; for keys whose low byte is 0 or 1, the value in the entry.
+// Null if there's none or the headers are broken; |listed|, if given, tells
+// them apart: false only when the headers are readable and don't list |key|.
+const uint8_t* FindXexOptHeader(std::span<const uint8_t> headers,
+                                xex2_header_keys key, size_t size,
+                                bool* listed = nullptr);
+
+// The executable heap a module based at |base_address| loads in, as Memory
+// lays them out: 64 KB pages from 0x80000000, 4 KB pages from 0x90000000,
+// 256 MB each. Nothing for a base outside them.
+struct XexImageHeap {
+  uint32_t end = 0;
+  uint32_t page_size = 0;
+};
+std::optional<XexImageHeap> GetXexImageHeap(uint32_t base_address);
+// Whether an image of |image_size| bytes based at |base_address| fits its
+// executable heap.
+bool XexImageFitsHeap(uint32_t base_address, uint32_t image_size);
+
 // Retail or devkit keys; none, basic or normal (LZX) compression. Nothing if
 // the file isn't such an XEX2 or doesn't decrypt.
 std::optional<XexHostImage> ReadXexHostImage(std::span<const uint8_t> xex);
