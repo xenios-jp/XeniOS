@@ -13,7 +13,8 @@ usage() {
 Usage: tools/build_apple_release.sh [options]
 
 Builds and packages the iOS arm64 ad-hoc-signed IPA and, with
---macos-build-dir, the macOS Apple Silicon DMG.
+--macos-build-dir, the macOS Apple Silicon DMG and, with --catalyst-build-dir,
+the Mac Catalyst one.
 
 Options:
   --out DIR            Output directory (default: scratch/artifacts)
@@ -22,6 +23,10 @@ Options:
   --macos-build-dir DIR
                        Configured macOS arm64 CMake build tree; builds and
                        packages xenios_macos_apple_silicon.dmg from it
+  --catalyst-build-dir DIR
+                       Configured Mac Catalyst CMake build tree (the iOS
+                       configuration with -DCMAKE_OSX_SYSROOT=macosx); builds and
+                       packages xenios_macos_catalyst_apple_silicon.dmg from it
   --skip-ios           Don't build the IPA
   --version VERSION    Marketing version override (defaults to latest vX.Y.Z tag, then 2.3.5)
   --build-number NUM   Build number override (defaults to git commit count)
@@ -62,6 +67,9 @@ Notes:
   profile) or XENIOS_NOTARY_APPLE_ID, XENIOS_NOTARY_TEAM_ID and
   XENIOS_NOTARY_PASSWORD are set. The CMake build keeps its Xenia-edge name;
   the package is renamed.
+- The Mac Catalyst app is the iOS app built for the Mac. It is signed like the
+  Mac app, with xenia_catalyst.entitlements and always the hardened runtime,
+  and keeps the build's own XeniOS name and icon.
 - Marketing version defaults to the latest reachable vX.Y.Z git tag.
 - If no matching tag is available, the marketing version falls back to 2.3.5.
 - Public release stage defaults to stable.
@@ -570,13 +578,17 @@ stage_macos_app() {
 # unsigned executable memory, library validation off for the shader
 # converter). Ad hoc unless XENIOS_MACOS_SIGN_IDENTITY names a Developer ID
 # Application identity: then with the hardened runtime and a secure timestamp,
-# and without the debugging entitlements, which notarization refuses.
+# and without the debugging entitlements, which notarization refuses. A third
+# argument adds codesign --options to an ad-hoc signature (runtime: the
+# hardened runtime).
 sign_macos_app() {
   local app_bundle="$1"
   local entitlements="$2"
+  local -a options=()
+  [ -z "${3:-}" ] || options=(--options "$3")
   local frameworks_dir="$app_bundle/Contents/Frameworks"
   local identity="$macos_sign_identity"
-  local sign_args=(--force --sign - --timestamp=none)
+  local sign_args=(--force --sign - --timestamp=none ${options[@]+"${options[@]}"})
   if [ -n "$identity" ]; then
     sign_args=(--force --sign "$identity" --options runtime --timestamp)
     local release_entitlements
@@ -719,6 +731,7 @@ out_dir="scratch/artifacts"
 config="release"
 ios_build_dir="${XENIOS_IOS_BUILD_DIR:-build-ios}"
 macos_build_dir=""
+catalyst_build_dir=""
 build_ios=1
 release_version="${XENIOS_BUILD_VERSION:-}"
 release_build_number="${XENIOS_BUILD_NUMBER:-}"
@@ -756,6 +769,8 @@ while [ $# -gt 0 ]; do
       ios_build_dir="${2:-}"; shift 2;;
     --macos-build-dir)
       macos_build_dir="${2:-}"; shift 2;;
+    --catalyst-build-dir)
+      catalyst_build_dir="${2:-}"; shift 2;;
     --skip-ios)
       build_ios=0; shift;;
     --version)
@@ -879,8 +894,8 @@ need_bin codesign
 need_bin ditto
 need_file_exec /usr/libexec/PlistBuddy
 
-if [ "$build_ios" -eq 0 ] && [ -z "$macos_build_dir" ]; then
-  die "nothing to build: --skip-ios without --macos-build-dir"
+if [ "$build_ios" -eq 0 ] && [ -z "$macos_build_dir" ] && [ -z "$catalyst_build_dir" ]; then
+  die "nothing to build: --skip-ios without --macos-build-dir or --catalyst-build-dir"
 fi
 if [ "$build_ios" -eq 1 ]; then
   [ -f "$ios_build_dir/CMakeCache.txt" ] || \
@@ -890,6 +905,11 @@ if [ -n "$macos_build_dir" ]; then
   need_bin hdiutil
   [ -f "$macos_build_dir/CMakeCache.txt" ] || \
     die "no configured macOS CMake build tree in $macos_build_dir"
+fi
+if [ -n "$catalyst_build_dir" ]; then
+  need_bin hdiutil
+  [ -f "$catalyst_build_dir/CMakeCache.txt" ] || \
+    die "no configured Mac Catalyst CMake build tree in $catalyst_build_dir"
 fi
 
 mkdir -p "$out_dir"
@@ -976,6 +996,29 @@ if [ -n "$macos_build_dir" ]; then
   sign_macos_app "$app_bundle" "$root/xenia.entitlements"
   package_macos_dmg "$app_bundle" "$out_dir/xenios_macos_apple_silicon.dmg" "$root/LICENSE"
   notarize_macos_dmg "$out_dir/xenios_macos_apple_silicon.dmg"
+fi
+
+if [ -n "$catalyst_build_dir" ]; then
+  echo ""
+  echo "== Mac Catalyst arm64 (CMake-built, ad-hoc-signed dmg) =="
+
+  cmake --build "$catalyst_build_dir" --config "$buildcfg" --target xenia-app
+
+  catalyst_dir="$catalyst_build_dir/bin/iOS/$buildcfg"
+  built_app="$(find_first_app "$catalyst_dir")" || die "Mac Catalyst app not found in $catalyst_dir"
+  app_bundle="$out_dir/catalyst/XeniOS.app"
+  rm -rf "$out_dir/catalyst"
+  mkdir -p "$out_dir/catalyst"
+  ditto "$built_app" "$app_bundle"
+
+  stamp_bundle_version_metadata "$app_bundle" "$release_version" "$release_build_number"
+  stamp_bundle_stage_metadata "$app_bundle" "$release_stage"
+  # The CMake build already compiled the asset catalog, app icon included.
+  stamp_bundle_attestation "$app_bundle" "maccatalyst" "$build_channel" "$release_version" \
+    "$release_build_number" "$release_stage" "$commit_short" "$issued_at" "$attestation_key_id" "$attestation_key"
+  sign_macos_app "$app_bundle" "$root/xenia_catalyst.entitlements" runtime
+  package_macos_dmg "$app_bundle" "$out_dir/xenios_macos_catalyst_apple_silicon.dmg" "$root/LICENSE"
+  notarize_macos_dmg "$out_dir/xenios_macos_catalyst_apple_silicon.dmg"
 fi
 
 echo ""

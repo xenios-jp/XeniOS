@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The Mac Catalyst app: unsandboxed, ready for the hardened runtime and notarisation (so no
+  get-task-allow). The code-cache and JIT keys are the macOS app's (xenia.entitlements), since
+  Catalyst takes the same Mac code paths; the bundle loads no dylib of its own, so library
+  validation stays on. Audio input is voice chat; the camera scans the sign-in QR code.
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+  <key>com.apple.security.cs.jit-write-allowlist</key>
+  <false/>
+  <key>com.apple.security.cs.jit-write-allowlist-freeze-late</key>
+  <true/>
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
+  <key>com.apple.security.device.camera</key>
+  <true/>
+</dict>
+</plist>

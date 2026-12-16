@@ -18,7 +18,7 @@
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
       <key>LSHandlerRank</key>
-      <string>Default</string>
+      <string>${XE_IOS_PLIST_DISC_IMAGE_RANK}</string>
       <key>LSItemContentTypes</key>
       <array>
         <string>public.iso-image</string>
@@ -200,7 +200,7 @@
   <string>APPL</string>
   <key>CFBundleSupportedPlatforms</key>
   <array>
-    <string>iPhoneOS</string>
+    <string>${XE_IOS_PLIST_PLATFORM}</string>
   </array>
   <key>BGTaskSchedulerPermittedIdentifiers</key>
   <array>
@@ -229,7 +229,7 @@
     </dict>
   </array>
   <key>DTPlatformName</key>
-  <string>iphoneos</string>
+  <string>${XE_IOS_PLIST_DT_PLATFORM}</string>
   <key>GCSupportsGameMode</key>
   <true/>
   <key>UISupportedExternalAccessoryProtocols</key>
@@ -242,7 +242,7 @@
   <array>
     <string>stikjit</string>
   </array>
-  <key>MinimumOSVersion</key>
+  <key>${XE_IOS_PLIST_MINIMUM_OS_KEY}</key>
   <string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>
   <key>NSBonjourServices</key>
   <array>
@@ -292,11 +292,9 @@
     <key>UIColorName</key>
     <string>LaunchBackground</string>
   </dict>
+  ${XE_IOS_PLIST_INTERFACE_STYLE}
   <key>UIDeviceFamily</key>
-  <array>
-    <integer>1</integer>
-    <integer>2</integer>
-  </array>
+  <array>${XE_IOS_PLIST_DEVICE_FAMILIES}</array>
   <key>UIBackgroundModes</key>
   <array>
     <string>fetch</string>
