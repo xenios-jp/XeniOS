@@ -878,6 +878,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   XeniaLauncherEmptyStateActionProxy* _emptyStateProxy;
   NSMutableSet<NSNumber*>* _pendingArtLoads;
   CGFloat _coverPixels;  // The size covers were last asked for, on a Mac.
+  CFAbsoluteTime _coverRetryAt;  // When failed cover downloads are next asked for again; 0: never.
   NSMutableSet<NSNumber*>* _pendingIconDecodes;
   // The games' own icons as decoded, by title ID: the hero's art when a game has no other.
   NSMutableDictionary<NSNumber*, UIImage*>* _heroIcons;
@@ -4648,6 +4649,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     xe_fetch_game_art(titleId, ^(UIImage* fetched) {
       if (!fetched) {
         [_pendingArtLoads removeObject:key];
+        [self retryCoversAt:xe_game_art_retry_date(titleId)];
         return;
       }
       xe_load_game_art_thumbnail(titleId, pixels, ^(UIImage* decoded) {
@@ -4658,6 +4660,33 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
       });
     });
   });
+}
+
+// A failed download is held back until |date| (xe_fetch_art's backoff), and only scrolling asked
+// for it again after that: the tiles on screen then are asked for again at the earliest such date,
+// with one timer. A title still held back then sets the timer to its own date.
+- (void)retryCoversAt:(NSDate*)date {
+  if (!date) {
+    return;
+  }
+  const CFAbsoluteTime when = date.timeIntervalSinceReferenceDate + 0.25;
+  if (_coverRetryAt > 0 && _coverRetryAt <= when) {
+    return;
+  }
+  _coverRetryAt = when;
+  [self retain];
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                               int64_t(MAX(when - CFAbsoluteTimeGetCurrent(), 0.0) * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   if (_coverRetryAt == when) {
+                     _coverRetryAt = 0;
+                     // Hidden while a game runs: setHidden: refreshes the covers when it's back.
+                     if (self.window && !self.hidden) {
+                       [self refreshVisibleCoversLoading:YES];
+                     }
+                   }
+                   [self release];
+                 });
 }
 
 // A cover fetched for anyone (the dashboard, the hero card, an earlier tile whose fetch this one
@@ -4728,6 +4757,22 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 }
 
 #pragma mark - UICollectionViewDelegate
+
+// A tile the grid made ahead of scrolling (cell prefetching) isn't among the visible cells, so a
+// cover that landed after it was made missed it (refreshVisibleCoversLoading:) and it came on screen
+// with its placeholder. It gets the cover as it comes on screen: one cache lookup.
+- (void)collectionView:(UICollectionView*)collectionView
+       willDisplayCell:(UICollectionViewCell*)cell
+    forItemAtIndexPath:(NSIndexPath*)__unused indexPath {
+  if (collectionView != _gamesCollectionView || ![cell isKindOfClass:[XeniaGameTileCell class]]) {
+    return;
+  }
+  XeniaGameTileCell* tile = (XeniaGameTileCell*)cell;
+  UIImage* cover = xe_cached_game_art_thumbnail(tile.representedTitleId);
+  if (cover && tile.iconView.image != cover) {
+    tile.iconView.image = cover;
+  }
+}
 
 - (void)collectionView:(UICollectionView*)collectionView
     didSelectItemAtIndexPath:(NSIndexPath*)indexPath {

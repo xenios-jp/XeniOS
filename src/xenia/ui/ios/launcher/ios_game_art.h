@@ -59,6 +59,10 @@ void xe_prune_game_art_cache(NSSet<NSNumber*>* keep_title_ids);
 void xe_fetch_game_art(uint32_t title_id, void (^completion)(UIImage* _Nullable image));
 void xe_fetch_game_background_art(uint32_t title_id, void (^completion)(UIImage* _Nullable image));
 
+// When a failed cover download for `title_id` may be asked for again (xe_fetch_game_art answers
+// nil until then), or nil when it isn't held back. Main thread only.
+NSDate* _Nullable xe_game_art_retry_date(uint32_t title_id);
+
 NS_ASSUME_NONNULL_END
 
 #endif  // XENIA_UI_IOS_GAME_ART_H_

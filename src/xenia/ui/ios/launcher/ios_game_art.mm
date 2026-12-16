@@ -240,6 +240,16 @@ NSMutableDictionary<NSString*, NSDate*>* xe_art_retry_after(void) {
   return retry_after;
 }
 
+// Dropped connections in a row, per key, for the backoff below.
+NSMutableDictionary<NSString*, NSNumber*>* xe_art_failures(void) {
+  static NSMutableDictionary* failures;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    failures = [[NSMutableDictionary alloc] init];
+  });
+  return failures;
+}
+
 void xe_art_call_all(NSArray* completions, UIImage* image) {
   for (void (^completion)(UIImage*) in completions) {
     completion(image);
@@ -328,13 +338,21 @@ void xe_fetch_art(NSString* key, NSArray<NSURL*>* urls, NSString* dir, uint32_t 
   waiters[key] = pending;
 
   xe_fetch_art_from(urls, 0, true, path, missing_path, ^(UIImage* image, bool is_http) {
-    // A dropped or timed-out connection (cellular, a tunnel) is worth asking
-    // again soon; servers that answered without the image, much later.
-    const NSTimeInterval retry_delay = is_http ? 300.0 : 30.0;
     [image retain];
     dispatch_async(dispatch_get_main_queue(), ^{
       NSArray* completions = [waiters[key] retain];
       [waiters removeObjectForKey:key];
+      // A dropped or timed-out connection (cellular, a tunnel, many covers asked for at once) is
+      // worth asking again soon, 5 s then doubling up to 5 min; servers that answered without the
+      // image, much later.
+      const NSUInteger failures = is_http ? 0 : [xe_art_failures()[key] unsignedIntegerValue] + 1;
+      const NSTimeInterval retry_delay =
+          is_http ? 300.0 : MIN(5.0 * double(1u << MIN(failures - 1, NSUInteger(6))), 300.0);
+      if (image || is_http) {
+        [xe_art_failures() removeObjectForKey:key];
+      } else {
+        xe_art_failures()[key] = @(failures);
+      }
       if (image) {
         [xe_art_retry_after() removeObjectForKey:key];
         [xe_art_thumbnail_cache() removeObjectForKey:@(title_id)];
@@ -479,6 +497,15 @@ void xe_fetch_game_art(uint32_t title_id, void (^completion)(UIImage* _Nullable 
   }
   xe_fetch_art([@"cover:" stringByAppendingString:xe_game_art_hex(title_id)], urls,
                xe_game_art_cache_dir(), title_id, completion);
+}
+
+NSDate* xe_game_art_retry_date(uint32_t title_id) {
+  if (!title_id) {
+    return nil;
+  }
+  NSString* key = [@"cover:" stringByAppendingString:xe_game_art_hex(title_id)];
+  NSDate* date = xe_art_retry_after()[key];
+  return [date timeIntervalSinceNow] > 0 ? date : nil;
 }
 
 void xe_fetch_game_background_art(uint32_t title_id, void (^completion)(UIImage* _Nullable image)) {
