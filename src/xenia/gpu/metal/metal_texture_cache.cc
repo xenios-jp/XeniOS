@@ -4040,9 +4040,10 @@ bool MetalTextureCache::LoadTextureDataFromResidentMemoryImpl(Texture& texture,
   }
 
   // The 3D-as-2D wrapper holds a copy of the base texture's data, so a reload
-  // leaves it stale. Only a base texture ever owns one.
-  if (texture.key().dimension == xenos::DataDimension::k3D) {
-    metal_texture->Invalidate3DAs2DView();
+  // leaves it stale. The next lookup loads it again. Only a base texture ever
+  // owns one.
+  if (texture.key().dimension == xenos::DataDimension::k3D &&
+      metal_texture->texture_3d_as_2d_) {
     OnGatherInputsChanged();
   }
   return true;
@@ -4296,12 +4297,31 @@ MTL::Texture* MetalTextureCache::MetalTexture::GetOrCreate3DAs2DView(
     texture_3d_as_2d_ = std::make_unique<MetalTexture>(texture_cache_, key_2d,
                                                        texture_2d, false);
     texture_3d_as_2d_->SetForceLoad3DTiling(true);
-    if (!texture_cache_.LoadTextureData(*texture_3d_as_2d_)) {
-      XELOGE("MetalTexture: Failed to load 3D-as-2D texture data");
-      texture_3d_as_2d_.reset();
-      return nullptr;
-    }
+    texture_3d_as_2d_loaded_ = false;
     texture_cache_.OnGatherInputsChanged();
+  }
+
+  // The wrapper watches the same guest memory as this texture and is loaded
+  // again in place when it changes. It lives as long as this texture, because
+  // draws already submitted may still read it.
+  bool loaded;
+  if (!texture_cache_.LoadTextureData(*texture_3d_as_2d_, &loaded)) {
+    if (!loaded) {
+      XELOGE("MetalTexture: Failed to load 3D-as-2D texture data");
+      // Keep the last loaded data rather than sampling nothing. It's loaded
+      // again on the next lookup.
+      if (!texture_3d_as_2d_loaded_) {
+        return nullptr;
+      }
+    } else {
+      // The guest wrote to it during the load. Usable for this draw, like any
+      // other texture then. Reloading this texture, not skipped as unchanged,
+      // makes the next draw load the wrapper again.
+      loaded_guest_data[0].hash_valid = false;
+    }
+  }
+  if (loaded) {
+    texture_3d_as_2d_loaded_ = true;
   }
 
   return texture_3d_as_2d_->GetOrCreateView(host_swizzle, dimension, is_signed);

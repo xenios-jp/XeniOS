@@ -396,7 +396,6 @@ class MetalTextureCache : public TextureCache {
     MTL::Texture* GetOrCreate3DAs2DView(uint32_t host_swizzle,
                                         xenos::FetchOpDimension dimension,
                                         bool is_signed);
-    void Invalidate3DAs2DView() { texture_3d_as_2d_.reset(); }
     // Integer reinterpretation of the image for the resolve refresh write.
     MTL::Texture* GetOrCreateResolveWriteView();
 
@@ -408,6 +407,8 @@ class MetalTextureCache : public TextureCache {
     MTL::PixelFormat metal_pixel_format_ = MTL::PixelFormatInvalid;
     MTL::TextureType metal_texture_type_ = MTL::TextureType2D;
     std::unique_ptr<MetalTexture> texture_3d_as_2d_;
+    // Whether the wrapper has had the guest data loaded at least once.
+    bool texture_3d_as_2d_loaded_ = false;
     MTL::Texture* resolve_write_view_ = nullptr;
     std::unordered_map<uint64_t, MTL::Texture*> swizzled_view_cache_;
     MetalTexture* resolve_refresh_previous_ = nullptr;
@@ -495,7 +496,7 @@ class MetalTextureCache : public TextureCache {
   // The binding state generation changes only here: when a binding's
   // textures, swizzle or signs change or the bindings are reset, and when a
   // view, sampler or 3D-as-2D wrapper the gather may return is created or
-  // dropped.
+  // its data becomes outdated.
   void OnGatherInputsChanged() {
     if (++binding_state_generation_ == 0) {
       binding_state_generation_ = 1;

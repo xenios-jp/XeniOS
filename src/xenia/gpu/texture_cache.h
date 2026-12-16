@@ -733,7 +733,10 @@ class TextureCache {
   // between real hardware and different GPUs.
   static uint32_t GetIntegerScaleBits(
       const xenos::xe_gpu_texture_fetch_t& fetch, uint8_t swizzled_signs);
-  bool LoadTextureData(Texture& texture);
+  // |loaded_out| is whether the host texture has the guest data, true also when
+  // this returns false only because the guest has written to the texture since:
+  // it's still outdated then, but can be used for the current draw.
+  bool LoadTextureData(Texture& texture, bool* loaded_out = nullptr);
   void LoadTexturesData(Texture** textures, uint32_t n_textures);
   // Writes the texture data (for base, mips or both - but not neither) from the
   // shared memory or the scaled resolve memory. The shared memory management is

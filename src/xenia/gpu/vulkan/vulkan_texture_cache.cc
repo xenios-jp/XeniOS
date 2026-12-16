@@ -2413,7 +2413,10 @@ VkImageView VulkanTextureCache::VulkanTexture::GetOrCreate3DAs2DImageView(
     texture_3d_as_2d_.reset(new VulkanTexture(vulkan_texture_cache, key_2d,
                                               image_2d, allocation_2d, false));
 
-    if (!vulkan_texture_cache.LoadTextureData(*texture_3d_as_2d_)) {
+    // If the guest wrote to it during the load, it's usable for this draw.
+    bool loaded;
+    if (!vulkan_texture_cache.LoadTextureData(*texture_3d_as_2d_, &loaded) &&
+        !loaded) {
       XELOGE("VulkanTexture: Failed to load 3D-as-2D texture data");
       texture_3d_as_2d_.reset();
       return VK_NULL_HANDLE;

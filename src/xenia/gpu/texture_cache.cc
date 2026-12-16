@@ -1242,8 +1242,11 @@ void TextureCache::LoadTexturesData(Texture** textures, uint32_t n_textures) {
     }
   }
 }
-bool TextureCache::LoadTextureData(Texture& texture) {
+bool TextureCache::LoadTextureData(Texture& texture, bool* loaded_out) {
   SCOPE_profile_cpu_f("gpu");
+  bool loaded_unused;
+  bool& loaded = loaded_out ? *loaded_out : loaded_unused;
+  loaded = true;
   // Lockless pre-check: if texture appears up-to-date, skip the lock.
   // This is safe because worst case is a false positive (we acquire lock
   // unnecessarily), never a false negative.
@@ -1261,6 +1264,7 @@ bool TextureCache::LoadTextureData(Texture& texture) {
   if (!base_outdated && !mips_outdated) {
     return true;
   }
+  loaded = false;
 
   TextureKey texture_key = texture.key();
 
@@ -1318,6 +1322,8 @@ bool TextureCache::LoadTextureData(Texture& texture) {
       return false;
     }
   }
+
+  loaded = true;
 
   // Mark the ranges as uploaded and watch them. This is needed for scaled
   // resolves as well to detect when the CPU wants to reuse the memory for a
