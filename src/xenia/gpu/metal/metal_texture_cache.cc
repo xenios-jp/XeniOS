@@ -172,7 +172,7 @@ const struct DirectRawLoadFormat {
      xenos::Endian::k8in16, true},
 };
 
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
 constexpr uint64_t kUploadBufferPoolMaxBytes = 128ull * 1024ull * 1024ull;
 constexpr uint64_t kScaledResolveRetiredMaxBytes = 64ull * 1024ull * 1024ull;
 #else

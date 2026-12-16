@@ -23,7 +23,7 @@
 #if XE_PLATFORM_WIN32
 #include "xenia/base/platform_win.h"
 #endif
-#if XE_PLATFORM_MAC
+#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/thread_policy.h>
@@ -115,7 +115,7 @@ class TimerQueue {
     };
 
     xe::threading::set_name("xe::threading::TimerQueue");
-#if XE_PLATFORM_MAC
+#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
     // Timer coalescing wakes an ordinary thread a quarter of the wait late, 1
     // ms on a 4 ms timer. A time-constraint thread wakes within tens of us.
     mach_timebase_info_data_t timebase;

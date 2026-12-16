@@ -31,6 +31,11 @@
 #define XE_PLATFORM_APPLE 1
 #if TARGET_OS_IPHONE
 #define XE_PLATFORM_IOS 1
+// The iOS app built as a Mac process: the UIKit side of XE_PLATFORM_IOS, but
+// the Mac's kernel (MAP_JIT, address space, memory, files).
+#if TARGET_OS_MACCATALYST
+#define XE_PLATFORM_MACCATALYST 1
+#endif
 #else
 #define XE_PLATFORM_MAC 1
 #endif

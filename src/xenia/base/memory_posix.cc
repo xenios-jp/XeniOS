@@ -23,7 +23,7 @@
 #include <string>
 #include <unordered_map>
 
-#if XE_PLATFORM_MAC
+#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <mach/vm_region.h>
@@ -32,7 +32,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
 #include "xenia/base/memory_ios.h"
 #endif
 #include "xenia/base/platform.h"
@@ -132,9 +132,9 @@ PageAccess ToXeniaProtectFlags(const char* protection) {
   return PageAccess::kNoAccess;
 }
 
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
 bool IsWritableExecutableMemorySupported() { return false; }
-#elif XE_PLATFORM_MAC
+#elif XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
 bool IsWritableExecutableMemorySupported() {
   // macOS allows RWX only on anonymous MAP_JIT regions. Callers that see
   // true must allocate via AllocFixed (which sets MAP_JIT) and toggle
@@ -238,7 +238,7 @@ void* AllocFixed(void* base_address, size_t length,
   uint32_t prot = ToPosixProtectFlags(access);
   int flags = MAP_PRIVATE | MAP_ANONYMOUS;
 
-#if XE_PLATFORM_MAC
+#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
   if (access == PageAccess::kExecuteReadWrite ||
       access == PageAccess::kExecuteReadOnly) {
     flags |= MAP_JIT;
@@ -359,12 +359,12 @@ bool Protect(void* base_address, size_t length, PageAccess access,
 }
 
 bool QueryProtect(void* base_address, size_t& length, PageAccess& access_out) {
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   return QueryProtectIOS(base_address, length, access_out);
 #else
   access_out = PageAccess::kNoAccess;
   length = 0;
-#if XE_PLATFORM_MAC
+#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
   mach_vm_address_t address = reinterpret_cast<mach_vm_address_t>(base_address);
   mach_vm_size_t region_size = 0;
   vm_region_basic_info_data_64_t info;
@@ -457,7 +457,7 @@ bool QueryProtect(void* base_address, size_t& length, PageAccess& access_out) {
 FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path,
                                           size_t length, PageAccess access,
                                           bool commit) {
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   return CreateFileMappingHandleIOS(length);
 #elif XE_PLATFORM_ANDROID
   // TODO(Triang3l): Check if memfd can be used instead on API 30+.
@@ -501,7 +501,7 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path,
   }
   oflag |= O_CREAT | O_EXCL;
 
-#if XE_PLATFORM_MAC
+#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
   std::string shm_name = "/" + path.filename().string();
   if (shm_name.size() > 30) {
     std::size_t h = std::hash<std::string>{}(shm_name);

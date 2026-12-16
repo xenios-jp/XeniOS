@@ -563,7 +563,7 @@ class HostTransport final : public PacketTransport {
     if (!socket->Open(address, port, false, error)) {
       return nullptr;
     }
-#if XE_PLATFORM_MAC
+#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
     const int index = int(host_.index);
     if (setsockopt(socket->native_handle(), IPPROTO_IP, IP_BOUND_IF, &index,
                    sizeof(index))) {

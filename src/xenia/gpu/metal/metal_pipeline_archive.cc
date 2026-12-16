@@ -32,7 +32,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
 
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
 #include <os/proc.h>
 #endif  // XE_PLATFORM_IOS
 
@@ -55,7 +55,7 @@ NS::URL* FileUrl(const std::filesystem::path& path) {
 // app's) at its top.
 std::vector<std::filesystem::path> GpuArchiverStagingDirs() {
   std::vector<std::filesystem::path> dirs;
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   // The container's Library/Caches, where the archiver writes. Looking under
   // confstr's per-user cache directory left 229 copies (1.2 GB) in
   // Library/Caches/<bundle id>/com.apple.gpuarchiver on an iPhone.
@@ -80,7 +80,7 @@ std::vector<std::filesystem::path> GpuArchiverStagingDirs() {
       dirs.push_back(cache / name / "com.apple.gpuarchiver");
     }
   }
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   dirs.push_back(cache / "com.apple.gpuarchiver");
 #endif  // XE_PLATFORM_IOS
   return dirs;
@@ -126,7 +126,7 @@ bool HasRoomToOpen(const std::filesystem::path& path) {
     return true;
   }
   const size_t needed = size_t(size) * 2 + (size_t(64) << 20);
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   if (os_proc_available_memory() < needed) {
     return false;
   }
@@ -221,7 +221,8 @@ constexpr char kTempExtension[] = ".tmp";
 
 // Whether |path| is where another running copy of the app writes its parts.
 bool IsInUse(const std::filesystem::path& path) {
-#if XE_PLATFORM_IOS
+  // iOS runs one copy of the app; Mac Catalyst, like macOS, can run several.
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   return false;
 #else
   if (path.extension() != kTempExtension) {
@@ -232,7 +233,7 @@ bool IsInUse(const std::filesystem::path& path) {
   const pid_t pid = pid_t(std::strtol(stem.c_str(), &end, 10));
   return !*end && pid > 0 && pid != getpid() &&
          (!kill(pid, 0) || errno == EPERM);
-#endif  // XE_PLATFORM_IOS
+#endif
 }
 
 }  // namespace
@@ -369,7 +370,7 @@ void MetalPipelineArchive::Open(MTL::Device* device,
   }
   UpdateArchivesArray();
 
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   // What runs that ended without closing left. On macOS another instance could
   // be using them.
   size_t leftovers = 0;

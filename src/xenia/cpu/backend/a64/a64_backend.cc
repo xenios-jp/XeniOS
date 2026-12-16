@@ -34,10 +34,10 @@
 #if XE_ARCH_ARM64 && XE_COMPILER_MSVC
 #include <intrin.h>
 #endif
-#if XE_PLATFORM_MAC
-#include <pthread.h>
+#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
+#include "xenia/base/jit_write_protect.h"
 #endif
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
 #include <dispatch/dispatch.h>
 #endif
 #if XE_PLATFORM_APPLE
@@ -1936,14 +1936,14 @@ static void BuildGuestTrampoline(uint8_t* buf, void* proc, void* userdata1,
 A64Backend::A64Backend() {
   code_cache_ = A64CodeCache::Create();
 
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   guest_trampoline_code_ios_.resize(MAX_GUEST_TRAMPOLINES, nullptr);
 #else
   // Prefer a sub-2GB slot so fast indirection (rel32) is usable; fall back
   // to an OS-chosen address if none is available. macOS rejects fixed
   // PROT_EXEC mappings in this range, so skip the scan entirely there.
   void* buf = nullptr;
-#if !XE_PLATFORM_MAC
+#if !XE_PLATFORM_MAC && !XE_PLATFORM_MACCATALYST
   for (uint32_t base_address = 0x10000; base_address < 0x80000000;
        base_address += 65536) {
     buf = memory::AllocFixed(
@@ -1970,7 +1970,7 @@ A64Backend::A64Backend() {
 }
 
 A64Backend::~A64Backend() {
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   if (code_map_signal_source_) {
     auto source = static_cast<dispatch_source_t>(code_map_signal_source_);
     dispatch_source_cancel(source);
@@ -2102,7 +2102,7 @@ bool A64Backend::Initialize(Processor* processor) {
         ForwardMMIOAccessForRecording, this);
   }
 
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   // Ignore the signal itself, leaving the dispatch source as its only reader.
   std::signal(SIGINFO, SIG_IGN);
   auto source =
@@ -2699,7 +2699,7 @@ uint32_t A64Backend::CreateGuestTrampoline(GuestTrampolineProc proc,
   }
   xenia_assert(new_index != static_cast<size_t>(-1));
 
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   // Reuse the code cache's iOS mapping and write gate for trampolines too.
   // Their instruction encoding and guest slot allocation remain shared.
   alignas(16) uint8_t code[kGuestTrampolineSize];
@@ -2722,13 +2722,13 @@ uint32_t A64Backend::CreateGuestTrampoline(GuestTrampolineProc proc,
   uint8_t* write_pos =
       &guest_trampoline_memory_[kGuestTrampolineSize * new_index];
 
-#if XE_PLATFORM_MAC
+#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
   pthread_jit_write_protect_np(0);
 #endif
   BuildGuestTrampoline(write_pos, reinterpret_cast<void*>(proc), userdata1,
                        userdata2,
                        reinterpret_cast<void*>(guest_to_host_thunk_));
-#if XE_PLATFORM_MAC
+#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
   pthread_jit_write_protect_np(1);
 #endif
 

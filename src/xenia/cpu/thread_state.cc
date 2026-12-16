@@ -29,7 +29,7 @@ static void* AllocateContext() {
   // iOS may refuse the preferred high virtual addresses even while ordinary
   // mappings remain available. A64 uses literal guest-address bounds, unlike
   // backends that require the context's low bits to contain 0xE0000000.
-#if XE_PLATFORM_IOS && XE_ARCH_ARM64
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST && XE_ARCH_ARM64
   constexpr bool allow_fallback = true;
 #else
   constexpr bool allow_fallback = false;

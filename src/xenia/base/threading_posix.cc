@@ -11,6 +11,7 @@
 
 #include "xenia/base/assert.h"
 #include "xenia/base/chrono_steady_cast.h"
+#include "xenia/base/jit_write_protect.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/threading_timer_queue.h"
 
@@ -225,7 +226,7 @@ void MaybeYield() {
 void SyncMemory() { __sync_synchronize(); }
 
 bool PreferEfficiencyCores() {
-#if XE_PLATFORM_MAC
+#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
   return pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0) == 0;
 #else
   return false;
@@ -233,7 +234,7 @@ bool PreferEfficiencyCores() {
 }
 
 bool PreferPerformanceCores() {
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   // A thread left at the default QoS runs on the efficiency cores whenever
   // the performance ones are busy, which with two of them is most of the time.
   return pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) == 0;
@@ -1110,7 +1111,7 @@ class PosixCondition<Thread> final : public PosixConditionBase {
       return true;
     }
 
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
     XELOGW(
         "pthread_create failed (stack=0x{:X}, err={} '{}'); "
         "retrying with smaller stack",
@@ -1438,7 +1439,7 @@ class PosixCondition<Thread> final : public PosixConditionBase {
     return true;
   }
 
-#if XE_PLATFORM_MAC
+#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
   uint64_t SampleProgramCounter() const {
     WaitStarted();
     const mach_port_t port = pthread_mach_thread_np(thread_);
@@ -1525,7 +1526,7 @@ class PosixCondition<Thread> final : public PosixConditionBase {
           // The other thread's pthread_cancel may never arrive; exit here.
           XELOGW("Terminate: thread was already marked finished; exiting");
           lock.unlock();
-#if XE_PLATFORM_MAC && defined(__aarch64__)
+#if (XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST) && defined(__aarch64__)
           pthread_jit_write_protect_np(1);
 #endif
           pthread_exit(nullptr);
@@ -1543,7 +1544,7 @@ class PosixCondition<Thread> final : public PosixConditionBase {
       NotifyAll();
     }
     if (is_current_thread) {
-#if XE_PLATFORM_MAC && defined(__aarch64__)
+#if (XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST) && defined(__aarch64__)
       pthread_jit_write_protect_np(1);
 #endif
       pthread_exit(reinterpret_cast<void*>(exit_code));
@@ -1900,7 +1901,7 @@ class PosixThread final : public PosixConditionHandle<Thread> {
     return handle_.Suspend(out_previous_suspend_count);
   }
 
-#if XE_PLATFORM_MAC
+#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
   uint64_t SampleProgramCounter() override {
     return handle_.SampleProgramCounter();
   }
@@ -2035,7 +2036,7 @@ void Thread::Exit(int exit_code) {
     current_thread_->Terminate(exit_code);
   } else {
     // Should only happen with the main thread
-#if XE_PLATFORM_MAC && defined(__aarch64__)
+#if (XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST) && defined(__aarch64__)
     pthread_jit_write_protect_np(1);
 #endif
     pthread_exit(reinterpret_cast<void*>(exit_code));

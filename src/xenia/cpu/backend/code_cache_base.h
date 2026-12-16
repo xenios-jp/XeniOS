@@ -34,12 +34,12 @@
 #include "xenia/cpu/backend/code_cache.h"
 #include "xenia/cpu/function.h"
 
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
 #include "xenia/cpu/backend/jit_memory_ios.h"
 #endif
 
-#if XE_PLATFORM_MAC && XE_ARCH_ARM64
-#include <pthread.h>
+#if (XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST) && XE_ARCH_ARM64
+#include "xenia/base/jit_write_protect.h"
 #endif
 
 namespace xe {
@@ -149,18 +149,18 @@ class CodeCacheBase : public CodeCache {
     }
     uint8_t* write_address =
         generated_code_write_base_ + (addr - generated_code_execute_base_);
-#if XE_PLATFORM_MAC && XE_ARCH_ARM64
+#if (XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST) && XE_ARCH_ARM64
     const bool jit_write_toggle =
         generated_code_execute_base_ == generated_code_write_base_;
     if (jit_write_toggle) {
       pthread_jit_write_protect_np(0);
     }
 #endif
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
     IOSJitWriteScope write_scope(ios_jit_memory_, write_address, size);
 #endif
     std::copy_n(static_cast<const uint8_t*>(data), size, write_address);
-#if XE_PLATFORM_MAC && XE_ARCH_ARM64
+#if (XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST) && XE_ARCH_ARM64
     if (jit_write_toggle) {
       pthread_jit_write_protect_np(1);
     }
@@ -214,7 +214,7 @@ class CodeCacheBase : public CodeCache {
   virtual bool Initialize() {
     file_name_ =
         fmt::format("xenia_code_cache_{}", Clock::QueryHostTickCount());
-#if !XE_PLATFORM_IOS
+#if !XE_PLATFORM_IOS || XE_PLATFORM_MACCATALYST
     mapping_ = xe::memory::CreateFileMappingHandle(
         file_name_, kGeneratedCodeSize,
         xe::memory::PageAccess::kExecuteReadWrite, false);
@@ -232,7 +232,8 @@ class CodeCacheBase : public CodeCache {
     // succeed but the page isn't actually executable. The encoded path
     // uses an anonymous MAP_JIT mapping which works.
     bool try_fast_indirection = allow_fast_indirection_;
-#if XE_PLATFORM_IOS || (XE_PLATFORM_MAC && XE_ARCH_AMD64)
+#if (XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST) || \
+    (XE_PLATFORM_MAC && XE_ARCH_AMD64)
     try_fast_indirection = false;
 #endif
     if (try_fast_indirection) {
@@ -298,7 +299,7 @@ class CodeCacheBase : public CodeCache {
     }
     external_indirection_target_count_.store(0, std::memory_order_relaxed);
 
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
     if (!ios_jit_memory_.Initialize(kGeneratedCodeSize,
                                     generated_code_execute_base_,
                                     generated_code_write_base_)) {
@@ -307,7 +308,7 @@ class CodeCacheBase : public CodeCache {
 #else
     // Try the preferred fixed address first; fall back to OS-chosen on fail.
     if (wx_preferred) {
-#if XE_PLATFORM_MAC
+#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
       // macOS allows RWX only on anonymous MAP_JIT regions; the W^X gate
       // happens via pthread_jit_write_protect_np in PlaceGuestCode/PatchCode.
       generated_code_execute_base_ = reinterpret_cast<uint8_t*>(
@@ -553,7 +554,7 @@ class CodeCacheBase : public CodeCache {
     {
       auto global_lock = global_critical_region_.Acquire();
 
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
       generated_code_offset_ =
           ios_jit_memory_.AlignOffset(generated_code_offset_);
 #endif
@@ -586,13 +587,13 @@ class CodeCacheBase : public CodeCache {
 
       // Commit memory if needed.
       EnsureCommitted(high_mark);
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
       IOSJitWriteScope write_scope(
           ios_jit_memory_, code_write_address,
           static_cast<size_t>(end_write_address - code_write_address));
 #endif
 
-#if XE_PLATFORM_MAC && XE_ARCH_ARM64
+#if (XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST) && XE_ARCH_ARM64
       // Toggle the per-thread MAP_JIT write gate around writes. Only needed
       // when execute and write bases alias (single MAP_JIT region); a
       // separate RW view needs no gating.
@@ -616,7 +617,7 @@ class CodeCacheBase : public CodeCache {
       self().PlaceCode(guest_address, machine_code, func_info,
                        code_execute_address, unwind_reservation);
 
-#if XE_PLATFORM_MAC && XE_ARCH_ARM64
+#if (XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST) && XE_ARCH_ARM64
       if (jit_write_toggle) {
         pthread_jit_write_protect_np(1);
       }
@@ -695,7 +696,7 @@ class CodeCacheBase : public CodeCache {
       kIndirectionChunkSize;
   // Encoded slots and x64 rel32 need offsets below 2GB, fast-path slots need
   // the cache below 4GB.
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   // Small enough for the debugger-prepared region to fit low in the address
   // space (see jit_memory_ios.cc), like Dolphin's on iOS.
   static constexpr size_t kGeneratedCodeSize = 0x1FFFFFFF;
@@ -747,7 +748,7 @@ class CodeCacheBase : public CodeCache {
   std::mutex external_indirection_mutex_;
 
  private:
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   IOSJitMemory ios_jit_memory_;
 #endif
 
@@ -807,7 +808,7 @@ class CodeCacheBase : public CodeCache {
   }
 
   void EnsureCommitted(size_t high_mark) {
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
     // iOS maps the entire cache at initialization; write scopes manage W^X.
     if (high_mark > kGeneratedCodeSize) {
       xe::FatalError("iOS JIT code cache exhausted.");

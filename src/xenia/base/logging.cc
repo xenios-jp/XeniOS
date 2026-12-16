@@ -121,7 +121,7 @@ struct LogLine {
 
 thread_local char thread_log_buffer_[64_KiB];
 
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
 // $USER is "mobile" or empty on iOS, so redact the app container instead:
 // replace its path (in both the /var and /private/var spellings) with "~" and
 // UUID path components (containers, app groups, File Provider storage) with
@@ -428,7 +428,7 @@ static std::string FindUserName() {
 #endif  // XE_PLATFORM_IOS
 
 std::string strip_pii(const std::string_view text) {
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   return StripIOSPaths(text);
 #else
   // Leaked as threads still logging at exit may strip text.

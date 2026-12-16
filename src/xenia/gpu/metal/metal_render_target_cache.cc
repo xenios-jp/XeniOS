@@ -1078,7 +1078,7 @@ MTL::RenderPassDescriptor* MetalRenderTargetCache::GetRenderPassDescriptor(
     dummy_color_target_ = entry.target.get();
 
     // Keep this cache small - dummy targets are transient fallback attachments.
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
     constexpr size_t kMaxDummyColorTargets = 4;
 #else
     constexpr size_t kMaxDummyColorTargets = 8;

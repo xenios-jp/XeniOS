@@ -68,7 +68,12 @@ uint8_t* MapBelowExecuteRegionLimit(size_t size, int prot) {
 // a game starts UIKit, Metal and the launcher may have left no 512 MB of it in
 // one piece. Take it while the process loads; the code region replaces it.
 uint8_t* execute_region_reservation =
+#if XE_PLATFORM_MACCATALYST
+    // A Mac process maps its code cache with MAP_JIT (code_cache_base.h).
+    nullptr;
+#else
     MapBelowExecuteRegionLimit(kExecuteRegionReserveSize, PROT_NONE);
+#endif
 
 std::atomic<IOSJitMemory::ExternalPrepareHook> external_prepare_hook{nullptr};
 
@@ -448,11 +453,17 @@ struct IOSJitMemory::Impl {
   }
 
   static bool IOSUseTXMBrokerPath() {
+#if XE_PLATFORM_MACCATALYST
+    // A Mac process: the code cache is a MAP_JIT region (code_cache_base.h),
+    // and hw.cpufamily is the Mac's, not an iPhone's.
+    return false;
+#else
     if (!IOSHasTXM()) {
       return false;
     }
     const int ios_major_version = IOSProductMajorVersion();
     return ios_major_version >= 26;
+#endif
   }
 
   static bool GetPageAlignedGeneratedCodeRange(void* address, size_t length,

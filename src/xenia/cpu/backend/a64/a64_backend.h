@@ -340,7 +340,7 @@ class A64Backend : public Backend {
   xe::global_critical_region global_critical_region_;
   std::vector<void*> backend_contexts_;
   BitMap guest_trampoline_address_bitmap_;
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   std::vector<void*> guest_trampoline_code_ios_;
   // Writes Documents/jit_map.{txt,bin,ppc} on SIGINFO (`kill -INFO`), which is
   // ignored otherwise: profiles of a live session map their JIT samples with

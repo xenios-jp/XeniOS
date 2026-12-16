@@ -35,7 +35,7 @@
 #include "xenia/kernel/util/xex2_util.h"
 #include "xenia/kernel/xmodule.h"
 
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
 #include "xenia/cpu/backend/jit_memory_ios.h"
 #endif
 
@@ -1768,7 +1768,7 @@ static bool EarlyPrecompilationEnabled() {
   if (!cvars::enable_early_precompilation) {
     return false;
   }
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
   if (!backend::IOSJitMemory::PacksCode()) {
     static std::once_flag logged;
     std::call_once(logged, [] {
