@@ -438,6 +438,11 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
   auto list_folder = [&](const std::filesystem::path& package_root,
                          const uint32_t title_id, const bool disc) {
     for (const auto& file_info : xe::filesystem::ListFiles(package_root)) {
+      // Console content never starts with a dot: these are the host's files,
+      // like the "._NAME" copies macOS leaves on exFAT and network drives.
+      if (xe::path_to_utf8(file_info.name).starts_with('.')) {
+        continue;
+      }
       if (disc && std::ranges::any_of(result, [&](const auto& listed) {
             return xe::utf8::equal_case(listed.file_name(),
                                         xe::path_to_utf8(file_info.name));
@@ -692,6 +697,10 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContentODD(
   }
 
   for (const auto& child : entry->children()) {
+    // Not a package: macOS's "._NAME" copies, and other host files.
+    if (child->name().starts_with('.')) {
+      continue;
+    }
     XCONTENT_AGGREGATE_DATA content_data;
 
     content_data.device_id = device_id;

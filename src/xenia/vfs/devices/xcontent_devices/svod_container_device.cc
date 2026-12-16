@@ -45,6 +45,11 @@ SvodContainerDevice::Result SvodContainerDevice::LoadHostFiles() {
   }
 
   auto fragment_files = filesystem::ListFiles(data_fragment_path);
+  // Not fragments: the "._NAME" copies macOS leaves on exFAT and network
+  // drives, and other host files.
+  std::erase_if(fragment_files, [](const filesystem::FileInfo& file) {
+    return xe::path_to_utf8(file.name).starts_with('.');
+  });
 
   if (fragment_files.size() != header_->content_metadata.data_file_count) {
     XELOGE("SVOD expecting {} data fragments, but {} are present.",
