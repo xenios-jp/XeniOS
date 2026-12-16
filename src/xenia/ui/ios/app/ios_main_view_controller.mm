@@ -1244,12 +1244,13 @@ static bool XeJITUsable();
 }
 
 // Once, before the first launch fetches anything: what goes over the network and that
-// reports are public. Installs that answered it before it covered diagnostics are asked
-// once about those instead. Diagnostics can be declined on their own, leaving the other
-// online features on. The appearance tasks run when it closes.
+// reports are public. Then, in a build that can send diagnostics and with Online Features
+// on, the Share Diagnostics question on a sheet of its own; an install from before
+// diagnostics were opt-in is asked that once too. The appearance tasks run when both are
+// done.
 - (BOOL)presentOnlineFeaturesNoticeIfNeeded {
   const BOOL first_launch = xe_ios_online_features_notice_pending();
-  if (!first_launch && !xe_ios_diagnostics_notice_pending()) {
+  if (!first_launch && !xe_ios_diagnostics_question_pending()) {
     return NO;
   }
   if (online_features_notice_presented_) {
@@ -1270,87 +1271,52 @@ static bool XeJITUsable();
     return YES;
   }
   online_features_notice_presented_ = YES;
-  const BOOL diagnostics = xe_ios_diagnostics_available();
-  NSString* first_launch_message =
-      diagnostics
-          ? NSLocalizedString(@"XeniOS checks for updates, downloads compatibility information "
-                              @"and cover art, and sends anonymous crash reports and performance "
-                              @"statistics to help fix problems. It also links System Link games "
-                              @"with other players over the internet, who can see your IP "
-                              @"address and a profile ID. Compatibility reports you submit are "
-                              @"public.\n\nYou can change this in Settings > Privacy.",
-                              @"Alert message: first-run online features notice")
-          : NSLocalizedString(@"XeniOS checks for updates, downloads compatibility information "
-                              @"and cover art, and links System Link games with other players "
-                              @"over the internet, who can see your IP address and a profile "
-                              @"ID. Compatibility reports you submit are public.\n\nYou can "
-                              @"change this in Settings > Privacy.",
-                              @"Alert message: first-run online features notice");
-  UIAlertController* alert =
-      first_launch
-          ? [UIAlertController
-                alertControllerWithTitle:NSLocalizedString(
-                                             @"Online Features",
-                                             @"Alert title: first-run online features notice")
-                                 message:first_launch_message
-                          preferredStyle:UIAlertControllerStyleAlert]
-          : [UIAlertController
-                alertControllerWithTitle:NSLocalizedString(
-                                             @"Crash Reports and Performance",
-                                             @"Alert title: one-time notice that diagnostics are "
-                                             @"now sent, for installs that saw the older notice")
-                                 message:NSLocalizedString(
-                                             @"XeniOS can now send anonymous crash reports and "
-                                             @"performance statistics, such as frame rate and "
-                                             @"device temperature, to help fix problems. They "
-                                             @"never include your files, your name or your Apple "
-                                             @"Account.\n\nYou can change this in Settings > "
-                                             @"Privacy.",
-                                             @"Alert message: one-time diagnostics notice")
-                          preferredStyle:UIAlertControllerStyleAlert];
-  void (^answer)(BOOL, BOOL) = ^(BOOL online, BOOL share_diagnostics) {
-    if (first_launch) {
-      xe_ios_set_online_features_enabled(online);
-      xe_ios_set_online_features_notice_answered();
-    } else {
-      xe_ios_set_diagnostics_notice_answered();
-    }
-    xe_ios_set_share_diagnostics_enabled(share_diagnostics);
-    xe_ios_diagnostics_settings_changed();
-    [self runAppearanceTasks];
-  };
-  NSString* decline =
-      first_launch ? NSLocalizedString(@"Turn Off", @"Alert button: disables online features")
-                   : NSLocalizedString(@"Don't Send",
-                                       @"Alert button: turns off crash reports and statistics");
-  [alert addAction:[UIAlertAction actionWithTitle:decline
-                                            style:UIAlertActionStyleDefault
-                                          handler:^(__unused UIAlertAction* action) {
-                                            // The one-time notice declines diagnostics only.
-                                            answer(!first_launch, NO);
-                                          }]];
-  if (first_launch && diagnostics) {
-    // Declining diagnostics must not cost the rest, such as System Link over the internet.
-    [alert addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(
-                                             @"Don't Send Diagnostics",
-                                             @"Alert button: keeps online features on, without "
-                                             @"crash reports and statistics")
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(__unused UIAlertAction* action) {
-                                   answer(YES, NO);
-                                 }]];
+  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
+  if (!first_launch) {
+    [presenter presentViewController:xe_ios_diagnostics_make_question_controller(^{
+                 online_features_notice_presented_ = NO;
+                 [self runAppearanceTasks];
+               })
+                            animated:YES
+                          completion:nil];
+    return YES;
   }
+  UIAlertController* alert = [UIAlertController
+      alertControllerWithTitle:NSLocalizedString(@"Online Features",
+                                                 @"Alert title: first-run online features notice")
+                       message:NSLocalizedString(
+                                   @"XeniOS checks for updates, downloads compatibility "
+                                   @"information and cover art, and links System Link games "
+                                   @"with other players over the internet, who can see your IP "
+                                   @"address and a profile ID. Compatibility reports you submit "
+                                   @"are public.\n\nYou can change this in Settings > Privacy.",
+                                   @"Alert message: first-run online features notice")
+                preferredStyle:UIAlertControllerStyleAlert];
+  void (^answer)(BOOL) = ^(BOOL online) {
+    xe_ios_set_online_features_enabled(online);
+    xe_ios_set_online_features_notice_answered();
+    xe_ios_diagnostics_settings_changed();
+    // Next, with Online Features on, the Share Diagnostics question.
+    online_features_notice_presented_ = NO;
+    if (![self presentOnlineFeaturesNoticeIfNeeded]) {
+      [self runAppearanceTasks];
+    }
+  };
+  [alert addAction:[UIAlertAction
+                       actionWithTitle:NSLocalizedString(@"Turn Off",
+                                                         @"Alert button: disables online features")
+                                 style:UIAlertActionStyleDefault
+                               handler:^(__unused UIAlertAction* action) {
+                                 answer(NO);
+                               }]];
   UIAlertAction* keep_on = [UIAlertAction
-      actionWithTitle:NSLocalizedString(@"Continue",
-                                        @"Alert button: keeps online features or diagnostics on")
+      actionWithTitle:NSLocalizedString(@"Continue", @"Alert button: keeps online features on")
                 style:UIAlertActionStyleDefault
               handler:^(__unused UIAlertAction* action) {
-                answer(YES, YES);
+                answer(YES);
               }];
   [alert addAction:keep_on];
   alert.preferredAction = keep_on;
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
   [presenter presentViewController:alert animated:YES completion:nil];
   return YES;
 }

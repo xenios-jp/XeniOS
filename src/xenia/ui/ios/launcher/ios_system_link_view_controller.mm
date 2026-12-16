@@ -60,13 +60,21 @@ void xe_ios_confirm_turn_on_system_link(UIViewController* presenter, NSString* r
                         @"and System Link over the internet, where players can see your IP "
                         @"address and a profile ID.",
                         @"system link view controller: alert message");
-  if (xe_ios_diagnostics_available() && xe_ios_share_diagnostics_enabled()) {
+  // Only a yes to Share Diagnostics sends those; this never turns it on.
+  if (xe_ios_diagnostics_available()) {
     message = [message
         stringByAppendingFormat:@" %@",
-                                NSLocalizedString(@"Share Diagnostics is on, so anonymous crash "
-                                                  @"reports and performance statistics are sent "
-                                                  @"too.",
-                                                  @"system link view controller: alert message")];
+                                xe_ios_share_diagnostics_enabled()
+                                    ? NSLocalizedString(@"You turned on Share Diagnostics, so "
+                                                        @"crash reports and performance "
+                                                        @"statistics are sent too.",
+                                                        @"system link view controller: alert "
+                                                        @"message")
+                                    : NSLocalizedString(@"Crash reports and performance "
+                                                        @"statistics are not sent: that is "
+                                                        @"Share Diagnostics, which stays off.",
+                                                        @"system link view controller: alert "
+                                                        @"message")];
   }
   message = [message
       stringByAppendingFormat:@"\n\n%@", NSLocalizedString(@"You can change this in Settings > "

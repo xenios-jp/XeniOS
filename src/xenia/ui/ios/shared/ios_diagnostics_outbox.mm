@@ -14,6 +14,8 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <iterator>
 #include <string>
 
@@ -26,17 +28,20 @@
 
 namespace {
 
-// The outbox. Over a cap, the oldest sessions go first, then the oldest
-// crashes.
+// The outbox. Over a cap, the oldest passes go first, then the oldest
+// sessions, then the oldest crashes.
 constexpr NSUInteger kMaxRecords = 50;
 constexpr unsigned long long kMaxOutboxBytes = 2ull << 20;
 constexpr NSTimeInterval kMaxCrashAge = 14 * 24 * 3600;
+// Sessions and passes.
 constexpr NSTimeInterval kMaxSessionAge = 48 * 3600;
 // A batch, as the Worker takes it.
 constexpr NSUInteger kMaxBatchRecords = 50;
 // Crash records cost the Worker far more CPU than sessions (frames, text to
 // scrub); this many stay well inside the Free plan's 10 ms a request.
 constexpr NSUInteger kMaxCrashBatchRecords = 10;
+// Passes records are 7-15 KB of JSON each; the Worker takes 12 a batch.
+constexpr NSUInteger kMaxPassesBatchRecords = 12;
 constexpr NSUInteger kMaxBatchBytes = 64 * 1024;
 constexpr NSUInteger kMaxBatchJSONBytes = 256 * 1024;
 constexpr NSUInteger kMaxBatchesPerRun = 10;
@@ -49,7 +54,9 @@ constexpr NSTimeInterval kMaxRetryAfter = 48 * 3600;
 // written), where sessions sent apart cost one row each. It counts a session on
 // its "day" when that is the day it arrives or the day before, so held ones go
 // at the first chance the next day. Sooner with kSessionFlushCount queued; at
-// once the first time.
+// once the first time. Passes records (GPU Lab) are held and sent with them,
+// on the UTC day they were queued, rather than in batches of their own at
+// every launch.
 constexpr NSUInteger kSessionFlushCount = 40;
 // Crash records queued per device in any 24 hours; more (a crash loop) are
 // dropped. The sessions' end reasons still count every crash.
@@ -173,6 +180,37 @@ id RedactValue(id value) {
   return value;
 }
 
+// |value| with each fractional number as the shortest decimal that reads back
+// as the same double (to 15 digits): NSJSONSerialization writes a double read
+// from JSON with 17 (0.0093 as 0.0092999999999999992), which a passes record,
+// mostly milliseconds, would carry hundreds of times.
+id ShortNumbers(id value) {
+  if ([value isKindOfClass:[NSNumber class]] && ![value isKindOfClass:[NSDecimalNumber class]]) {
+    const char* type = [value objCType];
+    const double number = [value doubleValue];
+    if ((!strcmp(type, "d") || !strcmp(type, "f")) && std::isfinite(number) &&
+        number != std::trunc(number)) {
+      return [NSDecimalNumber decimalNumberWithString:[NSString stringWithFormat:@"%.15g", number]];
+    }
+    return value;
+  }
+  if ([value isKindOfClass:[NSArray class]]) {
+    NSMutableArray* result = [NSMutableArray arrayWithCapacity:[value count]];
+    for (id item in value) {
+      [result addObject:ShortNumbers(item)];
+    }
+    return result;
+  }
+  if ([value isKindOfClass:[NSDictionary class]]) {
+    NSMutableDictionary* result = [NSMutableDictionary dictionaryWithCapacity:[value count]];
+    for (id key in value) {
+      result[key] = ShortNumbers(value[key]);
+    }
+    return result;
+  }
+  return value;
+}
+
 NSData* Gzip(NSData* data) {
   z_stream stream = {};
   if (deflateInit2(&stream, Z_BEST_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) !=
@@ -196,12 +234,14 @@ BOOL IsHeader(NSDictionary* header) {
          [header[@"device"] isKindOfClass:[NSDictionary class]];
 }
 
-// A batch as sent: compact JSON, keys sorted.
+// A batch as sent: compact JSON, keys sorted. |header| is a record's
+// {"build", "device", "notice"}.
 NSData* BatchJSON(NSDictionary* header, NSArray<NSDictionary*>* records) {
   return [NSJSONSerialization dataWithJSONObject:@{
     @"schema" : @2,
     @"build" : header[@"build"],
     @"device" : header[@"device"],
+    @"notice" : header[@"notice"],
     @"records" : records,
   }
                                          options:NSJSONWritingSortedKeys
@@ -231,8 +271,15 @@ NSString* KindOfRecordName(NSString* name) {
   return parts.count > 2 ? parts[1] : @"";
 }
 
-// The queued records, oldest first: [{name, header, record}], record being
-// {kind, id, body} as a batch carries it. Deletes files that don't read as one.
+// Sessions and passes: kept 48 hours and held until the sessions are due.
+BOOL IsHeldKind(NSString* kind) {
+  return [kind isEqualToString:@"session"] || [kind isEqualToString:@"passes"];
+}
+
+// The queued records, oldest first: [{name, header, record}], header being
+// {build, device, notice} and record {kind, id, body} as a batch carries them.
+// Deletes files that don't read as one, and any queued without a notice
+// version (by a build from before diagnostics were opt-in).
 NSArray<NSDictionary*>* LoadRecordsLocked() {
   NSMutableArray<NSDictionary*>* entries = [NSMutableArray array];
   NSString* directory = OutboxDirectory();
@@ -243,14 +290,24 @@ NSArray<NSDictionary*>* LoadRecordsLocked() {
         json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:nil] : nil;
     if (!IsHeader(stored) || ![stored[@"kind"] isKindOfClass:[NSString class]] ||
         ![stored[@"id"] isKindOfClass:[NSString class]] ||
-        ![stored[@"body"] isKindOfClass:[NSDictionary class]]) {
+        ![stored[@"body"] isKindOfClass:[NSDictionary class]] ||
+        ![stored[@"notice"] isKindOfClass:[NSNumber class]] ||
+        [stored[@"notice"] integerValue] < 1) {
       [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
       continue;
     }
     [entries addObject:@{
       @"name" : name,
-      @"header" : @{@"build" : stored[@"build"], @"device" : stored[@"device"]},
-      @"record" : @{@"kind" : stored[@"kind"], @"id" : stored[@"id"], @"body" : stored[@"body"]},
+      @"header" : @{
+        @"build" : stored[@"build"],
+        @"device" : stored[@"device"],
+        @"notice" : stored[@"notice"],
+      },
+      @"record" : @{
+        @"kind" : stored[@"kind"],
+        @"id" : stored[@"id"],
+        @"body" : ShortNumbers(stored[@"body"])
+      },
     }];
   }
   return entries;
@@ -294,12 +351,14 @@ void NoteSessionsOneIn(NSString* value) {
 // What is queued, as it will be sent: [{names, json, gzip}], in the order of
 // each batch's oldest record. Records of one kind with the same header (the
 // build and device of the launch they describe) share a batch, up to
-// kMaxBatchRecords (kMaxCrashBatchRecords for crashes) and kMaxBatchBytes.
-// Crashes and sessions never share one: the Worker refuses a batch with a
-// crash whole once the day's crashes are spent, which would hold its sessions
-// back a day. Sessions carry the share's weight, N now; while this device is
-// out of the share, its queued sessions are deleted (others' stand for them). A
-// record too large to go alone is deleted.
+// kMaxBatchRecords (kMaxCrashBatchRecords for crashes, kMaxPassesBatchRecords
+// for passes) and kMaxBatchBytes.
+// Kinds never share one: the Worker refuses a batch with a crash whole once
+// the day's crashes are spent, which would hold its sessions back a day.
+// Sessions carry the share's weight, N now; while this device is out of the
+// share, its queued sessions are deleted (others' stand for them). Passes
+// records aren't sampled by the share. A record too large to go alone is
+// deleted.
 NSArray<NSDictionary*>* BatchesLocked() {
   NSMutableArray<NSString*>* keys = [NSMutableArray array];
   NSMutableDictionary<NSString*, NSMutableArray<NSDictionary*>*>* groups =
@@ -340,9 +399,10 @@ NSArray<NSDictionary*>* BatchesLocked() {
   for (NSString* key in keys) {
     NSArray<NSDictionary*>* group = groups[key];
     NSDictionary* header = group.firstObject[@"header"];
-    const NSUInteger max_records =
-        [group.firstObject[@"record"][@"kind"] isEqualToString:@"crash"] ? kMaxCrashBatchRecords
-                                                                         : kMaxBatchRecords;
+    NSString* kind = group.firstObject[@"record"][@"kind"];
+    const NSUInteger max_records = [kind isEqualToString:@"crash"]    ? kMaxCrashBatchRecords
+                                   : [kind isEqualToString:@"passes"] ? kMaxPassesBatchRecords
+                                                                      : kMaxBatchRecords;
     NSMutableArray<NSString*>* names = [NSMutableArray array];
     NSMutableArray<NSDictionary*>* records = [NSMutableArray array];
     NSData* json = nil;
@@ -400,7 +460,7 @@ void PruneLocked() {
     NSString* path = [directory stringByAppendingPathComponent:name];
     NSDictionary* attributes = [fm attributesOfItemAtPath:path error:nil];
     const NSTimeInterval max_age =
-        [KindOfRecordName(name) isEqualToString:@"session"] ? kMaxSessionAge : kMaxCrashAge;
+        IsHeldKind(KindOfRecordName(name)) ? kMaxSessionAge : kMaxCrashAge;
     if (!attributes || -[attributes.fileModificationDate timeIntervalSinceNow] > max_age) {
       [fm removeItemAtPath:path error:nil];
       continue;
@@ -411,8 +471,13 @@ void PruneLocked() {
   }
   while (names.count > kMaxRecords || total > kMaxOutboxBytes) {
     NSUInteger victim = [names indexOfObjectPassingTest:^BOOL(NSString* name, NSUInteger, BOOL*) {
-      return [KindOfRecordName(name) isEqualToString:@"session"];
+      return [KindOfRecordName(name) isEqualToString:@"passes"];
     }];
+    if (victim == NSNotFound) {
+      victim = [names indexOfObjectPassingTest:^BOOL(NSString* name, NSUInteger, BOOL*) {
+        return [KindOfRecordName(name) isEqualToString:@"session"];
+      }];
+    }
     if (victim == NSNotFound) {
       victim = 0;
     }
@@ -597,7 +662,9 @@ NSString* UTCDay(NSDate* date) {
   return [formatter stringFromDate:date];
 }
 
-// Whether queued sessions go now (kSessionFlushCount and above).
+// Whether queued sessions and passes go now: the first time, once the oldest
+// one's day is over (a session's "day", the UTC day a passes record was
+// queued), or with kSessionFlushCount of them queued.
 BOOL SessionsDueLocked() {
   if (![[[NSUserDefaults standardUserDefaults] objectForKey:kSessionsSentKey]
           isKindOfClass:[NSDate class]]) {
@@ -606,7 +673,7 @@ BOOL SessionsDueLocked() {
   NSString* today = UTCDay([NSDate date]);
   NSUInteger count = 0;
   for (NSString* name in SortedRecordNames()) {
-    if (![KindOfRecordName(name) isEqualToString:@"session"]) {
+    if (!IsHeldKind(KindOfRecordName(name))) {
       continue;
     }
     // The oldest first: due once its day is over.
@@ -652,8 +719,9 @@ void UploadLocked() {
   PruneLocked();
   NSArray<NSDictionary*>* batches = BatchesLocked();
   if (!SessionsDueLocked()) {
-    batches = [batches
-        filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"kind != 'session'"]];
+    batches =
+        [batches filteredArrayUsingPredicate:
+                     [NSPredicate predicateWithFormat:@"kind != 'session' AND kind != 'passes'"]];
   }
   if (!batches.count) {
     return;
@@ -869,11 +937,20 @@ void xe_ios_diagnostics_enqueue_with_header(NSString* kind, NSDictionary* body,
     if (!IsHeader(header)) {
       header = xe_ios_diagnostics_envelope_header();
     }
+    // The notice version the yes that allows it was given under (the current
+    // one: upload_allowed needs that).
+    header = @{
+      @"build" : header[@"build"],
+      @"device" : header[@"device"],
+      @"notice" : @(xe_ios_diagnostics_notice_version()),
+    };
     NSString* record_id = [NSUUID UUID].UUIDString;
-    NSDictionary* record = @{@"kind" : kind, @"id" : record_id, @"body" : RedactValue(body)};
+    NSDictionary* record =
+        @{@"kind" : kind, @"id" : record_id, @"body" : ShortNumbers(RedactValue(body))};
     NSMutableDictionary* stored = [NSMutableDictionary dictionaryWithDictionary:record];
     stored[@"build"] = header[@"build"];
     stored[@"device"] = header[@"device"];
+    stored[@"notice"] = header[@"notice"];
     NSData* json = [NSJSONSerialization dataWithJSONObject:stored
                                                    options:NSJSONWritingSortedKeys
                                                      error:nil];

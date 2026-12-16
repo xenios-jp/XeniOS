@@ -26,30 +26,45 @@ NSString* xe_ios_online_features_off_message(void);
 // again once when online features gain something new. Nothing is fetched at launch
 // while it is pending.
 BOOL xe_ios_online_features_notice_pending(void);
-// Also answers the diagnostics notice: the first-launch notice covers both.
 void xe_ios_set_online_features_notice_answered(void);
 
 // Whether this build can send diagnostics at all: it carries an endpoint
-// (XeniOSDiagnosticsURL). Without one, the notices don't mention diagnostics and
+// (XeniOSDiagnosticsURL). Without one, nothing asks about diagnostics and
 // Settings has no Share Diagnostics switch.
 BOOL xe_ios_diagnostics_available(void);
 
-// Share Diagnostics: anonymous crash reports and performance statistics
-// (ios_diagnostics.h). On unless turned off, and only in effect while Online
-// Features is on too. Turning it off leaves Online Features (and what they
-// cover, such as System Link over the internet) as they are.
+// Share Diagnostics: crash reports and performance statistics
+// (ios_diagnostics.h). Off until the user says yes on the question that asks
+// only that (the Share Diagnostics sheet) or turns on its switch in Settings >
+// Privacy. The answer is kept on the device as {choice, notice version, date};
+// only a yes given under the current notice version lets anything be queued or
+// sent. Turning Online Features on never turns it on, and turning it off
+// leaves Online Features (and what they cover, such as System Link over the
+// internet) as they are.
 BOOL xe_ios_share_diagnostics_enabled(void);
+// Stores the answer under the current notice version, dated now.
 void xe_ios_set_share_diagnostics_enabled(BOOL enabled);
 
-// YES for an install that answered the first-launch notice before it covered
-// diagnostics, until the one-time diagnostics notice has been answered. Never
-// in a build without diagnostics.
-BOOL xe_ios_diagnostics_notice_pending(void);
-void xe_ios_set_diagnostics_notice_answered(void);
+// The version of the Share Diagnostics notice this build asks with, starting
+// at 1. Every record and batch carries it (as "notice"), never the date.
+NSInteger xe_ios_diagnostics_notice_version(void);
 
-// Online Features and Share Diagnostics both on, no notice pending, and a
-// build with a diagnostics endpoint: the only state in which diagnostics are
-// recorded for sending or sent.
+// YES while the Share Diagnostics question is to be asked: a build with an
+// endpoint, the Online Features notice answered and Online Features on, and no
+// answer yet, or a yes given under an older notice version. A no stands.
+BOOL xe_ios_diagnostics_question_pending(void);
+
+// Carries over the answer of a build from before diagnostics were opt-in,
+// once, at launch before anything diagnostic runs: an explicit no (the
+// notice's Don't Send or Turn Off, or the switch off) stays Don't Share and is
+// not asked again; a yes, the default or no answer becomes unanswered, to be
+// asked with the Share Diagnostics sheet. Empties the outbox, so nothing queued
+// under the old notice is sent. Does nothing once an answer is stored.
+void xe_ios_diagnostics_migrate_choice(void);
+
+// Online Features and Share Diagnostics both on and a build with a diagnostics
+// endpoint: the only state in which diagnostics are recorded for sending or
+// sent.
 BOOL xe_ios_diagnostics_upload_allowed(void);
 
 // Whether Apple's state reporting may hear the running title, which labels

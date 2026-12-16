@@ -14,9 +14,9 @@
 
 #include <cstdint>
 
-// Anonymous crash reports and performance statistics ("diagnostics"), recorded
-// and sent only while Online Features and Share Diagnostics are both on
-// (ios_online_features.h). Records:
+// Crash reports and performance statistics ("diagnostics"), recorded and sent
+// only while Online Features and Share Diagnostics are both on, the latter
+// only once the user said yes (ios_online_features.h). Records:
 // - session: one per game session (ios_session_stats.h);
 // - crash: a fault Xenia's exception handler didn't claim (ios_fault_record.h)
 //   or a fatal error, sent at the next launch; on iOS 27 the crash reporter
@@ -62,6 +62,10 @@ void xe_ios_diagnostics_note_metrickit_crash(NSDictionary* body, NSDate* begin, 
 void xe_ios_diagnostics_settings_changed(void);
 
 @class UIViewController;
+// The Share Diagnostics question, presented modally: Share and Don't Share,
+// alike. Stores and applies the answer, dismisses itself, then calls
+// |answered| (main thread).
+UIViewController* xe_ios_diagnostics_make_question_controller(void (^answered)(void));
 // Settings > Privacy > Pending Reports: the queued records, as they will be sent.
 UIViewController* xe_ios_diagnostics_make_pending_reports_controller(void);
 

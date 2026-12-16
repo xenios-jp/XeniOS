@@ -441,6 +441,149 @@ void RunDebugTriggers() {
 
 }  // namespace
 
+// The Share Diagnostics question: a sheet of its own rather than an alert, so
+// that Share and Don't Share are the same size and style, neither emphasised
+// (an alert sets one apart). It can't be swiped away unanswered. Every
+// statement in it has to be true of this build; a change to what is sent or
+// kept raises the notice version (ios_online_features.mm).
+@interface XeniaDiagnosticsQuestionViewController : XESheetViewController
+- (instancetype)initWithAnswered:(void (^)(void))answered;
+@end
+
+@implementation XeniaDiagnosticsQuestionViewController {
+  void (^answered_)(void);
+}
+
+- (instancetype)initWithAnswered:(void (^)(void))answered {
+  if ((self = [super initWithNibName:nil bundle:nil])) {
+    answered_ = [answered copy];
+    self.modalPresentationStyle = UIModalPresentationFormSheet;
+    self.modalInPresentation = YES;
+  }
+  return self;
+}
+
+- (void)dealloc {
+  [answered_ release];
+  [super dealloc];
+}
+
++ (NSString*)message {
+  return NSLocalizedString(
+      @"This is off unless you turn it on.\n\n"
+      @"If you share, XeniOS sends a report when the app or a game crashes, and a summary of "
+      @"each play session: the game's title ID, your device model, the iOS and XeniOS "
+      @"versions, frame rate, load time, shader compiles, GPU errors, temperature, Low Power "
+      @"Mode, memory use and the settings you changed. A crash report also holds where the "
+      @"app stopped and the system's description of the crash. It also sends GPU Lab's timing "
+      @"of one frame every 5 minutes of play, pass by pass (sizes, formats, draw counts and GPU "
+      @"time, never pictures), at most 12 frames per game a day; GPU Lab has its own switch for "
+      @"it. This is how crashes and slow games get found and fixed.\n\n"
+      @"It doesn't include your name, Apple Account, files or file names. The server doesn't "
+      @"keep your IP address. Crash reports and session summaries are deleted after 90 days "
+      @"and frame timings after 30; daily totals per game and device model are kept.\n\n"
+      @"You can change this any time in Settings > Privacy.",
+      @"Diagnostics question: what sharing sends and keeps");
+}
+
+- (UIButton*)answerButtonWithTitle:(NSString*)title action:(SEL)action {
+  // Both buttons alike: the same configuration, font and size.
+  UIButtonConfiguration* configuration = [UIButtonConfiguration grayButtonConfiguration];
+  configuration.title = title;
+  configuration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+  configuration.titleTextAttributesTransformer = ^NSDictionary*(NSDictionary* attributes) {
+    NSMutableDictionary* result = [[attributes mutableCopy] autorelease];
+    result[NSFontAttributeName] =
+        xe_scaled_system_font(UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+    return result;
+  };
+  configuration.contentInsets = NSDirectionalEdgeInsetsMake(12, 12, 12, 12);
+  UIButton* button = [UIButton buttonWithConfiguration:configuration primaryAction:nil];
+  [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+  return button;
+}
+
+- (void)viewDidLoad {
+  [super viewDidLoad];
+  self.view.backgroundColor = [UIColor systemBackgroundColor];
+
+  UILabel* title = [[[UILabel alloc] init] autorelease];
+  title.text = NSLocalizedString(@"Share Crash Reports and Performance Statistics?",
+                                 @"Diagnostics question: title");
+  title.numberOfLines = 0;
+  title.textColor = [XeniaTheme textPrimary];
+  title.accessibilityTraits = UIAccessibilityTraitHeader;
+  xe_apply_label_font(title, UIFontTextStyleTitle2, 22.0, UIFontWeightBold);
+  UILabel* message = [[[UILabel alloc] init] autorelease];
+  message.text = [XeniaDiagnosticsQuestionViewController message];
+  message.numberOfLines = 0;
+  message.textColor = [XeniaTheme textPrimary];
+  xe_apply_label_font(message, UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+  UIStackView* text =
+      [[[UIStackView alloc] initWithArrangedSubviews:@[ title, message ]] autorelease];
+  text.axis = UILayoutConstraintAxisVertical;
+  text.spacing = 16;
+  text.translatesAutoresizingMaskIntoConstraints = NO;
+  UIScrollView* scroll = [[[UIScrollView alloc] init] autorelease];
+  scroll.translatesAutoresizingMaskIntoConstraints = NO;
+  scroll.alwaysBounceVertical = NO;
+  [scroll addSubview:text];
+
+  UIButton* share =
+      [self answerButtonWithTitle:NSLocalizedString(@"Share", @"Diagnostics question: button")
+                           action:@selector(share)];
+  UIButton* dont_share =
+      [self answerButtonWithTitle:NSLocalizedString(@"Don't Share", @"Diagnostics question: button")
+                           action:@selector(dontShare)];
+  UIStackView* buttons =
+      [[[UIStackView alloc] initWithArrangedSubviews:@[ share, dont_share ]] autorelease];
+  buttons.axis = UILayoutConstraintAxisHorizontal;
+  buttons.distribution = UIStackViewDistributionFillEqually;
+  buttons.spacing = 12;
+  buttons.translatesAutoresizingMaskIntoConstraints = NO;
+
+  [self.view addSubview:scroll];
+  [self.view addSubview:buttons];
+  UILayoutGuide* guide = self.view.safeAreaLayoutGuide;
+  UILayoutGuide* content = scroll.contentLayoutGuide;
+  [NSLayoutConstraint activateConstraints:@[
+    [scroll.topAnchor constraintEqualToAnchor:guide.topAnchor],
+    [scroll.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor],
+    [scroll.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor],
+    [scroll.bottomAnchor constraintEqualToAnchor:buttons.topAnchor constant:-12],
+    [text.topAnchor constraintEqualToAnchor:content.topAnchor constant:28],
+    [text.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-8],
+    [text.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:24],
+    [text.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-24],
+    [text.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-48],
+    [buttons.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor constant:24],
+    [buttons.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-24],
+    [buttons.bottomAnchor constraintEqualToAnchor:guide.bottomAnchor constant:-20],
+  ]];
+}
+
+- (void)answer:(BOOL)share {
+  xe_ios_set_share_diagnostics_enabled(share);
+  xe_ios_diagnostics_settings_changed();
+  void (^answered)(void) = [[answered_ retain] autorelease];
+  [self.presentingViewController dismissViewControllerAnimated:YES
+                                                    completion:^{
+                                                      if (answered) {
+                                                        answered();
+                                                      }
+                                                    }];
+}
+
+- (void)share {
+  [self answer:YES];
+}
+
+- (void)dontShare {
+  [self answer:NO];
+}
+
+@end
+
 // Settings > Privacy > Pending Reports. Laid out like the log viewer: the text
 // view is a constrained subview and gets its text once it is on screen.
 @interface XeniaPendingReportsViewController : XESheetViewController
@@ -496,6 +639,8 @@ void RunDebugTriggers() {
 void xe_ios_diagnostics_start(NSDictionary* previous_marker) {
   static dispatch_once_t once;
   dispatch_once(&once, ^{
+    // Before anything is recorded: an older build's answer, carried over.
+    xe_ios_diagnostics_migrate_choice();
     g_launch_id = [[NSUUID UUID].UUIDString retain];
     BOOL diagnostics_were_on;
     @synchronized(LaunchLogLock()) {
@@ -509,7 +654,12 @@ void xe_ios_diagnostics_start(NSDictionary* previous_marker) {
       ClearLaunchLog();
     }
 
-    NSData* header = [NSJSONSerialization dataWithJSONObject:xe_ios_diagnostics_envelope_header()
+    // The crash reporter extension sends its batch with this header, and only
+    // while uploads are allowed, which needs a yes under this notice version.
+    NSMutableDictionary* envelope =
+        [NSMutableDictionary dictionaryWithDictionary:xe_ios_diagnostics_envelope_header()];
+    envelope[@"notice"] = @(xe_ios_diagnostics_notice_version());
+    NSData* header = [NSJSONSerialization dataWithJSONObject:envelope
                                                      options:NSJSONWritingSortedKeys
                                                        error:nil];
     xe_ios_fault_record_install(g_launch_id, xe_ios_diagnostics_endpoint().absoluteString,
@@ -681,6 +831,10 @@ void xe_ios_diagnostics_settings_changed(void) {
     ClearLaunchLog();
     xe_ios_diagnostics_clear_outbox();
   }
+}
+
+UIViewController* xe_ios_diagnostics_make_question_controller(void (^answered)(void)) {
+  return [[[XeniaDiagnosticsQuestionViewController alloc] initWithAnswered:answered] autorelease];
 }
 
 UIViewController* xe_ios_diagnostics_make_pending_reports_controller(void) {

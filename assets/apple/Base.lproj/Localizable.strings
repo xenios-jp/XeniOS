@@ -1137,7 +1137,7 @@
 /* game content view controller: message */
 "Content type 0x%08X is not a title update or DLC." = "Content type 0x%08X is not a title update or DLC.";
 
-/* Alert button: keeps online features or diagnostics on */
+/* Alert button: keeps online features on */
 "Continue" = "Continue";
 
 /* launcher overlay view: label above the last game */
@@ -1428,8 +1428,8 @@
 /* Profile import: writing failed */
 "Couldn’t write the profile’s files. Check the free space and try again." = "Couldn’t write the profile’s files. Check the free space and try again.";
 
-/* Alert title: one-time notice that diagnostics are now sent, for installs that saw the older notice */
-"Crash Reports and Performance" = "Crash Reports and Performance";
+/* system link view controller: alert message */
+"Crash reports and performance statistics are not sent: that is Share Diagnostics, which stays off." = "Crash reports and performance statistics are not sent: that is Share Diagnostics, which stays off.";
 
 /* Alert button: create the profile */
 "Create" = "Create";
@@ -1794,11 +1794,8 @@
 /* system software view controller: action; XeniOS starts with the library again */
 "Don't Open at Startup" = "Don't Open at Startup";
 
-/* Alert button: turns off crash reports and statistics */
-"Don't Send" = "Don't Send";
-
-/* Alert button: keeps online features on, without crash reports and statistics */
-"Don't Send Diagnostics" = "Don't Send Diagnostics";
+/* Diagnostics question: button */
+"Don't Share" = "Don't Share";
 
 /* Button that finishes repositioning
    Button that leaves touch control editing
@@ -3463,6 +3460,9 @@
    Very short badge on a touch control: analog output is off */
 "Off" = "Off";
 
+/* settings hub view controller: footer of the Share Diagnostics switch */
+"Off unless you turn it on. Sends crash reports and performance statistics: device model, iOS version, XeniOS version, the game's title ID, frame rate, load time, shader compiles, GPU errors, temperature, memory use and the settings you changed. It also sends GPU Lab's timing of one frame every 5 minutes of play, at most 12 frames per game a day (about 10 KB): render pass sizes, formats, load and store actions, draw and vertex counts and GPU milliseconds, never pictures, shaders or game data; GPU Lab has its own switch for it. Never your files, file names, Apple Account or location. Logs are only sent when you share them yourself. Turning this off deletes reports waiting to be sent." = "Off unless you turn it on. Sends crash reports and performance statistics: device model, iOS version, XeniOS version, the game's title ID, frame rate, load time, shader compiles, GPU errors, temperature, memory use and the settings you changed. It also sends GPU Lab's timing of one frame every 5 minutes of play, at most 12 frames per game a day (about 10 KB): render pass sizes, formats, load and store actions, draw and vertex counts and GPU milliseconds, never pictures, shaders or game data; GPU Lab has its own switch for it. Never your files, file names, Apple Account or location. Logs are only sent when you share them yourself. Turning this off deletes reports waiting to be sent.";
+
 /* Report reason */
 "Offensive content" = "Offensive content";
 
@@ -4572,9 +4572,6 @@
 /* Friend link alert button */
 "Send Request" = "Send Request";
 
-/* settings hub view controller: footer of the Share Diagnostics switch */
-"Sends crash reports and performance statistics: device model, iOS version, XeniOS version, the game's title ID, frame rate, load time, shader compiles, GPU errors, temperature, memory use and display settings. Never your files, file names, Apple Account or location. Logs are only sent when you share them yourself." = "Sends crash reports and performance statistics: device model, iOS version, XeniOS version, the game's title ID, frame rate, load time, shader compiles, GPU errors, temperature, memory use and display settings. Never your files, file names, Apple Account or location. Logs are only sent when you share them yourself.";
-
 /* Online panel section: friend requests sent */
 "Sent" = "Sent";
 
@@ -4660,16 +4657,17 @@
 "Shape" = "Shape";
 
 /* Alert button: share the game library
+   Diagnostics question: button
    log view controller: title
    Online panel: share your friend link
    Share saves: alert button */
 "Share" = "Share";
 
+/* Diagnostics question: title */
+"Share Crash Reports and Performance Statistics?" = "Share Crash Reports and Performance Statistics?";
+
 /* settings hub view controller: label text */
 "Share Diagnostics" = "Share Diagnostics";
-
-/* system link view controller: alert message */
-"Share Diagnostics is on, so anonymous crash reports and performance statistics are sent too." = "Share Diagnostics is on, so anonymous crash reports and performance statistics are sent too.";
 
 /* Alert title: another app asks for the game library */
 "Share Game Library?" = "Share Game Library?";
@@ -5494,6 +5492,9 @@
 /* document import coordinator: message */
 "This is add-on content (DLC or a marketplace package), not a game. Install it from the game's Manage Content screen." = "This is add-on content (DLC or a marketplace package), not a game. Install it from the game's Manage Content screen.";
 
+/* Diagnostics question: what sharing sends and keeps */
+"This is off unless you turn it on.\n\nIf you share, XeniOS sends a report when the app or a game crashes, and a summary of each play session: the game's title ID, your device model, the iOS and XeniOS versions, frame rate, load time, shader compiles, GPU errors, temperature, Low Power Mode, memory use and the settings you changed. A crash report also holds where the app stopped and the system's description of the crash. It also sends GPU Lab's timing of one frame every 5 minutes of play, pass by pass (sizes, formats, draw counts and GPU time, never pictures), at most 12 frames per game a day; GPU Lab has its own switch for it. This is how crashes and slow games get found and fixed.\n\nIt doesn't include your name, Apple Account, files or file names. The server doesn't keep your IP address. Crash reports and session summaries are deleted after 90 days and frame timings after 30; daily totals per game and device model are kept.\n\nYou can change this any time in Settings > Privacy." = "This is off unless you turn it on.\n\nIf you share, XeniOS sends a report when the app or a game crashes, and a summary of each play session: the game's title ID, your device model, the iOS and XeniOS versions, frame rate, load time, shader compiles, GPU errors, temperature, Low Power Mode, memory use and the settings you changed. A crash report also holds where the app stopped and the system's description of the crash. It also sends GPU Lab's timing of one frame every 5 minutes of play, pass by pass (sizes, formats, draw counts and GPU time, never pictures), at most 12 frames per game a day; GPU Lab has its own switch for it. This is how crashes and slow games get found and fixed.\n\nIt doesn't include your name, Apple Account, files or file names. The server doesn't keep your IP address. Crash reports and session summaries are deleted after 90 days and frame timings after 30; daily totals per game and device model are kept.\n\nYou can change this any time in Settings > Privacy.";
+
 /* Launch screen note: a launch step is slow */
 "This is taking longer than usual." = "This is taking longer than usual.";
 
@@ -5884,7 +5885,7 @@
 "Update checks, cover art, compatibility data, discussions and reports, System Link over the internet, and which game you're playing (counted without your name or device). Games still run with this off." = "Update checks, cover art, compatibility data, discussions and reports, System Link over the internet, and which game you're playing (counted without your name or device). Games still run with this off.";
 
 /* settings hub view controller: footer of the Online Features switch */
-"Update checks, cover art, compatibility data, discussions and reports, System Link over the internet, which game you're playing (counted without your name or device), and diagnostics. Games still run with this off. To stop only diagnostics, turn off Share Diagnostics." = "Update checks, cover art, compatibility data, discussions and reports, System Link over the internet, which game you're playing (counted without your name or device), and diagnostics. Games still run with this off. To stop only diagnostics, turn off Share Diagnostics.";
+"Update checks, cover art, compatibility data, discussions and reports, System Link over the internet, and which game you're playing (counted without your name or device). Games still run with this off. Turning this on doesn't turn on Share Diagnostics." = "Update checks, cover art, compatibility data, discussions and reports, System Link over the internet, and which game you're playing (counted without your name or device). Games still run with this off. Turning this on doesn't turn on Share Diagnostics.";
 
 /* compatibility: header; %@ is a date
    game compatibility hero view: label text */
@@ -6089,17 +6090,11 @@
 /* Notification; %@ is the version */
 "XeniOS %@ is available." = "XeniOS %@ is available.";
 
-/* Alert message: one-time diagnostics notice */
-"XeniOS can now send anonymous crash reports and performance statistics, such as frame rate and device temperature, to help fix problems. They never include your files, your name or your Apple Account.\n\nYou can change this in Settings > Privacy." = "XeniOS can now send anonymous crash reports and performance statistics, such as frame rate and device temperature, to help fix problems. They never include your files, your name or your Apple Account.\n\nYou can change this in Settings > Privacy.";
-
 /* external folders view controller: message */
 "XeniOS can't reach \"%@\". If the drive or share is connected, pick the folder again to re-link it." = "XeniOS can't reach \"%@\". If the drive or share is connected, pick the folder again to re-link it.";
 
 /* Alert message: first-run online features notice */
 "XeniOS checks for updates, downloads compatibility information and cover art, and links System Link games with other players over the internet, who can see your IP address and a profile ID. Compatibility reports you submit are public.\n\nYou can change this in Settings > Privacy." = "XeniOS checks for updates, downloads compatibility information and cover art, and links System Link games with other players over the internet, who can see your IP address and a profile ID. Compatibility reports you submit are public.\n\nYou can change this in Settings > Privacy.";
-
-/* Alert message: first-run online features notice */
-"XeniOS checks for updates, downloads compatibility information and cover art, and sends anonymous crash reports and performance statistics to help fix problems. It also links System Link games with other players over the internet, who can see your IP address and a profile ID. Compatibility reports you submit are public.\n\nYou can change this in Settings > Privacy." = "XeniOS checks for updates, downloads compatibility information and cover art, and sends anonymous crash reports and performance statistics to help fix problems. It also links System Link games with other players over the internet, who can see your IP address and a profile ID. Compatibility reports you submit are public.\n\nYou can change this in Settings > Privacy.";
 
 /* zar conversion coordinator: user-visible text */
 "XeniOS could not access the linked external folder for in-place conversion." = "XeniOS could not access the linked external folder for in-place conversion.";
@@ -6214,6 +6209,9 @@
 
 /* Report form: alert message when offline */
 "You need to be online to report a player. Try again once you’re connected." = "You need to be online to report a player. Try again once you’re connected.";
+
+/* system link view controller: alert message */
+"You turned on Share Diagnostics, so crash reports and performance statistics are sent too." = "You turned on Share Diagnostics, so crash reports and performance statistics are sent too.";
 
 /* Blocked players: offline text */
 "Your blocked players show here while you’re online." = "Your blocked players show here while you’re online.";

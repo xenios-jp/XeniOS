@@ -21,8 +21,38 @@ NSString* const kOnlineFeaturesKey = @"XeniaOnlineFeaturesEnabled";
 // Link, which shows other players the device's IP address and a profile ID.
 NSString* const kOnlineFeaturesNoticeKey = @"XeniaOnlineFeaturesNoticeRevision";
 constexpr NSInteger kOnlineFeaturesNoticeRevision = 2;
-NSString* const kShareDiagnosticsKey = @"XeniaShareDiagnosticsEnabled";
-NSString* const kDiagnosticsNoticeKey = @"XeniaDiagnosticsNoticeAnswered";
+// The Share Diagnostics answer: {"choice": "share" or "dontShare", "notice":
+// the notice version it was given under (0 for a no carried over from an
+// older build), "date"}. Stays on the device.
+NSString* const kDiagnosticsChoiceKey = @"XeniaDiagnosticsChoice";
+NSString* const kChoiceShare = @"share";
+NSString* const kChoiceDontShare = @"dontShare";
+// The version of the Share Diagnostics notice (the sheet's text). Raise it when
+// what is sent or kept changes: a yes given under an older one is asked again.
+constexpr NSInteger kDiagnosticsNoticeVersion = 1;
+// Before diagnostics were opt-in: the switch (on unless set) and whether the
+// one-time diagnostics notice was answered. Read once by the migration.
+NSString* const kLegacyShareDiagnosticsKey = @"XeniaShareDiagnosticsEnabled";
+NSString* const kLegacyDiagnosticsNoticeKey = @"XeniaDiagnosticsNoticeAnswered";
+
+NSDictionary* StoredChoice() {
+  NSDictionary* choice =
+      [[NSUserDefaults standardUserDefaults] dictionaryForKey:kDiagnosticsChoiceKey];
+  if (![choice[@"choice"] isKindOfClass:[NSString class]] ||
+      ![choice[@"notice"] isKindOfClass:[NSNumber class]]) {
+    return nil;
+  }
+  return choice;
+}
+
+void StoreChoice(NSString* choice, NSInteger notice) {
+  [[NSUserDefaults standardUserDefaults] setObject:@{
+    @"choice" : choice,
+    @"notice" : @(notice),
+    @"date" : [NSDate date]
+  }
+                                            forKey:kDiagnosticsChoiceKey];
+}
 
 }  // namespace
 
@@ -54,44 +84,54 @@ BOOL xe_ios_online_features_notice_pending(void) {
 }
 
 void xe_ios_set_online_features_notice_answered(void) {
-  NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
-  [defaults setInteger:kOnlineFeaturesNoticeRevision forKey:kOnlineFeaturesNoticeKey];
-  // The first-launch notice covers diagnostics only in a build that sends them; after
-  // one that doesn't, a later build still asks.
-  if (xe_ios_diagnostics_available()) {
-    [defaults setBool:YES forKey:kDiagnosticsNoticeKey];
-  }
+  [[NSUserDefaults standardUserDefaults] setInteger:kOnlineFeaturesNoticeRevision
+                                             forKey:kOnlineFeaturesNoticeKey];
 }
 
 BOOL xe_ios_diagnostics_available(void) { return xe_ios_diagnostics_endpoint() != nil; }
 
 BOOL xe_ios_share_diagnostics_enabled(void) {
-  NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
-  if ([defaults objectForKey:kShareDiagnosticsKey] == nil) {
-    return YES;
-  }
-  return [defaults boolForKey:kShareDiagnosticsKey];
+  NSDictionary* choice = StoredChoice();
+  return [choice[@"choice"] isEqualToString:kChoiceShare] &&
+         [choice[@"notice"] integerValue] == kDiagnosticsNoticeVersion;
 }
 
 void xe_ios_set_share_diagnostics_enabled(BOOL enabled) {
-  [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kShareDiagnosticsKey];
+  StoreChoice(enabled ? kChoiceShare : kChoiceDontShare, kDiagnosticsNoticeVersion);
 }
 
-BOOL xe_ios_diagnostics_notice_pending(void) {
-  // With Online Features off nothing is sent, so there is nothing to ask yet;
-  // turning them back on in Settings shows the Share Diagnostics switch.
-  return xe_ios_diagnostics_available() && !xe_ios_online_features_notice_pending() &&
-         xe_ios_online_features_enabled() &&
-         ![[NSUserDefaults standardUserDefaults] boolForKey:kDiagnosticsNoticeKey];
+NSInteger xe_ios_diagnostics_notice_version(void) { return kDiagnosticsNoticeVersion; }
+
+BOOL xe_ios_diagnostics_question_pending(void) {
+  // With Online Features off nothing is sent, so there is nothing to ask yet.
+  if (!xe_ios_diagnostics_available() || xe_ios_online_features_notice_pending() ||
+      !xe_ios_online_features_enabled()) {
+    return NO;
+  }
+  NSDictionary* choice = StoredChoice();
+  return !choice || ([choice[@"choice"] isEqualToString:kChoiceShare] &&
+                     [choice[@"notice"] integerValue] < kDiagnosticsNoticeVersion);
 }
 
-void xe_ios_set_diagnostics_notice_answered(void) {
-  [[NSUserDefaults standardUserDefaults] setBool:YES forKey:kDiagnosticsNoticeKey];
+void xe_ios_diagnostics_migrate_choice(void) {
+  NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
+  if (StoredChoice()) {
+    return;
+  }
+  id legacy_share = [defaults objectForKey:kLegacyShareDiagnosticsKey];
+  if ([legacy_share isKindOfClass:[NSNumber class]] && ![legacy_share boolValue]) {
+    // An explicit no stands; no notice was shown for it.
+    StoreChoice(kChoiceDontShare, 0);
+  }
+  [defaults removeObjectForKey:kLegacyShareDiagnosticsKey];
+  [defaults removeObjectForKey:kLegacyDiagnosticsNoticeKey];
+  // Nothing queued without an answer under this notice is sent later.
+  xe_ios_diagnostics_clear_outbox();
 }
 
 BOOL xe_ios_diagnostics_upload_allowed(void) {
   return xe_ios_diagnostics_available() && xe_ios_online_features_enabled() &&
-         xe_ios_share_diagnostics_enabled() && !xe_ios_diagnostics_notice_pending();
+         xe_ios_share_diagnostics_enabled();
 }
 
 BOOL xe_ios_title_reporting_allowed(void) {

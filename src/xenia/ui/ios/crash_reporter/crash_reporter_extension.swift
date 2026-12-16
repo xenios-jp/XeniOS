@@ -152,7 +152,10 @@ struct XeniOSCrashReporter: CrashReporterExtension {
     }
     guard let url = endpoint(crashedProcessEndpoint: string(fromTuple: context.endpoint)),
       let headerData = string(fromTuple: context.envelope_json).data(using: .utf8),
-      let header = try? JSONSerialization.jsonObject(with: headerData) as? [String: Any]
+      let header = try? JSONSerialization.jsonObject(with: headerData) as? [String: Any],
+      // The Share Diagnostics notice version the user's yes was given under,
+      // which the batch carries; none, nothing is sent.
+      let notice = header["notice"] as? Int, notice >= 1
     else {
       return
     }

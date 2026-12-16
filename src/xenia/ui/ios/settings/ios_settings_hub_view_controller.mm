@@ -1093,9 +1093,9 @@ titleForFooterInSection:(NSInteger)section {
     }
     return NSLocalizedString(
         @"Update checks, cover art, compatibility data, discussions and reports, System Link "
-        @"over the internet, which game you're playing (counted without your name or device), "
-        @"and diagnostics. Games still run with this off. To stop only diagnostics, turn off "
-        @"Share Diagnostics.",
+        @"over the internet, and which game you're playing (counted without your name or "
+        @"device). Games still run with this off. Turning this on doesn't turn on Share "
+        @"Diagnostics.",
         @"settings hub view controller: footer of the Online Features switch");
   }
   if (section == XeniaPrivacySectionDiagnostics) {
@@ -1103,10 +1103,15 @@ titleForFooterInSection:(NSInteger)section {
       return nil;
     }
     return NSLocalizedString(
-        @"Sends crash reports and performance statistics: device model, iOS version, XeniOS "
-        @"version, the game's title ID, frame rate, load time, shader compiles, GPU errors, "
-        @"temperature, memory use and display settings. Never your files, file names, Apple "
-        @"Account or location. Logs are only sent when you share them yourself.",
+        @"Off unless you turn it on. Sends crash reports and performance statistics: device "
+        @"model, iOS version, XeniOS version, the game's title ID, frame rate, load time, "
+        @"shader compiles, GPU errors, temperature, memory use and the settings you changed. "
+        @"It also sends GPU Lab's timing of one frame every 5 minutes of play, at most 12 "
+        @"frames per game a day (about 10 KB): render pass sizes, formats, load and store "
+        @"actions, draw and vertex counts and GPU milliseconds, never pictures, shaders or game "
+        @"data; GPU Lab has its own switch for it. Never your files, file names, Apple Account "
+        @"or location. Logs are only sent when you share them yourself. Turning this off "
+        @"deletes reports waiting to be sent.",
         @"settings hub view controller: footer of the Share Diagnostics switch");
   }
   return nil;
@@ -1185,18 +1190,17 @@ titleForFooterInSection:(NSInteger)section {
 }
 
 - (void)onlineFeaturesSwitchChanged:(UISwitch*)sender {
+  // Share Diagnostics keeps its own answer: on only if the user said yes to it.
   xe_ios_set_online_features_enabled(sender.isOn);
-  if (sender.isOn && xe_ios_diagnostics_available()) {
-    // Share Diagnostics and its footer are right below: no separate notice later. A
-    // build without an endpoint shows neither, so a later one still asks.
-    xe_ios_set_diagnostics_notice_answered();
-  }
   xe_ios_diagnostics_settings_changed();
   [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:XeniaPrivacySectionDiagnostics]
                 withRowAnimation:UITableViewRowAnimationNone];
 }
 
 - (void)shareDiagnosticsSwitchChanged:(UISwitch*)sender {
+  // The answer, under the current notice version; the footer says what it sends.
+  // TODO(xenios-jp): Split into Crash Reports and Performance Statistics, with a sample
+  // report and the privacy policy link.
   xe_ios_set_share_diagnostics_enabled(sender.isOn);
   // Off deletes what is queued; the Pending Reports count follows.
   xe_ios_diagnostics_settings_changed();
@@ -1718,9 +1722,8 @@ titleForFooterInSection:(NSInteger)section {
                        itemWithKind:XeniaSettingsHubCategoryKindAppearance
                               title:NSLocalizedString(@"Appearance",
                                                       @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(
-                                        @"Library background and app icon.",
-                                        @"settings hub view controller: title")
+                           subtitle:NSLocalizedString(@"Library background and app icon.",
+                                                      @"settings hub view controller: title")
                          symbolName:@"paintpalette.fill"
                           tintColor:nil],
                    [XeniaSettingsHubItem
