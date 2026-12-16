@@ -33,9 +33,11 @@
 
 #import "xenia/ui/ios/launcher/ios_file_transfer.h"
 #import "xenia/ui/ios/launcher/ios_game_library_store.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_idle_timer.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 using xe::ui::IOSDiscoveredGame;
@@ -1064,12 +1066,12 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
 
   batch_label_ = [[UILabel alloc] initWithFrame:CGRectZero];
   batch_label_.textColor = [XeniaTheme textSecondary];
-  batch_label_.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+  batch_label_.font = xe_text_style_font(UIFontTextStyleSubheadline);
   batch_label_.adjustsFontForContentSizeCategory = YES;
 
   output_label_ = [[UILabel alloc] initWithFrame:CGRectZero];
   output_label_.textColor = [XeniaTheme textPrimary];
-  output_label_.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+  output_label_.font = xe_text_style_font(UIFontTextStyleHeadline);
   output_label_.adjustsFontForContentSizeCategory = YES;
   output_label_.numberOfLines = 2;
 
@@ -1078,7 +1080,7 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
   // built-in text styles over oversized custom sizes).
   percent_label_ = [[UILabel alloc] initWithFrame:CGRectZero];
   percent_label_.textColor = [XeniaTheme accent];
-  percent_label_.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+  percent_label_.font = xe_text_style_font(UIFontTextStyleHeadline);
   percent_label_.adjustsFontForContentSizeCategory = YES;
   percent_label_.textAlignment = NSTextAlignmentRight;
   [percent_label_ setContentHuggingPriority:UILayoutPriorityRequired
@@ -1097,21 +1099,21 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
 
   eta_label_ = [[UILabel alloc] initWithFrame:CGRectZero];
   eta_label_.textColor = [XeniaTheme textPrimary];
-  eta_label_.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+  eta_label_.font = xe_text_style_font(UIFontTextStyleSubheadline);
   eta_label_.adjustsFontForContentSizeCategory = YES;
   eta_label_.numberOfLines = 0;
 
   detail_label_ = [[UILabel alloc] initWithFrame:CGRectZero];
   detail_label_.textColor = [XeniaTheme textSecondary];
-  detail_label_.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+  detail_label_.font = xe_text_style_font(UIFontTextStyleSubheadline);
   detail_label_.adjustsFontForContentSizeCategory = YES;
   detail_label_.numberOfLines = 0;
 
-  // The "keep XeniOS open" guidance reads larger on iPad (Body) than on iPhone
+  // The "keep XeniOS open" guidance reads larger on iPad and Mac (Body) than on iPhone
   // (Footnote); both follow Dynamic Type so they scale with the user's setting.
-  const BOOL pad = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
+  const BOOL pad = UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone;
   UIFont* warning_font =
-      [UIFont preferredFontForTextStyle:pad ? UIFontTextStyleBody : UIFontTextStyleFootnote];
+      xe_text_style_font(pad ? UIFontTextStyleBody : UIFontTextStyleFootnote);
   warning_icon_ = [[UIImageView alloc]
       initWithImage:[UIImage systemImageNamed:@"exclamationmark.triangle.fill"
                             withConfiguration:[UIImageSymbolConfiguration
@@ -1796,6 +1798,7 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kItemCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     cell.textLabel.numberOfLines = 0;
     cell.detailTextLabel.numberOfLines = 0;
@@ -1811,10 +1814,10 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
   cell.imageView.tintColor = tint;
   cell.textLabel.text = [row objectForKey:kXEZarSummaryRowTitleKey];
   cell.textLabel.textColor = tint;
-  cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  cell.textLabel.font = xe_text_style_font(UIFontTextStyleBody);
   cell.detailTextLabel.text = [row objectForKey:kXEZarSummaryRowDetailKey];
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
-  cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+  cell.detailTextLabel.font = xe_text_style_font(UIFontTextStyleSubheadline);
   cell.accessoryType = UITableViewCellAccessoryNone;
   cell.accessoryView = nil;
   return cell;
@@ -1827,6 +1830,7 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kActionCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
     cell.textLabel.numberOfLines = 0;
     cell.detailTextLabel.numberOfLines = 0;
   }
@@ -1840,13 +1844,13 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
   cell.imageView.tintColor = tint;
   cell.textLabel.text = action.title;
   cell.textLabel.textColor = tint;
-  cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  cell.textLabel.font = xe_text_style_font(UIFontTextStyleBody);
   cell.detailTextLabel.text = estimating
                                   ? NSLocalizedString(@"Available once the estimate finishes.",
                                                       @"zar conversion coordinator: detail text")
                                   : action.detail;
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
-  cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+  cell.detailTextLabel.font = xe_text_style_font(UIFontTextStyleSubheadline);
   cell.accessoryType =
       estimating ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
   cell.accessoryView = nil;
@@ -1865,12 +1869,13 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
     if (!cell) {
       cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                      reuseIdentifier:kDoneSummaryCellIdentifier] autorelease];
+      xe_style_table_cell(cell);
       cell.selectionStyle = UITableViewCellSelectionStyleNone;
       cell.textLabel.numberOfLines = 0;
     }
     cell.textLabel.text = done_summary_;
     cell.textLabel.textColor = [XeniaTheme textPrimary];
-    cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    cell.textLabel.font = xe_text_style_font(UIFontTextStyleBody);
     return cell;
   }
 
@@ -1881,6 +1886,7 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kBannerCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     cell.textLabel.numberOfLines = 0;
     cell.detailTextLabel.numberOfLines = 0;
@@ -1892,7 +1898,7 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
   cell.textLabel.adjustsFontForContentSizeCategory = YES;
   cell.detailTextLabel.text = summary_detail_;
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
-  cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+  cell.detailTextLabel.font = xe_text_style_font(UIFontTextStyleSubheadline);
   cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
   UIImageSymbolConfiguration* symbol_config =
       [UIImageSymbolConfiguration configurationWithPointSize:24.0
@@ -1946,6 +1952,7 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kConvertingItemCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     cell.textLabel.numberOfLines = 0;
     cell.detailTextLabel.numberOfLines = 0;
@@ -1987,10 +1994,10 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
           ? [converting_item_names_ objectAtIndex:row]
           : NSLocalizedString(@"Game", @"zar conversion coordinator: user-visible text");
   cell.textLabel.textColor = [XeniaTheme textPrimary];
-  cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  cell.textLabel.font = xe_text_style_font(UIFontTextStyleBody);
   cell.detailTextLabel.text = status;
   cell.detailTextLabel.textColor = tint;
-  cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+  cell.detailTextLabel.font = xe_text_style_font(UIFontTextStyleSubheadline);
   if (show_spinner) {
     UIActivityIndicatorView* spinner = [[[UIActivityIndicatorView alloc]
         initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium] autorelease];
@@ -2067,11 +2074,49 @@ std::string XEZarDisplayPath(const std::filesystem::path& path) {
          canonical.filename().string();
 }
 
+// On a Mac, files outside XeniOS's own folder are the user's, used where they are: deleting them
+// moves them to the Trash, where the user can still get them back.
+bool XEZarDeleteMovesToTrash(const std::filesystem::path& delete_path) {
+  return xe_host_is_mac() &&
+         !XEZarIsSameOrAncestorPath(xe::ui::NormalizedIOSLibraryPath(xe_get_ios_documents_path()),
+                                    xe::ui::NormalizedIOSLibraryPath(delete_path));
+}
+
+// Deletes `path` (a folder with what it holds), or moves it to the Trash when `to_trash`.
+// `error_out` stays empty when there was nothing to delete.
+bool XEZarRemoveItem(const std::filesystem::path& path, bool to_trash, std::string* error_out) {
+  if (to_trash) {
+    @autoreleasepool {
+      NSURL* trashed = nil;
+      NSError* error = nil;
+      if (![[NSFileManager defaultManager]
+                trashItemAtURL:[NSURL fileURLWithPath:ToNSString(path.string())]
+              resultingItemURL:&trashed
+                         error:&error]) {
+        *error_out = error.localizedDescription.UTF8String ?: "it couldn't be moved to the Trash";
+        return false;
+      }
+      XELOGI("iOS ZAR: moved '{}' to the Trash at '{}'", xe::strip_pii(path.string()),
+             xe::strip_pii(trashed.path.UTF8String ?: ""));
+      return true;
+    }
+  }
+  std::error_code ec;
+  const uintmax_t removed = std::filesystem::remove_all(path, ec);
+  if (ec || removed == 0) {
+    *error_out = ec ? ec.message() : std::string();
+    return false;
+  }
+  return true;
+}
+
 // Empty when `delete_path` may be removed. Otherwise why not: it is, or holds,
 // the app's Documents/library/content/config folders or a linked folder root.
 std::string XEZarDeleteRefusalReason(const std::filesystem::path& delete_path) {
   const std::filesystem::path target = xe::ui::NormalizedIOSLibraryPath(delete_path);
   const std::filesystem::path documents = xe_get_ios_documents_path();
+  // The emulator's storage root: Documents on iOS, the shared Xenia folder on a Mac.
+  const std::filesystem::path storage = xe_get_ios_storage_root();
   struct ProtectedRoot {
     std::filesystem::path path;
     std::string what;
@@ -2079,8 +2124,9 @@ std::string XEZarDeleteRefusalReason(const std::filesystem::path& delete_path) {
   std::vector<ProtectedRoot> protected_roots = {
       {documents, "the XeniOS Documents folder (saves, profiles and settings)"},
       {documents / "games", "the XeniOS game library folder"},
-      {documents / "content", "the XeniOS content folder (saves and installed content)"},
-      {documents / "config", "the XeniOS config folder"},
+      {storage, "the Xenia storage folder (saves, profiles and settings)"},
+      {storage / "content", "the XeniOS content folder (saves and installed content)"},
+      {storage / "config", "the XeniOS config folder"},
   };
   for (const xe::ui::IOSExternalLibraryLocation& location :
        xe::ui::ListIOSExternalLibraryLocations()) {
@@ -2118,45 +2164,38 @@ bool XEZarDeleteSourceFiles(const std::filesystem::path& source_path, std::strin
            refusal);
     if (message_out) {
       *message_out = "Not deleted: " + XEZarDisplayPath(delete_path) + " - " + refusal +
-                     ". Delete it in Files if you want it gone.";
+                     ". Delete it in " + (xe_host_is_mac() ? "Finder" : "Files") +
+                     " if you want it gone.";
     }
     return false;
   }
 
+  const bool to_trash = XEZarDeleteMovesToTrash(delete_path);
   std::error_code ec;
-  uintmax_t removed_count = 0;
-  if (std::filesystem::is_directory(delete_path, ec)) {
-    removed_count = std::filesystem::remove_all(delete_path, ec);
-  } else {
-    const bool removed = std::filesystem::remove(delete_path, ec);
-    removed_count = removed ? 1 : 0;
-    if (!ec) {
-      std::filesystem::path sidecar_path = delete_path;
-      sidecar_path += ".data";
-      std::error_code sidecar_ec;
-      if (std::filesystem::exists(sidecar_path, sidecar_ec)) {
-        std::filesystem::remove_all(sidecar_path, sidecar_ec);
-        if (sidecar_ec) {
-          if (message_out) {
-            *message_out = "Deleted original source, but failed to delete sidecar data: " +
-                           sidecar_ec.message();
-          }
-          return false;
-        }
-      }
-    }
-  }
-
-  if (ec || removed_count == 0) {
+  const bool is_folder = std::filesystem::is_directory(delete_path, ec);
+  std::string error;
+  if (!XEZarRemoveItem(delete_path, to_trash, &error)) {
     if (message_out) {
-      *message_out = ec ? "Failed to delete original source files: " + ec.message()
-                        : "Original source files were not found.";
+      *message_out = error.empty() ? std::string("Original source files were not found.")
+                                   : (to_trash ? "Failed to move the original files to the Trash: "
+                                               : "Failed to delete original source files: ") +
+                                         error;
     }
     return false;
   }
-
+  // A game file's ".data" sidecar folder goes with it.
+  std::filesystem::path sidecar_path = delete_path;
+  sidecar_path += ".data";
+  if (!is_folder && std::filesystem::exists(sidecar_path, ec) &&
+      !XEZarRemoveItem(sidecar_path, to_trash, &error)) {
+    if (message_out) {
+      *message_out = "Deleted original source, but failed to delete sidecar data: " + error;
+    }
+    return false;
+  }
   if (message_out) {
-    *message_out = "Deleted original source files.";
+    *message_out =
+        to_trash ? "Moved the original files to the Trash." : "Deleted original source files.";
   }
   return true;
 }
@@ -2231,6 +2270,10 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
   return XEZarDeleteSourceFiles(source_path, message_out);
 }
 
+bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
+  return XEZarDeleteMovesToTrash(XEZarExternalDeletePath(source_path));
+}
+
 @interface XeniaIOSZarConversionCoordinator ()
 - (UIViewController*)topPresentedControllerForModalPresentation;
 - (void)showStatusToast:(NSString*)message style:(XeniaIOSStatusToastStyle)style;
@@ -2286,10 +2329,13 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
   UINavigationController* zar_conversion_preflight_navigation_;
   XeniaIOSZarConversionPreflightViewController* zar_conversion_preflight_controller_;
   std::shared_ptr<std::atomic_bool> zar_conversion_cancel_requested_;
+  // Set when the preflight whose estimates are running is closed or replaced.
+  std::shared_ptr<std::atomic_bool> preflight_estimate_cancelled_;
   // Estimated (source, archive) bytes by source path; read and written on savings_queue_ only.
   std::shared_ptr<std::unordered_map<std::string, std::pair<uint64_t, uint64_t>>> savings_cache_;
   dispatch_queue_t savings_queue_;
-  uint64_t savings_generation_;
+  // Bumped on the main queue for each new estimate; the running one stops when it changes.
+  std::shared_ptr<std::atomic<uint64_t>> savings_generation_;
 }
 
 - (instancetype)initWithHost:(id<XeniaIOSZarConversionCoordinatorHost>)host {
@@ -2326,10 +2372,82 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
   [host_ zarConversionCoordinatorRefreshImportedGamesWithCompletion:completion];
 }
 
+// Fills in the size estimates of a preflight's requests on a utility queue (each samples and
+// compresses part of a game, so a library on a USB drive is read for a while), showing progress.
+// It stops at the next game once the preflight is closed or replaced, and hands the page at most
+// one pending update at a time. |finished| runs on the main queue either way.
+- (void)estimateRequests:(std::shared_ptr<std::vector<XeniaIOSZarConversionRequest>>)requests_holder
+            forPreflight:(XeniaIOSZarConversionPreflightViewController*)preflight_controller
+                 actions:(NSArray<XeniaIOSZarConversionPreflightAction*>*)preflight_actions
+                finished:(void (^)(void))finished {
+  void (^finished_copy)(void) = [[finished copy] autorelease];
+  std::shared_ptr<std::atomic_bool> cancelled = preflight_estimate_cancelled_;
+  if (!preflight_controller || !cancelled) {
+    if (finished_copy) {
+      finished_copy();
+    }
+    return;
+  }
+  auto update_pending = std::make_shared<std::atomic_bool>(false);
+  __unsafe_unretained XeniaIOSZarConversionCoordinator* unsafe_self = self;
+  [self retain];
+  [preflight_controller retain];
+  [preflight_actions retain];
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    const size_t total = requests_holder->size();
+    size_t completed = 0;
+    for (; completed < total && !cancelled->load(); ++completed) {
+      XEZarRefreshConversionRequestEstimate(&(*requests_holder)[completed]);
+      if (update_pending->exchange(true)) {
+        continue;
+      }
+      // The next iteration keeps writing into requests_holder while the main queue reads, so
+      // hand the page an immutable snapshot instead.
+      auto requests_snapshot =
+          std::make_shared<const std::vector<XeniaIOSZarConversionRequest>>(*requests_holder);
+      const size_t done_count = completed + 1;
+      dispatch_async(dispatch_get_main_queue(), ^{
+        update_pending->store(false);
+        if (unsafe_self->zar_conversion_preflight_controller_ != preflight_controller) {
+          return;
+        }
+        [preflight_controller updateWithRequests:*requests_snapshot
+                                      estimating:YES
+                                       completed:done_count
+                                           total:total
+                                         actions:preflight_actions];
+      });
+    }
+    if (completed < total) {
+      XELOGI("iOS ZAR: estimates stopped after {}/{} (preflight closed)", completed, total);
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (unsafe_self->zar_conversion_preflight_controller_ == preflight_controller &&
+          !cancelled->load()) {
+        [preflight_controller updateWithRequests:*requests_holder
+                                      estimating:NO
+                                       completed:total
+                                           total:total
+                                         actions:preflight_actions];
+      }
+      if (finished_copy) {
+        finished_copy();
+      }
+      [preflight_actions release];
+      [preflight_controller release];
+      [unsafe_self release];
+    });
+  });
+}
+
 - (XeniaIOSZarConversionPreflightViewController*)
     presentZarConversionPreflightWithTitle:(NSString*)title
                               requestCount:(NSUInteger)requestCount
                              cancelHandler:(void (^)(void))cancelHandler {
+  if (preflight_estimate_cancelled_) {
+    preflight_estimate_cancelled_->store(true);
+  }
+  preflight_estimate_cancelled_ = std::make_shared<std::atomic_bool>(false);
   [zar_conversion_preflight_navigation_ release];
   zar_conversion_preflight_navigation_ = nil;
   [zar_conversion_preflight_controller_ release];
@@ -2358,6 +2476,10 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
 }
 
 - (void)dismissZarConversionPreflightWithCompletion:(void (^)(void))completion {
+  if (preflight_estimate_cancelled_) {
+    preflight_estimate_cancelled_->store(true);
+    preflight_estimate_cancelled_.reset();
+  }
   UINavigationController* navigation = [zar_conversion_preflight_navigation_ retain];
   XeniaIOSZarConversionPreflightViewController* preflight_controller =
       [zar_conversion_preflight_controller_ retain];
@@ -2466,10 +2588,15 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
         addObject:[XeniaIOSZarConversionPreflightAction
                       actionWithTitle:NSLocalizedString(@"Convert In Place and Delete Original",
                                                         @"zar conversion coordinator: title")
-                               detail:NSLocalizedString(
-                                          @"Write the archive beside the external source, then "
-                                          @"delete the original files.",
-                                          @"zar conversion coordinator: title")
+                               detail:XEZarDeleteMovesToTrash(XEZarExternalDeletePath(game.path))
+                                          ? NSLocalizedString(
+                                                @"Write the archive beside the external source, "
+                                                @"then move the original files to the Trash.",
+                                                @"zar conversion coordinator: title")
+                                          : NSLocalizedString(
+                                                @"Write the archive beside the external source, "
+                                                @"then delete the original files.",
+                                                @"zar conversion coordinator: title")
                            symbolName:@"trash.circle"
                                 style:kXEZarSummaryRowStyleError
                               handler:^{
@@ -2634,13 +2761,17 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
 - (void)estimateLibrarySavingsForGames:(const std::vector<IOSDiscoveredGame>&)games
                             completion:(void (^)(uint64_t, NSUInteger))completion {
   if (!savings_queue_) {
+    // Background QoS: a suggestion nobody asked for yet, so its reads of linked drives yield to
+    // everything else (background I/O is throttled).
     savings_queue_ = dispatch_queue_create(
         "jp.xenios.zar-savings",
-        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_BACKGROUND, 0));
     savings_cache_ =
         std::make_shared<std::unordered_map<std::string, std::pair<uint64_t, uint64_t>>>();
+    savings_generation_ = std::make_shared<std::atomic<uint64_t>>(0);
   }
-  const uint64_t generation = ++savings_generation_;
+  auto current_generation = savings_generation_;
+  const uint64_t generation = ++*current_generation;
   auto requests = std::make_shared<std::vector<XeniaIOSZarConversionRequest>>(
       XEZarBulkConversionRequests(games));
   auto cache = savings_cache_;
@@ -2651,6 +2782,10 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
     uint64_t saved = 0;
     NSUInteger shrinking = 0;
     for (XeniaIOSZarConversionRequest& request : *requests) {
+      if (current_generation->load() != generation) {
+        // A newer library replaced this one; its estimate reuses the cache filled so far.
+        break;
+      }
       const std::string key = request.source_path.string();
       auto found = cache->find(key);
       if (found == cache->end()) {
@@ -2668,7 +2803,7 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
       }
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (unsafe_self->savings_generation_ == generation && done) {
+      if (current_generation->load() == generation && done) {
         done(saved, shrinking);
       }
       [unsafe_self release];
@@ -2686,6 +2821,42 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
                                         addedPath:(const std::filesystem::path&)addedPath
                                   externalLibrary:(BOOL)externalLibrary
                                        completion:(void (^)(BOOL conversionChosen))completion {
+  [self presentPostImportConversionPromptForGames:games
+                                        addedPath:addedPath
+                                  externalLibrary:externalLibrary
+                                       completion:completion
+                                     attemptsLeft:60];
+}
+
+// The scan that leads here can finish while the picker that added the games is still closing,
+// or while another picker is open; presenting then is lost or (over a picker) leaves the picker
+// stuck. So the prompt waits for an idle presenter (up to about 30 s), then is dropped.
+- (void)presentPostImportConversionPromptForGames:(const std::vector<IOSDiscoveredGame>&)games
+                                        addedPath:(const std::filesystem::path&)addedPath
+                                  externalLibrary:(BOOL)externalLibrary
+                                       completion:(void (^)(BOOL conversionChosen))completion
+                                     attemptsLeft:(int)attempts {
+  if (!XEPresentationIsIdle([self topPresentedControllerForModalPresentation])) {
+    if (attempts <= 0) {
+      XELOGI("iOS ZAR: post-import conversion prompt dropped (presenter busy)");
+      if (completion) {
+        completion(NO);
+      }
+      return;
+    }
+    auto games_copy = std::make_shared<std::vector<IOSDiscoveredGame>>(games);
+    const std::filesystem::path path_copy = addedPath;
+    void (^completion_retry)(BOOL) = [[completion copy] autorelease];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+                     [self presentPostImportConversionPromptForGames:*games_copy
+                                                           addedPath:path_copy
+                                                     externalLibrary:externalLibrary
+                                                          completion:completion_retry
+                                                        attemptsLeft:attempts - 1];
+                   });
+    return;
+  }
   discovered_games_ = XEZarGamesMatchingAddedPath(games, addedPath);
   std::vector<XeniaIOSZarConversionRequest> requests =
       XEZarBulkConversionRequests(discovered_games_);
@@ -2733,39 +2904,12 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
                                  completed:0
                                      total:requests_holder->size()
                                    actions:preflight_actions];
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-    for (size_t request_index = 0; request_index < requests_holder->size(); ++request_index) {
-      XEZarRefreshConversionRequestEstimate(&(*requests_holder)[request_index]);
-      const size_t completed = request_index + 1;
-      const size_t total = requests_holder->size();
-      // The next loop iteration keeps writing into requests_holder while the
-      // main queue reads, so hand the UI an immutable snapshot instead.
-      auto requests_snapshot =
-          std::make_shared<const std::vector<XeniaIOSZarConversionRequest>>(*requests_holder);
-      dispatch_async(dispatch_get_main_queue(), ^{
-        if (unsafe_self->zar_conversion_preflight_controller_ != preflight_controller) {
-          return;
-        }
-        [preflight_controller updateWithRequests:*requests_snapshot
-                                      estimating:YES
-                                       completed:completed
-                                           total:total
-                                         actions:preflight_actions];
-      });
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if (unsafe_self->zar_conversion_preflight_controller_ != preflight_controller) {
-        [completion_copy release];
-        return;
-      }
-      [preflight_controller updateWithRequests:*requests_holder
-                                    estimating:NO
-                                     completed:requests_holder->size()
-                                         total:requests_holder->size()
-                                       actions:preflight_actions];
-      [completion_copy release];
-    });
-  });
+  [self estimateRequests:requests_holder
+            forPreflight:preflight_controller
+                 actions:preflight_actions
+                finished:^{
+                  [completion_copy release];
+                }];
 }
 
 - (void)loadConversionChoicesForGames:(const std::vector<IOSDiscoveredGame>&)games
@@ -2886,37 +3030,10 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
                                  completed:0
                                      total:requests_holder->size()
                                    actions:preflight_actions];
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-    for (size_t request_index = 0; request_index < requests_holder->size(); ++request_index) {
-      XEZarRefreshConversionRequestEstimate(&(*requests_holder)[request_index]);
-      const size_t completed = request_index + 1;
-      const size_t total = requests_holder->size();
-      // The next loop iteration keeps writing into requests_holder while the
-      // main queue reads, so hand the UI an immutable snapshot instead.
-      auto requests_snapshot =
-          std::make_shared<const std::vector<XeniaIOSZarConversionRequest>>(*requests_holder);
-      dispatch_async(dispatch_get_main_queue(), ^{
-        if (unsafe_self->zar_conversion_preflight_controller_ != preflight_controller) {
-          return;
-        }
-        [preflight_controller updateWithRequests:*requests_snapshot
-                                      estimating:YES
-                                       completed:completed
-                                           total:total
-                                         actions:preflight_actions];
-      });
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if (unsafe_self->zar_conversion_preflight_controller_ != preflight_controller) {
-        return;
-      }
-      [preflight_controller updateWithRequests:*requests_holder
-                                    estimating:NO
-                                     completed:requests_holder->size()
-                                         total:requests_holder->size()
-                                       actions:preflight_actions];
-    });
-  });
+  [self estimateRequests:requests_holder
+            forPreflight:preflight_controller
+                 actions:preflight_actions
+                finished:nil];
 }
 
 - (void)presentBulkZarConversionOptions {
@@ -2952,37 +3069,10 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
                                  completed:0
                                      total:requests_holder->size()
                                    actions:preflight_actions];
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-    for (size_t request_index = 0; request_index < requests_holder->size(); ++request_index) {
-      XEZarRefreshConversionRequestEstimate(&(*requests_holder)[request_index]);
-      const size_t completed = request_index + 1;
-      const size_t total = requests_holder->size();
-      // The next loop iteration keeps writing into requests_holder while the
-      // main queue reads, so hand the UI an immutable snapshot instead.
-      auto requests_snapshot =
-          std::make_shared<const std::vector<XeniaIOSZarConversionRequest>>(*requests_holder);
-      dispatch_async(dispatch_get_main_queue(), ^{
-        if (unsafe_self->zar_conversion_preflight_controller_ != preflight_controller) {
-          return;
-        }
-        [preflight_controller updateWithRequests:*requests_snapshot
-                                      estimating:YES
-                                       completed:completed
-                                           total:total
-                                         actions:preflight_actions];
-      });
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if (unsafe_self->zar_conversion_preflight_controller_ != preflight_controller) {
-        return;
-      }
-      [preflight_controller updateWithRequests:*requests_holder
-                                    estimating:NO
-                                     completed:requests_holder->size()
-                                         total:requests_holder->size()
-                                       actions:preflight_actions];
-    });
-  });
+  [self estimateRequests:requests_holder
+            forPreflight:preflight_controller
+                 actions:preflight_actions
+                finished:nil];
 }
 
 - (void)convertGameToZarForIndex:(size_t)game_index {
@@ -3368,10 +3458,14 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
         addObject:[XeniaIOSZarConversionPreflightAction
                       actionWithTitle:NSLocalizedString(@"Delete External Files",
                                                         @"zar conversion coordinator: title")
-                               detail:NSLocalizedString(
-                                          @"Permanently delete the original files from the "
-                                          @"external drive.",
-                                          @"zar conversion coordinator: title")
+                               detail:XEZarDeleteMovesToTrash(XEZarExternalDeletePath(source_path))
+                                          ? NSLocalizedString(
+                                                @"Move the original files to the Trash.",
+                                                @"zar conversion coordinator: title")
+                                          : NSLocalizedString(
+                                                @"Permanently delete the original files from the "
+                                                @"external drive.",
+                                                @"zar conversion coordinator: title")
                            symbolName:@"trash"
                                 style:kXEZarSummaryRowStyleError
                               handler:^{
@@ -3578,8 +3672,10 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
     (std::vector<XeniaIOSZarConversionRequest>)requests {
   NSMutableArray<NSString*>* delete_lines = [NSMutableArray array];
   NSMutableArray<NSString*>* refused_lines = [NSMutableArray array];
+  bool all_to_trash = true;
   for (const XeniaIOSZarConversionRequest& request : requests) {
     const std::filesystem::path delete_path = XEZarExternalDeletePath(request.source_path);
+    all_to_trash = all_to_trash && XEZarDeleteMovesToTrash(delete_path);
     NSString* display = ToNSString(XEZarDisplayPath(delete_path));
     const std::string refusal = XEZarDeleteRefusalReason(delete_path);
     if (refusal.empty()) {
@@ -3640,10 +3736,15 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
         alertControllerWithTitle:NSLocalizedString(@"Delete Originals?",
                                                    @"zar conversion coordinator: title")
                          message:[NSString stringWithFormat:
-                                               NSLocalizedString(
-                                                   @"After each successful conversion, these "
-                                                   @"will be permanently deleted:\n%@",
-                                                   @"zar conversion coordinator: message"),
+                                               all_to_trash
+                                                   ? NSLocalizedString(
+                                                         @"After each successful conversion, "
+                                                         @"these will be moved to the Trash:\n%@",
+                                                         @"zar conversion coordinator: message")
+                                                   : NSLocalizedString(
+                                                         @"After each successful conversion, "
+                                                         @"these will be permanently deleted:\n%@",
+                                                         @"zar conversion coordinator: message"),
                                                [shown componentsJoinedByString:@"\n"]]
                   preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction
@@ -3685,19 +3786,32 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
         [self topPresentedControllerForModalPresentation],
         NSLocalizedString(@"Can't Delete", @"zar conversion coordinator: user-visible text"),
         [NSString
-            stringWithFormat:NSLocalizedString(@"%1$@ can't be deleted because %2$@. Delete it in "
-                                               @"Files if you want it gone.",
-                                               @"zar conversion coordinator: user-visible text"),
+            stringWithFormat:xe_host_is_mac()
+                                 ? NSLocalizedString(@"%1$@ can't be deleted because %2$@. Delete "
+                                                     @"it in Finder if you want it gone.",
+                                                     @"zar conversion coordinator: user-visible "
+                                                     @"text")
+                                 : NSLocalizedString(@"%1$@ can't be deleted because %2$@. Delete "
+                                                     @"it in Files if you want it gone.",
+                                                     @"zar conversion coordinator: user-visible "
+                                                     @"text"),
                              ToNSString(XEZarDisplayPath(delete_path)), ToNSString(refusal)]);
     return;
   }
+  const bool to_trash = XEZarDeleteMovesToTrash(delete_path);
   UIAlertController* confirm = [UIAlertController
       alertControllerWithTitle:NSLocalizedString(@"Delete External Files?",
                                                  @"zar conversion coordinator: title")
                        message:[NSString
-                                   stringWithFormat:NSLocalizedString(
-                                                        @"This permanently deletes:\n%@",
-                                                        @"zar conversion coordinator: message"),
+                                   stringWithFormat:to_trash
+                                                        ? NSLocalizedString(
+                                                              @"This moves to the Trash:\n%@",
+                                                              @"zar conversion coordinator: "
+                                                              @"message")
+                                                        : NSLocalizedString(
+                                                              @"This permanently deletes:\n%@",
+                                                              @"zar conversion coordinator: "
+                                                              @"message"),
                                                     ToNSString(XEZarDisplayPath(delete_path))]
                 preferredStyle:UIAlertControllerStyleAlert];
   [confirm
@@ -3709,8 +3823,12 @@ bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string*
                                        }]];
   const std::filesystem::path confirmed_path = sourcePath;
   [confirm
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(
-                                                   @"Delete", @"zar conversion coordinator: title")
+      addAction:[UIAlertAction actionWithTitle:to_trash ? NSLocalizedString(
+                                                              @"Move to Trash",
+                                                              @"zar conversion coordinator: title")
+                                                        : NSLocalizedString(
+                                                              @"Delete",
+                                                              @"zar conversion coordinator: title")
                                          style:UIAlertActionStyleDestructive
                                        handler:^(__unused UIAlertAction* action) {
                                          [self performDeleteExternalGameFilesAtPath:confirmed_path];

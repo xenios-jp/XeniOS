@@ -19,7 +19,9 @@
 #include "xenia/base/logging.h"
 
 #import "xenia/ui/ios/launcher/ios_game_library_store.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
@@ -265,6 +267,12 @@ NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
 
 - (NSString*)tableView:(__unused UITableView*)tableView
     titleForFooterInSection:(__unused NSInteger)section {
+  if (xe_host_is_mac()) {
+    return NSLocalizedString(
+        @"Games in these folders show in your library without being copied. Control-click a "
+        @"folder to unlink it; its files stay where they are.",
+        @"external folders view controller: footer (Mac)");
+  }
   return NSLocalizedString(
       @"Games in these folders show in your library without being copied. Swipe a folder to "
       @"unlink it; its files stay where they are.",
@@ -278,6 +286,7 @@ NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kFolderCellId] autorelease];
+    xe_style_table_cell(cell);
     cell.textLabel.numberOfLines = 0;
   }
   cell.detailTextLabel.numberOfLines = 1;
@@ -304,15 +313,23 @@ NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
   if (folder.available) {
     cell.detailTextLabel.text = ToNSString(folder.path.string());
   } else if (folder.network_share) {
-    cell.detailTextLabel.text = NSLocalizedString(
-        @"Not connected. Open the Files app, tap the server once, then come back. "
-        @"If that doesn't help, tap here to re-link.",
-        @"external folders view controller: detail text");
+    cell.detailTextLabel.text =
+        xe_host_is_mac()
+            ? NSLocalizedString(@"Not connected. Connect to the server in Finder, then come back. "
+                                @"If that doesn't help, click here to re-link.",
+                                @"external folders view controller: detail text (Mac)")
+            : NSLocalizedString(
+                  @"Not connected. Open the Files app, tap the server once, then come back. "
+                  @"If that doesn't help, tap here to re-link.",
+                  @"external folders view controller: detail text");
     cell.detailTextLabel.numberOfLines = 0;
     cell.detailTextLabel.lineBreakMode = NSLineBreakByWordWrapping;
   } else {
-    cell.detailTextLabel.text = NSLocalizedString(@"Unavailable · Tap to Re-link",
-                                                  @"external folders view controller: detail text");
+    cell.detailTextLabel.text =
+        xe_host_is_mac() ? NSLocalizedString(@"Unavailable · Click to Re-link",
+                                             @"external folders view controller: detail text (Mac)")
+                         : NSLocalizedString(@"Unavailable · Tap to Re-link",
+                                             @"external folders view controller: detail text");
   }
   cell.detailTextLabel.textColor =
       folder.available ? [XeniaTheme textSecondary] : [XeniaTheme statusWarning];

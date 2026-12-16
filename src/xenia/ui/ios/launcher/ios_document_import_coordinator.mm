@@ -19,6 +19,7 @@
 #import "xenia/ui/ios/launcher/ios_file_transfer.h"
 #import "xenia/ui/ios/launcher/ios_game_library.h"
 #import "xenia/ui/ios/launcher/ios_game_library_store.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
@@ -108,7 +109,6 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
 }
 
 - (void)presentGameImportPicker {
-  _mode = IOSDocumentImportMode::kGameImport;
   if ([_host documentImportCoordinatorGameStopInProgress]) {
     XELOGI("iOS library action: game import picker deferred because stop is in progress");
     [_host documentImportCoordinatorSetStatusText:NSLocalizedString(
@@ -136,14 +136,11 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
   picker.delegate = self;
   picker.allowsMultipleSelection = NO;
   picker.shouldShowFileExtensions = YES;
-  [[_host documentImportCoordinatorPresenter] presentViewController:picker
-                                                           animated:YES
-                                                         completion:nil];
+  [self presentDocumentPicker:picker mode:IOSDocumentImportMode::kGameImport attemptsLeft:6];
   [picker release];
 }
 
 - (void)presentExternalLibraryFolderPicker {
-  _mode = IOSDocumentImportMode::kExternalLibraryFolder;
   if ([_host documentImportCoordinatorGameStopInProgress]) {
     XELOGI("iOS library action: external folder picker deferred because stop is in progress");
     [_host documentImportCoordinatorSetStatusText:NSLocalizedString(
@@ -158,10 +155,43 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
   picker.delegate = self;
   picker.allowsMultipleSelection = NO;
   picker.shouldShowFileExtensions = YES;
-  [[_host documentImportCoordinatorPresenter] presentViewController:picker
-                                                           animated:YES
-                                                         completion:nil];
+  [self presentDocumentPicker:picker
+                         mode:IOSDocumentImportMode::kExternalLibraryFolder
+                 attemptsLeft:6];
   [picker release];
+}
+
+// One document picker at a time: a second one (Add Game Folder… again while the first is open
+// or closing) is not stacked on the first, and the mode changes only with the picker that is
+// shown. A presenter that is mid-transition is tried again shortly.
+- (void)presentDocumentPicker:(UIDocumentPickerViewController*)picker
+                         mode:(IOSDocumentImportMode)mode
+                 attemptsLeft:(int)attempts {
+  UIViewController* root = [_host documentImportCoordinatorPresenter];
+  for (UIViewController* presented = root; presented;
+       presented = presented.presentedViewController) {
+    if ([presented isKindOfClass:[UIDocumentPickerViewController class]] &&
+        !presented.isBeingDismissed) {
+      XELOGI("iOS library action: a document picker is already open; not opening another");
+      return;
+    }
+  }
+  UIViewController* presenter = XETopPresenterAbove(root);
+  if (!XEPresentationIsIdle(presenter)) {
+    if (attempts <= 0) {
+      XELOGW("iOS library action: document picker not presented (presenter busy)");
+      return;
+    }
+    [picker retain];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(0.25 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+                     [self presentDocumentPicker:picker mode:mode attemptsLeft:attempts - 1];
+                     [picker release];
+                   });
+    return;
+  }
+  _mode = mode;
+  [presenter presentViewController:picker animated:YES completion:nil];
 }
 
 - (void)presentTouchLayoutImportPickerFromViewController:(UIViewController*)presenter {
@@ -201,19 +231,18 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
          xe::strip_pii(url.path ? [url.path UTF8String] : ""), access_granted ? "yes" : "no");
 
   const BOOL can_install_title_updates = [_host documentImportCoordinatorCanInstallTitleUpdates];
+  NSString* file_name =
+      url.lastPathComponent
+          ?: NSLocalizedString(@"Selected file", @"document import coordinator: user-visible text");
   XeniaIOSFileTransfer* transfer = [[XeniaIOSFileTransfer alloc] init];
   XeniaIOSTransferProgressAlert* progress_alert = [[XeniaIOSTransferProgressAlert
         presentFrom:[_host documentImportCoordinatorPresenter]
               title:NSLocalizedString(@"Importing", @"document import coordinator: title")
-            message:[NSString
-                        stringWithFormat:
-                            NSLocalizedString(@"%@\nFor very large files, Link Folder plays them "
-                                              @"in place without copying.",
-                                              @"document import coordinator: message"),
-                            url.lastPathComponent
-                                ?: NSLocalizedString(
-                                       @"Selected file",
-                                       @"document import coordinator: user-visible text")]
+            message:[NSString stringWithFormat:NSLocalizedString(
+                                                   @"%@\nFor very large files, Link Folder plays "
+                                                   @"them in place without copying.",
+                                                   @"document import coordinator: message"),
+                                               file_name]
       cancelHandler:^{
         [transfer cancel];
       }] retain];
@@ -249,7 +278,7 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
         // The emulator copies and installs the update itself: check space up
         // front, and the Cancel button no longer applies.
         NSError* space_error = nil;
-        if (!XeniaIOSCheckFreeSpace(ToNSString((xe_get_ios_documents_path() / "content").string()),
+        if (!XeniaIOSCheckFreeSpace(ToNSString((xe_get_ios_storage_root() / "content").string()),
                                     XeniaIOSItemByteSize(url.path), &space_error)) {
           outcome = Outcome::kFailed;
           message = space_error.localizedDescription;
@@ -354,21 +383,7 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
                                            @"document import coordinator: title")
                                                             message:message];
             }
-            NSString* imported_name = ToNSString(imported_path.filename().string());
-            const std::filesystem::path launch_path = imported_path;
-            [self refreshImportedGamesWithScannedGamesCompletion:^(
-                      const std::vector<xe::ui::IOSDiscoveredGame>& scanned_games) {
-              const BOOL listed = [self scannedGames:scanned_games containPath:launch_path];
-              [self promptForZarConversionAfterAddingPath:launch_path
-                                                    games:scanned_games
-                                          externalLibrary:NO
-                                               completion:^(BOOL conversionChosen) {
-                                                 [self launchOrWaitForImportedPath:launch_path
-                                                                       displayName:imported_name
-                                                                  conversionChosen:conversionChosen
-                                                                            listed:listed];
-                                               }];
-            }];
+            [self listAndLaunchAddedPath:imported_path];
           } break;
         }
         [message release];
@@ -377,6 +392,26 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
       }];
     });
   });
+}
+
+// Rescans the library, offers to convert an imported copy, then launches the game once listed.
+- (void)listAndLaunchAddedPath:(const std::filesystem::path&)path {
+  NSString* name = ToNSString(path.filename().string());
+  const std::filesystem::path launch_path = path;
+  [self refreshImportedGamesWithScannedGamesCompletion:^(
+            const std::vector<xe::ui::IOSDiscoveredGame>& scanned_games) {
+    const BOOL listed = [self scannedGames:scanned_games containPath:launch_path];
+    void (^launch)(BOOL) = ^(BOOL conversionChosen) {
+      [self launchOrWaitForImportedPath:launch_path
+                            displayName:name
+                       conversionChosen:conversionChosen
+                                 listed:listed];
+    };
+    [self promptForZarConversionAfterAddingPath:launch_path
+                                          games:scanned_games
+                                externalLibrary:NO
+                                     completion:launch];
+  }];
 }
 
 // True when the library scan lists the imported file as a game (a plain
@@ -462,7 +497,12 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
                                                         @"Open \"%@\"",
                                                         @"document import coordinator: title"),
                                                     name]
-                       message:openInPlace
+                       message:xe_host_is_mac()
+                                   ? NSLocalizedString(
+                                         @"XeniOS plays games from the folder they are in. Add "
+                                         @"that folder to play this game and the ones beside it.",
+                                         @"document import coordinator: message (Mac)")
+                               : openInPlace
                                    ? NSLocalizedString(
                                          @"Import copies it into XeniOS (needs the file's size in "
                                          @"free storage). Link Folder plays it from its current "
@@ -478,26 +518,34 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
       [url stopAccessingSecurityScopedResource];
     }
   };
-  [sheet addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Import",
-                                                         @"document import coordinator: title")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(__unused UIAlertAction* action) {
-                                 // The import takes its own scope; drop ours after.
-                                 [self importGameAtURL:url removeSourceWhenDone:is_inbox_copy];
-                                 finish();
-                                 [url release];
-                               }]];
-  if (openInPlace && !is_inbox_copy) {
+  // A Mac adds games only by linking their folder.
+  if (!xe_host_is_mac()) {
     [sheet addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(@"Link Folder...",
+                         actionWithTitle:NSLocalizedString(@"Import",
                                                            @"document import coordinator: title")
                                    style:UIAlertActionStyleDefault
                                  handler:^(__unused UIAlertAction* action) {
+                                   // The import takes its own scope; drop ours after.
+                                   [self importGameAtURL:url removeSourceWhenDone:is_inbox_copy];
                                    finish();
                                    [url release];
-                                   [self presentExternalLibraryFolderPicker];
                                  }]];
+  }
+  if (xe_host_is_mac() || (openInPlace && !is_inbox_copy)) {
+    [sheet
+        addAction:[UIAlertAction
+                      actionWithTitle:xe_host_is_mac()
+                                          ? NSLocalizedString(
+                                                @"Add Game Folder…",
+                                                @"document import coordinator: title (Mac)")
+                                          : NSLocalizedString(@"Link Folder...",
+                                                              @"document import coordinator: title")
+                                style:UIAlertActionStyleDefault
+                              handler:^(__unused UIAlertAction* action) {
+                                finish();
+                                [url release];
+                                [self presentExternalLibraryFolderPicker];
+                              }]];
   }
   [sheet addAction:[UIAlertAction
                        actionWithTitle:NSLocalizedString(@"Cancel",
@@ -587,6 +635,12 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
           [NSString stringWithFormat:NSLocalizedString(@"Linked %@. Looking for games…",
                                                        @"document import coordinator: label text"),
                                      folder_name]];
+  // A Mac plays linked games where they are and converts only when asked (Convert Library to
+  // ZAR in the + menu or Settings, or a game's own page): linking just lists the games.
+  if (xe_host_is_mac()) {
+    [_host documentImportCoordinatorRefreshImportedGames];
+    return;
+  }
   const std::filesystem::path linked_path(url.path ? [url.path UTF8String] : "");
   [self refreshImportedGamesWithScannedGamesCompletion:^(
             const std::vector<xe::ui::IOSDiscoveredGame>& scanned_games) {

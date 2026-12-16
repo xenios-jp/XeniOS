@@ -40,6 +40,9 @@
 // Deletes a game's files in the library: its folder for an extracted game, or the file with its
 // sidecar. Refuses paths holding anything else. Blocking: call it off the main thread.
 bool XeniaDeleteGameFiles(const std::filesystem::path& source_path, std::string* message_out);
+// XeniaDeleteGameFiles moves them to the Trash instead: on a Mac, for files outside XeniOS's own
+// folder.
+bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path);
 
 @interface XeniaIOSZarConversionCoordinator : NSObject
 

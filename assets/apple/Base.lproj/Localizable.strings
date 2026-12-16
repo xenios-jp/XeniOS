@@ -16,6 +16,9 @@
 /* zar conversion coordinator: user-visible text */
 "%1$@ can't be deleted because %2$@. Delete it in Files if you want it gone." = "%1$@ can't be deleted because %2$@. Delete it in Files if you want it gone.";
 
+/* zar conversion coordinator: user-visible text */
+"%1$@ can't be deleted because %2$@. Delete it in Finder if you want it gone." = "%1$@ can't be deleted because %2$@. Delete it in Finder if you want it gone.";
+
 /* Invite banner, VoiceOver; %1$@ is the gamertag, %2$@ the game */
 "%1$@ invited you to %2$@" = "%1$@ invited you to %2$@";
 
@@ -516,6 +519,8 @@
 "Add from Files…" = "Add from Files…";
 
 /* Action sheet button: links a folder of games (Mac)
+   Add menu: links a folder of games (Mac)
+   document import coordinator: title (Mac)
    launcher overlay view: button title (Mac)
    settings hub view controller: title (Mac) */
 "Add Game Folder…" = "Add Game Folder…";
@@ -587,6 +592,9 @@
 
 /* Profile page: row detail; %@ is a date */
 "After %@" = "After %@";
+
+/* zar conversion coordinator: message */
+"After each successful conversion, these will be moved to the Trash:\n%@" = "After each successful conversion, these will be moved to the Trash:\n%@";
 
 /* zar conversion coordinator: message */
 "After each successful conversion, these will be permanently deleted:\n%@" = "After each successful conversion, these will be permanently deleted:\n%@";
@@ -2430,6 +2438,9 @@
 /* system software view controller: message */
 "Games have no system software until you choose another version for them. Your games, profiles and saves stay." = "Games have no system software until you choose another version for them. Your games, profiles and saves stay.";
 
+/* external folders view controller: footer (Mac) */
+"Games in these folders show in your library without being copied. Control-click a folder to unlink it; its files stay where they are." = "Games in these folders show in your library without being copied. Control-click a folder to unlink it; its files stay where they are.";
+
 /* external folders view controller: user-visible text */
 "Games in these folders show in your library without being copied. Swipe a folder to unlink it; its files stay where they are." = "Games in these folders show in your library without being copied. Swipe a folder to unlink it; its files stay where they are.";
 
@@ -3228,6 +3239,9 @@
    Add menu: manages linked folders */
 "Manage Folders" = "Manage Folders";
 
+/* Add menu: manages linked folders (Mac) */
+"Manage Folders…" = "Manage Folders…";
+
 /* settings hub view controller: title */
 "Manage Storage" = "Manage Storage";
 
@@ -3323,8 +3337,17 @@
 /* Menu item that assigns a hold-and-drag output */
 "Move" = "Move";
 
+/* Delete game: button */
+"Move Files to Trash" = "Move Files to Trash";
+
 /* Menu item in the Add Control menu */
 "Move Stick" = "Move Stick";
+
+/* zar conversion coordinator: title */
+"Move the original files to the Trash." = "Move the original files to the Trash.";
+
+/* zar conversion coordinator: title */
+"Move to Trash" = "Move to Trash";
 
 /* Online account: a profile data feature that isn't built */
 "Moving profile data isn’t available yet." = "Moving profile data isn’t available yet.";
@@ -3549,6 +3572,9 @@
 
 /* system link status view controller: row */
 "Not Connected Yet" = "Not Connected Yet";
+
+/* external folders view controller: detail text (Mac) */
+"Not connected. Connect to the server in Finder, then come back. If that doesn't help, click here to re-link." = "Not connected. Connect to the server in Finder, then come back. If that doesn't help, click here to re-link.";
 
 /* external folders view controller: detail text */
 "Not connected. Open the Files app, tap the server once, then come back. If that doesn't help, tap here to re-link." = "Not connected. Open the Files app, tap the server once, then come back. If that doesn't help, tap here to re-link.";
@@ -4167,6 +4193,9 @@
 /* Add menu: subtitle of Link Folder */
 "Plays large games in place, without copying." = "Plays large games in place, without copying.";
 
+/* Add menu: subtitle of Add Game Folder (Mac) */
+"Plays the games in it where they are, without copying." = "Plays the games in it where they are, without copying.";
+
 /* compat report view controller: message */
 "Please add a short note about your experience." = "Please add a short note about your experience.";
 
@@ -4438,6 +4467,9 @@
 
 /* Delete game: message */
 "Removing it from the library leaves its files in the linked folder. Deleting its files from the folder can’t be undone." = "Removing it from the library leaves its files in the linked folder. Deleting its files from the folder can’t be undone.";
+
+/* Delete game: message */
+"Removing it from the library leaves its files where they are. Deleting its files moves them to the Trash." = "Removing it from the library leaves its files where they are. Deleting its files moves them to the Trash.";
 
 /* Context menu item in the layout library
    Swipe action in the layout library */
@@ -5484,6 +5516,9 @@
 /* system software view controller: install error */
 "The files couldn't be copied. Check that there is room on this device and try again. What was installed before is unchanged." = "The files couldn't be copied. Check that there is room on this device and try again. What was installed before is unchanged.";
 
+/* Library: a dropped folder couldn't be opened */
+"The folder couldn’t be added." = "The folder couldn’t be added.";
+
 /* settings hub view controller: title (Mac) */
 "The folders XeniOS plays games from." = "The folders XeniOS plays games from.";
 
@@ -5793,6 +5828,9 @@
 /* Alert message: install link has no source or file */
 "This link is missing a 'source' URL or 'file' payload." = "This link is missing a 'source' URL or 'file' payload.";
 
+/* zar conversion coordinator: message */
+"This moves to the Trash:\n%@" = "This moves to the Trash:\n%@";
+
 /* game content view controller: message */
 "This package is for title %1$08X, but the current game is %2$08X." = "This package is for title %1$08X, but the current game is %2$08X.";
 
@@ -6046,6 +6084,9 @@
 /* Alert title and message: patches unavailable
    Alert title: item cannot be configured */
 "Unavailable" = "Unavailable";
+
+/* external folders view controller: detail text (Mac) */
+"Unavailable · Click to Re-link" = "Unavailable · Click to Re-link";
 
 /* external folders view controller: detail text */
 "Unavailable · Tap to Re-link" = "Unavailable · Tap to Re-link";
@@ -6320,6 +6361,9 @@
 /* zar conversion coordinator: title */
 "Write the archive beside the external source, then delete the original files." = "Write the archive beside the external source, then delete the original files.";
 
+/* zar conversion coordinator: title */
+"Write the archive beside the external source, then move the original files to the Trash." = "Write the archive beside the external source, then move the original files to the Trash.";
+
 /* zar conversion coordinator: detail text */
 "Writing archive index and validating output." = "Writing archive index and validating output.";
 
@@ -6416,6 +6460,9 @@
 
 /* Built-in JIT: Local Network is off for XeniOS */
 "XeniOS needs the local network to pair. Turn on Local Network for XeniOS in Settings, under Privacy & Security, then try again." = "XeniOS needs the local network to pair. Turn on Local Network for XeniOS in Settings, under Privacy & Security, then try again.";
+
+/* document import coordinator: message (Mac) */
+"XeniOS plays games from the folder they are in. Add that folder to play this game and the ones beside it." = "XeniOS plays games from the folder they are in. Add that folder to play this game and the ones beside it.";
 
 /* Alert message after a crash during a game */
 "XeniOS quit during a game. Share the log to help fix it." = "XeniOS quit during a game. Share the log to help fix it.";
@@ -6582,4 +6629,7 @@
 
 /* Gamertag sheet: text above the field; %@ is the profile's name */
 "“%@” becomes this gamertag. Friends find you by it, and your saves and achievements stay." = "“%@” becomes this gamertag. Friends find you by it, and your saves and achievements stay.";
+
+/* Library: a dropped folder couldn't be opened; %@ is its name */
+"“%@” couldn’t be added." = "“%@” couldn’t be added.";
 

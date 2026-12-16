@@ -596,7 +596,7 @@ static bool XeJITUsable();
   // A Mac's Library window: the title, search and buttons in the toolbar.
   [self.launcherOverlayView installMacToolbarInNavigationItem:self.navigationItem];
   if (xe_host_is_mac()) {
-    // Games and folders dragged in from Finder are added where they are, as Add Game adds them.
+    // Game folders dragged in from Finder are linked where they are, as Add Game Folder… does.
     [self.view addInteraction:[[[UIDropInteraction alloc] initWithDelegate:self] autorelease]];
     // Over a running game the pointer hides after two still seconds, as in a video player.
     [self.view addGestureRecognizer:[[[UIHoverGestureRecognizer alloc]
@@ -1892,6 +1892,11 @@ static bool XeJITUsable() {
     [unsafe_self openProfileTapped:nil];
   };
   self.launcherOverlayView.importHandler = ^{
+    // A Mac's empty library offers Add Game Folder…, the one way games are added there.
+    if (xe_host_is_mac()) {
+      [unsafe_self.documentImportCoordinator presentExternalLibraryFolderPicker];
+      return;
+    }
     [unsafe_self presentLibraryAddSheetFromView:unsafe_self.launcherOverlayView];
   };
   self.launcherOverlayView.dashboardHandler = ^(NSString* dashboardPath) {
@@ -1989,13 +1994,12 @@ static bool XeJITUsable() {
 
 #pragma mark - Drop from Finder
 
+// A Mac adds games by linking their folder: a dropped folder is linked, and a single file is
+// refused (no drop cursor), as Add Game Folder… is the way to add one.
 - (BOOL)dropInteraction:(UIDropInteraction*)__unused interaction
        canHandleSession:(id<UIDropSession>)session {
-  // A Mac adds games by linking their folder: a dropped folder is linked, and a single file is
-  // refused (no drop cursor), as Add Game Folder… is the way to add one.
-  NSString* type = xe_host_is_mac() ? UTTypeFolder.identifier : UTTypeItem.identifier;
   return !self.gameRunning && !self.presentedViewController &&
-         [session hasItemsConformingToTypeIdentifiers:@[ type ]];
+         [session hasItemsConformingToTypeIdentifiers:@[ UTTypeFolder.identifier ]];
 }
 
 - (UIDropProposal*)dropInteraction:(UIDropInteraction*)__unused interaction
@@ -2007,21 +2011,45 @@ static bool XeJITUsable() {
             performDrop:(id<UIDropSession>)session {
   __unsafe_unretained XeniaViewController* unsafe_self = self;
   for (UIDragItem* item in session.items) {
-    // In place: the file Finder dragged, not a copy, so the game is played where it is.
+    if (![item.itemProvider hasItemConformingToTypeIdentifier:UTTypeFolder.identifier]) {
+      continue;
+    }
+    // In place: the folder Finder dragged, linked where it is.
+    NSString* name = [item.itemProvider.suggestedName copy];
     [item.itemProvider
-        loadInPlaceFileRepresentationForTypeIdentifier:UTTypeItem.identifier
+        loadInPlaceFileRepresentationForTypeIdentifier:UTTypeFolder.identifier
                                      completionHandler:^(NSURL* url, BOOL __unused in_place,
-                                                         NSError* __unused error) {
+                                                         NSError* error) {
+                                       // A drive or share that went away, say.
                                        if (!url) {
-                                         return;
+                                         XELOGW("iOS: a dropped folder couldn't be opened: {}",
+                                                error.localizedDescription.UTF8String ?: "");
                                        }
                                        [url retain];
                                        dispatch_async(dispatch_get_main_queue(), ^{
-                                         [unsafe_self handleOpenedFileURL:url];
+                                         [unsafe_self linkDroppedFolderAtURL:url name:name];
                                          [url release];
+                                         [name release];
                                        });
                                      }];
   }
+}
+
+// |url| is nil when the dropped folder couldn't be opened.
+- (void)linkDroppedFolderAtURL:(NSURL*)url name:(NSString*)name {
+  if (url) {
+    [self.documentImportCoordinator linkExternalLibraryAtURL:url];
+    return;
+  }
+  [self showStatusToastForMessage:
+            name.length
+                ? [NSString stringWithFormat:NSLocalizedString(
+                                                 @"“%@” couldn’t be added.",
+                                                 @"Library: a dropped folder couldn't be opened; "
+                                                 @"%@ is its name"),
+                                             name]
+                : NSLocalizedString(@"The folder couldn’t be added.",
+                                    @"Library: a dropped folder couldn't be opened")];
 }
 
 // A tile's right-click menu: the tile's own actions, through the paths its page uses.
@@ -2192,6 +2220,11 @@ static bool XeJITUsable() {
 }
 
 - (void)updateZarSuggestion {
+  // A Mac plays linked games where they are: no "Save N GB" suggestion, and so no estimate that
+  // reads every game on the linked drives. Converting stays in the + menu and Settings.
+  if (xe_host_is_mac()) {
+    return;
+  }
   __unsafe_unretained XeniaViewController* unsafe_self = self;
   [self.zarConversionCoordinator
       estimateLibrarySavingsForGames:discovered_games_
@@ -3084,8 +3117,13 @@ static bool XeJITUsable() {
       [self resetToOfficialTouchLayoutPreset];
       break;
     case XeniaSettingsHubActionImportGame:
-      // Straight to Files: External Folders is the next row on the same page.
-      [self.documentImportCoordinator presentGameImportPicker];
+      // Straight to Files: External Folders is the next row on the same page. A Mac adds games
+      // by linking their folder (Add Game Folder…).
+      if (xe_host_is_mac()) {
+        [self.documentImportCoordinator presentExternalLibraryFolderPicker];
+      } else {
+        [self.documentImportCoordinator presentGameImportPicker];
+      }
       break;
     case XeniaSettingsHubActionRefreshLibrary:
       [self refreshImportedGamesAsync];
@@ -5356,15 +5394,23 @@ static bool XeJITUsable() {
           : [NSString stringWithFormat:NSLocalizedString(@"Remove or Delete %@?",
                                                          @"Delete game: title; %@ is the game"),
                                        game_title];
+  bool files_to_trash = XeniaGameFilesGoToTrash(game.path);
+  for (const IOSDiscoveredGame::Disc& disc : game.discs) {
+    files_to_trash = files_to_trash && XeniaGameFilesGoToTrash(disc.path);
+  }
   NSString* message =
       imported ? [NSString stringWithFormat:NSLocalizedString(
                                                 @"Its files are deleted from this %@. This can’t "
                                                 @"be undone.",
                                                 @"Delete game: message; %@ is the device's kind"),
-                                            UIDevice.currentDevice.model]
-               : NSLocalizedString(@"Removing it from the library leaves its files in the linked "
-                                   @"folder. Deleting its files from the folder can’t be undone.",
-                                   @"Delete game: message");
+                                            xe_host_device_noun()]
+      : files_to_trash
+          ? NSLocalizedString(@"Removing it from the library leaves its files where they are. "
+                              @"Deleting its files moves them to the Trash.",
+                              @"Delete game: message")
+          : NSLocalizedString(@"Removing it from the library leaves its files in the linked "
+                              @"folder. Deleting its files from the folder can’t be undone.",
+                              @"Delete game: message");
   if (has_content || has_saves) {
     message = [message
         stringByAppendingFormat:
@@ -5402,7 +5448,10 @@ static bool XeJITUsable() {
                                  : NSLocalizedString(@"Remove from Library", @"Delete game: button");
   add(game_only, NO, NO);
   if (!imported) {
-    add_choice(NSLocalizedString(@"Delete Files from Folder", @"Delete game: button"), NO, NO, YES);
+    add_choice(files_to_trash
+                   ? NSLocalizedString(@"Move Files to Trash", @"Delete game: button")
+                   : NSLocalizedString(@"Delete Files from Folder", @"Delete game: button"),
+               NO, NO, YES);
   }
   if (has_content) {
     add(NSLocalizedString(@"Also Delete Updates & Add-ons", @"Delete game: button"), YES, NO);
@@ -6590,30 +6639,44 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
                 XELOGI("iOS library action: Import Copy selected");
                 [unsafe_self.documentImportCoordinator presentGameImportPicker];
               }];
-  import_copy.subtitle = NSLocalizedString(@"Copies the game into XeniOS.",
-                                           @"Add menu: subtitle of Import Copy");
+  import_copy.subtitle =
+      NSLocalizedString(@"Copies the game into XeniOS.", @"Add menu: subtitle of Import Copy");
+  // A Mac adds games only by linking the folder they are in, where they are.
   UIAction* link_folder = [UIAction
-      actionWithTitle:NSLocalizedString(@"Link Folder", @"Add menu: links a folder in place")
+      actionWithTitle:xe_host_is_mac()
+                          ? NSLocalizedString(@"Add Game Folder…",
+                                              @"Add menu: links a folder of games (Mac)")
+                          : NSLocalizedString(@"Link Folder", @"Add menu: links a folder in place")
                 image:[UIImage systemImageNamed:@"folder.badge.plus"]
            identifier:nil
               handler:^(__unused UIAction* action) {
                 XELOGI("iOS library action: Link External Folder selected");
                 [unsafe_self.documentImportCoordinator presentExternalLibraryFolderPicker];
               }];
-  link_folder.subtitle = NSLocalizedString(@"Plays large games in place, without copying.",
-                                           @"Add menu: subtitle of Link Folder");
-  UIAction* manage_folders = [UIAction
-      actionWithTitle:NSLocalizedString(@"Manage Folders", @"Add menu: manages linked folders")
-                image:[UIImage systemImageNamed:@"folder"]
-           identifier:nil
-              handler:^(__unused UIAction* action) {
-                [unsafe_self presentExternalFoldersSheet];
-              }];
-  UIMenu* add_section = [UIMenu menuWithTitle:@""
-                                        image:nil
-                                   identifier:nil
-                                      options:UIMenuOptionsDisplayInline
-                                     children:@[ import_copy, link_folder, manage_folders ]];
+  link_folder.subtitle =
+      xe_host_is_mac()
+          ? NSLocalizedString(@"Plays the games in it where they are, without copying.",
+                              @"Add menu: subtitle of Add Game Folder (Mac)")
+          : NSLocalizedString(@"Plays large games in place, without copying.",
+                              @"Add menu: subtitle of Link Folder");
+  UIAction* manage_folders =
+      [UIAction actionWithTitle:xe_host_is_mac()
+                                    ? NSLocalizedString(@"Manage Folders…",
+                                                        @"Add menu: manages linked folders (Mac)")
+                                    : NSLocalizedString(@"Manage Folders",
+                                                        @"Add menu: manages linked folders")
+                          image:[UIImage systemImageNamed:@"folder"]
+                     identifier:nil
+                        handler:^(__unused UIAction* action) {
+                          [unsafe_self presentExternalFoldersSheet];
+                        }];
+  UIMenu* add_section =
+      [UIMenu menuWithTitle:@""
+                      image:nil
+                 identifier:nil
+                    options:UIMenuOptionsDisplayInline
+                   children:xe_host_is_mac() ? @[ link_folder, manage_folders ]
+                                             : @[ import_copy, link_folder, manage_folders ]];
   // Built each time the menu opens, so Convert shows only while some game can be converted.
   UIDeferredMenuElement* convert = [UIDeferredMenuElement
       elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement*>*)) {
@@ -7483,11 +7546,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 }
 
 - (UIViewController*)topPresentedControllerForModalPresentation {
-  UIViewController* presenter = self;
-  while (presenter.presentedViewController) {
-    presenter = presenter.presentedViewController;
-  }
-  return presenter;
+  return XETopPresenterAbove(self);
 }
 
 - (xe::hid::touch::IOSTouchRuntimeModel*)touchLayoutCoordinatorRuntimeModel {
