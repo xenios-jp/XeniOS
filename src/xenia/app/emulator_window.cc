@@ -126,6 +126,8 @@
 
 #if XE_PLATFORM_MAC
 #include <sys/sysctl.h>
+
+#include "xenia/ui/metal/metal_presenter.h"
 #endif
 
 #include "xenia/apu/apu_flags.h"

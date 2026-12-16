@@ -12,6 +12,7 @@
 #include "third_party/metal-cpp/Metal/Metal.hpp"
 
 #include "xenia/base/logging.h"
+#include "xenia/ui/metal/metal_frame_shaders.h"
 #include "xenia/ui/metal/metal_immediate_drawer.h"
 #include "xenia/ui/metal/metal_presenter.h"
 
@@ -63,6 +64,8 @@ bool MetalProvider::Initialize() {
     XELOGE("Failed to create Metal Command Queue");
     return false;
   }
+
+  MetalFrameShaders::Prepare();
 
   // Enable the Metal validation layer in Debug and Checked builds.
 #if !defined(NDEBUG) || defined(MTL_DEBUG_LAYER)

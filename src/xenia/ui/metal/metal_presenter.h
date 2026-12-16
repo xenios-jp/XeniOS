@@ -14,7 +14,10 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <vector>
 
+#include "xenia/ui/metal/metal_hdr_output.h"
 #include "xenia/ui/metal/metal_provider.h"
 #include "xenia/ui/presenter.h"
 #include "xenia/ui/surface.h"
@@ -41,9 +44,11 @@ inline std::atomic<uint64_t> drawable_wait_ticks{0};
 class MetalGuestOutputRefreshContext final
     : public Presenter::GuestOutputRefreshContext {
  public:
-  MetalGuestOutputRefreshContext(bool& is_8bpc_out_ref, id resource)
+  MetalGuestOutputRefreshContext(bool& is_8bpc_out_ref, id resource,
+                                 uint32_t mailbox_index)
       : Presenter::GuestOutputRefreshContext(is_8bpc_out_ref),
-        resource_(resource) {}
+        resource_(resource),
+        mailbox_index_(mailbox_index) {}
 
   // The guest output Metal texture that the refresher should write to.
   // Initial state is undefined, refresher must write all pixels.
@@ -52,9 +57,11 @@ class MetalGuestOutputRefreshContext final
     submission_id_ = submission_id;
   }
   uint64_t submission_id() const { return submission_id_; }
+  uint32_t mailbox_index() const { return mailbox_index_; }
 
  private:
   id resource_;
+  uint32_t mailbox_index_;
   uint64_t submission_id_ = 0;
 };
 
@@ -90,10 +97,35 @@ class MetalPresenter : public Presenter {
   Surface::TypeFlags GetSupportedSurfaceTypes() const override;
   bool CaptureGuestOutput(RawImage& image_out) override;
 
+  // Turned on by the user's setting or by the running game's patch.
+  static bool IsMetalFXOn();
+  // Whether the device has MetalFX.
+  bool SupportsMetalFX() const;
+  // Anti-aliasing of the guest output by NVIDIA FXAA 3.11, after the gamma
+  // ramp as on the other backends.
+  enum class Fxaa { kOff, kNormal, kExtreme };
+
+  // HDR output (MetalHdrOutput), which the running game's patch asks for by
+  // making an HDR picture: whether it does, and whether the screen shows one
+  // now, so the picture is made only then.
+  void SetHdrWanted(bool wanted) {
+    hdr_wanted_.store(wanted, std::memory_order_relaxed);
+  }
+  bool IsHdrOn() const { return hdr_ && hdr_->is_on(); }
+  // In a refresh: the HDR picture of this output, or nullptr for none.
+  void SetGuestOutputHdr(MetalGuestOutputRefreshContext& context,
+                         MTL::Texture* gain);
+
+  // Upscaling by the guest's renderer, from the pictures before too (cvar
+  // patch_metalfx): whether it's wanted, and the size of the
+  // guest's picture on the screen, or 0.
+  bool WantsEnlarged() const;
+  void GetUpscaleSize(uint32_t& width, uint32_t& height) const;
+
   bool CopyTextureToGuestOutput(MTL::Texture* source_texture, id dest_texture,
                                 uint32_t source_width, uint32_t source_height,
                                 bool force_swap_rb, bool use_pwl_gamma_ramp,
-                                uint32_t color_space,
+                                uint32_t color_space, Fxaa fxaa,
                                 uint64_t* submission_out = nullptr);
 
   bool UpdateGammaRamp(const void* table_data, size_t table_bytes,
@@ -114,11 +146,49 @@ class MetalPresenter : public Presenter {
       bool& is_8bpc_out_ref) override;
 
  private:
+  struct GuestOutputPaintConstants {
+    float rect_offset[2];
+    float rect_size[2];
+    int32_t output_offset[2];
+    float output_size_inv[2];
+  };
+  struct GuestOutputPaintConstantsFragment {
+    int32_t output_offset[2];
+    float output_size_inv[2];
+  };
+  // What draws the guest output to a drawable, for any picture of it.
+  struct GuestOutputDraw {
+    GuestOutputPaintConstants constants = {};
+    GuestOutputPaintConstantsFragment fragment_constants = {};
+    bool dither = false;
+    uint32_t output_width = 0;
+    uint32_t output_height = 0;
+  };
+
+  bool LayOutGuestOutput(
+      const GuestOutputProperties& guest_output_properties,
+      const GuestOutputPaintConfig& guest_output_paint_config,
+      uint32_t drawable_width, uint32_t drawable_height,
+      uint32_t drawable_format, GuestOutputDraw& draw);
+  // With the drawable's format, and the HDR picture if it has one.
+  void EncodeGuestOutputDraw(id render_encoder_id, const GuestOutputDraw& draw,
+                             id picture, uint32_t drawable_width,
+                             uint32_t drawable_height, uint32_t drawable_format,
+                             id hdr_gain = nullptr) const;
+  static MetalHdrOutput::Draw GetHdrDraw(const GuestOutputDraw& draw);
+  void EncodeFrameRateOverlay(
+      id render_encoder_id,
+      const std::vector<GuestOutputPaintFlow::ClearRectangle>& overlay,
+      size_t shadow_count, uint32_t drawable_width,
+      uint32_t drawable_height) const;
+
   // Metal's blit encoder copyFromTexture:toTexture requires identical pixel
   // formats. The swap surface may be 10-bit or BGRA while the guest output is
   // RGBA8 for PNG capture, so a shader conversion path is required.
   bool EnsureCopyTextureConvertPipelines();
   bool EnsureApplyGammaPipelines();
+  // What FXAA needs, for a picture of this size.
+  bool EnsureFxaa(uint32_t width, uint32_t height);
   bool EnsureGuestOutputPaintResources(uint32_t pixel_format);
   bool EnsureFrameRateOverlayPipeline(uint32_t pixel_format);
 
@@ -137,7 +207,16 @@ class MetalPresenter : public Presenter {
       nullptr;                               // id<MTLComputePipelineState>
   id apply_gamma_table_pipeline_ = nullptr;  // id<MTLComputePipelineState>
   id apply_gamma_pwl_pipeline_ = nullptr;    // id<MTLComputePipelineState>
-  id gamma_output_texture_ = nullptr;        // id<MTLTexture>
+  // For FXAA, which reads the luma from the alpha. Made when it's first used.
+  id apply_gamma_table_fxaa_luma_pipeline_ =
+      nullptr;  // id<MTLComputePipelineState>
+  id apply_gamma_pwl_fxaa_luma_pipeline_ =
+      nullptr;                          // id<MTLComputePipelineState>
+  id fxaa_pipeline_ = nullptr;          // id<MTLComputePipelineState>
+  id fxaa_extreme_pipeline_ = nullptr;  // id<MTLComputePipelineState>
+  id fxaa_sampler_ = nullptr;           // id<MTLSamplerState>
+  id fxaa_source_texture_ = nullptr;    // id<MTLTexture>
+  id gamma_output_texture_ = nullptr;   // id<MTLTexture>
   uint32_t gamma_output_width_ = 0;
   uint32_t gamma_output_height_ = 0;
   id gamma_ramp_buffer_ = nullptr;               // id<MTLBuffer>
@@ -151,15 +230,15 @@ class MetalPresenter : public Presenter {
   id frame_rate_overlay_pipeline_ = nullptr;  // id<MTLRenderPipelineState>
   uint32_t frame_rate_overlay_pipeline_format_ = 0;
 
-  id metalfx_scaler_ = nullptr;          // id<MTLFXSpatialScaler>
-  id metalfx_output_texture_ = nullptr;  // id<MTLTexture>
-  uint32_t metalfx_input_width_ = 0;
-  uint32_t metalfx_input_height_ = 0;
-  uint32_t metalfx_output_width_ = 0;
-  uint32_t metalfx_output_height_ = 0;
-  uint32_t metalfx_color_format_ = 0;
-  uint32_t metalfx_color_processing_mode_ = 0;
+  std::unique_ptr<MetalHdrOutput> hdr_;
+  std::atomic<bool> hdr_wanted_{false};
+
+  struct Enlarger;
+  std::unique_ptr<Enlarger> enlarger_;
+
   float surface_scale_ = 1.0f;
+  // The screen's pixels in a point, where the view is sized in points.
+  float surface_backing_scale_ = 1.0f;
   uint32_t surface_width_in_points_ = 0;
   uint32_t surface_height_in_points_ = 0;
 
@@ -167,6 +246,8 @@ class MetalPresenter : public Presenter {
   std::array<id, kGuestOutputMailboxSize> guest_output_textures_;
   std::atomic<uint32_t> last_guest_output_mailbox_index_{UINT32_MAX};
   std::array<uint64_t, kGuestOutputMailboxSize> guest_output_submissions_{};
+  // Width and height, in the upper and lower half.
+  std::atomic<uint64_t> guest_output_drawn_size_{0};
   uint64_t guest_output_waited_submission_ = 0;
   std::atomic<uint64_t> guest_output_submission_counter_{0};
 };

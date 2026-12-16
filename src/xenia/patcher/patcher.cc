@@ -186,6 +186,9 @@ void Patcher::UpdatePictureSize() {
            : size == PatchPictureSize::kMedium ? "medium"
                                                : "original",
            patch.patch_name);
+    if (delegate_) {
+      delegate_->OnPictureSizeRequest();
+    }
     // Last: the list has to be there for a title that sees it.
     std::atomic_thread_fence(std::memory_order_release);
     *memory_->TranslateVirtual<xe::be<uint32_t>*>(patch.size_request) = list;
@@ -431,6 +434,20 @@ void Patcher::NotifyTitleStart(uint32_t title_id,
       }
     }
   }
+  delegate_->SetScene(scene);
+  for (const PatchFileEntry& file : files) {
+    std::vector<std::string> wanted;
+    for (const PatchInfoEntry& patch : file.patch_info) {
+      if (patch.is_enabled) {
+        wanted.insert(wanted.end(), patch.effects.begin(), patch.effects.end());
+      }
+    }
+    if (!wanted.empty()) {
+      delegate_->SetEffects(file.effects_toml, wanted);
+      return;
+    }
+  }
+  delegate_->SetEffects({}, {});
 }
 
 void Patcher::NotifyOptions(const std::vector<PatchFileEntry>& files,
@@ -444,6 +461,10 @@ void Patcher::NotifyOptions(const std::vector<PatchFileEntry>& files,
       options_.metalfx |= patch.metalfx;
       options_.lifts_refresh_cap |= patch.lifts_refresh_cap;
     }
+  }
+  // A later module's load tells the delegate only what it adds.
+  if ((is_title_module || options_ != before) && delegate_) {
+    delegate_->SetOptions(options_);
   }
 }
 

@@ -75,6 +75,19 @@ bool MetalArgumentBinder::GatherStage(const SpirvShader* shader,
     MTL::Texture* texture = texture_cache->GetTextureForBinding(
         binding.fetch_constant, binding.dimension, binding.is_signed != 0,
         /*cube_as_array=*/true);
+    // What a patch's effects have the title read instead.
+    MetalFrameEffects* const effects = command_processor_.frame_effects();
+    if (effects && shader->type() == xenos::ShaderType::kPixel &&
+        binding.dimension == xenos::FetchOpDimension::kCube) {
+      if (MTL::Texture* const replaced = effects->Replace(
+              shader->ucode_data_hash(), binding.fetch_constant, [&] {
+                return texture_cache->GetTextureForBinding(
+                    binding.fetch_constant, binding.dimension,
+                    binding.is_signed != 0, /*cube_as_array=*/false);
+              })) {
+        texture = replaced;
+      }
+    }
     if (!texture) {
       switch (binding.dimension) {
         case xenos::FetchOpDimension::k3DOrStacked:
@@ -166,8 +179,11 @@ bool MetalArgumentBinder::Bind(MTL::RenderCommandEncoder* encoder,
     }
     return true;
   };
+  // Textures the effects have the title read instead change without either.
+  MetalFrameEffects* const effects = command_processor_.frame_effects();
+  const uint32_t replaced = effects ? effects->replace_generation() : 0;
   if (gather_cache_valid_ && gather_key == gather_cache_key_ &&
-      gathered_fetch_words_equal()) {
+      replaced == gather_cache_replaced_ && gathered_fetch_words_equal()) {
     std::copy(gather_cache_ranges_.begin(), gather_cache_ranges_.end(),
               stage_ranges);
   } else {
@@ -182,6 +198,7 @@ bool MetalArgumentBinder::Bind(MTL::RenderCommandEncoder* encoder,
       }
     }
     gather_cache_key_ = gather_key;
+    gather_cache_replaced_ = replaced;
     std::copy(stage_ranges, stage_ranges + kStageCount,
               gather_cache_ranges_.begin());
     uint32_t fetch_mask = 0;

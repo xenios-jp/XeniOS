@@ -42,9 +42,21 @@ class Patcher {
     // the extended EDRAM. Returns whether the title gets it, which decides
     // between the entries such a patch has for either size.
     virtual bool SetUpExtendedEdram(bool needed) = 0;
+    // When a title starts, with its file's [scene] table (PatchFileEntry::
+    // scene_toml), empty for most.
+    virtual void SetScene(std::string_view scene_toml) = 0;
+    // After it, with the [[effect]] tables of the file whose patches in use
+    // turn effects on, and their names; both empty for none.
+    virtual void SetEffects(std::string_view effects_toml,
+                            const std::vector<std::string>& wanted) = 0;
+    // When a title starts, before its code is compiled, and again if a patch
+    // of a module it loads later asks for more.
+    virtual void SetOptions(const TitleOptions& options) = 0;
     // With the ratio the title now draws at (0 = its own) whenever it
     // changes. The presenter shows the frame at that ratio.
     virtual void OnFillAspect(double aspect) = 0;
+    // When a running title was asked for another picture size.
+    virtual void OnPictureSizeRequest() = 0;
     // Places a patch's code: |size| bytes of guest memory at or above |near|
     // and within a branch's reach of it (32 MB), that guest code can run
     // from, named |name| for the debugger and the log. Returns its address,

@@ -1325,6 +1325,14 @@ MTL::Texture* MetalRenderTargetCache::GetDepthTargetForDraw() const {
   return current_depth_target_->texture();
 }
 
+float MetalRenderTargetCache::GetDepthTargetForDrawScale() const {
+  return current_depth_target_ &&
+                 current_depth_target_->key().GetDepthFormat() ==
+                     xenos::DepthRenderTargetFormat::kD24FS8
+             ? 2.0f
+             : 1.0f;
+}
+
 MTL::Texture* MetalRenderTargetCache::GetDummyColorTargetForDraw() const {
   if (dummy_color_target_ && dummy_color_target_->texture()) {
     return dummy_color_target_->texture();

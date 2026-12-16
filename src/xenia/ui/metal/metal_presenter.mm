@@ -11,6 +11,8 @@
 
 #include <mach/mach_time.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -21,8 +23,13 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/gpu/shaders/bytecode/metal/apply_gamma_pwl_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/apply_gamma_pwl_fxaa_luma_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/apply_gamma_table_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/apply_gamma_table_fxaa_luma_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/fxaa_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/fxaa_extreme_cs.h"
 #include "xenia/ui/metal/metal_provider.h"
+#include "xenia/ui/metal/metal_scene_upscaler.h"
 #include "xenia/ui/shaders/bytecode/metal/guest_output_bilinear_dither_ps.h"
 #include "xenia/ui/shaders/bytecode/metal/guest_output_bilinear_ps.h"
 #include "xenia/ui/shaders/bytecode/metal/guest_output_triangle_strip_rect_vs.h"
@@ -30,7 +37,9 @@
 #include "xenia/ui/surface_mac.h"
 #endif
 
-#if !XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS
+#import <UIKit/UIKit.h>
+#else
 #import <Cocoa/Cocoa.h>
 #endif
 #import <Foundation/Foundation.h>
@@ -48,6 +57,10 @@ DEFINE_bool(metal_presenter_force_10bpc, true,
             "Force RGB10A2 guest output for presenter (reduces gamma conversion cost).", "Metal");
 DEFINE_bool(metal_presenter_use_metalfx, false,
             "Use MetalFX spatial scaling when upscaling guest output.", "Metal");
+DEFINE_bool(metal_presenter_metalfx_jitter, true,
+            "With patch_metalfx: move the game's camera by a part of a pixel, "
+            "another one in each picture, for detail where nothing moves.",
+            "Metal");
 DEFINE_int32(metal_presenter_metalfx_color_processing, 0,
              "MetalFX color processing mode: 0=perceptual, 1=linear.", "Metal");
 DEFINE_int32(metal_presenter_metalfx_scale_x, 0,
@@ -71,6 +84,101 @@ DEFINE_bool(metal_allow_tearing, true,
 namespace xe {
 namespace ui {
 namespace metal {
+
+// Enlarges pictures to their size on the screen with MetalFX's spatial scaler.
+// For one thread.
+struct MetalPresenter::Enlarger {
+  ~Enlarger() { Release(); }
+
+  // The enlarged picture, or the same one when MetalFX is off, can't, or has
+  // nothing to enlarge.
+  id<MTLTexture> Encode(id<MTLCommandBuffer> command_buffer, id<MTLTexture> picture,
+                        uint32_t input_width, uint32_t input_height, uint32_t output_width,
+                        uint32_t output_height) {
+#if XE_METALFX_AVAILABLE
+    if (!IsMetalFXOn()) {
+      return picture;
+    }
+    // Allow manual override of MetalFX output size
+    if (cvars::metal_presenter_metalfx_scale_x > 0) {
+      output_width = input_width * cvars::metal_presenter_metalfx_scale_x;
+    }
+    if (cvars::metal_presenter_metalfx_scale_y > 0) {
+      output_height = input_height * cvars::metal_presenter_metalfx_scale_y;
+    }
+    // It only enlarges: a frame wider or taller than its place on the screen is
+    // left to the bilinear pass.
+    if (output_width < input_width || output_height < input_height ||
+        (output_width == input_width && output_height == input_height)) {
+      return picture;
+    }
+    if (@available(macOS 13.0, iOS 16.0, *)) {
+      const bool linear = cvars::metal_presenter_metalfx_color_processing == 1;
+      const std::array<uint64_t, 6> made_for = {
+          input_width, input_height, output_width, output_height, uint64_t(picture.pixelFormat),
+          linear};
+      if (made_for != made_for_) {
+        Release();
+        made_for_ = made_for;
+        if (![MTLFXSpatialScalerDescriptor supportsDevice:picture.device]) {
+          return picture;
+        }
+        MTLFXSpatialScalerDescriptor* scaler_descriptor =
+            [[MTLFXSpatialScalerDescriptor new] autorelease];
+        scaler_descriptor.inputWidth = input_width;
+        scaler_descriptor.inputHeight = input_height;
+        scaler_descriptor.outputWidth = output_width;
+        scaler_descriptor.outputHeight = output_height;
+        scaler_descriptor.colorTextureFormat = picture.pixelFormat;
+        scaler_descriptor.outputTextureFormat = picture.pixelFormat;
+        scaler_descriptor.colorProcessingMode =
+            linear ? MTLFXSpatialScalerColorProcessingModeLinear
+                   : MTLFXSpatialScalerColorProcessingModePerceptual;
+        id<MTLFXSpatialScaler> scaler =
+            [scaler_descriptor newSpatialScalerWithDevice:picture.device];
+        scaler_ = scaler;
+        if (!scaler) {
+          XELOGW("MetalFX can't enlarge {}x{} to {}x{}", input_width, input_height, output_width,
+                 output_height);
+          return picture;
+        }
+        MTLTextureDescriptor* descriptor =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:picture.pixelFormat
+                                                               width:output_width
+                                                              height:output_height
+                                                           mipmapped:NO];
+        descriptor.usage = scaler.outputTextureUsage | MTLTextureUsageShaderRead;
+        descriptor.storageMode = MTLStorageModePrivate;
+        output_ = [picture.device newTextureWithDescriptor:descriptor];
+        XELOGI("MetalFX enlarges {}x{} to {}x{}", input_width, input_height, output_width,
+               output_height);
+      }
+      if (scaler_ && output_) {
+        id<MTLFXSpatialScaler> scaler = (id<MTLFXSpatialScaler>)scaler_;
+        scaler.colorTexture = picture;
+        scaler.outputTexture = output_;
+        scaler.inputContentWidth = input_width;
+        scaler.inputContentHeight = input_height;
+        [scaler encodeToCommandBuffer:command_buffer];
+        return output_;
+      }
+    }
+#endif
+    return picture;
+  }
+
+ private:
+  void Release() {
+    [scaler_ release];
+    scaler_ = nil;
+    [output_ release];
+    output_ = nil;
+  }
+
+  std::array<uint64_t, 6> made_for_{};
+  id scaler_ = nil;  // id<MTLFXSpatialScaler>
+  id<MTLTexture> output_ = nil;
+};
 
 MetalPresenter::MetalPresenter(MetalProvider* provider, HostGpuLossCallback host_gpu_loss_callback)
     : Presenter(host_gpu_loss_callback), provider_(provider) {
@@ -102,6 +210,7 @@ bool MetalPresenter::Initialize() {
     return false;
   }
 
+  hdr_ = std::make_unique<MetalHdrOutput>(device_);
   XELOGI("Metal presenter initialized with shared command queue");
   return true;
 }
@@ -133,6 +242,12 @@ void MetalPresenter::Shutdown() {
   if (apply_gamma_pwl_pipeline_) {
     [apply_gamma_pwl_pipeline_ release];
     apply_gamma_pwl_pipeline_ = nullptr;
+  }
+  for (id* fxaa_object :
+       {&apply_gamma_table_fxaa_luma_pipeline_, &apply_gamma_pwl_fxaa_luma_pipeline_,
+        &fxaa_pipeline_, &fxaa_extreme_pipeline_, &fxaa_sampler_, &fxaa_source_texture_}) {
+    [*fxaa_object release];
+    *fxaa_object = nullptr;
   }
   if (gamma_output_texture_) {
     [gamma_output_texture_ release];
@@ -170,14 +285,7 @@ void MetalPresenter::Shutdown() {
     frame_rate_overlay_pipeline_ = nullptr;
   }
   frame_rate_overlay_pipeline_format_ = 0;
-  if (metalfx_scaler_) {
-    [metalfx_scaler_ release];
-    metalfx_scaler_ = nullptr;
-  }
-  if (metalfx_output_texture_) {
-    [metalfx_output_texture_ release];
-    metalfx_output_texture_ = nullptr;
-  }
+  enlarger_.reset();
   for (id& guest_output_texture : guest_output_textures_) {
     if (guest_output_texture) {
       [guest_output_texture release];
@@ -188,15 +296,12 @@ void MetalPresenter::Shutdown() {
   guest_output_waited_submission_ = 0;
   last_guest_output_mailbox_index_.store(UINT32_MAX, std::memory_order_relaxed);
   guest_output_submission_counter_.store(0, std::memory_order_relaxed);
-  metalfx_input_width_ = 0;
-  metalfx_input_height_ = 0;
-  metalfx_output_width_ = 0;
-  metalfx_output_height_ = 0;
-  metalfx_color_format_ = 0;
-  metalfx_color_processing_mode_ = 0;
   surface_scale_ = 1.0f;
   surface_width_in_points_ = 0;
   surface_height_in_points_ = 0;
+  if (hdr_ && metal_layer_) {
+    hdr_->Reset(metal_layer_);
+  }
   metal_layer_ = nullptr;
   XELOGD("Metal presenter shut down");
 }
@@ -210,26 +315,18 @@ Surface::TypeFlags MetalPresenter::GetSupportedSurfaceTypes() const {
 
 bool MetalPresenter::CaptureGuestOutput(RawImage& image_out) {
   uint32_t guest_output_mailbox_index;
+  id<MTLTexture> guest_output_texture = nil;
   {
     std::unique_lock<std::mutex> guest_output_consumer_lock(
         ConsumeGuestOutput(guest_output_mailbox_index, nullptr, nullptr));
-  }
-  if (guest_output_mailbox_index == UINT32_MAX) {
-    return false;
-  }
-
-  uint32_t last_produced = last_guest_output_mailbox_index_.load(std::memory_order_relaxed);
-  id<MTLTexture> guest_output_texture = guest_output_textures_[guest_output_mailbox_index];
-  if (!guest_output_texture && last_produced != UINT32_MAX &&
-      last_produced != guest_output_mailbox_index) {
-    XELOGW("Metal CaptureGuestOutput: Mailbox {} is null, falling back to {}",
-           guest_output_mailbox_index, last_produced);
-    guest_output_mailbox_index = last_produced;
-    guest_output_texture = guest_output_textures_[guest_output_mailbox_index];
+    if (guest_output_mailbox_index != UINT32_MAX) {
+      // Once the lock is released, a refresh with another size may release the
+      // mailbox's texture.
+      guest_output_texture =
+          [[guest_output_textures_[guest_output_mailbox_index] retain] autorelease];
+    }
   }
   if (!guest_output_texture) {
-    XELOGE("Metal CaptureGuestOutput: Guest output texture is null at mailbox index {}",
-           guest_output_mailbox_index);
     return false;
   }
 
@@ -353,6 +450,176 @@ bool MetalPresenter::CaptureGuestOutput(RawImage& image_out) {
   return true;
 }
 
+bool MetalPresenter::LayOutGuestOutput(const GuestOutputProperties& guest_output_properties,
+                                       const GuestOutputPaintConfig& guest_output_paint_config,
+                                       uint32_t drawable_width, uint32_t drawable_height,
+                                       uint32_t drawable_format, GuestOutputDraw& draw) {
+  GuestOutputPaintFlow guest_output_flow =
+      GetGuestOutputPaintFlow(guest_output_properties, drawable_width, drawable_height,
+                              drawable_width, drawable_height, guest_output_paint_config);
+  if (!guest_output_flow.effect_count || !EnsureGuestOutputPaintResources(drawable_format)) {
+    return false;
+  }
+  size_t effect_index = guest_output_flow.effect_count - 1;
+  GuestOutputPaintEffect effect = guest_output_flow.effects[effect_index];
+  draw.dither = effect == GuestOutputPaintEffect::kBilinearDither;
+  if (effect != GuestOutputPaintEffect::kBilinear &&
+      effect != GuestOutputPaintEffect::kBilinearDither) {
+    static bool logged_unsupported_effect = false;
+    if (!logged_unsupported_effect) {
+      logged_unsupported_effect = true;
+      XELOGW("Metal presenter: guest output effect {} not supported; "
+             "falling back to bilinear",
+             static_cast<int>(effect));
+    }
+    draw.dither = false;
+    effect_index = guest_output_flow.effect_count - 1;
+  }
+
+  int32_t output_x = 0;
+  int32_t output_y = 0;
+  guest_output_flow.GetEffectOutputOffset(effect_index, output_x, output_y);
+  const std::pair<uint32_t, uint32_t>& output_size =
+      guest_output_flow.effect_output_sizes[effect_index];
+
+  float x_to_ndc = 2.0f / float(drawable_width);
+  float y_to_ndc = 2.0f / float(drawable_height);
+  draw.constants.rect_offset[0] = -1.0f + float(output_x) * x_to_ndc;
+  draw.constants.rect_offset[1] = 1.0f - float(output_y) * y_to_ndc;
+  draw.output_width = output_size.first;
+  draw.output_height = output_size.second;
+  guest_output_drawn_size_.store(uint64_t(output_size.first) << 32 | output_size.second,
+                                 std::memory_order_relaxed);
+  draw.constants.rect_size[0] = float(output_size.first) * x_to_ndc;
+  draw.constants.rect_size[1] = -float(output_size.second) * y_to_ndc;
+
+  BilinearConstants bilinear_constants;
+  bilinear_constants.Initialize(guest_output_flow, effect_index);
+  draw.constants.output_offset[0] = bilinear_constants.output_offset[0];
+  draw.constants.output_offset[1] = bilinear_constants.output_offset[1];
+  draw.constants.output_size_inv[0] = bilinear_constants.output_size_inv[0];
+  draw.constants.output_size_inv[1] = bilinear_constants.output_size_inv[1];
+  draw.fragment_constants.output_offset[0] = bilinear_constants.output_offset[0];
+  draw.fragment_constants.output_offset[1] = bilinear_constants.output_offset[1];
+  draw.fragment_constants.output_size_inv[0] = bilinear_constants.output_size_inv[0];
+  draw.fragment_constants.output_size_inv[1] = bilinear_constants.output_size_inv[1];
+  return true;
+}
+
+MetalHdrOutput::Draw MetalPresenter::GetHdrDraw(const GuestOutputDraw& draw) {
+  return {{draw.constants.rect_offset[0], draw.constants.rect_offset[1]},
+          {draw.constants.rect_size[0], draw.constants.rect_size[1]},
+          {draw.fragment_constants.output_offset[0], draw.fragment_constants.output_offset[1]},
+          {draw.fragment_constants.output_size_inv[0], draw.fragment_constants.output_size_inv[1]}};
+}
+
+void MetalPresenter::SetGuestOutputHdr(MetalGuestOutputRefreshContext& context,
+                                       MTL::Texture* gain) {
+  if (hdr_) {
+    hdr_->TakeGain(context.mailbox_index(), (__bridge MTL::CommandQueue*)command_queue_, gain);
+  }
+}
+
+void MetalPresenter::EncodeGuestOutputDraw(id render_encoder_id, const GuestOutputDraw& draw,
+                                           id picture, uint32_t drawable_width,
+                                           uint32_t drawable_height, uint32_t drawable_format,
+                                           id hdr_gain) const {
+  id<MTLRenderCommandEncoder> render_encoder = render_encoder_id;
+  const bool is_hdr = drawable_format == uint32_t(MTLPixelFormatRGBA16Float);
+  if (!is_hdr && drawable_format != guest_output_pipeline_format_) {
+    // Taken just as the layer changed: the next is right.
+    return;
+  }
+  MTLViewport viewport;
+  viewport.originX = 0.0;
+  viewport.originY = 0.0;
+  viewport.width = double(drawable_width);
+  viewport.height = double(drawable_height);
+  viewport.znear = 0.0;
+  viewport.zfar = 1.0;
+  [render_encoder setViewport:viewport];
+
+  MTLScissorRect scissor;
+  scissor.x = 0;
+  scissor.y = 0;
+  scissor.width = drawable_width;
+  scissor.height = drawable_height;
+  [render_encoder setScissorRect:scissor];
+
+  if (is_hdr) {
+    if (hdr_) {
+      hdr_->EncodeDraw(render_encoder, GetHdrDraw(draw), picture, hdr_gain);
+    }
+    return;
+  }
+
+  [render_encoder setRenderPipelineState:draw.dither ? guest_output_pipeline_bilinear_dither_
+                                                     : guest_output_pipeline_bilinear_];
+  [render_encoder setVertexBytes:&draw.constants length:sizeof(draw.constants) atIndex:0];
+  [render_encoder setFragmentBytes:&draw.fragment_constants
+                            length:sizeof(draw.fragment_constants)
+                           atIndex:0];
+  [render_encoder setFragmentTexture:picture atIndex:0];
+  if (guest_output_sampler_) {
+    [render_encoder setFragmentSamplerState:guest_output_sampler_ atIndex:0];
+  }
+  [render_encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+}
+
+void MetalPresenter::EncodeFrameRateOverlay(
+    id render_encoder_id, const std::vector<GuestOutputPaintFlow::ClearRectangle>& overlay,
+    size_t shadow_count, uint32_t drawable_width, uint32_t drawable_height) const {
+  id<MTLRenderCommandEncoder> render_encoder = render_encoder_id;
+  MTLViewport viewport = {0.0, 0.0, double(drawable_width), double(drawable_height), 0.0, 1.0};
+  [render_encoder setViewport:viewport];
+  MTLScissorRect scissor = {0, 0, drawable_width, drawable_height};
+  [render_encoder setScissorRect:scissor];
+  [render_encoder setRenderPipelineState:frame_rate_overlay_pipeline_];
+  const float drawable_size[] = {float(drawable_width), float(drawable_height)};
+  [render_encoder setVertexBytes:drawable_size length:sizeof(drawable_size) atIndex:1];
+  // setVertexBytes is for data under 4 KB.
+  constexpr size_t kRectanglesPerDraw = 128;
+  size_t i = 0;
+  while (i < overlay.size()) {
+    const float shade = i < shadow_count ? 0.0f : 1.0f;
+    const float color[] = {shade, shade, shade, 1.0f};
+    const size_t end =
+        std::min(i < shadow_count ? shadow_count : overlay.size(), i + kRectanglesPerDraw);
+    [render_encoder setVertexBytes:overlay.data() + i
+                            length:(end - i) * sizeof(GuestOutputPaintFlow::ClearRectangle)
+                           atIndex:0];
+    [render_encoder setFragmentBytes:color length:sizeof(color) atIndex:0];
+    [render_encoder drawPrimitives:MTLPrimitiveTypeTriangle
+                       vertexStart:0
+                       vertexCount:(end - i) * 6];
+    i = end;
+  }
+}
+
+bool MetalPresenter::IsMetalFXOn() {
+  return cvars::metal_presenter_use_metalfx || TitleWantsMetalFX();
+}
+
+bool MetalPresenter::SupportsMetalFX() const {
+#if XE_METALFX_AVAILABLE
+  if (@available(macOS 13.0, iOS 16.0, *)) {
+    return [MTLFXSpatialScalerDescriptor supportsDevice:(__bridge id<MTLDevice>)device_];
+  }
+#endif
+  return false;
+}
+
+bool MetalPresenter::WantsEnlarged() const {
+  return TitleWantsMetalFX() && MetalSceneUpscaler::IsSupported(device_);
+}
+
+void MetalPresenter::GetUpscaleSize(uint32_t& width, uint32_t& height) const {
+  const uint64_t size =
+      WantsEnlarged() ? guest_output_drawn_size_.load(std::memory_order_relaxed) : 0;
+  width = uint32_t(size >> 32);
+  height = uint32_t(size);
+}
+
 Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawers) {
   if (!metal_layer_) {
     XELOGW("Metal PaintAndPresentImpl called without connected surface");
@@ -364,6 +631,11 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawe
     return PaintResult::kNotPresented;
   }
 
+#if !XE_PLATFORM_IOS
+  // The game's patch is known only after the window is.
+  surface_scale_ =
+      cvars::metal_presenter_use_backing_scale || IsMetalFXOn() ? surface_backing_scale_ : 1.0f;
+#endif
   if (surface_width_in_points_ && surface_height_in_points_) {
     CGFloat drawable_width = CGFloat(surface_width_in_points_) * surface_scale_;
     CGFloat drawable_height = CGFloat(surface_height_in_points_) * surface_scale_;
@@ -380,6 +652,11 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawe
     if (metal_layer_.contentsScale != surface_scale_) {
       metal_layer_.contentsScale = surface_scale_;
     }
+  }
+
+  // The 2D of the app's own UI is drawn for a normal screen.
+  if (hdr_) {
+    hdr_->Update(metal_layer_, hdr_wanted_.load(std::memory_order_relaxed) && !execute_ui_drawers);
   }
 
   const uint64_t drawable_wait_start = mach_absolute_time();
@@ -406,6 +683,7 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawe
   GuestOutputProperties guest_output_properties;
   GuestOutputPaintConfig guest_output_paint_config;
   id<MTLTexture> guest_output_texture = nil;
+  std::shared_ptr<void> hdr_gain;
   {
     std::unique_lock<std::mutex> guest_output_consumer_lock(ConsumeGuestOutput(
         guest_output_mailbox_index, &guest_output_properties, &guest_output_paint_config));
@@ -423,170 +701,28 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawe
         guest_output_waited_submission_ = await_submission;
       }
       guest_output_texture = guest_output_textures_[guest_output_mailbox_index];
+      if (hdr_ && hdr_->is_on()) {
+        hdr_gain = hdr_->GetGain(guest_output_mailbox_index);
+      }
     }
   }
 
   uint32_t drawable_width = static_cast<uint32_t>(drawable_texture.width);
   uint32_t drawable_height = static_cast<uint32_t>(drawable_texture.height);
 
-  struct GuestOutputPaintConstants {
-    float rect_offset[2];
-    float rect_size[2];
-    int32_t output_offset[2];
-    float output_size_inv[2];
-  };
-  struct GuestOutputPaintConstantsFragment {
-    int32_t output_offset[2];
-    float output_size_inv[2];
-  };
-
-  GuestOutputPaintConstants constants = {};
-  GuestOutputPaintConstantsFragment fragment_constants = {};
+  GuestOutputDraw draw;
   bool draw_guest_output = false;
-  bool use_dither = false;
   id<MTLTexture> paint_texture = nil;
 
   if (guest_output_texture) {
-    GuestOutputPaintFlow guest_output_flow =
-        GetGuestOutputPaintFlow(guest_output_properties, drawable_width, drawable_height,
-                                drawable_width, drawable_height, guest_output_paint_config);
-    if (guest_output_flow.effect_count &&
-        EnsureGuestOutputPaintResources(uint32_t(drawable_texture.pixelFormat))) {
-      size_t effect_index = guest_output_flow.effect_count - 1;
-      GuestOutputPaintEffect effect = guest_output_flow.effects[effect_index];
-      use_dither = effect == GuestOutputPaintEffect::kBilinearDither;
-      if (effect != GuestOutputPaintEffect::kBilinear &&
-          effect != GuestOutputPaintEffect::kBilinearDither) {
-        static bool logged_unsupported_effect = false;
-        if (!logged_unsupported_effect) {
-          logged_unsupported_effect = true;
-          XELOGW("Metal presenter: guest output effect {} not supported; "
-                 "falling back to bilinear",
-                 static_cast<int>(effect));
-        }
-        use_dither = false;
-        effect_index = guest_output_flow.effect_count - 1;
+    if (LayOutGuestOutput(guest_output_properties, guest_output_paint_config, drawable_width,
+                          drawable_height, uint32_t(drawable_texture.pixelFormat), draw)) {
+      if (!enlarger_) {
+        enlarger_ = std::make_unique<Enlarger>();
       }
-
-      int32_t output_x = 0;
-      int32_t output_y = 0;
-      guest_output_flow.GetEffectOutputOffset(effect_index, output_x, output_y);
-      const std::pair<uint32_t, uint32_t>& output_size =
-          guest_output_flow.effect_output_sizes[effect_index];
-
-      float x_to_ndc = 2.0f / float(drawable_width);
-      float y_to_ndc = 2.0f / float(drawable_height);
-      constants.rect_offset[0] = -1.0f + float(output_x) * x_to_ndc;
-      constants.rect_offset[1] = 1.0f - float(output_y) * y_to_ndc;
-      constants.rect_size[0] = float(output_size.first) * x_to_ndc;
-      constants.rect_size[1] = -float(output_size.second) * y_to_ndc;
-
-      BilinearConstants bilinear_constants;
-      bilinear_constants.Initialize(guest_output_flow, effect_index);
-      constants.output_offset[0] = bilinear_constants.output_offset[0];
-      constants.output_offset[1] = bilinear_constants.output_offset[1];
-      constants.output_size_inv[0] = bilinear_constants.output_size_inv[0];
-      constants.output_size_inv[1] = bilinear_constants.output_size_inv[1];
-      fragment_constants.output_offset[0] = bilinear_constants.output_offset[0];
-      fragment_constants.output_offset[1] = bilinear_constants.output_offset[1];
-      fragment_constants.output_size_inv[0] = bilinear_constants.output_size_inv[0];
-      fragment_constants.output_size_inv[1] = bilinear_constants.output_size_inv[1];
-
-      paint_texture = guest_output_texture;
-#if XE_METALFX_AVAILABLE
-      if (::cvars::metal_presenter_use_metalfx) {
-        if (@available(macOS 13.0, *)) {
-          id<MTLDevice> mtl_device = (__bridge id<MTLDevice>)device_;
-          if (mtl_device && [MTLFXSpatialScalerDescriptor supportsDevice:mtl_device]) {
-            uint32_t input_width = guest_output_properties.frontbuffer_width;
-            uint32_t input_height = guest_output_properties.frontbuffer_height;
-
-            // Allow manual override of MetalFX output size
-            uint32_t target_width = output_size.first;
-            uint32_t target_height = output_size.second;
-
-            if (cvars::metal_presenter_metalfx_scale_x > 0) {
-              target_width = input_width * cvars::metal_presenter_metalfx_scale_x;
-            }
-            if (cvars::metal_presenter_metalfx_scale_y > 0) {
-              target_height = input_height * cvars::metal_presenter_metalfx_scale_y;
-            }
-
-            if (target_width > input_width || target_height > input_height) {
-              MTLPixelFormat color_format = guest_output_texture.pixelFormat;
-              int color_processing_mode = cvars::metal_presenter_metalfx_color_processing;
-              if (color_processing_mode < 0) {
-                color_processing_mode = 0;
-              } else if (color_processing_mode > 1) {
-                color_processing_mode = 1;
-              }
-              bool recreate = !metalfx_scaler_ || !metalfx_output_texture_ ||
-                              metalfx_input_width_ != input_width ||
-                              metalfx_input_height_ != input_height ||
-                              metalfx_output_width_ != target_width ||
-                              metalfx_output_height_ != target_height ||
-                              metalfx_color_format_ != uint32_t(color_format) ||
-                              metalfx_color_processing_mode_ != uint32_t(color_processing_mode);
-              if (recreate) {
-                if (metalfx_scaler_) {
-                  [metalfx_scaler_ release];
-                  metalfx_scaler_ = nullptr;
-                }
-                if (metalfx_output_texture_) {
-                  [metalfx_output_texture_ release];
-                  metalfx_output_texture_ = nullptr;
-                }
-                metalfx_input_width_ = input_width;
-                metalfx_input_height_ = input_height;
-                metalfx_output_width_ = target_width;
-                metalfx_output_height_ = target_height;
-                metalfx_color_format_ = uint32_t(color_format);
-                metalfx_color_processing_mode_ = uint32_t(color_processing_mode);
-                MTLFXSpatialScalerDescriptor* desc = [MTLFXSpatialScalerDescriptor new];
-                desc.inputWidth = input_width;
-                desc.inputHeight = input_height;
-                desc.outputWidth = target_width;
-                desc.outputHeight = target_height;
-                desc.colorTextureFormat = color_format;
-                desc.outputTextureFormat = color_format;
-                desc.colorProcessingMode = color_processing_mode == 1
-                                               ? MTLFXSpatialScalerColorProcessingModeLinear
-                                               : MTLFXSpatialScalerColorProcessingModePerceptual;
-                id<MTLFXSpatialScaler> scaler = [desc newSpatialScalerWithDevice:mtl_device];
-                [desc release];
-                if (scaler) {
-                  metalfx_scaler_ = scaler;
-                  MTLTextureDescriptor* output_desc =
-                      [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:color_format
-                                                                         width:target_width
-                                                                        height:target_height
-                                                                     mipmapped:NO];
-                  output_desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead |
-                                      MTLTextureUsageShaderWrite;
-                  output_desc.storageMode = MTLStorageModePrivate;
-                  metalfx_output_texture_ = [mtl_device newTextureWithDescriptor:output_desc];
-                }
-              }
-              if (metalfx_scaler_ && metalfx_output_texture_) {
-                if (cvars::metal_presenter_debug_markers) {
-                  [command_buffer pushDebugGroup:@"MetalFX"];
-                }
-                id<MTLFXSpatialScaler> scaler = (id<MTLFXSpatialScaler>)metalfx_scaler_;
-                scaler.colorTexture = guest_output_texture;
-                scaler.outputTexture = metalfx_output_texture_;
-                scaler.inputContentWidth = input_width;
-                scaler.inputContentHeight = input_height;
-                [scaler encodeToCommandBuffer:command_buffer];
-                paint_texture = metalfx_output_texture_;
-                if (cvars::metal_presenter_debug_markers) {
-                  [command_buffer popDebugGroup];
-                }
-              }
-            }
-          }
-        }
-      }
-#endif
+      paint_texture = enlarger_->Encode(
+          command_buffer, guest_output_texture, guest_output_properties.frontbuffer_width,
+          guest_output_properties.frontbuffer_height, draw.output_width, draw.output_height);
       draw_guest_output = true;
     }
   }
@@ -612,33 +748,8 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawe
     if (cvars::metal_presenter_debug_markers) {
       [render_encoder pushDebugGroup:@"GuestOutput"];
     }
-    MTLViewport viewport;
-    viewport.originX = 0.0;
-    viewport.originY = 0.0;
-    viewport.width = double(drawable_width);
-    viewport.height = double(drawable_height);
-    viewport.znear = 0.0;
-    viewport.zfar = 1.0;
-    [render_encoder setViewport:viewport];
-
-    MTLScissorRect scissor;
-    scissor.x = 0;
-    scissor.y = 0;
-    scissor.width = drawable_width;
-    scissor.height = drawable_height;
-    [render_encoder setScissorRect:scissor];
-
-    [render_encoder setRenderPipelineState:use_dither ? guest_output_pipeline_bilinear_dither_
-                                                      : guest_output_pipeline_bilinear_];
-    [render_encoder setVertexBytes:&constants length:sizeof(constants) atIndex:0];
-    [render_encoder setFragmentBytes:&fragment_constants
-                              length:sizeof(fragment_constants)
-                             atIndex:0];
-    [render_encoder setFragmentTexture:paint_texture atIndex:0];
-    if (guest_output_sampler_) {
-      [render_encoder setFragmentSamplerState:guest_output_sampler_ atIndex:0];
-    }
-    [render_encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    EncodeGuestOutputDraw(render_encoder, draw, paint_texture, drawable_width, drawable_height,
+                          uint32_t(drawable_texture.pixelFormat), (id)hdr_gain.get());
     if (cvars::metal_presenter_debug_markers) {
       [render_encoder popDebugGroup];
     }
@@ -651,30 +762,8 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawe
         LayOutFrameRateOverlay(drawable_width, drawable_height, shadow_count);
     if (!overlay.empty() &&
         EnsureFrameRateOverlayPipeline(uint32_t(drawable_texture.pixelFormat))) {
-      MTLViewport viewport = {0.0, 0.0, double(drawable_width), double(drawable_height), 0.0, 1.0};
-      [render_encoder setViewport:viewport];
-      MTLScissorRect scissor = {0, 0, drawable_width, drawable_height};
-      [render_encoder setScissorRect:scissor];
-      [render_encoder setRenderPipelineState:frame_rate_overlay_pipeline_];
-      const float drawable_size[] = {float(drawable_width), float(drawable_height)};
-      [render_encoder setVertexBytes:drawable_size length:sizeof(drawable_size) atIndex:1];
-      // setVertexBytes is for data under 4 KB.
-      constexpr size_t kRectanglesPerDraw = 128;
-      size_t i = 0;
-      while (i < overlay.size()) {
-        const float shade = i < shadow_count ? 0.0f : 1.0f;
-        const float color[] = {shade, shade, shade, 1.0f};
-        const size_t end =
-            std::min(i < shadow_count ? shadow_count : overlay.size(), i + kRectanglesPerDraw);
-        [render_encoder setVertexBytes:overlay.data() + i
-                                length:(end - i) * sizeof(GuestOutputPaintFlow::ClearRectangle)
-                               atIndex:0];
-        [render_encoder setFragmentBytes:color length:sizeof(color) atIndex:0];
-        [render_encoder drawPrimitives:MTLPrimitiveTypeTriangle
-                           vertexStart:0
-                           vertexCount:(end - i) * 6];
-        i = end;
-      }
+      EncodeFrameRateOverlay(render_encoder, overlay, shadow_count, drawable_width,
+                             drawable_height);
     }
   }
 
@@ -695,6 +784,13 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawe
   }
 
   [render_encoder endEncoding];
+
+  if (hdr_gain && draw_guest_output && paint_texture) {
+    // Kept until the GPU is done with it.
+    [command_buffer addCompletedHandler:^(id<MTLCommandBuffer>) {
+      (void)hdr_gain;
+    }];
+  }
 
   [command_buffer presentDrawable:drawable];
   [command_buffer commit];
@@ -726,6 +822,10 @@ MetalPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_sur
   MacNSViewSurface& mac_ns_view_surface = static_cast<MacNSViewSurface&>(new_surface);
   metal_layer = mac_ns_view_surface.GetOrCreateMetalLayer();
   NSView* view = mac_ns_view_surface.view();
+  if (hdr_) {
+    hdr_->SetView(view);
+    hdr_->Reset(metal_layer);
+  }
   if (view) {
     NSRect bounds = [view bounds];
     if (bounds.size.width > 0.0 && bounds.size.height > 0.0) {
@@ -748,7 +848,9 @@ MetalPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_sur
   if (surface_scale <= 0.0) {
     surface_scale = 1.0;
   }
-  if (!cvars::metal_presenter_use_backing_scale) {
+  surface_backing_scale_ = static_cast<float>(surface_scale);
+  // MetalFX has the screen's own pixels to enlarge a game's picture to.
+  if (!cvars::metal_presenter_use_backing_scale && !IsMetalFXOn()) {
     surface_scale = 1.0;
   }
   surface_scale_ = static_cast<float>(surface_scale);
@@ -777,6 +879,10 @@ MetalPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_sur
 
 void MetalPresenter::DisconnectPaintingFromSurfaceFromUIThreadImpl() {
   if (metal_layer_) {
+    // The next title's presenter may take the same layer.
+    if (hdr_) {
+      hdr_->Reset(metal_layer_);
+    }
     metal_layer_ = nullptr;
   }
   XELOGI("Metal surface disconnected successfully");
@@ -823,7 +929,7 @@ bool MetalPresenter::RefreshGuestOutputImpl(
     guest_output_textures_[mailbox_index] = guest_output_texture;
   }
 
-  MetalGuestOutputRefreshContext context(is_8bpc_out_ref, guest_output_texture);
+  MetalGuestOutputRefreshContext context(is_8bpc_out_ref, guest_output_texture, mailbox_index);
   bool success = refresher(context);
 
   if (!success) {
@@ -1040,6 +1146,55 @@ kernel void xe_copy_texture_convert_2d_array(
   return true;
 }
 
+namespace {
+
+id<MTLComputePipelineState> CreateComputePipeline(id<MTLDevice> mtl_device, const uint8_t* data,
+                                                  size_t size, const char* label) {
+  if (!data || !size) {
+    XELOGE("Metal presenter: {} data missing", label);
+    return nil;
+  }
+  dispatch_data_t dispatch_data =
+      dispatch_data_create(data, size, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0),
+                           DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+  NSError* error = nil;
+  id<MTLLibrary> library = [mtl_device newLibraryWithData:dispatch_data error:&error];
+  dispatch_release(dispatch_data);
+  if (!library) {
+    XELOGE("Metal presenter: failed to create {} "
+           "library: {}",
+           label, error ? error.localizedDescription.UTF8String : "unknown");
+    return nil;
+  }
+  // Slang's MSL emitter renames `main` to `main_0`; xcrun metal preserves
+  // the source function name (`entry_xe` for our xesl-derived sources).
+  // Try both so this site works regardless of which path produced the
+  // metallib.
+  id<MTLFunction> function = [library newFunctionWithName:@"entry_xe"];
+  if (!function) {
+    function = [library newFunctionWithName:@"main_0"];
+  }
+  if (!function) {
+    XELOGE("Metal presenter: missing entry_xe / "
+           "main_0 for {}",
+           label);
+    [library release];
+    return nil;
+  }
+  id<MTLComputePipelineState> pipeline = [mtl_device newComputePipelineStateWithFunction:function
+                                                                                   error:&error];
+  if (!pipeline) {
+    XELOGE("Metal presenter: failed to create {} "
+           "pipeline: {}",
+           label, error ? error.localizedDescription.UTF8String : "unknown");
+  }
+  [function release];
+  [library release];
+  return pipeline;
+}
+
+}  // namespace
+
 bool MetalPresenter::EnsureApplyGammaPipelines() {
   if (apply_gamma_table_pipeline_ && apply_gamma_pwl_pipeline_) {
     return true;
@@ -1051,61 +1206,58 @@ bool MetalPresenter::EnsureApplyGammaPipelines() {
     return false;
   }
 
-  auto create_pipeline = [&](const uint8_t* data, size_t size,
-                             const char* label) -> id<MTLComputePipelineState> {
-    if (!data || !size) {
-      XELOGE("MetalPresenter::EnsureApplyGammaPipelines: {} data missing", label);
-      return nil;
-    }
-    dispatch_data_t dispatch_data =
-        dispatch_data_create(data, size, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0),
-                             DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-    NSError* error = nil;
-    id<MTLLibrary> library = [mtl_device newLibraryWithData:dispatch_data error:&error];
-    dispatch_release(dispatch_data);
-    if (!library) {
-      XELOGE("MetalPresenter::EnsureApplyGammaPipelines: failed to create {} "
-             "library: {}",
-             label, error ? error.localizedDescription.UTF8String : "unknown");
-      return nil;
-    }
-    // Slang's MSL emitter renames `main` to `main_0`; xcrun metal preserves
-    // the source function name (`entry_xe` for our xesl-derived sources).
-    // Try both so this site works regardless of which path produced the
-    // metallib.
-    id<MTLFunction> function = [library newFunctionWithName:@"entry_xe"];
-    if (!function) {
-      function = [library newFunctionWithName:@"main_0"];
-    }
-    if (!function) {
-      XELOGE("MetalPresenter::EnsureApplyGammaPipelines: missing entry_xe / "
-             "main_0 for {}",
-             label);
-      [library release];
-      return nil;
-    }
-    id<MTLComputePipelineState> pipeline = [mtl_device newComputePipelineStateWithFunction:function
-                                                                                     error:&error];
-    if (!pipeline) {
-      XELOGE("MetalPresenter::EnsureApplyGammaPipelines: failed to create {} "
-             "pipeline: {}",
-             label, error ? error.localizedDescription.UTF8String : "unknown");
-    }
-    [function release];
-    [library release];
-    return pipeline;
-  };
-
   if (!apply_gamma_table_pipeline_) {
     apply_gamma_table_pipeline_ =
-        create_pipeline(apply_gamma_table_cs_metallib, sizeof(apply_gamma_table_cs_metallib),
-                        "apply_gamma_table_cs");
+        CreateComputePipeline(mtl_device, apply_gamma_table_cs_metallib,
+                              sizeof(apply_gamma_table_cs_metallib), "apply_gamma_table_cs");
   }
   if (!apply_gamma_pwl_pipeline_) {
-    apply_gamma_pwl_pipeline_ = create_pipeline(
-        apply_gamma_pwl_cs_metallib, sizeof(apply_gamma_pwl_cs_metallib), "apply_gamma_pwl_cs");
+    apply_gamma_pwl_pipeline_ =
+        CreateComputePipeline(mtl_device, apply_gamma_pwl_cs_metallib,
+                              sizeof(apply_gamma_pwl_cs_metallib), "apply_gamma_pwl_cs");
   }
   return apply_gamma_table_pipeline_ && apply_gamma_pwl_pipeline_;
+}
+
+bool MetalPresenter::EnsureFxaa(uint32_t width, uint32_t height) {
+  id<MTLDevice> mtl_device = (__bridge id<MTLDevice>)device_;
+  if (!fxaa_sampler_) {
+    apply_gamma_table_fxaa_luma_pipeline_ = CreateComputePipeline(
+        mtl_device, apply_gamma_table_fxaa_luma_cs_metallib,
+        sizeof(apply_gamma_table_fxaa_luma_cs_metallib), "apply_gamma_table_fxaa_luma_cs");
+    apply_gamma_pwl_fxaa_luma_pipeline_ = CreateComputePipeline(
+        mtl_device, apply_gamma_pwl_fxaa_luma_cs_metallib,
+        sizeof(apply_gamma_pwl_fxaa_luma_cs_metallib), "apply_gamma_pwl_fxaa_luma_cs");
+    fxaa_pipeline_ =
+        CreateComputePipeline(mtl_device, fxaa_cs_metallib, sizeof(fxaa_cs_metallib), "fxaa_cs");
+    fxaa_extreme_pipeline_ = CreateComputePipeline(
+        mtl_device, fxaa_extreme_cs_metallib, sizeof(fxaa_extreme_cs_metallib), "fxaa_extreme_cs");
+    // Clamped to the edge by default.
+    MTLSamplerDescriptor* descriptor = [[MTLSamplerDescriptor new] autorelease];
+    descriptor.minFilter = MTLSamplerMinMagFilterLinear;
+    descriptor.magFilter = MTLSamplerMinMagFilterLinear;
+    fxaa_sampler_ = [mtl_device newSamplerStateWithDescriptor:descriptor];
+  }
+  if (!apply_gamma_table_fxaa_luma_pipeline_ || !apply_gamma_pwl_fxaa_luma_pipeline_ ||
+      !fxaa_pipeline_ || !fxaa_extreme_pipeline_ || !fxaa_sampler_) {
+    return false;
+  }
+  id<MTLTexture> source = (id<MTLTexture>)fxaa_source_texture_;
+  if (!source || source.width != width || source.height != height) {
+    [fxaa_source_texture_ release];
+    MTLTextureDescriptor* descriptor =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                           width:width
+                                                          height:height
+                                                       mipmapped:NO];
+    descriptor.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    descriptor.storageMode = MTLStorageModePrivate;
+    fxaa_source_texture_ = [mtl_device newTextureWithDescriptor:descriptor];
+    if (!fxaa_source_texture_) {
+      XELOGE("Metal presenter: failed to create the {}x{} FXAA input texture", width, height);
+    }
+  }
+  return fxaa_source_texture_ != nullptr;
 }
 
 namespace {
@@ -1307,7 +1459,8 @@ bool MetalPresenter::EnsureGuestOutputPaintResources(uint32_t pixel_format) {
 bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id dest_texture,
                                               uint32_t source_width, uint32_t source_height,
                                               bool force_swap_rb, bool use_pwl_gamma_ramp,
-                                              uint32_t color_space, uint64_t* submission_out) {
+                                              uint32_t color_space, Fxaa fxaa,
+                                              uint64_t* submission_out) {
   if (!source_texture || !dest_texture) {
     XELOGE("MetalPresenter::CopyTextureToGuestOutput: Invalid textures");
     return false;
@@ -1576,8 +1729,11 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
       compute_encoder.label = @"ApplyGamma";
     }
 
+    const bool use_fxaa = fxaa != Fxaa::kOff && EnsureFxaa(copy_width, copy_height);
     id<MTLComputePipelineState> pipeline =
-        use_pwl_gamma_ramp ? apply_gamma_pwl_pipeline_ : apply_gamma_table_pipeline_;
+        use_pwl_gamma_ramp
+            ? (use_fxaa ? apply_gamma_pwl_fxaa_luma_pipeline_ : apply_gamma_pwl_pipeline_)
+            : (use_fxaa ? apply_gamma_table_fxaa_luma_pipeline_ : apply_gamma_table_pipeline_);
     id<MTLTexture> ramp_texture =
         use_pwl_gamma_ramp ? gamma_ramp_pwl_texture_ : gamma_ramp_table_texture_;
     if (!pipeline || !ramp_texture) {
@@ -1600,13 +1756,30 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
     [compute_encoder setComputePipelineState:pipeline];
     [compute_encoder setTexture:ramp_texture atIndex:0];
     [compute_encoder setTexture:(__bridge id<MTLTexture>)sample_texture atIndex:1];
-    [compute_encoder setTexture:gamma_dest_texture atIndex:2];
+    [compute_encoder
+        setTexture:(use_fxaa ? (id<MTLTexture>)fxaa_source_texture_ : gamma_dest_texture)
+           atIndex:2];
     [compute_encoder setBytes:&constants length:sizeof(constants) atIndex:0];
 
     const MTLSize threads_per_threadgroup = MTLSizeMake(16, 8, 1);
     const MTLSize threads_per_grid = MTLSizeMake(copy_width, copy_height, 1);
     [compute_encoder dispatchThreads:threads_per_grid
                threadsPerThreadgroup:threads_per_threadgroup];
+    if (use_fxaa) {
+      struct FxaaConstants {
+        uint32_t size[2];
+        float size_inv[2];
+      } fxaa_constants = {{copy_width, copy_height},
+                          {1.0f / float(copy_width), 1.0f / float(copy_height)}};
+      [compute_encoder setComputePipelineState:(fxaa == Fxaa::kExtreme ? fxaa_extreme_pipeline_
+                                                                       : fxaa_pipeline_)];
+      [compute_encoder setTexture:fxaa_source_texture_ atIndex:0];
+      [compute_encoder setTexture:gamma_dest_texture atIndex:1];
+      [compute_encoder setSamplerState:fxaa_sampler_ atIndex:0];
+      [compute_encoder setBytes:&fxaa_constants length:sizeof(fxaa_constants) atIndex:0];
+      [compute_encoder dispatchThreads:threads_per_grid
+                 threadsPerThreadgroup:threads_per_threadgroup];
+    }
     [compute_encoder endEncoding];
 
     if (last_src_format != src_format || last_dst_format != dst_format || last_swap_rb ||

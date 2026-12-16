@@ -365,6 +365,11 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
                MTL::LoadActionClear;
   }
 
+  // Something other than the title's draws wrote it.
+  void NoteContentChanged(MetalRenderTarget* render_target) {
+    MarkContentChanged(render_target);
+  }
+
   bool IsRenderPassDescriptorDirty() const {
     return render_pass_descriptor_dirty_;
   }
@@ -374,6 +379,9 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // Get current render targets for pipeline attachment formats.
   MTL::Texture* GetColorTargetForDraw(uint32_t index) const;
   MTL::Texture* GetDepthTargetForDraw() const;
+  // How many times smaller what it holds is than the guest's depth: 20e4 depth
+  // is kept as 0 to 0.5.
+  float GetDepthTargetForDrawScale() const;
   MTL::Texture* GetDummyColorTargetForDraw() const;
 
   // Look up a render target texture by key for debug/trace viewer use.

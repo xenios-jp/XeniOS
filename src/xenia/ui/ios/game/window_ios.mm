@@ -173,6 +173,9 @@ void iOSWindow::TriggerPaint() {
 void iOSWindow::SetGuestDisplayRefreshCapFromUIThread(bool capped) {
   guest_display_refresh_capped_ = capped;
   ApplyDisplayLinkFrameRateRangeFromUIThread();
+  // The view has the screen's own pixels while MetalFX is on, which a patch of
+  // the title that has just started may have turned on.
+  [view_controller_.view setNeedsLayout];
 }
 
 bool iOSWindow::OpenImpl() {

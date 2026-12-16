@@ -68,12 +68,38 @@ DEFINE_int32(
     "maintain aspect ratio without letterboxing or stretching.",
     "Display");
 
+DEFINE_bool(
+    patch_metalfx, false,
+    "Use MetalFX's temporal scaler (the picture built up over several frames) "
+    "in games whose patch supports it. Off by default; "
+    "metal_presenter_use_metalfx is the one-frame upscale.",
+    "Display");
+// 12-11 saved it on for games that never asked; it is a choice the player
+// makes.
+UPDATE_from_bool(patch_metalfx, 2026, 12, 11, 14, true);
+UPDATE_from_bool(patch_metalfx, 2026, 12, 14, 12, true);
+
 DEFINE_bool(fps_overlay, false,
             "Show the frame rate in the top left corner of the window.",
             "Display");
 
 namespace xe {
 namespace ui {
+
+static std::atomic<bool> title_wants_metalfx = false;
+
+void SetTitlePresentation(bool metalfx) {
+  title_wants_metalfx.store(metalfx, std::memory_order_relaxed);
+}
+
+bool TitlePatchSupportsMetalFX() {
+  return title_wants_metalfx.load(std::memory_order_relaxed);
+}
+
+bool TitleWantsMetalFX() {
+  return cvars::patch_metalfx &&
+         title_wants_metalfx.load(std::memory_order_relaxed);
+}
 
 namespace {
 

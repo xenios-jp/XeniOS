@@ -20,6 +20,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <string>
 #include <unordered_map>
@@ -27,7 +28,9 @@
 
 #include "xenia/base/math.h"
 #include "xenia/base/ring_buffer.h"
+#include "xenia/gpu/frame_effects.h"
 #include "xenia/gpu/register_file.h"
+#include "xenia/gpu/scene_info.h"
 #include "xenia/gpu/strip_merge.h"
 #include "xenia/gpu/trace_writer.h"
 #include "xenia/gpu/xenos.h"
@@ -173,6 +176,9 @@ class CommandProcessor {
   // it's for before the title draws anything.
   virtual bool SupportsExtendedEdram() const { return false; }
   virtual void SetExtendedEdram(bool extended) {}
+  virtual void SetSceneInfo(const std::optional<SceneInfo>& scene) {}
+  // After it: the drawing steps the title's patches add to its frame.
+  virtual void SetFrameEffects(const FrameEffects& effects) {}
   virtual void ClearReadbackBuffers();
 
   TraceWriter& trace_writer() { return trace_writer_; }

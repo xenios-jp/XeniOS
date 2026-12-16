@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
@@ -624,6 +625,15 @@ void MetalCommandProcessor::SetExtendedEdram(bool extended) {
   }
   XELOGI("Metal: EDRAM is now {} MB",
          render_target_cache_->edram_size_bytes() >> 20);
+}
+
+void MetalCommandProcessor::SetSceneInfo(
+    const std::optional<SceneInfo>& scene) {
+  scene_upscale_.SetSceneInfo(scene);
+}
+
+void MetalCommandProcessor::SetFrameEffects(const FrameEffects& effects) {
+  scene_upscale_.SetFrameEffects(effects);
 }
 
 void MetalCommandProcessor::ClearCaches() {
@@ -1774,6 +1784,10 @@ void MetalCommandProcessor::WaitForPendingCompletionHandlers() {
 
 void MetalCommandProcessor::ShutdownContext() {
   DrainEncodeQueue();
+  scene_upscale_.DropFrameEffects();
+#if XE_PLATFORM_IOS
+  swap_observer_.reset();
+#endif
   strip_merge_.SetBackend(nullptr);
   render_encoder_memexport_ranges_.clear();
   pending_shader_done_fence_ranges_.clear();
@@ -2021,6 +2035,8 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   last_swap_width_ = frontbuffer_width;
   last_swap_height_ = frontbuffer_height;
 
+  // Steps after the last copy of the frame.
+  scene_upscale_.BeforeSwap();
   // Submit the frame the way every other submission ends, including the
   // argument-buffer reuse cache reset (the cached slices belong to this
   // submission's pages, which may be recycled once it retires) and the
@@ -2046,6 +2062,10 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   // legacy standalone render_target_texture_.
   auto* presenter =
       static_cast<ui::metal::MetalPresenter*>(graphics_system_->presenter());
+  const MetalSceneUpscale::Swapped swapped = scene_upscale_.OnSwap(
+      frontbuffer_ptr, frontbuffer_width, frontbuffer_height, presenter);
+  MTL::Texture* const enlarged_picture = swapped.enlarged;
+  MTL::Texture* const hdr_gain = swapped.hdr_gain;
   if (presenter && render_target_cache_) {
     uint32_t output_width =
         frontbuffer_width ? frontbuffer_width : render_target_width_;
@@ -2134,8 +2154,19 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     auto aspect = graphics_system_->GetScaledAspectRatio();
     if (source_texture &&
         !graphics_system_->ShowSwappedFrame(output_width, output_height)) {
-      // A frame from a change of screen shape: the one shown stays up.
+      // A frame from a change of screen shape: the one shown stays up. Nothing
+      // of this one goes into the next, and the size it's shown at isn't known
+      // until one is.
+      scene_upscale_.Forget();
       return;
+    }
+
+    if (enlarged_picture) {
+      // The same picture, as the ones in between are.
+      source_texture = enlarged_picture;
+      output_width = uint32_t(enlarged_picture->width());
+      output_height = uint32_t(enlarged_picture->height());
+      force_swap_rb = false;
     }
 
     if (source_texture) {
@@ -2145,21 +2176,37 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
       bool force_swap_rb_copy = force_swap_rb;
       bool use_pwl_gamma_ramp_copy = use_pwl_gamma_ramp;
       uint32_t color_space = swap_color_space_;
+      using Fxaa = ui::metal::MetalPresenter::Fxaa;
+      const SwapPostEffect post_effect = GetActualSwapPostEffect();
+      Fxaa fxaa = post_effect == SwapPostEffect::kFxaa          ? Fxaa::kNormal
+                  : post_effect == SwapPostEffect::kFxaaExtreme ? Fxaa::kExtreme
+                                                                : Fxaa::kOff;
+      // Upscaling over time has smoothed the edges already. Decided for each
+      // picture, so it's back as soon as one isn't made that way.
+      if (fxaa != Fxaa::kOff && enlarged_picture) {
+        fxaa = Fxaa::kOff;
+        if (!std::exchange(fxaa_skip_logged_, true)) {
+          XELOGI(
+              "FXAA is skipped while MetalFX enlarges the picture over time");
+        }
+      }
       guest_frames_presented.fetch_add(1, std::memory_order_relaxed);
       presenter->RefreshGuestOutput(
           output_width, output_height, aspect.first, aspect.second,
           [source_texture, metal_presenter, source_width, source_height,
-           force_swap_rb_copy, use_pwl_gamma_ramp_copy, color_space](
+           force_swap_rb_copy, use_pwl_gamma_ramp_copy, color_space, fxaa,
+           hdr_gain](
               ui::Presenter::GuestOutputRefreshContext& context) -> bool {
             auto& metal_context =
                 static_cast<ui::metal::MetalGuestOutputRefreshContext&>(
                     context);
-            context.SetIs8bpc(!use_pwl_gamma_ramp_copy);
+            context.SetIs8bpc(!use_pwl_gamma_ramp_copy && fxaa == Fxaa::kOff);
+            metal_presenter->SetGuestOutputHdr(metal_context, hdr_gain);
             uint64_t submission_id = 0;
             bool copy_success = metal_presenter->CopyTextureToGuestOutput(
                 source_texture, metal_context.resource_uav_capable(),
                 source_width, source_height, force_swap_rb_copy,
-                use_pwl_gamma_ramp_copy, color_space, &submission_id);
+                use_pwl_gamma_ramp_copy, color_space, fxaa, &submission_id);
             if (copy_success && submission_id) {
               metal_context.SetSubmissionId(submission_id);
             }
@@ -2674,6 +2721,8 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   if (RenderEncoderResolveOnly()) {
     EndRenderEncoder();
   }
+  scene_upscale_.OnDraw(regs, primitive_type, index_count,
+                        active_vertex_shader());
 
   // The tessellation prep dispatch reads the indices (edge factors if adaptive)
   // ahead of the open command buffer. If that one writes them, commit it, so
@@ -2705,6 +2754,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   if (!vertex_shader->is_ucode_analyzed()) {
     vertex_shader->AnalyzeUcode(ucode_disasm_buffer_);
   }
+  scene_upscale_.OnVertexShader(*vertex_shader);
   bool memexport_used_vertex = vertex_shader->memexport_eM_written() != 0;
 
   // Pixel shader analysis.
@@ -2970,6 +3020,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           "failed");
       return false;
     }
+    scene_upscale_.OnTargets(regs, normalized_color_mask);
     if (render_target_cache_->last_update_depth_clear_retargeted()) {
       // The depth clear went into the 1x owner of the tiles
       // (depth_clear_retarget_4x): nothing is left of the draw.
@@ -3452,10 +3503,20 @@ void MetalCommandProcessor::UpdateGuestConstantCaches(
     // visible to this shader needs clearing after the gather.
     std::memset(out, 0, size_t(end - out));
   };
+  if (packed_jitter_ != scene_upscale_.draw_jitter()) {
+    packed_jitter_ = scene_upscale_.draw_jitter();
+    msl_float_constants_dirty_vertex_ = true;
+  }
   if (msl_float_constants_dirty_vertex_) {
     rebuild_packed_float_constants(msl_cached_float_constants_vertex_,
                                    vertex_shader,
                                    XE_GPU_REG_SHADER_CONSTANT_000_X);
+    if (packed_jitter_) {
+      scene_upscale_.JitterPackedCamera(
+          *vertex_shader, regs,
+          reinterpret_cast<float*>(msl_cached_float_constants_vertex_.data()),
+          kCbvSizeBytes, packed_jitter_);
+    }
     ++guest_constant_versions_[0];
     msl_float_constants_dirty_vertex_ = false;
   }
@@ -4395,6 +4456,7 @@ void MetalCommandProcessor::DrawStripMergeBands(
 
 bool MetalCommandProcessor::IssueCopy() {
   SCOPE_profile_cpu_f("gpu");
+  scene_upscale_.OnCopy(*register_file_);
   // Finish any in-flight rendering so render target contents are visible to
   // resolve logic. The render target cache ends the pass itself, once it
   // knows which of its attachments the resolve reads and clears, unless it
@@ -5989,6 +6051,12 @@ void MetalCommandProcessor::UpdateSpirvSystemConstantValues(
     consts.param_gen_window_offset[1] =
         float(pa_sc_window_offset.window_y_offset);
   }
+  // A pass that takes from a pixel's place and depth where in the world it is,
+  // with the camera jittered.
+  const auto [jitter_right, jitter_down] =
+      scene_upscale_.GetDepthJitter(regs, active_pixel_shader());
+  consts.param_gen_window_offset[0] -= jitter_right;
+  consts.param_gen_window_offset[1] -= jitter_down;
 
   // Vertex index.
   consts.vertex_index_endian = index_endian;

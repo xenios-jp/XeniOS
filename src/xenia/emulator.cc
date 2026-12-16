@@ -359,11 +359,39 @@ class Emulator::PatcherDelegate : public patcher::Patcher::Delegate {
     return emulator_.graphics_system_ &&
            emulator_.graphics_system_->SetUpTitleEdram(needed);
   }
+  void SetScene(std::string_view scene_toml) override {
+    if (emulator_.graphics_system_) {
+      emulator_.graphics_system_->SetSceneInfo(
+          gpu::SceneInfo::Read(scene_toml));
+    }
+  }
+  void SetEffects(std::string_view effects_toml,
+                  const std::vector<std::string>& wanted) override {
+    if (emulator_.graphics_system_) {
+      emulator_.graphics_system_->SetFrameEffects(
+          wanted.empty() ? gpu::FrameEffects()
+                         : gpu::FrameEffects::Read(effects_toml, &wanted));
+    }
+  }
+  void SetOptions(const patcher::Patcher::TitleOptions& options) override {
+    if (options.lifts_refresh_cap || options.metalfx) {
+      XELOGI("Patcher: asked for by a patch:{}{}",
+             options.metalfx ? " MetalFX" : "",
+             options.lifts_refresh_cap ? " no refresh cap" : "");
+    }
+    ui::SetTitlePresentation(options.metalfx);
+    LiftGuestDisplayRefreshCap(options.lifts_refresh_cap);
+  }
   void OnFillAspect(double aspect) override {
     if (emulator_.graphics_system_) {
       emulator_.graphics_system_->SetFillAspect(aspect, kScreenFillHoldFrames);
     }
     emulator_.on_fill_aspect_changed(aspect);
+  }
+  void OnPictureSizeRequest() override {
+    if (emulator_.graphics_system_) {
+      emulator_.graphics_system_->ExpectFrameResize();
+    }
   }
   uint32_t AllocateCode(uint32_t near, uint32_t size,
                         const std::string& name) override {

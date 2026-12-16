@@ -16,12 +16,15 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
 #include "xenia/base/delegate.h"
 #include "xenia/cpu/processor.h"
+#include "xenia/gpu/frame_effects.h"
 #include "xenia/gpu/register_file.h"
+#include "xenia/gpu/scene_info.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/memory.h"
 #include "xenia/ui/graphics_provider.h"
@@ -148,11 +151,22 @@ class GraphicsSystem {
     }
     fill_aspect_x_.store(fill_x, std::memory_order_release);
   }
+  // The title was asked to draw its frames at another size from one of the next
+  // on. The frames around that aren't shown (see ShowSwappedFrame).
+  void ExpectFrameResize() {
+    fill_watch_until_.store(
+        swaps_requested_.load(std::memory_order_relaxed) + kFillWatchFrames,
+        std::memory_order_relaxed);
+  }
   // Sets up the EDRAM for a title about to start, of which |needs_extended|
   // says whether one of its patches draws frames larger than the console's
   // 10 MB hold. Returns whether it gets the 40 MB one (cvar edram_tile_count;
   // not every backend has it).
   bool SetUpTitleEdram(bool needs_extended);
+  // What's known about how the title about to start draws its scene, for frame
+  // generation.
+  void SetSceneInfo(const std::optional<SceneInfo>& scene);
+  void SetFrameEffects(const FrameEffects& effects);
   // The title asked for a swap (VdSwap): every frame up to this one was drawn
   // with what guest memory held until now.
   void NoteSwapRequested() {

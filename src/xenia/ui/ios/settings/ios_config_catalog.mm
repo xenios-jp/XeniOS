@@ -374,6 +374,22 @@ static std::vector<IOSConfigSection> BuildDisplaySections() {
                     {"90 FPS", 90},
                     {"120 FPS", 120}},
                    "FPS");
+  AddStringChoiceSetting(
+      display.items, "screen_fill_detail", "Picture Size",
+      "For games whose Fill Screen patch draws a larger picture. Smaller ones "
+      "run faster. Also in the pause menu.",
+      "auto",
+      {{"Automatic", "auto"}, {"High", "high"}, {"Medium", "medium"}, {"Original", "original"}});
+  AddBoolSetting(
+      display.items, "metal_presenter_use_metalfx", "MetalFX Upscaling",
+      "Sharpens a picture smaller than the screen, such as Picture Size Medium, in every "
+      "game.",
+      false);
+  AddBoolSetting(
+      display.items, "patch_metalfx", "MetalFX from Patches",
+      "Turns MetalFX on in games whose patch supports it. Costs GPU time. Also in the pause "
+      "menu, for one game.",
+      false);
   AddBoolSetting(display.items, "guest_display_refresh_cap", "Cap Guest Display Refresh",
                  "Runs the game at console speed. Turn off only with a frame rate patch "
                  "that needs it.",
@@ -405,6 +421,10 @@ static std::vector<IOSConfigSection> BuildGraphicsSections() {
                     {"4x", 3},
                     {"8x", 4},
                     {"16x", 5}});
+  AddStringChoiceSetting(backend.items, "postprocess_antialiasing", "Smooth Edges (FXAA)",
+                         "Smooths jagged edges in the finished picture, and softens fine detail "
+                         "and text a little.",
+                         "", {{"Off", ""}, {"On", "fxaa"}, {"Strong", "fxaa_extreme"}});
   PushIfNotEmpty(sections, std::move(backend));
   // Shader cache and async compilation live under Performance, render target path under
   // Compatibility, so each setting has one home.
@@ -1236,8 +1256,11 @@ std::vector<IOSConfigSection> BuildIOSConfigSectionsForKind(IOSConfigCatalogKind
       // at launch (or on every frame), so a saved override takes effect.
       std::vector<IOSConfigSection> all_sections = BuildAllIOSConfigSections();
       PushFilteredSection(sections, all_sections, "Display",
-                          {"present_letterbox", "framerate_limit", "guest_display_refresh_cap",
-                           "use_50Hz_mode"});
+                          {"present_letterbox", "framerate_limit", "screen_fill_detail",
+                           "metal_presenter_use_metalfx", "patch_metalfx",
+                           "guest_display_refresh_cap", "use_50Hz_mode"});
+      PushFilteredSection(sections, all_sections, "Image Quality",
+                          {"anisotropic_override", "postprocess_antialiasing"});
       PushFilteredSection(sections, all_sections, "Shaders",
                           {"async_shader_compilation"});
       PushFilteredSection(sections, all_sections, "Audio Workarounds",
@@ -1272,9 +1295,10 @@ std::vector<IOSConfigSection> BuildIOSConfigSectionsForKind(IOSConfigCatalogKind
     case IOSConfigCatalogKind::kMain:
     default: {
       std::vector<IOSConfigSection> all_sections = BuildAllIOSConfigSections();
-      PushFilteredSection(sections, all_sections, "Display",
-                          {"present_letterbox", "framerate_limit",
-                           "guest_display_refresh_cap"});
+      PushFilteredSection(
+          sections, all_sections, "Display",
+          {"present_letterbox", "framerate_limit", "screen_fill_detail",
+           "metal_presenter_use_metalfx", "patch_metalfx", "guest_display_refresh_cap"});
       PushWholeSection(sections, all_sections, "JIT");
       return sections;
     }

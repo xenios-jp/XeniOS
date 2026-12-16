@@ -7,6 +7,8 @@ add_library(xenia-gpu-metal STATIC
   metal_command_processor.h
   metal_encode_queue.cc
   metal_encode_queue.h
+  metal_frame_effects.cc
+  metal_frame_effects.h
   metal_graphics_system.cc
   metal_graphics_system.h
   metal_heap_pool.cc
@@ -25,6 +27,8 @@ add_library(xenia-gpu-metal STATIC
   metal_resolve_encoder.cc
   metal_resolve_encoder.h
   metal_resolve_refresh_watch_log.h
+  metal_scene_upscale.cc
+  metal_scene_upscale.h
   metal_shader.cc
   metal_shader.h
   metal_shader_library_cache.cc

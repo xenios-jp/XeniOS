@@ -51,6 +51,14 @@ DECLARE_bool(present_render_pass_clear);
 namespace xe {
 namespace ui {
 
+// What the running game's patches support of the host's presentation. Applies
+// at once, where the setting patch_metalfx is on.
+void SetTitlePresentation(bool metalfx);
+bool TitleWantsMetalFX();
+// Whether the running game's patch supports the temporal scaler, whatever the
+// setting.
+bool TitlePatchSupportsMetalFX();
+
 class Presenter;
 class Window;
 class Win32Window;

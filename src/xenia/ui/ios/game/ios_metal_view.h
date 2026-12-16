@@ -17,7 +17,8 @@
 @interface XeniaMetalView : UIView
 @property(nonatomic, assign) CGFloat xeniaDrawableAspectRatio;
 // Drawable height in pixels, or 0 for the default 720. Set while the view is
-// on an external display, so the presenter scales to the screen's resolution.
+// on an external display, so the presenter scales to the screen's resolution,
+// and for a game patched to draw a larger frame.
 @property(nonatomic, assign) CGFloat xeniaDrawableHeight;
 @end
 

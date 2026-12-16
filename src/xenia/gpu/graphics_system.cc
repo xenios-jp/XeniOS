@@ -527,6 +527,16 @@ bool GraphicsSystem::SetUpTitleEdram(bool needs_extended) {
   return extended;
 }
 
+void GraphicsSystem::SetSceneInfo(const std::optional<SceneInfo>& scene) {
+  command_processor_->CallInThread(
+      [this, scene]() { command_processor_->SetSceneInfo(scene); });
+}
+
+void GraphicsSystem::SetFrameEffects(const FrameEffects& effects) {
+  command_processor_->CallInThread(
+      [this, effects]() { command_processor_->SetFrameEffects(effects); });
+}
+
 void GraphicsSystem::InvalidateGpuMemory() {
   command_processor_->CallInThread(
       [&]() { command_processor_->InvalidateGpuMemory(); });

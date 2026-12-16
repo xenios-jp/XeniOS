@@ -18,6 +18,7 @@
 #import "xenia/ui/ios/shared/ios_background_refresh.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/ui/metal/metal_frame_shaders.h"
 #include "xenia/ui/windowed_app.h"
 
 #import "xenia/ui/ios/app/ios_lifecycle_observer.h"
@@ -57,6 +58,7 @@ DECLARE_bool(log_to_stdout);
   xe_ios_background_refresh_register();
   xe_ios_network_status_start();
   xe_ios_storage_launch_maintenance();
+  xe::ui::metal::MetalFrameShaders::Prepare();
   NSURL* launch_url = nil;
   if (launchOptions) {
     launch_url = [launchOptions objectForKey:UIApplicationLaunchOptionsURLKey];

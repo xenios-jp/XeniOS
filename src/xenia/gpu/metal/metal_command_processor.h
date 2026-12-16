@@ -43,6 +43,7 @@
 #include "xenia/gpu/metal/metal_primitive_processor.h"
 #include "xenia/gpu/metal/metal_render_encoder_proxy.h"
 #include "xenia/gpu/metal/metal_render_target_cache.h"
+#include "xenia/gpu/metal/metal_scene_upscale.h"
 #include "xenia/gpu/metal/metal_shader.h"
 #include "xenia/gpu/metal/metal_shared_memory.h"
 #include "xenia/gpu/metal/metal_texture_cache.h"
@@ -349,6 +350,8 @@ class MetalCommandProcessor : public CommandProcessor,
   void AwaitAllQueueOperationsCompletion();
   bool SupportsExtendedEdram() const override { return true; }
   void SetExtendedEdram(bool extended) override;
+  void SetSceneInfo(const std::optional<SceneInfo>& scene) override;
+  void SetFrameEffects(const FrameEffects& effects) override;
   // While the guest is held waiting for a shader rebuild, the compile threads
   // may use every core; off returns to the configured count once the extra
   // threads finish what they hold. Any thread.
@@ -664,6 +667,12 @@ class MetalCommandProcessor : public CommandProcessor,
   // into the first band alone (StripMerge::first_strip_only_draw).
   bool strip_merge_replicate_draw_ = false;
   bool strip_merge_first_band_only_ = false;
+
+  friend class MetalSceneUpscale;
+  MetalSceneUpscale scene_upscale_{*this};
+  bool fxaa_skip_logged_ = false;
+  // What the packed vertex constants have now.
+  MetalSceneUpscale::DrawJitter packed_jitter_;
   // Whether the open pass covers less than its attachments (SetRenderPassArea).
   bool render_encoder_area_restricted_ = false;
   NS::AutoreleasePool* command_buffer_autorelease_pool_ = nullptr;
@@ -778,6 +787,9 @@ class MetalCommandProcessor : public CommandProcessor,
     return render_target_cache_.get();
   }
   MetalTextureCache* texture_cache() const { return texture_cache_.get(); }
+  MetalFrameEffects* frame_effects() const {
+    return scene_upscale_.frame_effects();
+  }
   bool primitive_fragment_helpers_enabled() const;
 
  private:

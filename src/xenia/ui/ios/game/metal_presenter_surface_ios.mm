@@ -40,6 +40,10 @@ MetalPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
     return SurfacePaintConnectResult::kFailure;
   }
   UIView* view = surface.view();
+  if (hdr_) {
+    hdr_->SetView(view);
+    hdr_->Reset(layer);
+  }
   CGFloat scale = view.window.screen.scale;
   if (scale <= 0.0 || !cvars::metal_presenter_use_backing_scale) {
     scale = 1.0;

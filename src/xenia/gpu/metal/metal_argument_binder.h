@@ -145,6 +145,7 @@ class MetalArgumentBinder {
     bool operator==(const GatherKey&) const = default;
   };
   bool gather_cache_valid_ = false;
+  uint32_t gather_cache_replaced_ = 0;
   GatherKey gather_cache_key_;
   std::array<StageRange, kStageCount> gather_cache_ranges_;
   // The fetch constants the gathered stages' textures and samplers use, and

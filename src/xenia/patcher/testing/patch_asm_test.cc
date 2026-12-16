@@ -336,7 +336,11 @@ struct Game {
 class CodeDelegate : public Patcher::Delegate {
  public:
   bool SetUpExtendedEdram(bool) override { return false; }
+  void SetScene(std::string_view) override {}
+  void SetEffects(std::string_view, const std::vector<std::string>&) override {}
+  void SetOptions(const Patcher::TitleOptions&) override { ++options_sent; }
   void OnFillAspect(double) override {}
+  void OnPictureSizeRequest() override {}
   uint32_t AllocateCode(uint32_t near, uint32_t size,
                         const std::string&) override {
     return near == kCode && size <= 0x1000 ? kCode : 0;
@@ -672,6 +676,23 @@ is_enabled = true
   REQUIRE(file.patch_info.size() == 2);
   CHECK_FALSE(ChecksEveryPlace(file.patch_info[0]));
   CHECK(ChecksEveryPlace(file.patch_info[1]));
+}
+
+TEST_CASE("Options are passed on again only when a module adds to them",
+          "[patcher][asm]") {
+  const std::string text = std::string(kHeader) + R"(
+[[patch]]
+name = "Uncapped"
+is_enabled = true
+refresh_cap = false
+    [[patch.asm]]
+    at = "start"
+    expect = "mflr r0"
+    code = "nop"
+)";
+  // The executable sends them; a DLL that adds nothing doesn't again.
+  CHECK(Run(text).options_sent == 1);
+  CHECK(Run(text, {}, 0.0, true).options_sent == 1);
 }
 
 // A relocatable object built here, so each of its fields can be broken:
