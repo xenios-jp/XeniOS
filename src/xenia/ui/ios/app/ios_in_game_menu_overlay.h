@@ -30,6 +30,8 @@ typedef NS_ENUM(NSInteger, XeniaIOSInGameMenuAction) {
   XeniaIOSInGameMenuActionFriends,
   // The voice chat Microphone choice, as a menu.
   XeniaIOSInGameMenuActionMicrophone,
+  // Not a button: a controller going right from the menu into the Online panel beside it.
+  XeniaIOSInGameMenuActionOnlinePanel,
 };
 
 @class XeniaIOSDisplayRow;
@@ -57,6 +59,11 @@ typedef NS_ENUM(NSInteger, XeniaIOSInGameMenuAction) {
 - (void)hideDisplayPage;
 // A controller's input while the Display page is open.
 - (void)handleDisplayPageInput:(XeniaIOSDisplayPageInput)input;
+// A page in the menu has the controller: the Display page, or the Online panel the controller
+// went into. Its input goes to handleControllerPageInput:; B in the panel goes back a page, then
+// closes it.
+@property(nonatomic, readonly) BOOL controllerPageActive;
+- (void)handleControllerPageInput:(XeniaIOSDisplayPageInput)input;
 @property(nonatomic, copy) void (^pauseEmulatorHandler)(void);
 // Game invites and friend requests waiting; shown beside "Friends".
 @property(nonatomic) NSInteger friendsAttentionCount;
@@ -79,6 +86,8 @@ typedef NS_ENUM(NSInteger, XeniaIOSInGameMenuAction) {
 // move between by where they are, whatever the layout.
 - (NSArray<NSDictionary*>*)focusItems;
 - (void)performAction:(XeniaIOSInGameMenuAction)action;
+// performAction: for a controller's A: Friends also takes the controller into the Online panel.
+- (void)performControllerAction:(XeniaIOSInGameMenuAction)action;
 - (void)setControllerNavigationEnabled:(BOOL)enabled
                          focusedAction:(XeniaIOSInGameMenuAction)focusedAction;
 - (void)setOverlayVisible:(BOOL)visible

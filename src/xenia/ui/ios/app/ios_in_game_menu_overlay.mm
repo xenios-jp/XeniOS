@@ -14,6 +14,7 @@
 #import "xenia/ui/ios/app/ios_display_page.h"
 #import "xenia/ui/ios/app/ios_online_panel.h"
 #import "xenia/ui/ios/launcher/ios_game_art.h"
+#import "xenia/ui/ios/shared/ios_alert_actions.h"
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_live_social_bridge.h"
 #import "xenia/ui/ios/shared/ios_microphone.h"
@@ -170,6 +171,8 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   NSArray<NSLayoutConstraint*>* _onlinePanelConstraints;
   BOOL _onlinePanelBeside;
   BOOL _onlinePanelOpen;
+  // A controller is in the Online panel rather than the menu.
+  BOOL _onlinePanelHasController;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -1385,64 +1388,50 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   return button && button.enabled && !button.hidden;
 }
 
+- (void)performControllerAction:(XeniaIOSInGameMenuAction)action {
+  // Right from the menu's edge goes into the Online panel beside it.
+  if (action == XeniaIOSInGameMenuActionOnlinePanel) {
+    if (_onlinePanelOpen && _onlinePanelBeside) {
+      [self giveOnlinePanelController];
+    }
+    return;
+  }
+  // Friends opens the panel, or goes into it when it is open already.
+  if (action == XeniaIOSInGameMenuActionFriends && [self isActionEnabled:action]) {
+    if (!_onlinePanelOpen) {
+      [self toggleOnlinePanel];
+    }
+    [self giveOnlinePanelController];
+    return;
+  }
+  [self performAction:action];
+}
+
 - (void)performAction:(XeniaIOSInGameMenuAction)action {
   UIButton* button = [self buttonForAction:action];
   if (!button || !button.enabled || button.hidden) {
     return;
   }
-  if (button == _exitButton && _exitsToDashboard) {
-    // A controller can't move through a menu; it answers alerts.
-    [self presentExitChoiceAlert];
-    return;
-  }
-  if (button.showsMenuAsPrimaryAction) {
-    [button performPrimaryAction];
+  // A controller can't move through a menu (on a Mac it is an AppKit menu), but it answers
+  // alerts: a button whose click opens a menu (Mic, Quit Game from the dashboard) shows its
+  // choices as one. Display opens its page through its action, menu or not.
+  if (button.showsMenuAsPrimaryAction && button.menu) {
+    NSString* title = button == _exitButton
+                          ? NSLocalizedString(@"Quit Game", @"In-game menu: exit choice title")
+                          : button.accessibilityLabel;
+    XeniaPresentMenuAsAlert(button.menu, title, [self presentingController], button);
     return;
   }
   [button sendActionsForControlEvents:UIControlEventTouchUpInside];
 }
 
-- (void)presentExitChoiceAlert {
+// The view controller the menu is shown in.
+- (UIViewController*)presentingController {
   UIResponder* responder = self;
   while (responder && ![responder isKindOfClass:[UIViewController class]]) {
     responder = responder.nextResponder;
   }
-  UIViewController* presenter = (UIViewController*)responder;
-  while (presenter.presentedViewController) {
-    presenter = presenter.presentedViewController;
-  }
-  if (!presenter) {
-    return;
-  }
-  __unsafe_unretained XeniaIOSInGameMenuOverlay* unsafe_self = self;
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Quit Game", @"In-game menu: exit choice title")
-                       message:nil
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Quit to Dashboard",
-                                                                    @"In-game menu: leaves a game "
-                                                                    @"the Xbox 360 Dashboard "
-                                                                    @"started for the dashboard")
-                                            style:UIAlertActionStyleDestructive
-                                          handler:^(UIAlertAction* __unused action) {
-                                            if (unsafe_self->_exitToDashboardHandler) {
-                                              unsafe_self->_exitToDashboardHandler();
-                                            }
-                                          }]];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Quit to Library",
-                                                                    @"In-game menu: leaves a game "
-                                                                    @"the Xbox 360 Dashboard "
-                                                                    @"started for the XeniOS "
-                                                                    @"library")
-                                            style:UIAlertActionStyleDestructive
-                                          handler:^(UIAlertAction* __unused action) {
-                                            [unsafe_self exitPressed:nil];
-                                          }]];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Cancel", @"In-game menu: exit choice")
-                                 style:UIAlertActionStyleCancel
-                               handler:nil]];
-  [presenter presentViewController:alert animated:YES completion:nil];
+  return (UIViewController*)responder;
 }
 
 - (void)setButton:(UIButton*)button controllerFocused:(BOOL)focused {
@@ -1461,40 +1450,33 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
                          focusedAction:(XeniaIOSInGameMenuAction)focusedAction {
   _controllerNavigationEnabled = enabled;
   _focusedAction = enabled ? focusedAction : XeniaIOSInGameMenuActionNone;
+  // While the controller is in the Online panel, the ring is there instead.
+  const BOOL menu_ring = _controllerNavigationEnabled && !_onlinePanelHasController;
 
   [self setButton:_resumeButton
-      controllerFocused:_controllerNavigationEnabled &&
-                        _focusedAction == XeniaIOSInGameMenuActionResume];
+      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionResume];
   [self setButton:_editControlsButton
-      controllerFocused:_controllerNavigationEnabled &&
-                        _focusedAction == XeniaIOSInGameMenuActionEditControls];
+      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionEditControls];
   [self setButton:_achievementsButton
-      controllerFocused:_controllerNavigationEnabled &&
-                        _focusedAction == XeniaIOSInGameMenuActionAchievements];
+      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionAchievements];
   [self setButton:_displayButton
-      controllerFocused:_controllerNavigationEnabled &&
-                        _focusedAction == XeniaIOSInGameMenuActionDisplay];
+      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionDisplay];
   [self setButton:_settingsButton
-      controllerFocused:_controllerNavigationEnabled &&
-                        _focusedAction == XeniaIOSInGameMenuActionSettings];
+      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionSettings];
   [self setButton:_liveLogButton
-      controllerFocused:_controllerNavigationEnabled &&
-                        _focusedAction == XeniaIOSInGameMenuActionLiveLog];
+      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionLiveLog];
   [self setButton:_graphicsButton
-      controllerFocused:_controllerNavigationEnabled &&
-                        _focusedAction == XeniaIOSInGameMenuActionGraphics];
+      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionGraphics];
   [self setButton:_exitButton
-      controllerFocused:_controllerNavigationEnabled &&
-                        _focusedAction == XeniaIOSInGameMenuActionExit];
+      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionExit];
   [self setButton:_pauseEmulatorButton
-      controllerFocused:_controllerNavigationEnabled &&
-                        _focusedAction == XeniaIOSInGameMenuActionPauseEmulator];
+      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionPauseEmulator];
   [self setButton:_friendsButton
-      controllerFocused:_controllerNavigationEnabled &&
-                        _focusedAction == XeniaIOSInGameMenuActionFriends];
+      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionFriends];
   [self setButton:_microphoneButton
-      controllerFocused:_controllerNavigationEnabled &&
-                        _focusedAction == XeniaIOSInGameMenuActionMicrophone];
+      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionMicrophone];
+  _onlinePanel.controllerFocusShown =
+      _controllerNavigationEnabled && _onlinePanelHasController && _onlinePanelOpen;
   _displayPage.controllerFocusShown = _controllerNavigationEnabled && _displayPageVisible;
 }
 
@@ -1846,6 +1828,11 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
     return;
   }
   _onlinePanelOpen = NO;
+  if (_onlinePanelHasController) {
+    // The controller comes back to the menu.
+    _onlinePanelHasController = NO;
+    [self setControllerNavigationEnabled:_controllerNavigationEnabled focusedAction:_focusedAction];
+  }
   [self.window endEditing:YES];
   _onlineDismissArea.hidden = YES;
   [self setNeedsLayout];
@@ -1969,6 +1956,50 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
 
 - (void)handleDisplayPageInput:(XeniaIOSDisplayPageInput)input {
   [_displayPage handleInput:input];
+}
+
+- (BOOL)controllerPageActive {
+  return _displayPageVisible || (_onlinePanelOpen && _onlinePanelHasController);
+}
+
+- (void)handleControllerPageInput:(XeniaIOSDisplayPageInput)input {
+  if (_displayPageVisible) {
+    [_displayPage handleInput:input];
+    return;
+  }
+  if (!_onlinePanelOpen || !_onlinePanelHasController) {
+    return;
+  }
+  switch (input) {
+    case XeniaIOSDisplayPageInputUp:
+      [_onlinePanel moveControllerFocusX:0 y:-1];
+      break;
+    case XeniaIOSDisplayPageInputDown:
+      [_onlinePanel moveControllerFocusX:0 y:1];
+      break;
+    case XeniaIOSDisplayPageInputLeft:
+      [_onlinePanel moveControllerFocusX:-1 y:0];
+      break;
+    case XeniaIOSDisplayPageInputRight:
+      [_onlinePanel moveControllerFocusX:1 y:0];
+      break;
+    case XeniaIOSDisplayPageInputAccept:
+      [_onlinePanel activateControllerFocus];
+      break;
+    case XeniaIOSDisplayPageInputBack:
+      // Back a page, and from the first page out of the panel, closing it as Friends does.
+      if (![_onlinePanel goBack]) {
+        [self toggleOnlinePanel];
+      }
+      break;
+  }
+}
+
+// The controller goes into the Online panel: its ring moves from the menu to the panel.
+- (void)giveOnlinePanelController {
+  _onlinePanelHasController = YES;
+  [self layoutIfNeeded];
+  [self setControllerNavigationEnabled:_controllerNavigationEnabled focusedAction:_focusedAction];
 }
 
 - (void)friendsPressed:(UIButton*)__unused sender {

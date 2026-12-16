@@ -195,6 +195,33 @@ UIControl* RowControlOfClass(UITableViewCell* cell, Class control_class) {
   return nil;
 }
 
+// A button in the row whose click opens a menu (a Mac's pop-up button), or nil.
+UIButton* RowMenuButton(UITableViewCell* cell) {
+  NSMutableArray<UIView*>* queue = [NSMutableArray array];
+  if (cell.accessoryView) {
+    [queue addObject:cell.accessoryView];
+  }
+  if (cell.contentView) {
+    [queue addObject:cell.contentView];
+  }
+  while (queue.count) {
+    UIView* view = queue.firstObject;
+    [queue removeObjectAtIndex:0];
+    if (view.hidden) {
+      continue;
+    }
+    if ([view isKindOfClass:[UIButton class]]) {
+      UIButton* button = (UIButton*)view;
+      if (button.enabled && button.showsMenuAsPrimaryAction && button.menu) {
+        return button;
+      }
+      continue;
+    }
+    [queue addObjectsFromArray:view.subviews];
+  }
+  return nil;
+}
+
 // The row under the controller's cursor is ringed, since toggle, slider and field rows don't
 // show a selection, and a tap on a row clears it.
 constexpr NSInteger kControllerCursorRingTag = 0x58430001;
@@ -266,6 +293,11 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   // The Library's focus ring waits for the controller's first press, so a connected but idle
   // controller doesn't leave a ring on a tile.
   BOOL _launcherFocusShown;
+  // The game menu's ring likewise: shown once the controller (or the keyboard's arrows) moves in
+  // it, or when the controller opened it; not when a click, a tap or Esc did.
+  BOOL _inGameFocusShown;
+  BOOL _inGameMenuWasVisible;
+  uint64_t _lastActionMs;
   // The header button the games' top row goes up to: the one used last, Import at first.
   IOSFocusNodeId _lastHeaderFocus;
   // On a game's page, the button the controller is on, or NSNotFound while it's in the rows.
@@ -277,6 +309,9 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   NSMapTable<UITableView*, NSIndexPath*>* _tableCursors;
   // The table whose cursor ring is showing, held weakly.
   NSHashTable<UITableView*>* _ringTable;
+  // Sheet pages whose ring has been shown, held weakly: one the controller opened shows it at
+  // once; one opened by a click or a tap on the first press, as the game menu does.
+  NSHashTable<UIViewController*>* _ringPages;
 }
 
 - (instancetype)initWithHost:(id<XeniaIOSControllerNavigationHost>)host {
@@ -292,6 +327,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   _nativeControllerPacketNumber = 0;
   _tableCursors = [[NSMapTable weakToStrongObjectsMapTable] retain];
   _ringTable = [[NSHashTable weakObjectsHashTable] retain];
+  _ringPages = [[NSHashTable weakObjectsHashTable] retain];
   _mapper.Reset();
   return self;
 }
@@ -300,6 +336,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   [self invalidate];
   [_tableCursors release];
   [_ringTable release];
+  [_ringPages release];
   [super dealloc];
 }
 
@@ -616,7 +653,8 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 }
 
 - (void)applyInGameMenuFocusVisuals {
-  if (![_host controllerNavigationInGameMenuVisible] || !_navigationWasEnabled) {
+  if (![_host controllerNavigationInGameMenuVisible] || !_navigationWasEnabled ||
+      !_inGameFocusShown) {
     [_host controllerNavigationApplyInGameMenuFocusEnabled:NO
                                             focusedAction:XeniaIOSInGameMenuActionNone];
     return;
@@ -747,9 +785,14 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   if (actions.accept && selected) {
     UITableViewCell* cell = [table_view cellForRowAtIndexPath:selected];
     UISwitch* toggle = (UISwitch*)RowControlOfClass(cell, [UISwitch class]);
+    UIButton* pop_up = RowMenuButton(cell);
     if (toggle && toggle.enabled) {
       [toggle setOn:!toggle.isOn animated:YES];
       [toggle sendActionsForControlEvents:UIControlEventValueChanged];
+    } else if (pop_up) {
+      // A Mac's choice row holds its choices in a pop-up button, whose AppKit menu a controller
+      // can't move through: they open as an alert instead.
+      XeniaActivateControlForController(pop_up, table_controller);
     } else {
       id<UITableViewDelegate> delegate = table_view.delegate;
       if ([delegate respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) {
@@ -774,6 +817,50 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   }
 
   return handled;
+}
+
+// The page of rows a presented sheet shows now, or nil (an alert, the log, nothing presented).
+- (UIViewController*)presentedTablePage {
+  UIViewController* page = [_host controllerNavigationPresentedController];
+  if ([page isKindOfClass:[UIAlertController class]]) {
+    return nil;
+  }
+  if ([page isKindOfClass:[UINavigationController class]]) {
+    page = ((UINavigationController*)page).topViewController;
+  }
+  if (!page || [page isKindOfClass:[XeniaLogViewController class]] ||
+      !PrimaryTableViewForController(page)) {
+    return nil;
+  }
+  return page;
+}
+
+// Rings the page's cursor row, its first row when the controller hasn't been there. NO while the
+// page's table isn't on screen with rows yet.
+- (BOOL)showRingOnPage:(UIViewController*)page {
+  UITableView* table_view = PrimaryTableViewForController(page);
+  if (!table_view || !table_view.window) {
+    return NO;
+  }
+  NSIndexPath* cursor = [_tableCursors objectForKey:table_view];
+  if (!cursor || cursor.section >= table_view.numberOfSections ||
+      cursor.row >= [table_view numberOfRowsInSection:cursor.section]) {
+    cursor = nil;
+    for (NSInteger section = 0; section < table_view.numberOfSections && !cursor; ++section) {
+      if ([table_view numberOfRowsInSection:section] > 0) {
+        cursor = [NSIndexPath indexPathForRow:0 inSection:section];
+      }
+    }
+    if (!cursor) {
+      return NO;
+    }
+    [_tableCursors setObject:cursor forKey:table_view];
+  }
+  [table_view layoutIfNeeded];
+  ShowCursorRing(table_view, cursor);
+  [_ringTable removeAllObjects];
+  [_ringTable addObject:table_view];
+  return YES;
 }
 
 - (BOOL)handlePresentedControllerActions:(const xe::ui::apple::ControllerActionSet&)actions {
@@ -832,6 +919,29 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   }
 
   if (actions.back) {
+    if ([presented isKindOfClass:[UISplitViewController class]]) {
+      // Settings beside its sections (iPad, Mac): back a page in the column, then out through
+      // the page's Close (a Mac's Done), which saves first.
+      UIViewController* column = [(UISplitViewController*)presented
+          viewControllerForColumn:UISplitViewControllerColumnSecondary];
+      if ([column isKindOfClass:[UINavigationController class]]) {
+        UINavigationController* nav = (UINavigationController*)column;
+        if (nav.viewControllers.count > 1) {
+          [nav popViewControllerAnimated:YES];
+          return YES;
+        }
+        column = nav.viewControllers.firstObject;
+      }
+      UIViewController* sections = [(UISplitViewController*)presented
+          viewControllerForColumn:UISplitViewControllerColumnPrimary];
+      if ([sections isKindOfClass:[UINavigationController class]]) {
+        sections = ((UINavigationController*)sections).viewControllers.firstObject;
+      }
+      if (TriggerBarButtonItem(XESheetCloseItem(column)) ||
+          TriggerBarButtonItem(XESheetCloseItem(sections))) {
+        return YES;
+      }
+    }
     DismissLikeSwipe(presented);
     return YES;
   }
@@ -1106,7 +1216,8 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 
   if ([_host controllerNavigationDisplayPageVisible]) {
     // The Display page takes the controller: up and down between rows, left and right change a
-    // choice, A does the row, B goes back to the menu.
+    // choice, A does the row, B goes back to the menu. The Online panel the controller went into
+    // takes it the same way: A presses its button, B goes back a page, then out of the panel.
     using Input = XeniaIOSDisplayPageInput;
     if (actions.back) {
       [_host controllerNavigationDisplayPageInput:Input::XeniaIOSDisplayPageInputBack];
@@ -1157,7 +1268,12 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
     handled = YES;
   }
   if (actions.navigate_right) {
+    const BOOL was_changed = focus_changed;
     move_focus(xe::ui::apple::NavigationDirection::kRight);
+    if (focus_changed == was_changed) {
+      // Past the menu's right edge: into the Online panel, when it is open beside the menu.
+      [_host controllerNavigationPerformInGameMenuAction:XeniaIOSInGameMenuActionOnlinePanel];
+    }
     handled = YES;
   }
 
@@ -1229,7 +1345,25 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
     return;
   }
 
-  xe::ui::apple::ControllerActionSet actions = _mapper.Update(state, GetNowMs());
+  const uint64_t now_ms = GetNowMs();
+  xe::ui::apple::ControllerActionSet actions = _mapper.Update(state, now_ms);
+  // The game menu just opened: its ring shows if a controller press opened it.
+  const BOOL in_game_menu_visible = [_host controllerNavigationInGameMenuVisible];
+  if (in_game_menu_visible != _inGameMenuWasVisible) {
+    _inGameMenuWasVisible = in_game_menu_visible;
+    _inGameFocusShown = in_game_menu_visible && _lastActionMs && now_ms - _lastActionMs < 1000;
+    [self applyInGameMenuFocusVisuals];
+  }
+  // A sheet the controller just opened rings its first row at once.
+  if (_lastActionMs && now_ms - _lastActionMs < 1000) {
+    UIViewController* page = [self presentedTablePage];
+    if (page && ![_ringPages containsObject:page] && [self showRingOnPage:page]) {
+      [_ringPages addObject:page];
+    }
+  }
+  if (actions.Any()) {
+    _lastActionMs = now_ms;
+  }
   // Presses made while another app is in front are that app's: a controller reaches a Mac app in
   // the background too. The mapper still saw them, so a button held while coming back doesn't act.
   if (!actions.Any() || ![_host controllerNavigationWindowInFront]) {
@@ -1245,6 +1379,22 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
     return;
   }
   _launcherFocusShown = YES;
+  // The first press in a game menu opened another way shows where focus is.
+  if (in_game_menu_visible && !_inGameFocusShown &&
+      ![_host controllerNavigationPresentedController]) {
+    _inGameFocusShown = YES;
+    [self applyInGameMenuFocusVisuals];
+    return;
+  }
+
+  // The first press on a sheet opened another way shows where its cursor is; B still closes it.
+  UIViewController* table_page = [self presentedTablePage];
+  if (table_page && ![_ringPages containsObject:table_page]) {
+    [_ringPages addObject:table_page];
+    if (!actions.back && [self showRingOnPage:table_page]) {
+      return;
+    }
+  }
 
   if ([self handlePresentedControllerActions:actions]) {
     return;

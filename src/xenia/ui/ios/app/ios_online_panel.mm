@@ -17,6 +17,7 @@
 #import "xenia/ui/ios/launcher/ios_game_art.h"
 #import "xenia/ui/ios/launcher/ios_system_link_view_controller.h"
 #import "xenia/ui/ios/settings/ios_live_account_view_controllers.h"
+#import "xenia/ui/ios/shared/ios_alert_actions.h"
 #import "xenia/ui/ios/shared/ios_art_wash.h"
 #import "xenia/ui/ios/shared/ios_live_social_bridge.h"
 #import "xenia/ui/ios/shared/ios_party_voice.h"
@@ -1317,6 +1318,13 @@ NSString* PlayerName(XeniaLiveGamePlayer* player) {
   // Start a Party was tapped: the party arrives from the server a moment later, and its page
   // opens then.
   BOOL _openPartyWhenReady;
+  // What the header's back button does on this page, or NULL on a page without one.
+  SEL _backAction;
+  // A controller's ring: the control it is on, where that was, and the ring drawn on it.
+  BOOL _controllerFocusShown;
+  UIControl* _controllerFocus;
+  CGRect _controllerFocusFrame;
+  UIView* _controllerRing;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -1424,6 +1432,8 @@ NSString* PlayerName(XeniaLiveGamePlayer* player) {
   [_acceptInviteHandler release];
   [_joinFriendHandler release];
   [_closeHandler release];
+  [_controllerFocus release];
+  [_controllerRing release];
   [super dealloc];
 }
 
@@ -1546,6 +1556,7 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
   for (UIView* view in [[_header.arrangedSubviews copy] autorelease]) {
     [view removeFromSuperview];
   }
+  _backAction = NULL;
 }
 
 #pragma mark Navigation
@@ -1621,6 +1632,7 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
   _card.joinFriendHandler = _joinFriendHandler;
   [_stack addArrangedSubview:_card];
   [_scroll setContentOffset:CGPointZero animated:NO];
+  [self followControllerFocus];
   UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, _card);
 }
 
@@ -1639,6 +1651,177 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
     default:
       return NSLocalizedString(@"Friends", @"Online panel: back to the list");
   }
+}
+
+#pragma mark Controller
+
+- (BOOL)goBack {
+  if (!_backAction) {
+    return NO;
+  }
+  [self performSelector:_backAction withObject:nil];
+  return YES;
+}
+
+- (BOOL)controllerFocusShown {
+  return _controllerFocusShown;
+}
+
+- (void)setControllerFocusShown:(BOOL)shown {
+  _controllerFocusShown = shown;
+  if (!shown) {
+    [_controllerRing removeFromSuperview];
+    [_controllerFocus release];
+    _controllerFocus = nil;
+    _controllerFocusFrame = CGRectZero;
+    return;
+  }
+  [self followControllerFocus];
+}
+
+// The controls a controller can reach: every button and field shown in the header and the page.
+- (NSArray<UIControl*>*)controllerControls {
+  NSMutableArray<UIControl*>* controls = [NSMutableArray array];
+  NSMutableArray<UIView*>* queue = [NSMutableArray arrayWithObject:self];
+  while (queue.count) {
+    UIView* view = queue.firstObject;
+    [queue removeObjectAtIndex:0];
+    if (view.hidden || view.alpha < 0.01 || !view.userInteractionEnabled) {
+      continue;
+    }
+    if (view != self && [view isKindOfClass:[UIControl class]]) {
+      if (((UIControl*)view).enabled && !CGRectIsEmpty(view.bounds)) {
+        [controls addObject:(UIControl*)view];
+      }
+      continue;
+    }
+    [queue addObjectsFromArray:view.subviews];
+  }
+  return controls;
+}
+
+- (CGRect)frameOfControl:(UIControl*)control {
+  return [control convertRect:control.bounds toView:self];
+}
+
+// The ring stays on its control, or, when a rebuilt page took the control away, goes to the one
+// nearest where it was (the first one on a page just opened).
+- (void)followControllerFocus {
+  if (!_controllerFocusShown) {
+    return;
+  }
+  [self layoutIfNeeded];
+  NSArray<UIControl*>* controls = [self controllerControls];
+  if (_controllerFocus && [controls containsObject:_controllerFocus]) {
+    [self placeControllerRing];
+    return;
+  }
+  UIControl* best = nil;
+  CGFloat best_score = CGFLOAT_MAX;
+  const BOOL first = CGRectIsEmpty(_controllerFocusFrame);
+  const CGPoint was =
+      CGPointMake(CGRectGetMidX(_controllerFocusFrame), CGRectGetMidY(_controllerFocusFrame));
+  for (UIControl* control in controls) {
+    const CGRect frame = [self frameOfControl:control];
+    // The first: top to bottom, then left to right.
+    const CGFloat score = first ? CGRectGetMinY(frame) * 10000.0 + CGRectGetMinX(frame)
+                                : hypot(CGRectGetMidX(frame) - was.x, CGRectGetMidY(frame) - was.y);
+    if (score < best_score) {
+      best_score = score;
+      best = control;
+    }
+  }
+  [self setControllerFocus:best scroll:first];
+}
+
+- (void)setControllerFocus:(UIControl*)control scroll:(BOOL)scroll {
+  if (control != _controllerFocus) {
+    [_controllerFocus release];
+    _controllerFocus = [control retain];
+  }
+  _controllerFocusFrame = control ? [self frameOfControl:control] : CGRectZero;
+  [self placeControllerRing];
+  if (!control || !scroll) {
+    return;
+  }
+  for (UIView* view = control.superview; view && view != self; view = view.superview) {
+    if ([view isKindOfClass:[UIScrollView class]]) {
+      CGRect rect = [control convertRect:control.bounds toView:view];
+      [(UIScrollView*)view scrollRectToVisible:CGRectInset(rect, 0.0, -12.0) animated:YES];
+      break;
+    }
+  }
+}
+
+// Drawn on the control itself, so it scrolls and resizes with it.
+- (void)placeControllerRing {
+  if (!_controllerFocusShown || !_controllerFocus) {
+    [_controllerRing removeFromSuperview];
+    return;
+  }
+  if (!_controllerRing) {
+    _controllerRing = [[UIView alloc] init];
+    _controllerRing.userInteractionEnabled = NO;
+    _controllerRing.isAccessibilityElement = NO;
+    _controllerRing.autoresizingMask =
+        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _controllerRing.layer.borderWidth = 2.5;
+    _controllerRing.layer.cornerCurve = kCACornerCurveContinuous;
+  }
+  _controllerRing.layer.borderColor = [XeniaTheme accent].CGColor;
+  const CGRect bounds = _controllerFocus.bounds;
+  _controllerRing.frame = CGRectInset(bounds, -1.0, -1.0);
+  const CGFloat radius = _controllerFocus.layer.cornerRadius;
+  _controllerRing.layer.cornerRadius =
+      (radius > 0.0 ? radius : MIN(CGRectGetHeight(bounds) / 2.0, 10.0)) + 1.0;
+  if (_controllerRing.superview != _controllerFocus) {
+    [_controllerFocus addSubview:_controllerRing];
+  } else {
+    [_controllerFocus bringSubviewToFront:_controllerRing];
+  }
+}
+
+// The nearest control that way: those whose centre lies that way (left and right in the same
+// row), the one with the least distance along it and across it (across counts double).
+- (void)moveControllerFocusX:(NSInteger)dx y:(NSInteger)dy {
+  [self followControllerFocus];
+  if (!_controllerFocus) {
+    return;
+  }
+  const CGRect from = [self frameOfControl:_controllerFocus];
+  const CGPoint c = CGPointMake(CGRectGetMidX(from), CGRectGetMidY(from));
+  UIControl* best = nil;
+  CGFloat best_score = CGFLOAT_MAX;
+  for (UIControl* control in [self controllerControls]) {
+    if (control == _controllerFocus) {
+      continue;
+    }
+    const CGRect frame = [self frameOfControl:control];
+    const CGFloat ox = CGRectGetMidX(frame) - c.x;
+    const CGFloat oy = CGRectGetMidY(frame) - c.y;
+    const CGFloat along = dx ? ox * dx : oy * dy;
+    const CGFloat across = dx ? fabs(oy) : fabs(ox);
+    if (along <= 1.0) {
+      continue;
+    }
+    if (dx && (CGRectGetMinY(frame) >= CGRectGetMaxY(from) ||
+               CGRectGetMaxY(frame) <= CGRectGetMinY(from))) {
+      continue;
+    }
+    const CGFloat score = along + across * 2.0;
+    if (score < best_score) {
+      best_score = score;
+      best = control;
+    }
+  }
+  if (best) {
+    [self setControllerFocus:best scroll:YES];
+  }
+}
+
+- (void)activateControllerFocus {
+  [self followControllerFocus];
+  XeniaActivateControlForController(_controllerFocus, [self owningController]);
 }
 
 #pragma mark Header pieces
@@ -1671,6 +1854,7 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
 // "‹ Online" on the left, a centred title, and room on the right to balance.
 - (UIView*)navHeaderBack:(NSString*)back_title action:(SEL)action title:(NSString*)title {
   __unsafe_unretained XeniaIOSOnlinePanel* unsafe_self = self;
+  _backAction = action;
   // A Mac's back is a push button that names the page it goes back to ("‹ Friends").
   UIButton* back = xe_host_is_mac() ? xe_mac_push_button(back_title, XEMacButtonRoleNormal,
                                                          [UIAction actionWithHandler:^(
@@ -1745,6 +1929,11 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
 #pragma mark Building
 
 - (void)reload {
+  [self buildPage];
+  [self followControllerFocus];
+}
+
+- (void)buildPage {
   if (_page == XeniaOnlinePageCard && _card) {
     return;
   }

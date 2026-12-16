@@ -51,6 +51,14 @@ constexpr CGFloat kXeniaOnlinePanelWidth = 300.0;
 - (void)reload;
 // Back to the list from a gamer card.
 - (void)showList;
+// A controller in the panel: a ring on one of its buttons or fields while this is set.
+@property(nonatomic) BOOL controllerFocusShown;
+// Moves the ring to the nearest control that way (dx or dy is -1 or 1).
+- (void)moveControllerFocusX:(NSInteger)dx y:(NSInteger)dy;
+// A on the ringed control, as a click.
+- (void)activateControllerFocus;
+// B: back a page, as the header's back button does. NO on a page with no way back.
+- (BOOL)goBack;
 @end
 
 // The Online panel as a sheet over the home screen: the same pages as the in-game panel.

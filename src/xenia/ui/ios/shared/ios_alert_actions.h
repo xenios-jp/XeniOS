@@ -33,6 +33,15 @@ void XeniaAlertCancel(UIAlertController* alert);
 // Moves the preferred action by delta through the enabled actions, wrapping.
 void XeniaAlertMoveSelection(UIAlertController* alert, NSInteger delta);
 
+// A menu as an alert a controller can answer: a Mac's pop-up and pull-down menus are AppKit menus
+// a controller can't move through. One button per choice, the current one ticked, the choices'
+// subtitles in the message under the menu's title; a submenu opens as an alert of its own. |title|
+// heads the alert (the menu's own title when nil); |sender| is what the choices run from.
+void XeniaPresentMenuAsAlert(UIMenu* menu, NSString* title, UIViewController* presenter, id sender);
+// A controller's A on a control, as a click: a switch flips, a field takes the keyboard, a button
+// whose click opens a menu opens it as an alert (above), any other control is pressed.
+void XeniaActivateControlForController(UIControl* control, UIViewController* presenter);
+
 // The view controller on top of root's presentation chain.
 UIViewController* XeniaTopPresenter(UIViewController* root);
 // Presents a prompt a guest thread waits on, from the top of root's chain, and

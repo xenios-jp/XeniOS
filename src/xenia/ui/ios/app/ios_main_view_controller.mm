@@ -1551,11 +1551,11 @@ static bool XeJITUsable();
 }
 
 - (BOOL)controllerNavigationDisplayPageVisible {
-  return self.inGameMenuOverlay && self.inGameMenuOverlay.displayPageVisible;
+  return self.inGameMenuOverlay && self.inGameMenuOverlay.controllerPageActive;
 }
 
 - (void)controllerNavigationDisplayPageInput:(XeniaIOSDisplayPageInput)input {
-  [self.inGameMenuOverlay handleDisplayPageInput:input];
+  [self.inGameMenuOverlay handleControllerPageInput:input];
 }
 
 - (BOOL)controllerNavigationInGameMenuActionEnabled:(XeniaIOSInGameMenuAction)action {
@@ -1713,7 +1713,7 @@ static bool XeJITUsable();
 }
 
 - (void)controllerNavigationPerformInGameMenuAction:(XeniaIOSInGameMenuAction)action {
-  [self.inGameMenuOverlay performAction:action];
+  [self.inGameMenuOverlay performControllerAction:action];
 }
 
 // ---------------------------------------------------------------------------

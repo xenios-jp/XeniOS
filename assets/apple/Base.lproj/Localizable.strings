@@ -198,11 +198,17 @@
 /* Online panel, VoiceOver; %@ is the gamertag */
 "%@, party leader" = "%@, party leader";
 
+/* A menu choice and what it does, in an alert's message */
+"%@: %@" = "%@: %@";
+
 /* Alert message: built-in JIT failed; %@ is the reason */
 "%@\n\nCheck that LocalDevVPN is connected, then try again." = "%@\n\nCheck that LocalDevVPN is connected, then try again.";
 
 /* document import coordinator: message */
 "%@\nFor very large files, Link Folder plays them in place without copying." = "%@\nFor very large files, Link Folder plays them in place without copying.";
+
+/* A menu's submenu shown as an alert button; %@ is the submenu */
+"%@…" = "%@…";
 
 /* system software view controller: install progress */
 "%d%% done" = "%d%% done";
@@ -957,6 +963,7 @@
    Alert button: cancel
    Block alert button
    Button
+   Closes a menu shown as an alert
    config view controller: title
    Copy profile sheet: menu
    Delete account: button
@@ -966,7 +973,6 @@
    external folders view controller: title
    file transfer: title
    game content view controller: title
-   In-game menu: exit choice
    Launch screen button: stop a slow launch
    Mac sheet: button that closes it
    Online panel: leave search
@@ -6698,4 +6704,7 @@
 
 /* Library: a dropped folder couldn't be opened; %@ is its name */
 "“%@” couldn’t be added." = "“%@” couldn’t be added.";
+
+/* A menu's current choice shown as an alert button; %@ is the choice */
+"✓ %@" = "✓ %@";
 

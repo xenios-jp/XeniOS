@@ -31,7 +31,7 @@
 - (BOOL)controllerNavigationInGameMenuVisible;
 // The pause menu's shown buttons and where they are (see the overlay's focusItems).
 - (NSArray<NSDictionary*>*)controllerNavigationInGameMenuFocusItems;
-// The in-game menu's Display page is open and takes the controller.
+// A page in the in-game menu takes the controller: the Display page, or the Online panel.
 - (BOOL)controllerNavigationDisplayPageVisible;
 - (void)controllerNavigationDisplayPageInput:(XeniaIOSDisplayPageInput)input;
 - (BOOL)controllerNavigationInGameMenuActionEnabled:(XeniaIOSInGameMenuAction)action;
