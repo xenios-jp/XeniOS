@@ -937,8 +937,8 @@ X_RESULT KernelState::ApplyTitleUpdate(
 
   // How an update fits the module: made for it, made for the same code under
   // another release's headers, which the encryption key tells and ApplyPatch's
-  // page digest check then confirms, or not at all.
-  enum class Fit { kNone, kKey, kSignature };
+  // page digest check then confirms, or not at all (cpu::GetTitleUpdateFit).
+  using Fit = cpu::TitleUpdateFit;
   auto fit_of = [&](const object_ref<UserModule>& patch_module) {
     if (!patch_module || !patch_module->xex_module()->is_patch()) {
       return Fit::kNone;
@@ -965,30 +965,18 @@ X_RESULT KernelState::ApplyTitleUpdate(
     }
     fit = fit_of(patch_module);
   } else {
-    // The best fit, then the newest by the version it patches to, since every
-    // update of a release has the release's version in its header.
-    const xam::XCONTENT_AGGREGATE_DATA* best = nullptr;
-    uint32_t best_version = 0;
+    std::vector<cpu::TitleUpdateCandidate> candidates;
     bool any_patch = false;
     for (const auto& title_update : title_updates) {
       {
         auto candidate = LoadTitleUpdate(&title_update, title_module);
         any_patch = any_patch || candidate;
         const Fit candidate_fit = fit_of(candidate);
-        xex2_opt_delta_patch_descriptor* descriptor = nullptr;
-        if (candidate_fit != Fit::kNone) {
-          candidate->GetOptHeader(XEX_HEADER_DELTA_PATCH_DESCRIPTOR,
-                                  reinterpret_cast<void**>(&descriptor));
-        }
-        const uint32_t version =
-            descriptor ? uint32_t(descriptor->target_version_value) : 0;
-        if (candidate_fit > fit ||
-            (candidate_fit != Fit::kNone && candidate_fit == fit &&
-             version > best_version)) {
-          best = &title_update;
-          fit = candidate_fit;
-          best_version = version;
-        }
+        candidates.push_back(
+            {candidate_fit, candidate_fit != Fit::kNone
+                                ? cpu::GetPatchTargetVersion(
+                                      candidate->xex_module()->header_data())
+                                : 0});
       }
       content_manager()->CloseContent("UPDATE");
     }
@@ -996,8 +984,9 @@ X_RESULT KernelState::ApplyTitleUpdate(
     if (!any_patch) {
       return X_STATUS_SUCCESS;
     }
-    if (best) {
-      patch_module = LoadTitleUpdate(best, title_module);
+    if (const auto best = cpu::PickTitleUpdate(candidates)) {
+      fit = candidates[*best].fit;
+      patch_module = LoadTitleUpdate(&title_updates[*best], title_module);
     }
   }
 
@@ -1095,22 +1084,9 @@ const object_ref<UserModule> KernelState::LoadTitleUpdate(
 bool KernelState::IsPatchSignatureProper(
     const object_ref<UserModule> title_module,
     const object_ref<UserModule> patch_module) const {
-  xex2_opt_delta_patch_descriptor* patch_header = nullptr;
-  patch_module->GetOptHeader(XEX_HEADER_DELTA_PATCH_DESCRIPTOR,
-                             reinterpret_cast<void**>(&patch_header));
-
-  if (!patch_header) {
-    XELOGE("XEX patch has no delta patch descriptor");
-    return false;
-  }
-
-  // Compare hash inside delta descriptor to base XEX signature
-  uint8_t digest[0x14];
-  const auto* signature = reinterpret_cast<const uint8_t*>(
-      title_module->xex_module()->xex_security_info()->rsa_signature);
-  mbedtls_sha1(signature, 0x100, digest);
-
-  return memcmp(digest, patch_header->digest_source, 0x14) == 0;
+  return cpu::TitleUpdateSignatureFits(
+      title_module->xex_module()->header_data(),
+      patch_module->xex_module()->header_data());
 }
 
 X_RESULT KernelState::ApplyTitleUpdate(

@@ -158,6 +158,24 @@ bool XexImageFitsHeap(uint32_t base_address, uint32_t image_size) {
   return heap && image_size && image_size <= heap->end - base_address;
 }
 
+namespace {
+
+const xex2_opt_delta_patch_descriptor* FindDeltaDescriptor(
+    std::span<const uint8_t> patch_headers) {
+  if (patch_headers.size() < sizeof(xex2_header) ||
+      !(reinterpret_cast<const xex2_header*>(patch_headers.data())
+            ->module_flags &
+        (XEX_MODULE_MODULE_PATCH | XEX_MODULE_PATCH_DELTA |
+         XEX_MODULE_PATCH_FULL))) {
+    return nullptr;
+  }
+  return reinterpret_cast<const xex2_opt_delta_patch_descriptor*>(
+      FindXexOptHeader(patch_headers, XEX_HEADER_DELTA_PATCH_DESCRIPTOR,
+                       sizeof(xex2_opt_delta_patch_descriptor)));
+}
+
+}  // namespace
+
 void DecryptXex2ImageKey(const uint8_t* encrypted_key, uint8_t* key) {
   aes_decrypt_buffer(xe_xex2_retail_key, encrypted_key, 16, key, 16);
 }
@@ -2811,6 +2829,61 @@ std::optional<XexHostImage> ReadXexHostImage(std::span<const uint8_t> xex) {
     }
   }
   return std::nullopt;
+}
+
+bool TitleUpdateSignatureFits(std::span<const uint8_t> base_headers,
+                              std::span<const uint8_t> patch_headers) {
+  const auto* descriptor = FindDeltaDescriptor(patch_headers);
+  if (!descriptor || base_headers.size() < sizeof(xex2_header)) {
+    return false;
+  }
+  // The signature is at the same place in every security info layout.
+  const size_t signature =
+      size_t(reinterpret_cast<const xex2_header*>(base_headers.data())
+                 ->security_offset) +
+      offsetof(xex2_security_info, rsa_signature);
+  if (signature + 0x100 > base_headers.size()) {
+    return false;
+  }
+  uint8_t digest[0x14];
+  mbedtls_sha1(base_headers.data() + signature, 0x100, digest);
+  return !std::memcmp(digest, descriptor->digest_source, sizeof(digest));
+}
+
+TitleUpdateFit GetTitleUpdateFit(std::span<const uint8_t> base_headers,
+                                 std::span<const uint8_t> patch_headers,
+                                 bool dev_kit) {
+  if (!FindDeltaDescriptor(patch_headers)) {
+    return TitleUpdateFit::kNone;
+  }
+  if (TitleUpdateSignatureFits(base_headers, patch_headers)) {
+    return TitleUpdateFit::kSignature;
+  }
+  return XexModule::PatchKeyFits(base_headers, patch_headers, dev_kit)
+             ? TitleUpdateFit::kKey
+             : TitleUpdateFit::kNone;
+}
+
+uint32_t GetPatchTargetVersion(std::span<const uint8_t> patch_headers) {
+  const auto* descriptor = FindDeltaDescriptor(patch_headers);
+  return descriptor ? uint32_t(descriptor->target_version_value) : 0;
+}
+
+std::optional<size_t> PickTitleUpdate(
+    std::span<const TitleUpdateCandidate> candidates) {
+  std::optional<size_t> best;
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    const TitleUpdateCandidate& candidate = candidates[i];
+    if (candidate.fit == TitleUpdateFit::kNone) {
+      continue;
+    }
+    if (!best || candidate.fit > candidates[*best].fit ||
+        (candidate.fit == candidates[*best].fit &&
+         candidate.target_version > candidates[*best].target_version)) {
+      best = i;
+    }
+  }
+  return best;
 }
 
 std::optional<ModuleCodeRange> GetModuleCodeRange(

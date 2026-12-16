@@ -245,6 +245,8 @@ class XexModule : public xe::cpu::Module {
   static bool PatchKeyFits(std::span<const uint8_t> base_headers,
                            std::span<const uint8_t> patch_headers,
                            bool dev_kit);
+  // The headers as loaded, header_size bytes.
+  std::span<const uint8_t> header_data() const { return xex_header_mem_; }
   bool Load(const std::string_view name, const std::string_view path,
             const void* xex_addr, size_t xex_length);
   // Whether the loaded image matches its page digests, as the console checks
@@ -399,6 +401,29 @@ bool XexImageFitsHeap(uint32_t base_address, uint32_t image_size);
 // Retail or devkit keys; none, basic or normal (LZX) compression. Nothing if
 // the file isn't such an XEX2 or doesn't decrypt.
 std::optional<XexHostImage> ReadXexHostImage(std::span<const uint8_t> xex);
+
+// How a title update's patch fits a base executable: made for it (its source
+// digest is the base's signature's), made for the same code under another
+// release's headers (its image key fits, which ApplyPatch's page digest check
+// then confirms), or not at all. |dev_kit| names the base's key.
+enum class TitleUpdateFit { kNone, kKey, kSignature };
+// Whether the patch was made for the base: its source digest is the digest of
+// the base's signature.
+bool TitleUpdateSignatureFits(std::span<const uint8_t> base_headers,
+                              std::span<const uint8_t> patch_headers);
+TitleUpdateFit GetTitleUpdateFit(std::span<const uint8_t> base_headers,
+                                 std::span<const uint8_t> patch_headers,
+                                 bool dev_kit);
+// The version a patch updates to, 0 if its headers don't say.
+uint32_t GetPatchTargetVersion(std::span<const uint8_t> patch_headers);
+struct TitleUpdateCandidate {
+  TitleUpdateFit fit = TitleUpdateFit::kNone;
+  uint32_t target_version = 0;
+};
+// Which of the installed updates, in the order they're listed, launch applies:
+// the best fit, then the newest, then the first listed. Nothing if none fits.
+std::optional<size_t> PickTitleUpdate(
+    std::span<const TitleUpdateCandidate> candidates);
 
 // What UserModule's hash covers of a loaded module, from its base: from its
 // first code page descriptor to its last, each descriptor counted as one page
