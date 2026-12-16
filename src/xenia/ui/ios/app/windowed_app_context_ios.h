@@ -85,6 +85,9 @@ struct IOSPatchEntrySummary {
   std::string description;
   std::string author;
   bool is_enabled = false;
+  // Last known outcome for the running build, when available.
+  std::string apply_status;
+  std::string apply_reason;
   // The same patch for the title's other modules or versions (file name and
   // index), which is switched along with it.
   std::vector<std::pair<std::string, size_t>> others;
@@ -96,6 +99,11 @@ struct IOSPatchFileSummary {
   std::string display_name;
   std::string title_name;
   std::vector<IOSPatchEntrySummary> patches;
+  bool from_patches_folder = false;  // Used in place of the built-in file.
+  // The version the patches were last applied to: its module hash, and its
+  // name in the file's [builds] if the file knows it. 0 before a run.
+  uint64_t module_hash = 0;
+  std::string build;
 };
 
 struct IOSPatchDiscoverySummary {

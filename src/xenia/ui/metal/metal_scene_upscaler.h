@@ -13,33 +13,49 @@
 #include <cstdint>
 #include <memory>
 
+#include "xenia/ui/metal/metal_api.h"
+
 namespace xe {
 namespace ui {
 namespace metal {
 
-// Enlarges the world the guest draws to the size it has on the screen with
-// MetalFX's temporal scaler: from this picture and those before it, which show
-// other points of the same surfaces where the camera moves or the guest's
-// projection is jittered. The 2D goes back on top afterwards, with its own
-// filter, as it doesn't move with the world.
+// Takes the world of the guest's picture, with its depth, apart from the 2D
+// drawn over it, enlarges the world with MetalFX's temporal scaler from it and
+// the pictures before, and puts the 2D back on top with its own filter.
+// Everything is encoded into the guest's command buffers, on its thread.
 class MetalSceneUpscaler {
  public:
-  struct Frame {
-    id<MTLTexture> scene;
-    // The one before, for what moves by itself.
-    id<MTLTexture> last_scene;
-    // 1 at the near end.
-    id<MTLTexture> depth;
-    // From a pixel and the depth there to those in the picture before, of the
-    // world and of what's held, without the jitter.
-    simd_float4x4 world_to_last;
-    simd_float4x4 held_to_last;
-    float held_depth;
-    // How far the picture was moved right and down, in its pixels.
-    simd_float2 jitter;
-    simd_float2 last_jitter;
-    // It doesn't follow the one before.
-    bool reset;
+  // Matrices are row by row: clip coordinate i is dot(row i, position). The
+  // picture's corners are at -1 and 1, and the depth is 1 at the near end.
+  struct View {
+    double camera[16];
+    // What's held in front of the camera has a projection of its own: its
+    // camera, and the 4x3 matrix that places it in the world.
+    bool has_held = false;
+    double held_camera[16];
+    double held_place[12];
+    // Depth from which on a pixel belongs to it.
+    float held_depth = 0.0f;
+    // A camera that jumps further than this was cut (0 = any distance).
+    float cut_distance = 0.0f;
+    // How far the projection was moved right and down, in pixels.
+    float jitter[2] = {};
+  };
+  // The guest's depth: a tiled 32bpp copy in memory with the depth in the upper
+  // 24 bits.
+  struct Depth {
+    MTL::Buffer* buffer;
+    uint32_t offset;
+    uint32_t pitch;
+    // 20e4 rather than fixed point.
+    bool is_float;
+    // xenos::Endian.
+    uint32_t endian;
+    // Of the picture in it, which can be smaller than the one it belongs to.
+    uint32_t width;
+    uint32_t height;
+    // 0 at the near plane.
+    bool is_reverse;
   };
 
   explicit MetalSceneUpscaler(MTL::Device* device);
@@ -47,17 +63,19 @@ class MetalSceneUpscaler {
 
   static bool IsSupported(MTL::Device* device);
 
-  // Whether pictures of this size can be enlarged now, and to what size. Making
-  // what it takes for another size takes a second or more, so that happens in
-  // the background. Until then, the size from before goes on if the guest's
-  // pictures are still as large, and it's false if they aren't.
-  bool Prepare(uint32_t width, uint32_t height, uint32_t& output_width,
-               uint32_t& output_height);
-
-  // The world at the size from Prepare, or nil if it can't. Two are used in
-  // turns, so the one from the call before stays.
-  id<MTLTexture> Upscale(id<MTLCommandBuffer> command_buffer,
-                         const Frame& frame);
+  // With the world drawn and the 2D not yet. packed_float is for a 7e3
+  // surface the guest shows as fixed point; otherwise color_scale is what the
+  // guest multiplies the colors by as it copies them out (5454082B).
+  bool TakeScene(MTL::ComputeCommandEncoder* encoder, MTL::Texture* surface,
+                 uint32_t width, uint32_t height, bool packed_float,
+                 float color_scale, const Depth& depth, const View& view);
+  // With the surface finished: enlarges it to about the output size, if any.
+  void FinishScene(MTL::CommandBuffer* command_buffer, MTL::Texture* surface,
+                   uint32_t output_width = 0, uint32_t output_height = 0);
+  // The enlarged picture of the last FinishScene, or nullptr.
+  MTL::Texture* enlarged() const;
+  // The next picture doesn't follow the last one taken.
+  void Forget();
 
  private:
   struct State;

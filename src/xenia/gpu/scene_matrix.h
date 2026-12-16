@@ -145,27 +145,6 @@ inline bool IsWholePicture(double width, double height, double picture_width,
           shape < 1.0);
 }
 
-// Where a camera stands.
-inline void EyeOf(const double* m, double* eye) {
-  const double* rows[] = {m, m + 4, m + 12};
-  double cross[3][3];
-  for (int i = 0; i < 3; ++i) {
-    const double* a = rows[(i + 1) % 3];
-    const double* b = rows[(i + 2) % 3];
-    for (int j = 0; j < 3; ++j) {
-      cross[i][j] =
-          a[(j + 1) % 3] * b[(j + 2) % 3] - a[(j + 2) % 3] * b[(j + 1) % 3];
-    }
-  }
-  const double volume = Dot(rows[0], cross[0]);
-  for (int j = 0; j < 3; ++j) {
-    eye[j] = 0.0;
-    for (int i = 0; i < 3 && volume; ++i) {
-      eye[j] -= rows[i][3] * cross[i][j] / volume;
-    }
-  }
-}
-
 // Whether two matrices to clip space are the same camera, but for rounding.
 inline bool Same(const double* a, const double* b) {
   // By row: they're in very different units.

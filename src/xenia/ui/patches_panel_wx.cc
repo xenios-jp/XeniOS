@@ -36,8 +36,9 @@ PatchesPanel::PatchesPanel(wxWindow* parent, EmulatorWindow* emulator_window,
     : wxPanel(parent, wxID_ANY), emulator_window_(emulator_window) {
   std::filesystem::path storage_path;
   if (emulator_window_ && emulator_window_->emulator()) {
+    // Switches are saved by file name in the patches folder (SaveSwitch).
     storage_path = emulator_window_->emulator()->patches_path() /
-                   xe::to_path(file.filename);
+                   xe::to_path(file.filename).filename();
   }
 
   editor_ = std::make_unique<patcher::PatchFileEditor>(file.toml_content,

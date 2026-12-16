@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -25,11 +26,16 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include "rapidjson/document.h"
+#include "rapidjson/stringbuffer.h"
+#include "rapidjson/writer.h"
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
@@ -45,6 +51,7 @@
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/trace_writer.h"
 #include "xenia/ui/ios/app/ios_lifecycle_audio_session.h"
+#include "xenia/ui/ios/app/ios_main_view_controller.h"
 #include "xenia/ui/ios/app/ios_window_layout.h"
 #include "xenia/ui/ios/app/windowed_app_context_ios.h"
 #include "xenia/ui/ios/game/ios_launch_status.h"
@@ -55,6 +62,7 @@
 #include "xenia/ui/ios/launcher/ios_game_library_store.h"
 #include "xenia/ui/ios/shared/ios_crash_reporting.h"
 #include "xenia/ui/ios/shared/ios_diagnostics.h"
+#include "xenia/ui/ios/shared/ios_diagnostics_outbox.h"
 #include "xenia/ui/ios/shared/ios_idle_timer.h"
 #include "xenia/ui/ios/shared/ios_live_social_bridge.h"
 #include "xenia/ui/ios/shared/ios_microphone.h"
@@ -147,6 +155,140 @@ std::string DisplayNameForPatchFile(const patcher::PatchSourceFile& bundled) {
   return patcher::PatchDisplayName(bundled);
 }
 
+
+std::filesystem::path PatchStatePath(const std::filesystem::path& storage_root, uint32_t title_id) {
+  char filename[16];
+  std::snprintf(filename, sizeof(filename), "%08X.json", title_id);
+  return storage_root / "patch_states" / filename;
+}
+
+void SavePatchStates(const std::filesystem::path& storage_root,
+                     const std::vector<patcher::PatchApplyState>& states) {
+  std::map<uint32_t, std::vector<const patcher::PatchApplyState*>> by_title;
+  for (const auto& state : states) {
+    by_title[state.title_id].push_back(&state);
+  }
+  for (const auto& [title_id, title_states] : by_title) {
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    writer.StartObject();
+    writer.Key("build_hash");
+    writer.Uint64(title_states.empty() ? 0 : title_states.front()->module_hash);
+    writer.Key("patches");
+    writer.StartArray();
+    for (const auto* state : title_states) {
+      writer.StartObject();
+      writer.Key("file");
+      writer.String(state->file.c_str());
+      writer.Key("patch");
+      writer.String(state->patch_name.c_str());
+      writer.Key("status");
+      switch (state->status) {
+        case patcher::PatchStatus::kOff:
+          writer.String("off");
+          break;
+        case patcher::PatchStatus::kApplied:
+          writer.String("applied");
+          break;
+        case patcher::PatchStatus::kNeedsUpdate:
+          writer.String("needs_update");
+          break;
+      }
+      writer.Key("reason");
+      writer.String(state->reason.c_str());
+      writer.Key("class");
+      writer.String(std::string(patcher::PatchFailureName(state->failure)).c_str());
+      writer.Key("wanted");
+      writer.Bool(state->wanted);
+      writer.Key("build");
+      writer.String(state->build.c_str());
+      writer.EndObject();
+    }
+    writer.EndArray();
+    writer.EndObject();
+    const auto path = PatchStatePath(storage_root, title_id);
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    if (ec) {
+      continue;
+    }
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    if (output) {
+      output.write(buffer.GetString(), static_cast<std::streamsize>(buffer.GetSize()));
+    }
+  }
+  // This record is created only after the user opted in. It contains no reason
+  // text or patch file names.
+  if (!xe_ios_online_features_enabled() || !xe_ios_share_diagnostics_enabled()) {
+    return;
+  }
+  NSMutableArray* unavailable = [NSMutableArray array];
+  for (const auto& state : states) {
+    if (state.status != patcher::PatchStatus::kNeedsUpdate || !state.wanted) {
+      continue;
+    }
+    [unavailable addObject:@{
+      @"patch" : [NSString stringWithUTF8String:state.patch_name.c_str()],
+      @"moduleHash" : [NSString
+          stringWithFormat:@"%016llX", static_cast<unsigned long long>(state.module_hash)],
+      @"build" : [NSString stringWithUTF8String:state.build.c_str()],
+      @"reasonClass" : [NSString
+          stringWithUTF8String:std::string(patcher::PatchFailureName(state.failure)).c_str()]
+    }];
+  }
+  if (unavailable.count) {
+    xe_ios_diagnostics_enqueue(@"patches", @{@"patches" : unavailable});
+  }
+}
+
+std::vector<patcher::PatchApplyState> LoadPatchStates(const std::filesystem::path& storage_root,
+                                                      uint32_t title_id) {
+  std::ifstream input(PatchStatePath(storage_root, title_id), std::ios::binary);
+  if (!input) {
+    return {};
+  }
+  std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+  rapidjson::Document document;
+  document.Parse(json.data(), json.size());
+  if (!document.IsObject() || !document.HasMember("patches") || !document["patches"].IsArray()) {
+    return {};
+  }
+  std::vector<patcher::PatchApplyState> states;
+  const uint64_t module_hash = document.HasMember("build_hash") && document["build_hash"].IsUint64()
+                                   ? document["build_hash"].GetUint64()
+                                   : 0;
+  for (const auto& item : document["patches"].GetArray()) {
+    if (!item.IsObject()) {
+      continue;
+    }
+    patcher::PatchApplyState state;
+    state.title_id = title_id;
+    state.module_hash = module_hash;
+    auto get_string = [&](const char* key, std::string* value) {
+      if (item.HasMember(key) && item[key].IsString()) {
+        *value = item[key].GetString();
+      }
+    };
+    get_string("file", &state.file);
+    get_string("patch", &state.patch_name);
+    get_string("reason", &state.reason);
+    std::string failure;
+    get_string("class", &failure);
+    state.failure = patcher::PatchFailureFromName(failure);
+    get_string("build", &state.build);
+    state.wanted = item.HasMember("wanted") && item["wanted"].IsBool() && item["wanted"].GetBool();
+    if (item.HasMember("status") && item["status"].IsString()) {
+      const std::string_view status(item["status"].GetString(), item["status"].GetStringLength());
+      if (status == "applied") {
+        state.status = patcher::PatchStatus::kApplied;
+      } else if (status == "needs_update") {
+        state.status = patcher::PatchStatus::kNeedsUpdate;
+      }
+    }
+    states.push_back(std::move(state));
+  }
+  return states;
+}
 
 // The Documents patches folder, where Files shows the user's own patch files and the patch
 // switches write theirs, in the bundle's layout (<game>.patch.toml). A copy of a bundled game, or
@@ -433,6 +575,7 @@ class EmulatorAppIOS final : public xe::ui::WindowedApp {
 
  private:
   static constexpr size_t kZOrderHidInput = 128;
+  std::function<void(const std::vector<patcher::PatchApplyState>&)> patch_state_handler_;
 
   explicit EmulatorAppIOS(xe::ui::WindowedAppContext& app_context)
       : xe::ui::WindowedApp(app_context, "xenia") {}
@@ -649,6 +792,68 @@ bool EmulatorAppIOS::OnInitialize() {
 
   // Create the emulator instance.
   emulator_ = std::make_unique<Emulator>("", storage_root, content_root, cache_root);
+  // Emulator::Setup gives it to every patcher it makes: a title's relaunch or reset (ResetTitle,
+  // after every game) makes a new one without returning here.
+  patch_state_handler_ = [this, storage_root](const std::vector<patcher::PatchApplyState>& states) {
+    SavePatchStates(storage_root, states);
+    // A patch is missing only if no file's copy of it applied: a game's
+    // campaign and multiplayer files can both have one, and only the
+    // running executable's applies.
+    std::set<std::string> applied;
+    for (const auto& state : states) {
+      if (state.status == patcher::PatchStatus::kApplied) {
+        applied.insert(state.patch_name);
+      }
+    }
+    std::map<std::pair<uint32_t, uint64_t>, std::vector<std::string>> unavailable;
+    for (const auto& state : states) {
+      if (state.status == patcher::PatchStatus::kNeedsUpdate && state.wanted &&
+          !applied.contains(state.patch_name)) {
+        auto& names = unavailable[{state.title_id, state.module_hash}];
+        if (std::find(names.begin(), names.end(), state.patch_name) == names.end()) {
+          names.push_back(state.patch_name);
+        }
+      }
+    }
+    for (auto& [key, names] : unavailable) {
+      if (!key.first || !key.second) {
+        continue;
+      }
+      char notice_key[64];
+      std::snprintf(notice_key, sizeof(notice_key), "XeniaPatchNotice_%08X_%016llX", key.first,
+                    static_cast<unsigned long long>(key.second));
+      NSString* notice_defaults_key = [NSString stringWithUTF8String:notice_key];
+      NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
+      if ([defaults boolForKey:notice_defaults_key]) {
+        continue;
+      }
+      [defaults setBool:YES forKey:notice_defaults_key];
+      // The running game's own name; a patch file's may be another build's.
+      std::string game_name = emulator_ ? emulator_->title_name() : std::string();
+      if (game_name.empty()) {
+        game_name = "this game";
+      }
+      std::string patch_names;
+      for (size_t i = 0; i < names.size(); ++i) {
+        if (i) {
+          patch_names += i + 1 == names.size() ? " and " : ", ";
+        }
+        patch_names += names[i];
+      }
+      NSString* verb = names.size() == 1 ? @"isn't" : @"aren't";
+      NSString* ending = names.size() == 1 ? @"it." : @"them.";
+      NSString* message = [NSString
+          stringWithFormat:@"%@ %@ available for this version of %@ yet; the game runs without %@",
+                           [NSString stringWithUTF8String:patch_names.c_str()], verb,
+                           [NSString stringWithUTF8String:game_name.c_str()], ending];
+      dispatch_async(dispatch_get_main_queue(), ^{
+        auto& context = static_cast<ui::IOSWindowedAppContext&>(app_context());
+        XeniaViewController* controller = (XeniaViewController*)context.view_controller();
+        [controller showStatusToast:message style:XeniaIOSStatusToastStyleInfo];
+      });
+    }
+  };
+  emulator_->SetPatchStateHandler(patch_state_handler_);
   emulator_->SetDisplayAspect(display_aspect_);
   emulator_->on_fill_aspect_changed.AddListener([this](double) {
     // The view's frame follows the ratio the title draws at.
@@ -1658,6 +1863,47 @@ bool EmulatorAppIOS::OnInitialize() {
     summaries.reserve(patch_files.size());
     for (const auto& patch_file : patch_files) {
       summaries.push_back(BuildIOSPatchFileSummary(patch_file));
+    }
+    // The patcher reports one outcome per file and patch name. Attach the
+    // current title's outcomes to the saved switches shown in this sheet.
+    {
+      auto states = LoadPatchStates(storage_root, title_id);
+      if (emulator_ && emulator_->patcher()) {
+        auto live_states = emulator_->patcher()->PatchStates();
+        if (std::any_of(live_states.begin(), live_states.end(),
+                        [&](const auto& state) { return state.title_id == title_id; })) {
+          states = std::move(live_states);
+        }
+      }
+      for (auto& file : summaries) {
+        for (const auto& state : states) {
+          if (state.title_id == title_id && state.file == file.filename && state.module_hash) {
+            file.module_hash = state.module_hash;
+            file.build = state.build;
+            break;
+          }
+        }
+        for (auto& patch : file.patches) {
+          for (const auto& state : states) {
+            if (state.title_id != title_id || state.file != file.filename ||
+                state.patch_name != patch.name) {
+              continue;
+            }
+            switch (state.status) {
+              case patcher::PatchStatus::kApplied:
+                patch.apply_status = "applied";
+                break;
+              case patcher::PatchStatus::kNeedsUpdate:
+                patch.apply_status = "needs_update";
+                patch.apply_reason = state.reason;
+                break;
+              case patcher::PatchStatus::kOff:
+                break;
+            }
+            break;
+          }
+        }
+      }
     }
     std::sort(summaries.begin(), summaries.end(),
               [](const ui::IOSPatchFileSummary& a, const ui::IOSPatchFileSummary& b) {

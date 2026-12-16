@@ -274,6 +274,14 @@ Emulator::Emulator(const std::filesystem::path& command_line,
 #endif
 }
 
+void Emulator::SetPatchStateHandler(
+    std::function<void(const std::vector<patcher::PatchApplyState>&)> handler) {
+  patch_state_handler_ = std::move(handler);
+  if (patcher_) {
+    patcher_->SetPatchStateHandler(patch_state_handler_);
+  }
+}
+
 void Emulator::SetDisplayAspect(double aspect) {
   display_aspect_ = aspect;
   if (patcher_) {
@@ -546,6 +554,9 @@ X_STATUS Emulator::Setup(
   patcher_delegate_ = std::make_unique<PatcherDelegate>(this);
   patcher_->SetDelegate(patcher_delegate_.get());
   patcher_->SetDisplayAspect(display_aspect_);
+  if (patch_state_handler_) {
+    patcher_->SetPatchStateHandler(patch_state_handler_);
+  }
 
   XELOGI("{}: Initializing Kernel...", __func__);
   // Shared kernel state.

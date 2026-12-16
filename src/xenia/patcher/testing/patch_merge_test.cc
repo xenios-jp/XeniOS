@@ -193,24 +193,42 @@ bool SwitchOf(const std::filesystem::path& dir, std::string_view patch) {
   return false;
 }
 
-TEST_CASE("A newer shipped file wins over an older saved copy", "[patcher]") {
-  // The copy a build saved when the user flipped HDR on: the shipped file of
-  // that day, with HDR's switch changed.
-  const std::string saved = std::string(kHeader) +
-                            Patch("Fill Screen", true, 1) +
-                            Patch("HDR", true, 1);
-  // The next release ships new code for both patches and a new patch.
-  const std::string shipped =
-      std::string(kHeader) + Patch("Fill Screen", true, 2) +
-      Patch("HDR", false, 2) + Patch("Boot Logos", true, 2);
-  const std::string merged = Merge(shipped, saved, true);
-  // The shipped code and patches, in the shipped order, with the user's HDR
-  // choice.
-  CHECK(Patches(merged) ==
-        Enabled{{"Fill Screen", true}, {"HDR", true}, {"Boot Logos", true}});
-  CHECK(Value(merged, "Fill Screen") == 2);
-  CHECK(Value(merged, "HDR") == 2);
-  CHECK(Value(merged, "Boot Logos") == 2);
+TEST_CASE("A switch is the user's, over whichever file is used", "[patcher]") {
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / "xenia-patch-switch-test";
+  std::filesystem::remove_all(dir);
+  // The shipped file, with no switches saved: its own.
+  REQUIRE(SwitchOf(dir, "Fill Screen"));
+  REQUIRE_FALSE(SwitchOf(dir, "No motion blur"));
+  // Flipped: saved apart from the file, so the file the app carries (a newer
+  // one after an update) is still used, with the switch over it.
+  REQUIRE(
+      xe::patcher::SaveSwitch(dir, "halo_3.patch.toml", "Fill Screen", false));
+  REQUIRE(xe::patcher::SaveSwitch(dir, "halo_3.patch.toml", "No motion blur",
+                                  true));
+  CHECK_FALSE(SwitchOf(dir, "Fill Screen"));
+  CHECK(SwitchOf(dir, "No motion blur"));
+  CHECK(std::filesystem::exists(dir / "switches.toml"));
+  CHECK_FALSE(std::filesystem::exists(dir / "halo_3"));
+  // A file of the same name in the folder is used whole, the switches over
+  // it too.
+  std::filesystem::create_directories(dir / "halo_3");
+  {
+    std::ofstream out(dir / "halo_3" / "halo_3.patch.toml");
+    out << "title_name = \"Halo 3\"\ntitle_ids = [\"4D5307E6\"]\n"
+           "hash = \"0123456789ABCDEF\"\n\n[[patch]]\n    name = \"Mine\"\n"
+           "    is_enabled = false\n    [[patch.be32]]\n"
+           "    address = 0x82000000\n    value = 1\n\n[[patch]]\n"
+           "    name = \"No motion blur\"\n    is_enabled = false\n"
+           "    [[patch.be32]]\n    address = 0x82000004\n    value = 2\n";
+  }
+  const auto files = xe::patcher::EnumeratePatchesForTitle(dir, 0x4D5307E6);
+  REQUIRE(files.size() == 1);
+  CHECK(files[0].entry.patch_info.size() == 2);
+  CHECK(files[0].in_folder);
+  CHECK_FALSE(SwitchOf(dir, "Mine"));
+  CHECK(SwitchOf(dir, "No motion blur"));
+  std::filesystem::remove_all(dir);
 }
 
 }  // namespace

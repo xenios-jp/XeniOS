@@ -254,6 +254,11 @@ class Emulator {
   kernel::KernelState* kernel_state() const { return kernel_state_.get(); }
 
   patcher::Patcher* patcher() const { return patcher_.get(); }
+  // Given to every patcher Setup makes, so it outlives the patcher a title's
+  // relaunch or reset replaces (Patcher::SetPatchStateHandler).
+  void SetPatchStateHandler(
+      std::function<void(const std::vector<patcher::PatchApplyState>&)>
+          handler);
 
   // Width / height of the area the game is shown in (window, screen or view).
   // Call it whenever that changes; screen-fill patches follow it.
@@ -722,6 +727,8 @@ class Emulator {
   class PatcherDelegate;
   std::unique_ptr<patcher::Patcher::Delegate> patcher_delegate_;
   std::unique_ptr<patcher::Patcher> patcher_;
+  std::function<void(const std::vector<patcher::PatchApplyState>&)>
+      patch_state_handler_;
   double display_aspect_ = 0.0;
   std::unique_ptr<patcher::PluginLoader> plugin_loader_;
 

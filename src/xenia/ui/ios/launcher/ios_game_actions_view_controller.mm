@@ -9,10 +9,12 @@
 
 #import "xenia/ui/ios/launcher/ios_game_actions_view_controller.h"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "xenia/patcher/patch_db.h"
 #import "xenia/ui/ios/app/windowed_app_context_ios.h"
 #import "xenia/ui/ios/launcher/ios_compat_data.h"
 #import "xenia/ui/ios/launcher/ios_content_management.h"
@@ -91,6 +93,10 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
 @property(nonatomic, assign) BOOL destructive;
 // It opens a page of its own, so it has a chevron.
 @property(nonatomic, assign) BOOL opensPage;
+// It leaves the app (a web page), so it has an arrow out.
+@property(nonatomic, assign) BOOL opensLink;
+// A tap copies what it shows (its handler does), so it has a copy symbol.
+@property(nonatomic, assign) BOOL copies;
 // A tap, or a switch flipped (|on| is already the new state).
 @property(nonatomic, copy) void (^handler)(XeniaGameRowChild* child, UIView* source);
 // Swiping it away: the swipe action's title and what it does.
@@ -143,6 +149,12 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   // Each patch with the file it comes from, read when Patches first opens.
   std::vector<std::pair<std::string, xe::ui::IOSPatchEntrySummary>> patches_;
   BOOL patches_loaded_;
+  // The version the patches were last applied to (0 before the game ran), its name in the
+  // file if the file knows it, and the patches that were wanted but are not for it.
+  uint64_t module_hash_;
+  std::string build_;
+  std::string patch_title_name_;
+  std::vector<std::string> unavailable_;
   BOOL shows_rows_only_;
   // The rows open under each heading that is open, by action.
   NSMutableDictionary<NSNumber*, NSArray<XeniaGameRowChild*>*>* shown_children_;
@@ -747,10 +759,23 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
 
 - (void)loadPatches {
   patches_.clear();
+  module_hash_ = 0;
+  build_.clear();
+  patch_title_name_.clear();
+  unavailable_.clear();
   if (app_context_ && title_id_) {
     for (const auto& file : app_context_->ListPatchFiles(title_id_)) {
+      if (!module_hash_ && file.module_hash) {
+        module_hash_ = file.module_hash;
+        build_ = file.build;
+        patch_title_name_ = file.title_name;
+      }
       for (const auto& patch : file.patches) {
         patches_.emplace_back(file.filename, patch);
+        if (patch.apply_status == "needs_update" &&
+            std::find(unavailable_.begin(), unavailable_.end(), patch.name) == unavailable_.end()) {
+          unavailable_.push_back(patch.name);
+        }
       }
     }
   }
@@ -934,6 +959,63 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   }
 }
 
+// The version the patches were last applied to, with a button that copies its hash; and when a
+// patch the player wants is not for it, a way to ask for one.
+- (NSArray<XeniaGameRowChild*>*)versionChildren {
+  NSMutableArray<XeniaGameRowChild*>* children = [NSMutableArray array];
+  NSString* hash =
+      [NSString stringWithFormat:@"%016llX", static_cast<unsigned long long>(module_hash_)];
+  XeniaGameRowChild* version = [self
+      newChild:XeniaGameRowChildKindInfo
+         title:NSLocalizedString(@"Game version", @"game page: under Patches, the version row")
+        detail:build_.empty() ? hash
+                              : [NSString stringWithFormat:@"%@ · %@", ToNSString(build_), hash]];
+  version.copies = YES;
+  version.handler = ^(XeniaGameRowChild* __unused child, UIView* __unused source) {
+    [UIPasteboard generalPasteboard].string = hash;
+    UIAccessibilityPostNotification(
+        UIAccessibilityAnnouncementNotification,
+        NSLocalizedString(@"Copied", @"game page: announced after copying the game version"));
+  };
+  [children addObject:version];
+  if (unavailable_.empty()) {
+    return children;
+  }
+  XeniaGameRowChild* support = [self
+      newChild:XeniaGameRowChildKindButton
+         title:NSLocalizedString(@"Ask for Support", @"game page: under Patches")
+        detail:unavailable_.size() == 1
+                   ? NSLocalizedString(@"1 patch is not for this version. Opens a GitHub issue "
+                                       @"with the game, its title ID and version, and that "
+                                       @"patch's name; nothing else.",
+                                       @"game page: under Ask for Support")
+                   : [NSString stringWithFormat:NSLocalizedString(
+                                                    @"%zu patches are not for this version. Opens "
+                                                    @"a GitHub issue with the game, its title ID "
+                                                    @"and version, and those patches' names; "
+                                                    @"nothing else.",
+                                                    @"game page: under Ask for Support"),
+                                                unavailable_.size()]];
+  support.opensLink = YES;
+  __unsafe_unretained XeniaIOSGameActionsViewController* unsafe_self = self;
+  support.handler = ^(XeniaGameRowChild* __unused child, UIView* __unused source) {
+    [unsafe_self askForSupport];
+  };
+  [children addObject:support];
+  return children;
+}
+
+- (void)askForSupport {
+  const std::string title_name =
+      patch_title_name_.empty() ? std::string(game_title_.UTF8String ?: "") : patch_title_name_;
+  NSURL* link =
+      [NSURL URLWithString:ToNSString(xe::patcher::VersionSupportURL(
+                               title_name, title_id_, module_hash_, build_, unavailable_))];
+  if (link) {
+    [[UIApplication sharedApplication] openURL:link options:@{} completionHandler:nil];
+  }
+}
+
 - (XeniaGameRowChild*)newChild:(XeniaGameRowChildKind)kind
                          title:(NSString*)title
                         detail:(NSString*)detail {
@@ -963,12 +1045,20 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
                                                @"game page: under Patches")]];
         break;
       }
+      if (module_hash_) {
+        [children addObjectsFromArray:[self versionChildren]];
+      }
       for (size_t i = 0; i < patches_.size(); ++i) {
         const auto& patch = patches_[i].second;
-        XeniaGameRowChild* child =
-            [self newChild:XeniaGameRowChildKindSwitch
-                     title:XeniaPatchDisplayName(patch)
-                    detail:patch.description.empty() ? nil : ToNSString(patch.description)];
+        // Only what went wrong; "Applied" under every switch that is on says nothing new.
+        NSString* state = patch.apply_status == "applied" ? nil : XeniaPatchStateText(patch);
+        NSString* detail = patch.description.empty() ? nil : ToNSString(patch.description);
+        if (state) {
+          detail = detail ? [NSString stringWithFormat:@"%@\n%@", state, detail] : state;
+        }
+        XeniaGameRowChild* child = [self newChild:XeniaGameRowChildKindSwitch
+                                            title:XeniaPatchDisplayName(patch)
+                                           detail:detail];
         child.on = patch.is_enabled;
         child.handler = ^(XeniaGameRowChild* toggled, UIView* __unused source) {
           [unsafe_self setPatch:i enabled:toggled.on];
@@ -1168,13 +1258,14 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
     content.secondaryTextProperties.color = [XeniaTheme textSecondary];
     content.secondaryTextProperties.font =
         xe_scaled_system_font(UIFontTextStyleSubheadline, 14.0, UIFontWeightRegular);
-    content.secondaryTextProperties.numberOfLines = 3;
+    content.secondaryTextProperties.numberOfLines = 0;
     content.textToSecondaryTextVerticalPadding = 2.0;
   }
   cell.contentConfiguration = content;
   cell.accessoryView = nil;
   cell.accessoryType = UITableViewCellAccessoryNone;
   cell.tintColor = [XeniaTheme accent];
+  cell.accessibilityHint = nil;
   switch (child.kind) {
     case XeniaGameRowChildKindSwitch: {
       UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
@@ -1197,13 +1288,28 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   if (child.opensPage) {
     cell.accessoryView = [self newChevron];
   }
-  cell.selectionStyle = child.kind == XeniaGameRowChildKindInfo
+  if (child.opensLink) {
+    UIImageView* arrow = [[[UIImageView alloc]
+        initWithImage:[UIImage systemImageNamed:@"arrow.up.right"]] autorelease];
+    arrow.tintColor = [XeniaTheme textSecondary];
+    cell.accessoryView = arrow;
+  }
+  if (child.copies) {
+    UIImageView* copy =
+        [[[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"doc.on.doc"]] autorelease];
+    copy.tintColor = [XeniaTheme accent];
+    cell.accessoryView = copy;
+    cell.accessibilityHint =
+        NSLocalizedString(@"Copies it.", @"game page: accessibility hint of a row a tap copies");
+  }
+  cell.selectionStyle = child.kind == XeniaGameRowChildKindInfo && !child.copies
                             ? UITableViewCellSelectionStyleNone
                             : UITableViewCellSelectionStyleDefault;
   cell.accessibilityTraits =
-      (child.kind == XeniaGameRowChildKindInfo ? UIAccessibilityTraitStaticText
+      (child.kind == XeniaGameRowChildKindInfo && !child.copies ? UIAccessibilityTraitStaticText
                                                                 : UIAccessibilityTraitButton) |
-      (child.kind == XeniaGameRowChildKindCheck && child.on ? UIAccessibilityTraitSelected : 0);
+      (child.kind == XeniaGameRowChildKindCheck && child.on ? UIAccessibilityTraitSelected : 0) |
+      (child.opensLink ? UIAccessibilityTraitLink : 0);
 }
 
 - (UIImageView*)newChevron {
@@ -1508,6 +1614,9 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
     UITableViewCell* cell = [tableView cellForRowAtIndexPath:indexPath];
     switch (child.kind) {
       case XeniaGameRowChildKindInfo:
+        if (child.copies && child.handler) {
+          child.handler(child, cell ?: tableView);
+        }
         break;
       case XeniaGameRowChildKindSwitch: {
         // The whole row flips its switch.

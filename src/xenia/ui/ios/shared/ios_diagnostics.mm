@@ -471,17 +471,16 @@ void RunDebugTriggers() {
 + (NSString*)message {
   return NSLocalizedString(
       @"This is off unless you turn it on.\n\n"
-      @"If you share, XeniOS sends a report when the app or a game crashes, and a summary of "
-      @"each play session: the game's title ID, your device model, the iOS and XeniOS "
-      @"versions, frame rate, load time, shader compiles, GPU errors, temperature, Low Power "
-      @"Mode, memory use and the settings you changed. A crash report also holds where the "
-      @"app stopped and the system's description of the crash. It also sends GPU Lab's timing "
-      @"of one frame every 5 minutes of play, pass by pass (sizes, formats, draw counts and GPU "
-      @"time, never pictures), at most 12 frames per game a day; GPU Lab has its own switch for "
-      @"it. This is how crashes and slow games get found and fixed.\n\n"
-      @"It doesn't include your name, Apple Account, files or file names. The server doesn't "
-      @"keep your IP address. Crash reports and session summaries are deleted after 90 days "
-      @"and frame timings after 30; daily totals per game and device model are kept.\n\n"
+      @"If you share, XeniOS sends a report when the app or a game crashes (where it stopped and "
+      @"the system's description of the crash) and a summary of each play session: the game's "
+      @"title ID, your device model, the iOS and XeniOS versions, performance figures (frame "
+      @"rate, load time, shader compiles, GPU errors, temperature, Low Power Mode, memory use), "
+      @"the settings you changed, and any patch that could not be applied (its name, the game's "
+      @"version and why). Every 5 minutes of play it also times how long one frame takes to "
+      @"draw, step by step, to show what slows a game down: numbers only, never pictures.\n\n"
+      @"It doesn't include your name, Apple Account, files or file names, and the server doesn't "
+      @"keep your IP address. Reports are deleted after 90 days and frame timings after 30; daily "
+      @"totals per game and device model are kept.\n\n"
       @"You can change this any time in Settings > Privacy.",
       @"Diagnostics question: what sharing sends and keeps");
 }

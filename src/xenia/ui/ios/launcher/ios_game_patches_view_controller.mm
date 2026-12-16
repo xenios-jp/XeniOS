@@ -34,6 +34,25 @@ NSString* PatchDisplayName(const std::string& name) {
 
 }  // namespace
 
+NSString* XeniaPatchStateText(const xe::ui::IOSPatchEntrySummary& patch) {
+  if (patch.apply_status == "needs_update") {
+    // Another version's patch has nothing more to say; a patch that didn't
+    // fit this version says where.
+    return patch.apply_reason.empty() ||
+                   patch.apply_reason == "no version of this patch for this version of the game"
+               ? NSLocalizedString(@"Not for your version of the game",
+                                   @"game patches view controller: patch state")
+               : [NSString stringWithFormat:NSLocalizedString(
+                                                @"Not for your version of the game — %@",
+                                                @"game patches view controller: patch state"),
+                                            ToNSString(patch.apply_reason)];
+  }
+  if (patch.apply_status == "applied") {
+    return NSLocalizedString(@"Applied", @"game patches view controller: patch state");
+  }
+  return nil;
+}
+
 NSString* XeniaPatchDisplayName(const xe::ui::IOSPatchEntrySummary& patch) {
   if (patch.name.empty()) {
     return [NSString
@@ -73,6 +92,18 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
                                                                     UIFontWeightRegular),
                         NSForegroundColorAttributeName : [XeniaTheme textMuted],
                       }] autorelease]];
+  }
+  if (NSString* state = XeniaPatchStateText(patch)) {
+    [text appendAttributedString:[[[NSAttributedString alloc]
+                                     initWithString:[NSString
+                                                        stringWithFormat:@"%@%@",
+                                                                         text.length ? @"\n" : @"",
+                                                                         state]
+                                         attributes:@{
+                                           NSFontAttributeName : xe_scaled_system_font(
+                                               UIFontTextStyleFootnote, 13.0, UIFontWeightRegular),
+                                           NSForegroundColorAttributeName : [XeniaTheme textMuted]
+                                         }] autorelease]];
   }
   return text;
 }
@@ -227,6 +258,8 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
 
   UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
   toggle.on = patch.is_enabled;
+  const bool needs_update = patch.apply_status == "needs_update";
+  toggle.enabled = !needs_update;
   [toggle addTarget:self
                 action:@selector(patchSwitchChanged:)
       forControlEvents:UIControlEventValueChanged];
@@ -236,6 +269,21 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
       toggle.on
           ? NSLocalizedString(@"Enabled", @"game patches view controller: accessibility value")
           : NSLocalizedString(@"Disabled", @"game patches view controller: accessibility value");
+  if (!patch.apply_status.empty()) {
+    NSString* state =
+        patch.apply_status == "applied"
+            ? NSLocalizedString(@"Applied", @"game patches view controller: patch state")
+        : needs_update ? NSLocalizedString(@"Not for your version of the game",
+                                           @"game patches view controller: patch state")
+                       : nil;
+    if (state) {
+      cell.accessibilityValue =
+          [NSString stringWithFormat:@"%@, %@", cell.accessibilityValue, state];
+    }
+  }
+  if (needs_update) {
+    cell.textLabel.textColor = [XeniaTheme textMuted];
+  }
   cell.accessibilityHint = NSLocalizedString(@"Toggles this patch for the next launch.",
                                              @"game patches view controller: accessibility hint");
   return cell;

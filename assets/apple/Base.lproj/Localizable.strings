@@ -286,6 +286,9 @@
 /* zar conversion coordinator: user-visible text */
 "%zu items" = "%zu items";
 
+/* game page: under Ask for Support */
+"%zu patches are not for this version. Opens a GitHub issue with the game, its title ID and version, and those patches' names; nothing else." = "%zu patches are not for this version. Opens a GitHub issue with the game, its title ID and version, and those patches' names; nothing else.";
+
 /* Toast text when several achievements unlock at once; %lu is the extra count */
 "+%lu more unlocked" = "+%lu more unlocked";
 
@@ -324,6 +327,9 @@
 
 /* In-game menu: System Link card */
 "1 other player, not connected yet" = "1 other player, not connected yet";
+
+/* game page: under Ask for Support */
+"1 patch is not for this version. Opens a GitHub issue with the game, its title ID and version, and that patch's name; nothing else." = "1 patch is not for this version. Opens a GitHub issue with the game, its title ID and version, and that patch's name; nothing else.";
 
 /* Public Games: count
    system link view controller: players in a game's public lobby */
@@ -674,6 +680,9 @@
    settings hub view controller: title */
 "Appearance" = "Appearance";
 
+/* game patches view controller: patch state */
+"Applied" = "Applied";
+
 /* Toast; %@ is the layout name */
 "Applied %@." = "Applied %@.";
 
@@ -712,6 +721,9 @@
 
 /* storage: kind */
 "Art, Logs and Other" = "Art, Logs and Other";
+
+/* game page: under Patches */
+"Ask for Support" = "Ask for Support";
 
 /* Friend link alert: malformed code */
 "Ask your friend to share their code again." = "Ask your friend to share their code again.";
@@ -1274,7 +1286,8 @@
 /* Shader compile indicator title while the device is too hot to keep building at full speed */
 "Cooling down" = "Cooling down";
 
-/* Online panel: after copying
+/* game page: announced after copying the game version
+   Online panel: after copying
    Recovery code sheet: row after copying */
 "Copied" = "Copied";
 
@@ -1283,6 +1296,9 @@
 
 /* Toast: launch URL copied */
 "Copied launch URL." = "Copied launch URL.";
+
+/* game page: accessibility hint of a row a tap copies */
+"Copies it." = "Copies it.";
 
 /* Add menu: subtitle of Import Copy */
 "Copies the game into XeniOS." = "Copies the game into XeniOS.";
@@ -2308,6 +2324,9 @@
 
 /* Title of the per-game touch layout picker */
 "Game Touch Layout" = "Game Touch Layout";
+
+/* game page: under Patches, the version row */
+"Game version" = "Game version";
 
 /* config view controller: title */
 "Game-Specific Settings" = "Game-Specific Settings";
@@ -3430,6 +3449,12 @@
 
 /* file transfer: user-visible text */
 "Not enough storage: need %1$@, have %2$@. Free up space on this device, or use Link Folder to play from the original location without copying." = "Not enough storage: need %1$@, have %2$@. Free up space on this device, or use Link Folder to play from the original location without copying.";
+
+/* game patches view controller: patch state */
+"Not for your version of the game" = "Not for your version of the game";
+
+/* game patches view controller: patch state */
+"Not for your version of the game — %@" = "Not for your version of the game — %@";
 
 /* storage: section */
 "Not in Your Library" = "Not in Your Library";
@@ -5545,7 +5570,7 @@
 "This is add-on content (DLC or a marketplace package), not a game. Install it from the game's Manage Content screen." = "This is add-on content (DLC or a marketplace package), not a game. Install it from the game's Manage Content screen.";
 
 /* Diagnostics question: what sharing sends and keeps */
-"This is off unless you turn it on.\n\nIf you share, XeniOS sends a report when the app or a game crashes, and a summary of each play session: the game's title ID, your device model, the iOS and XeniOS versions, frame rate, load time, shader compiles, GPU errors, temperature, Low Power Mode, memory use and the settings you changed. A crash report also holds where the app stopped and the system's description of the crash. It also sends GPU Lab's timing of one frame every 5 minutes of play, pass by pass (sizes, formats, draw counts and GPU time, never pictures), at most 12 frames per game a day; GPU Lab has its own switch for it. This is how crashes and slow games get found and fixed.\n\nIt doesn't include your name, Apple Account, files or file names. The server doesn't keep your IP address. Crash reports and session summaries are deleted after 90 days and frame timings after 30; daily totals per game and device model are kept.\n\nYou can change this any time in Settings > Privacy." = "This is off unless you turn it on.\n\nIf you share, XeniOS sends a report when the app or a game crashes, and a summary of each play session: the game's title ID, your device model, the iOS and XeniOS versions, frame rate, load time, shader compiles, GPU errors, temperature, Low Power Mode, memory use and the settings you changed. A crash report also holds where the app stopped and the system's description of the crash. It also sends GPU Lab's timing of one frame every 5 minutes of play, pass by pass (sizes, formats, draw counts and GPU time, never pictures), at most 12 frames per game a day; GPU Lab has its own switch for it. This is how crashes and slow games get found and fixed.\n\nIt doesn't include your name, Apple Account, files or file names. The server doesn't keep your IP address. Crash reports and session summaries are deleted after 90 days and frame timings after 30; daily totals per game and device model are kept.\n\nYou can change this any time in Settings > Privacy.";
+"This is off unless you turn it on.\n\nIf you share, XeniOS sends a report when the app or a game crashes (where it stopped and the system's description of the crash) and a summary of each play session: the game's title ID, your device model, the iOS and XeniOS versions, performance figures (frame rate, load time, shader compiles, GPU errors, temperature, Low Power Mode, memory use), the settings you changed, and any patch that could not be applied (its name, the game's version and why). Every 5 minutes of play it also times how long one frame takes to draw, step by step, to show what slows a game down: numbers only, never pictures.\n\nIt doesn't include your name, Apple Account, files or file names, and the server doesn't keep your IP address. Reports are deleted after 90 days and frame timings after 30; daily totals per game and device model are kept.\n\nYou can change this any time in Settings > Privacy." = "This is off unless you turn it on.\n\nIf you share, XeniOS sends a report when the app or a game crashes (where it stopped and the system's description of the crash) and a summary of each play session: the game's title ID, your device model, the iOS and XeniOS versions, performance figures (frame rate, load time, shader compiles, GPU errors, temperature, Low Power Mode, memory use), the settings you changed, and any patch that could not be applied (its name, the game's version and why). Every 5 minutes of play it also times how long one frame takes to draw, step by step, to show what slows a game down: numbers only, never pictures.\n\nIt doesn't include your name, Apple Account, files or file names, and the server doesn't keep your IP address. Reports are deleted after 90 days and frame timings after 30; daily totals per game and device model are kept.\n\nYou can change this any time in Settings > Privacy.";
 
 /* Launch screen note: a launch step is slow */
 "This is taking longer than usual." = "This is taking longer than usual.";

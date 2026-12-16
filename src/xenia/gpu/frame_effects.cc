@@ -14,7 +14,6 @@
 
 #include "third_party/fmt/include/fmt/format.h"
 #include "third_party/tomlplusplus/include/toml++/toml.hpp"
-#include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 
 namespace xe {

@@ -11,6 +11,7 @@
 #define XENIA_UI_IOS_MAIN_VIEW_CONTROLLER_H_
 
 #import <UIKit/UIKit.h>
+#import "xenia/ui/ios/shared/ios_status_toast.h"
 
 #include <cstdint>
 
@@ -42,6 +43,7 @@ class IOSWindowedAppContext;
 
 - (void)refreshSignedInProfileUI;
 - (void)showLauncherOverlay;
+- (void)showStatusToast:(NSString*)message style:(XeniaIOSStatusToastStyle)style;
 - (void)presentSystemSigninPromptForUserIndex:(uint32_t)user_index
                                   usersNeeded:(uint32_t)users_needed
                                    completion:(void (^)(BOOL success))completion;

@@ -7,7 +7,7 @@
  ******************************************************************************
  */
 
-#include "xenia/patcher/patch_asm.h"
+#include "xenia/patcher/patch_db.h"
 
 #include <bit>
 #include <cmath>
@@ -102,17 +102,17 @@ Place ParsePlace(const std::string& text, const Labels& labels = {},
              : Place{block.base, block.off + label->second + place.off};
 }
 
-bool IsHex(char c) { return std::isxdigit(uint8_t(c)) != 0; }
-
-// A number, the same rule as the repository's ppc.py: decimal (at most 10
-// digits) or 0x hex (at most 8), optionally negative, no larger than
-// 0xFFFFFFFF either way.
-constexpr int64_t kMaxNumber = 0xFFFFFFFF;
-std::optional<int64_t> ParseInt(std::string_view text) {
-  text = Trim(text);
-  const bool negative = text.starts_with('-');
-  if (negative) {
-    text.remove_prefix(1);
+uint32_t Reg(char kind, const std::string& text) {
+  static const std::regex kReg("(r|f|cr)([0-9]+)");
+  std::smatch m;
+  const std::string t = Strip(text);
+  if (!std::regex_match(t, m, kReg) ||
+      m.str(1)[0] != (kind == 'c' ? 'c' : kind)) {
+    Fail(fmt::format("expected a {}: {}",
+                     kind == 'r'   ? "register"
+                     : kind == 'f' ? "float register"
+                                   : "cr field",
+                     text));
   }
   if (m[2].length() > 2 || std::stoi(m[2]) > (kind == 'c' ? 7 : 31)) {
     Fail("no register " + text);
@@ -130,94 +130,11 @@ uint32_t Put(std::string_view name, int64_t v) {
   return (uint32_t(v) & ((1u << f.width) - 1)) << f.shift;
 }
 
-uint32_t Register(char kind, std::string_view raw) {
-  const std::string_view text = Trim(raw);
-  const std::string_view prefix = kind == 'r' ? "r" : kind == 'f' ? "f" : "cr";
-  const char* what = kind == 'r'   ? "register"
-                     : kind == 'f' ? "float register"
-                                   : "cr field";
-  if (!text.starts_with(prefix) || text.size() == prefix.size() ||
-      !std::ranges::all_of(text.substr(prefix.size()),
-                           [](char c) { return std::isdigit(uint8_t(c)); }) ||
-      (kind == 'c' && text.size() != 3)) {
-    throw AsmError{fmt::format("expected a {}: {}", what, text)};
-  }
-  uint64_t number = 0;
-  for (char c : text.substr(prefix.size())) {
-    number = std::min<uint64_t>(number * 10 + (c - '0'), 1000);
-  }
-  if (number > (kind == 'c' ? 7u : 31u)) {
-    throw AsmError{fmt::format("no register {}", text)};
-  }
-  return uint32_t(number);
-}
-
-int64_t InRange(int64_t value, int64_t lo, int64_t hi, std::string_view what) {
-  if (value < lo || value > hi) {
-    throw AsmError{fmt::format("{} {} out of range", what, value)};
-  }
-  return value;
-}
-
-// "ha(x)" or "lo(x)": which, and x.
-std::optional<std::pair<std::string, std::string>> Half(const std::string& t) {
-  if (t.size() > 4 && (t.starts_with("ha(") || t.starts_with("lo(")) &&
-      t.back() == ')') {
-    return std::pair{t.substr(0, 2), t.substr(3, t.size() - 4)};
-  }
-  return std::nullopt;
-}
-
-std::vector<std::string> SplitOperands(std::string_view text) {
-  std::vector<std::string> out;
-  int depth = 0;
-  std::string current;
-  for (char c : text) {
-    if (c == '(') {
-      ++depth;
-    } else if (c == ')') {
-      --depth;
-    }
-    if (c == ',' && depth == 0) {
-      out.emplace_back(Trim(current));
-      current.clear();
-    } else {
-      current += c;
-    }
-  }
-  if (!Trim(current).empty()) {
-    out.emplace_back(Trim(current));
-  }
-  return out;
-}
-
-std::vector<std::string> Words(std::string_view text) {
-  std::vector<std::string> out;
-  size_t i = 0;
-  while (i < text.size()) {
-    while (i < text.size() && text[i] == ' ') {
-      ++i;
-    }
-    size_t j = i;
-    while (j < text.size() && text[j] != ' ') {
-      ++j;
-    }
-    if (j > i) {
-      out.emplace_back(text.substr(i, j - i));
-    }
-    i = j;
-  }
-  return out;
-}
-
-AsmWord Encode(const Spelling& spelling, const std::vector<std::string>& args,
-               const AsmPlace& pc, const std::map<std::string, int64_t>& labels,
-               const AsmPlace& block) {
-  std::vector<std::string> ops = Words(spelling.operands);
-  size_t required = 0;
-  for (const std::string& op : ops) {
-    required += !op.ends_with('?');
-  }
+Word EncodeOne(const Spelling& s, const std::vector<std::string>& args,
+               const Place& pc, const Labels& labels, const Place& start) {
+  std::vector<std::string> ops(std::begin(s.ops), std::ranges::find(s.ops, ""));
+  const size_t required = std::ranges::count_if(
+      ops, [](const std::string& op) { return !op.ends_with('?'); });
   if (args.size() < required || args.size() > ops.size()) {
     Fail(fmt::format(
         "{} takes {} operand(s){}", s.name, required,

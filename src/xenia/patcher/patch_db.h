@@ -381,11 +381,13 @@ std::string PatchDisplayName(const PatchSourceFile& file);
 // is_enabled = false so that emulators without aspect_auto leave it off.
 bool IsPatchSwitchOn(const PatchInfoEntry& patch);
 
-// Turns the switch of the |patch_index|th [[patch]] of a file's |lines| on or
-// off: aspect_auto for a patch that has it, else is_enabled. False when the
-// file has no such patch.
-bool SetPatchSwitch(std::vector<std::string>& lines, size_t patch_index,
-                    bool on);
+// Saves the user's switch of the patches named |patch| of |file| ("halo_3.
+// patch.toml") in switches.toml in |patches_dir|, by file and patch name.
+bool SaveSwitch(const std::filesystem::path& patches_dir, std::string_view file,
+                std::string_view patch, bool on);
+
+// [[patch.asm]] blocks to [[patch.be32]] entries, as game-patches' tools do.
+bool ExpandAsmBlocks(toml::table& patch, std::string* error);
 
 }  // namespace patcher
 }  // namespace xe

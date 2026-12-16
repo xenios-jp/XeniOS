@@ -330,6 +330,96 @@ TEST_CASE("Patches apply whole or not at all, per build", "[patcher]") {
   CHECK(StateOf(other, "Variant").status == PatchStatus::kNeedsUpdate);
 }
 
+TEST_CASE("On a version the file doesn't list, the variant that fits applies",
+          "[patcher]") {
+  constexpr std::string_view kVariants = R"(
+title_name = "Test Game"
+title_ids = ["ABCD0001", "ABCD0002"]
+
+[builds]
+campaign = { hash = "0123456789ABCDEF" }
+multiplayer = { hash = "FEDCBA9876543210" }
+prototype = { hash = "1111111111111111" }
+
+[symbols]
+start = { pattern = "7C 08 02 A6" }
+lobby = { pattern = "DE AD BE EF" }
+
+[[patch]]
+name = "Fill"
+is_enabled = true
+builds = ["campaign"]
+    [[patch.be32]]
+    address = "start+0x10"
+    value = 0x11111111
+    expect = 0x60000000
+
+[[patch]]
+name = "Fill"
+is_enabled = true
+builds = ["multiplayer"]
+    [[patch.be32]]
+    address = "lobby"
+    value = 0x22222222
+    expect = 0x60000000
+
+[[patch]]
+name = "Fill"
+is_enabled = true
+builds = ["prototype"]
+    [[patch.be32]]
+    address = 0x90010040
+    value = 0x33333333
+
+[[patch]]
+name = "Neither"
+is_enabled = true
+builds = ["campaign"]
+    [[patch.be32]]
+    address = "start+0x20"
+    value = 0x44444444
+    expect = 0x12345678
+
+[[patch]]
+name = "Neither"
+is_enabled = true
+builds = ["multiplayer"]
+    [[patch.be32]]
+    address = "lobby"
+    value = 0x55555555
+    expect = 0x60000000
+)";
+  auto one = [](const Run& run, std::string_view name) {
+    CHECK(std::ranges::count(run.states, name, &PatchApplyState::patch_name) ==
+          1);
+    return StateOf(run, name);
+  };
+  // A title update nobody listed: the campaign variant's places are found and
+  // hold what it expects, the multiplayer one's aren't, the prototype's are
+  // fixed. One state a name, and nothing of a variant that doesn't fit.
+  const Run unlisted = Start(kVariants, 0x2222222222222222ull);
+  CHECK(one(unlisted, "Fill").status == PatchStatus::kApplied);
+  CHECK(unlisted.words[0x20 / 4] == 0x11111111u);
+  CHECK(unlisted.words[0x40 / 4] == 0u);
+  CHECK(one(unlisted, "Neither").status == PatchStatus::kNeedsUpdate);
+  CHECK(unlisted.words[0x30 / 4] == 0x4E800020u);
+
+  // A listed version is as before: its own variant, and the others are
+  // silent.
+  const Run campaign = Start(kVariants, 0x0123456789ABCDEFull);
+  CHECK(one(campaign, "Fill").status == PatchStatus::kApplied);
+  CHECK(one(campaign, "Fill").build == "campaign");
+  CHECK(one(campaign, "Neither").failure == PatchFailure::kExpect);
+  const Run multiplayer = Start(kVariants, 0xFEDCBA9876543210ull);
+  CHECK(one(multiplayer, "Fill").failure == PatchFailure::kSymbol);
+  CHECK(multiplayer.words[0x20 / 4] == 0x60000000u);
+  const Run prototype = Start(kVariants, 0x1111111111111111ull);
+  CHECK(one(prototype, "Fill").status == PatchStatus::kApplied);
+  CHECK(prototype.words[0x40 / 4] == 0x33333333u);
+  CHECK(prototype.words[0x20 / 4] == 0x60000000u);
+  CHECK(one(prototype, "Neither").failure == PatchFailure::kBuild);
+}
+
 TEST_CASE("A patch with an entry that can't be read isn't applied",
           "[patcher]") {
   constexpr std::string_view kHeader = R"(
@@ -379,49 +469,6 @@ start = { pattern = "7C 08 02 A6" }
 }
 
 }  // namespace
-
-TEST_CASE("Engine patches merge into a game's use stub", "[patcher][engine]") {
-  namespace fs = std::filesystem;
-  const fs::path dir = fs::temp_directory_path() / "xe_engine_test";
-  fs::remove_all(dir);
-  fs::create_directories(dir / "engines");
-  {
-    std::ofstream(dir / "engines" / "eng.patch.toml") << R"(
-engine = "eng"
-[symbols]
-aniso = { pattern = "7C 08 02 A6" }
-unused = { pattern = "DE AD BE EF" }
-[[patch]]
-name = "16x"
-desc = "from engine"
-is_enabled = false
-    [[patch.be32]]
-    address = "aniso+4"
-    value = 0x10
-)";
-    std::ofstream(dir / "ABCD0003.patch.toml") << R"(
-title_name = "Eng Game"
-title_id = "ABCD0003"
-hash = "0123456789ABCDEF"
-[[patch]]
-name = "Sharper"
-use = "eng:16x"
-is_enabled = true
-)";
-  }
-  const auto files = EnumeratePatchesForTitle(dir, 0xABCD0003);
-  REQUIRE(files.size() == 1);
-  const auto& file = files[0].entry;
-  REQUIRE(file.patch_info.size() == 1);
-  CHECK(file.patch_info[0].patch_name == "Sharper");
-  CHECK(file.patch_info[0].patch_desc == "from engine");
-  CHECK(file.patch_info[0].is_enabled);
-  CHECK(file.patch_info[0].patch_data.size() == 1);
-  // Only the symbol the patch reaches comes along.
-  REQUIRE(file.symbols.size() == 1);
-  CHECK(file.symbols[0].name == "aniso");
-  fs::remove_all(dir);
-}
 
 TEST_CASE("A file is found by any of its title ids, whatever its name",
           "[patcher][format]") {
@@ -659,12 +706,9 @@ TEST_CASE("Copies a 2.3.5 build saved are left alone, not read",
   const auto files = EnumeratePatchesForTitle(dir, 0x4D5307E6);
   CHECK(fs::exists(old));
   fs::remove_all(dir);
-  REQUIRE(merged.size() == 1);
-  CHECK(merged[0].filename == halo3[0].filename);
-  const auto& patches = merged[0].entry.patch_info;
-  CHECK(patches.size() == halo3[0].entry.patch_info.size() + 1);
-  CHECK(IsPatchSwitchOn(patches.front()) != was_on);
-  CHECK(patches.back().patch_name == "Mine");
+  REQUIRE(files.size() == 1);
+  CHECK(files[0].toml_content == halo3[0].toml_content);
+  CHECK_FALSE(files[0].in_folder);
 }
 
 TEST_CASE("Asking for a version's support fills in the issue, nothing else",
