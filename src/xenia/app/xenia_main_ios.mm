@@ -1083,17 +1083,6 @@ bool EmulatorAppIOS::OnInitialize() {
       [value release];
     }
   });
-  // Microphone access is asked when a game with voice chat first starts, not at launch.
-  emulator_->on_launch.AddListener([this](uint32_t, const std::string_view) {
-    uint32_t system_flags = 0;
-    if (auto module = emulator_->kernel_state()->GetExecutableModule()) {
-      module->GetOptHeader<uint32_t>(XEX_HEADER_SYSTEM_FLAGS, &system_flags);
-    }
-    const BOOL uses_voice = (system_flags & XEX_SYSTEM_USES_GAME_VOICE_CHANNEL) != 0;
-    dispatch_async(dispatch_get_main_queue(), ^{
-      xe_ios_microphone_title_started(uses_voice);
-    });
-  });
   // Diagnostics: the game a crash or a session belongs to, and the JIT's code
   // range, where crash frames in guest code fall.
   emulator_->on_launch.AddListener([this](uint32_t title_id, const std::string_view) {

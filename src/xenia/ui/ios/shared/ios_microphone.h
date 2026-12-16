@@ -41,10 +41,6 @@ XeniaMicrophoneChoice xe_ios_microphone_choice(void);
 // Saves the choice and applies it at once, in a running game too.
 void xe_ios_microphone_set_choice(XeniaMicrophoneChoice choice);
 
-// A title started. The first time one that uses voice chat starts with voice on,
-// iOS asks for microphone access.
-void xe_ios_microphone_title_started(BOOL uses_voice);
-
 // "Off", "This iPhone", "Headset (AirPods, etc.)".
 NSString* xe_ios_microphone_choice_title(XeniaMicrophoneChoice choice);
 // What a choice does now, e.g. that no headset is connected; nil when nothing to say.

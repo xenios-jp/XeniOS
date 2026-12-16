@@ -164,18 +164,6 @@ void xe_ios_microphone_set_choice(XeniaMicrophoneChoice choice) {
   PostStatusChanged();
 }
 
-void xe_ios_microphone_title_started(BOOL uses_voice) {
-  if (!uses_voice || !cvars::voice_chat ||
-      Permission() != AVAudioApplicationRecordPermissionUndetermined) {
-    return;
-  }
-  XELOGI("Microphone: asking for access for a game with voice chat");
-  [AVAudioApplication requestRecordPermissionWithCompletionHandler:^(BOOL granted) {
-    XELOGI("Microphone: access {}", granted ? "granted" : "denied");
-    PostStatusChanged();
-  }];
-}
-
 NSString* xe_ios_microphone_choice_title(XeniaMicrophoneChoice choice) {
   switch (choice) {
     case XeniaMicrophoneChoiceOff:
