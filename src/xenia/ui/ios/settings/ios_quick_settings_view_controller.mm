@@ -13,6 +13,7 @@
 #import "xenia/ui/ios/settings/ios_config_storage.h"
 #import "xenia/ui/ios/settings/ios_debug_settings_view_controller.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 @implementation XeniaIOSQuickSettingsViewController
 
@@ -38,12 +39,12 @@
   UIView* footer = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 1, 56)] autorelease];
   footer.backgroundColor = [UIColor clearColor];
 
-  UIButton* debugButton = [UIButton buttonWithType:UIButtonTypeSystem];
+  UIButton* debugButton = xe_make_custom_button_of_type(UIButtonTypeSystem);
   debugButton.translatesAutoresizingMaskIntoConstraints = NO;
   [debugButton
       setTitle:NSLocalizedString(@"Show Advanced Debug", @"quick settings view controller: title")
       forState:UIControlStateNormal];
-  debugButton.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  debugButton.titleLabel.font = xe_text_style_font(UIFontTextStyleBody);
   [debugButton addTarget:self
                   action:@selector(showDebugSettings)
         forControlEvents:UIControlEventTouchUpInside];

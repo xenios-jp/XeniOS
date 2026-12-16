@@ -23,7 +23,7 @@ NSString* const kJITHelpURL = @"https://discord.gg/QwcTtNKTGf";
 
 // A step's text with the app and button names in bold, as the mockup sets them.
 NSAttributedString* StepText(NSString* text, NSArray<NSString*>* bold_parts) {
-  UIFont* body = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  UIFont* body = xe_text_style_font(UIFontTextStyleBody);
   UIFont* bold = [UIFont fontWithDescriptor:[body.fontDescriptor
                                                 fontDescriptorWithSymbolicTraits:
                                                     UIFontDescriptorTraitBold]
@@ -257,7 +257,7 @@ NSArray<NSLayoutConstraint*>* CenteredInScroll(UIView* view, UIScrollView* scrol
                                                          scale:UIImageSymbolScaleMedium]];
   help_config.baseForegroundColor = [XeniaTheme textPrimary];
   help_config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-  UIButton* help = [UIButton buttonWithConfiguration:help_config primaryAction:nil];
+  UIButton* help = xe_make_custom_button(help_config, nil);
   help.translatesAutoresizingMaskIntoConstraints = NO;
   help.accessibilityLabel = NSLocalizedString(@"Need Help?", @"JIT sheet: link to help on Discord");
   [help addTarget:self action:@selector(helpTapped:) forControlEvents:UIControlEventTouchUpInside];
@@ -467,12 +467,12 @@ NSArray<NSLayoutConstraint*>* CenteredInScroll(UIView* view, UIScrollView* scrol
       ^NSDictionary<NSAttributedStringKey, id>*(NSDictionary<NSAttributedStringKey, id>* in) {
         NSMutableDictionary* out = [[in mutableCopy] autorelease];
         out[NSFontAttributeName] = [UIFont
-            fontWithDescriptor:[[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline]
+            fontWithDescriptor:[xe_text_style_font(UIFontTextStyleHeadline)
                                    fontDescriptor]
                           size:0.0];
         return out;
       };
-  UIButton* primary = [UIButton buttonWithConfiguration:primary_config primaryAction:nil];
+  UIButton* primary = xe_make_custom_button(primary_config, nil);
   [primary.heightAnchor constraintGreaterThanOrEqualToConstant:50.0].active = YES;
   [primary addTarget:self
                 action:@selector(openTapped:)
@@ -486,7 +486,7 @@ NSArray<NSLayoutConstraint*>* CenteredInScroll(UIView* view, UIScrollView* scrol
                 : NSLocalizedString(@"Other Ways to Enable JIT", @"JIT sheet: tertiary button");
   tertiary_config.baseForegroundColor = [XeniaTheme accent];
   other_ways_button_ =
-      [[UIButton buttonWithConfiguration:tertiary_config primaryAction:nil] retain];
+      [xe_make_custom_button(tertiary_config, nil) retain];
   [other_ways_button_
              addTarget:self
                 action:built_in_ ? @selector(openStikDebugTapped:) : @selector(otherWaysTapped:)

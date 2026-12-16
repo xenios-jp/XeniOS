@@ -669,7 +669,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   xe_apply_label_font(title_label, UIFontTextStyleSubheadline, 14.0, UIFontWeightSemibold);
   [row addSubview:title_label];
 
-  UISwitch* toggle = [[[UISwitch alloc] initWithFrame:CGRectZero] autorelease];
+  UISwitch* toggle = xe_make_switch();
   toggle.onTintColor = [XeniaTheme accent];
   toggle.tag = field == TouchAnalogTuningField::kInvertX ? 9101 : 9102;
   [toggle addTarget:self
@@ -998,7 +998,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   last_layout_was_portrait_ = NO;
   last_layout_orientation_known_ = NO;
 
-  pause_button_ = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+  pause_button_ = [xe_make_custom_button_of_type(UIButtonTypeCustom) retain];
   pause_button_.backgroundColor = [UIColor clearColor];
   pause_button_.hidden = YES;
   pause_button_.accessibilityLabel = NSLocalizedString(

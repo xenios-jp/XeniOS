@@ -10,6 +10,7 @@
 #import "xenia/ui/ios/shared/ios_status_toast.h"
 
 #import "xenia/ui/ios/shared/ios_host_warning.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
@@ -152,25 +153,29 @@ NSString* SymbolForStyle(XeniaIOSStatusToastStyle style) {
   row.translatesAutoresizingMaskIntoConstraints = NO;
   row.axis = UILayoutConstraintAxisHorizontal;
   row.alignment = UIStackViewAlignmentCenter;
-  row.spacing = 10.0;
-  row.layoutMargins = UIEdgeInsetsMake(10, 12, 10, 14);
+  // A Mac's toast is a notice under the toolbar at the Mac's sizes.
+  const BOOL mac = xe_host_is_mac();
+  row.spacing = mac ? 8.0 : 10.0;
+  row.layoutMargins = mac ? UIEdgeInsetsMake(8, 10, 8, 12) : UIEdgeInsetsMake(10, 12, 10, 14);
   row.layoutMarginsRelativeArrangement = YES;
   [toast addSubview:row];
   [view addSubview:toast];
 
   UILayoutGuide* safe = view.safeAreaLayoutGuide;
   [NSLayoutConstraint activateConstraints:@[
-    // Below the library's title row (its gear and profile buttons), not over it.
-    [toast.topAnchor constraintEqualToAnchor:safe.topAnchor constant:62],
+    // Below the library's title row (its gear and profile buttons), not over it. A Mac's library
+    // has a toolbar instead, above the safe area: the toast sits just under it.
+    [toast.topAnchor constraintEqualToAnchor:safe.topAnchor constant:mac ? 12 : 62],
     [toast.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-    [toast.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-32],
-    [toast.widthAnchor constraintGreaterThanOrEqualToConstant:220],
+    [toast.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor
+                                                constant:mac ? -2 * kXEMacContentInset : -32],
+    [toast.widthAnchor constraintGreaterThanOrEqualToConstant:mac ? 200 : 220],
     [row.topAnchor constraintEqualToAnchor:toast.topAnchor],
     [row.leadingAnchor constraintEqualToAnchor:toast.leadingAnchor],
     [row.trailingAnchor constraintEqualToAnchor:toast.trailingAnchor],
     [row.bottomAnchor constraintEqualToAnchor:toast.bottomAnchor],
-    [icon.widthAnchor constraintEqualToConstant:20],
-    [icon.heightAnchor constraintEqualToConstant:20],
+    [icon.widthAnchor constraintEqualToConstant:mac ? 16 : 20],
+    [icon.heightAnchor constraintEqualToConstant:mac ? 16 : 20],
   ]];
 
   XEApplyAccessibility(toast, message, nil, nil, UIAccessibilityTraitStaticText);

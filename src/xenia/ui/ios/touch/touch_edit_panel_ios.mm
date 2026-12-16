@@ -48,7 +48,7 @@ UIColor* DestructiveText() { return [UIColor colorWithRed:1.0f green:0.22f blue:
 
 UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label, UIColor* tint,
                                 id target, SEL action) {
-  UIButton* button = [[UIButton buttonWithType:UIButtonTypeSystem] retain];
+  UIButton* button = [xe_make_custom_button_of_type(UIButtonTypeSystem) retain];
   button.backgroundColor = ChipFill();
   button.layer.cornerRadius = kQuickButtonHeight * 0.5f;
   button.tintColor = tint ? tint : PrimaryText();
@@ -299,7 +299,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
   [swatches_ removeAllObjects];
   NSInteger index = 0;
   for (UIColor* color in colors) {
-    UIButton* button = [UIButton buttonWithType:UIButtonTypeCustom];
+    UIButton* button = xe_make_custom_button_of_type(UIButtonTypeCustom);
     button.backgroundColor = color;
     button.layer.cornerRadius = 8.0f;
     button.tag = index;
@@ -360,7 +360,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
     subtitle_label_.minimumScaleFactor = 0.72f;
     subtitle_label_.textColor = SecondaryText();
     [self addSubview:subtitle_label_];
-    chip_button_ = [[UIButton buttonWithType:UIButtonTypeSystem] retain];
+    chip_button_ = [xe_make_custom_button_of_type(UIButtonTypeSystem) retain];
     chip_button_.backgroundColor = ChipFill();
     chip_button_.layer.cornerRadius = 9.0f;
     xe_apply_button_title_font(chip_button_, UIFontTextStyleSubheadline, 14.0,
@@ -463,7 +463,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
   header_title_.minimumScaleFactor = 0.72f;
   header_title_.textColor = PrimaryText();
   [header_ addSubview:header_title_];
-  primary_binding_button_ = [[UIButton buttonWithType:UIButtonTypeSystem] retain];
+  primary_binding_button_ = [xe_make_custom_button_of_type(UIButtonTypeSystem) retain];
   // What the control presses: a gray capsule like the app's secondary buttons.
   primary_binding_button_.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
   primary_binding_button_.layer.cornerRadius = 22.0f;
@@ -483,7 +483,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
   header_subtitle_.adjustsFontSizeToFitWidth = YES;
   header_subtitle_.minimumScaleFactor = 0.72f;
   [header_ addSubview:header_subtitle_];
-  assignment_badge_ = [[UIButton buttonWithType:UIButtonTypeSystem] retain];
+  assignment_badge_ = [xe_make_custom_button_of_type(UIButtonTypeSystem) retain];
   // Extra gestures, in words ("D-Pad Ring · Double Tap Forward: LS"), quieter than the binding.
   assignment_badge_.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
   [assignment_badge_ setTitleColor:SecondaryText() forState:UIControlStateNormal];
@@ -499,7 +499,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
   assignment_badge_.accessibilityTraits = UIAccessibilityTraitButton;
   assignment_badge_.showsMenuAsPrimaryAction = YES;
   [header_ addSubview:assignment_badge_];
-  collapse_button_ = [[UIButton buttonWithType:UIButtonTypeSystem] retain];
+  collapse_button_ = [xe_make_custom_button_of_type(UIButtonTypeSystem) retain];
   collapse_button_.backgroundColor = ChipFill();
   collapse_button_.layer.cornerRadius = 22.0f;
   collapse_button_.tintColor = PrimaryText();

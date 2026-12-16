@@ -12,6 +12,7 @@
 #import "xenia/ui/ios/launcher/ios_compat_data.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 @implementation XeniaCompatReportCells
@@ -21,6 +22,7 @@
                                    row:(NSInteger)row {
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
                                                   reuseIdentifier:nil] autorelease];
+  xe_style_table_cell(cell);
   cell.selectionStyle = UITableViewCellSelectionStyleNone;
   cell.detailTextLabel.adjustsFontSizeToFitWidth = YES;
   cell.detailTextLabel.minimumScaleFactor = 0.8;
@@ -37,6 +39,7 @@
 + (UITableViewCell*)environmentCellForRow:(NSInteger)row {
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
                                                   reuseIdentifier:nil] autorelease];
+  xe_style_table_cell(cell);
   cell.selectionStyle = UITableViewCellSelectionStyleNone;
   cell.detailTextLabel.adjustsFontSizeToFitWidth = YES;
   cell.detailTextLabel.minimumScaleFactor = 0.8;
@@ -72,7 +75,7 @@
                             target:(id)target
                             action:(SEL)action
                                tag:(NSInteger)tag {
-  UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+  UIButton* button = xe_make_button_of_type(UIButtonTypeSystem);
   button.translatesAutoresizingMaskIntoConstraints = NO;
   [button setTitle:title forState:UIControlStateNormal];
   [button setTitleColor:color forState:UIControlStateNormal];
@@ -187,6 +190,7 @@
 + (UITableViewCell*)screenshotCellWithImage:(UIImage*)image index:(NSInteger)index {
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                   reuseIdentifier:nil] autorelease];
+  xe_style_table_cell(cell);
   cell.selectionStyle = UITableViewCellSelectionStyleNone;
   cell.imageView.image = image;
   cell.imageView.contentMode = UIViewContentModeScaleAspectFill;
@@ -202,6 +206,7 @@
 + (UITableViewCell*)addScreenshotCell {
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                   reuseIdentifier:nil] autorelease];
+  xe_style_table_cell(cell);
   cell.textLabel.text = NSLocalizedString(@"Add Screenshot", @"compat report cells: label text");
   cell.textLabel.textColor = [XeniaTheme accent];
   cell.imageView.image = [UIImage systemImageNamed:@"plus.circle"];
@@ -212,6 +217,7 @@
 + (UITableViewCell*)submitCellSubmitting:(BOOL)submitting {
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                   reuseIdentifier:nil] autorelease];
+  xe_style_table_cell(cell);
   cell.backgroundColor = [XeniaTheme accent];
   cell.clipsToBounds = YES;
   cell.layer.cornerRadius = XeniaRadiusMd;

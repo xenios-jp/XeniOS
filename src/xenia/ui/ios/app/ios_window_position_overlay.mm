@@ -11,6 +11,7 @@
 
 #import "xenia/ui/ios/app/ios_window_layout.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 #include <cmath>
 
@@ -58,7 +59,7 @@ static const CGFloat kResizeGrabBelow = 28.0;
   done_config.baseBackgroundColor = [XeniaTheme textPrimary];
   done_config.baseForegroundColor = [XeniaTheme bgPrimary];
   done_config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-  _doneButton = [[UIButton buttonWithConfiguration:done_config primaryAction:nil] retain];
+  _doneButton = [xe_make_custom_button(done_config, nil) retain];
   [_doneButton addTarget:self
                   action:@selector(donePressed:)
         forControlEvents:UIControlEventTouchUpInside];

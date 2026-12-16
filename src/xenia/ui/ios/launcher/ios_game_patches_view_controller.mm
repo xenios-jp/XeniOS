@@ -69,29 +69,31 @@ namespace {
 NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
   NSMutableAttributedString* text = [[[NSMutableAttributedString alloc] init] autorelease];
   if (!patch.description.empty()) {
-    [text appendAttributedString:
-              [[[NSAttributedString alloc]
-                  initWithString:ToNSString(patch.description)
-                      attributes:@{
-                        NSFontAttributeName : xe_scaled_system_font(UIFontTextStyleSubheadline,
-                                                                    14.0, UIFontWeightRegular),
-                        NSForegroundColorAttributeName : [XeniaTheme textSecondary],
-                      }] autorelease]];
+    [text
+        appendAttributedString:[[[NSAttributedString alloc]
+                                   initWithString:ToNSString(patch.description)
+                                       attributes:@{
+                                         NSFontAttributeName : xe_form_font(
+                                             UIFontTextStyleSubheadline, 14.0, UIFontWeightRegular),
+                                         NSForegroundColorAttributeName :
+                                             [XeniaTheme textSecondary],
+                                       }] autorelease]];
   }
   if (!patch.author.empty()) {
     NSString* author = [NSString
         stringWithFormat:NSLocalizedString(@"by %@",
                                            @"game patches view controller: user-visible text"),
                          ToNSString(patch.author)];
-    [text appendAttributedString:
-              [[[NSAttributedString alloc]
-                  initWithString:[NSString stringWithFormat:@"%@%@", text.length ? @"\n" : @"",
-                                                            author]
-                      attributes:@{
-                        NSFontAttributeName : xe_scaled_system_font(UIFontTextStyleFootnote, 13.0,
-                                                                    UIFontWeightRegular),
-                        NSForegroundColorAttributeName : [XeniaTheme textMuted],
-                      }] autorelease]];
+    [text appendAttributedString:[[[NSAttributedString alloc]
+                                     initWithString:[NSString
+                                                        stringWithFormat:@"%@%@",
+                                                                         text.length ? @"\n" : @"",
+                                                                         author]
+                                         attributes:@{
+                                           NSFontAttributeName : xe_form_font(
+                                               UIFontTextStyleFootnote, 13.0, UIFontWeightRegular),
+                                           NSForegroundColorAttributeName : [XeniaTheme textMuted],
+                                         }] autorelease]];
   }
   if (NSString* state = XeniaPatchStateText(patch)) {
     [text appendAttributedString:[[[NSAttributedString alloc]
@@ -233,6 +235,7 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kPatchCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
     cell.textLabel.numberOfLines = 0;
     cell.detailTextLabel.numberOfLines = 0;
   }
@@ -256,7 +259,7 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
   cell.detailTextLabel.attributedText = PatchDetailText(patch);
   cell.selectionStyle = UITableViewCellSelectionStyleNone;
 
-  UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
+  UISwitch* toggle = xe_make_switch();
   toggle.on = patch.is_enabled;
   const bool needs_update = patch.apply_status == "needs_update";
   toggle.enabled = !needs_update;

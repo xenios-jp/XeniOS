@@ -34,7 +34,7 @@ UIColor* SoftFill() { return [[UIColor whiteColor] colorWithAlphaComponent:0.10f
 UIColor* PrimaryTint() { return [[UIColor whiteColor] colorWithAlphaComponent:0.94f]; }
 
 UIButton* MakeIconButton(NSString* symbol_name, id target, SEL selector) {
-  UIButton* button = [[UIButton buttonWithType:UIButtonTypeSystem] retain];
+  UIButton* button = [xe_make_custom_button_of_type(UIButtonTypeSystem) retain];
   button.tintColor = PrimaryTint();
   button.layer.cornerRadius = kPillHeight * 0.5f;
   UIImageSymbolConfiguration* config =
@@ -137,7 +137,7 @@ UIView* MakePill() {
       NSLocalizedString(@"Add control", @"VoiceOver label of the add control button");
   [command_pill_ addSubview:add_button_];
 
-  done_button_ = [[UIButton buttonWithType:UIButtonTypeSystem] retain];
+  done_button_ = [xe_make_custom_button_of_type(UIButtonTypeSystem) retain];
   // The screen's one white button, as everywhere else in the app.
   done_button_.backgroundColor = [UIColor whiteColor];
   done_button_.layer.cornerRadius = kPillHeight * 0.5f;

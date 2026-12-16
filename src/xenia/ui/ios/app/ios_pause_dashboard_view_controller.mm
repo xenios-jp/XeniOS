@@ -10,6 +10,7 @@
 #import "xenia/ui/ios/app/ios_pause_dashboard_view_controller.h"
 
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 typedef NS_ENUM(NSInteger, XeniaPauseDashboardRowId) {
   XeniaPauseDashboardRowResume = 0,
@@ -123,10 +124,10 @@ typedef NS_ENUM(NSInteger, XeniaPauseDashboardRowId) {
                 selectable:(BOOL)selectable {
   cell.textLabel.text = title;
   cell.textLabel.textColor = [XeniaTheme textPrimary];
-  cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  cell.textLabel.font = xe_text_style_font(UIFontTextStyleBody);
   cell.detailTextLabel.text = value;
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
-  cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  cell.detailTextLabel.font = xe_text_style_font(UIFontTextStyleBody);
   cell.imageView.image = symbol.length ? [UIImage systemImageNamed:symbol] : nil;
   cell.imageView.tintColor = [XeniaTheme accent];
   cell.accessoryType =
@@ -146,7 +147,7 @@ typedef NS_ENUM(NSInteger, XeniaPauseDashboardRowId) {
                  accentFill:(BOOL)accentFill
                 destructive:(BOOL)destructive {
   cell.textLabel.text = title;
-  cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+  cell.textLabel.font = xe_text_style_font(UIFontTextStyleHeadline);
   cell.imageView.image = symbol.length ? [UIImage systemImageNamed:symbol] : nil;
   cell.accessoryType = UITableViewCellAccessoryNone;
   cell.selectionStyle = UITableViewCellSelectionStyleDefault;

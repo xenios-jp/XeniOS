@@ -8,6 +8,7 @@
  */
 
 #import "xenia/ui/ios/shared/ios_microphone.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_party_voice.h"
 
 #import <AVFAudio/AVFAudio.h>
@@ -21,6 +22,7 @@
 #include "xenia/ui/ios/app/ios_lifecycle_audio_session.h"
 
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 DECLARE_bool(voice_chat);
 
@@ -66,12 +68,6 @@ void SetChosenValue(const char* name, const T& value) {
 }
 
 bool HeadsetValueSelected() { return cvars::voice_microphone == kHeadsetValue; }
-
-NSString* DeviceName() {
-  return [UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad
-             ? NSLocalizedString(@"iPad", @"Microphone: this device's name")
-             : NSLocalizedString(@"iPhone", @"Microphone: this device's name");
-}
 
 bool IsHeadsetPort(NSString* port_type) {
   return [port_type isEqualToString:AVAudioSessionPortBluetoothHFP] ||
@@ -188,7 +184,7 @@ NSString* xe_ios_microphone_choice_title(XeniaMicrophoneChoice choice) {
       return [NSString stringWithFormat:NSLocalizedString(@"This %@",
                                                           @"Microphone choice: this device's "
                                                           @"own microphone; %@ is iPhone or iPad"),
-                                        DeviceName()];
+                                        xe_host_device_noun()];
     case XeniaMicrophoneChoiceHeadset:
       return NSLocalizedString(@"Headset (AirPods, etc.)",
                                @"Microphone choice: a connected headset's microphone");
@@ -216,7 +212,7 @@ NSString* xe_ios_microphone_choice_detail(XeniaMicrophoneChoice choice) {
           stringWithFormat:NSLocalizedString(@"No headset connected — using this %@.",
                                              @"Microphone choice detail: no headset; %@ is "
                                              @"iPhone or iPad"),
-                           DeviceName()];
+                           xe_host_device_noun()];
       return [NSString stringWithFormat:@"%@ %@", none, call];
     }
   }
@@ -264,7 +260,13 @@ NSString* xe_ios_microphone_symbol_name(void) {
 }
 
 void xe_ios_microphone_open_settings(void) {
-  NSURL* url = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
+  // A Mac keeps microphone access in System Settings' Privacy & Security, not on a page for
+  // the app.
+  NSString* settings =
+      xe_host_is_mac()
+          ? @"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+          : UIApplicationOpenSettingsURLString;
+  NSURL* url = [NSURL URLWithString:settings];
   if (url) {
     [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
   }
@@ -382,6 +384,12 @@ enum MicrophoneSection : NSInteger {
   return nil;
 }
 
+// The footer at the iOS size on a Mac (xe_table_footer_view); UIKit's own on iPhone and iPad.
+- (UIView*)tableView:(UITableView*)tableView viewForFooterInSection:(NSInteger)section {
+  return xe_table_footer_view(tableView, [self tableView:tableView
+                                             titleForFooterInSection:section]);
+}
+
 - (UITableViewCell*)tableView:(UITableView*)tableView
         cellForRowAtIndexPath:(NSIndexPath*)indexPath {
   static NSString* const kIdentifier = @"XeniaMicrophoneCell";
@@ -390,7 +398,8 @@ enum MicrophoneSection : NSInteger {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                    reuseIdentifier:kIdentifier] autorelease];
   }
-  UIListContentConfiguration* content = [UIListContentConfiguration subtitleCellConfiguration];
+  UIListContentConfiguration* content =
+      xe_style_list_content([UIListContentConfiguration subtitleCellConfiguration]);
   content.secondaryTextProperties.color = [XeniaTheme textSecondary];
   cell.accessoryType = UITableViewCellAccessoryNone;
   cell.selectionStyle = UITableViewCellSelectionStyleDefault;

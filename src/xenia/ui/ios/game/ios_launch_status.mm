@@ -24,6 +24,7 @@
 #include "xenia/ui/ios/game/ios_shader_activity.h"
 #include "xenia/ui/ios/game/ios_shader_compile_indicator.h"
 #import "xenia/ui/ios/launcher/ios_builtin_jit.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 namespace xe {
 namespace ui {
@@ -270,7 +271,7 @@ NSString* ElapsedString(CFTimeInterval seconds) {
   spinner_.hidesWhenStopped = NO;
 
   status_label_ = [[UILabel alloc] init];
-  status_label_.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+  status_label_.font = xe_text_style_font(UIFontTextStyleSubheadline);
   status_label_.adjustsFontForContentSizeCategory = YES;
   status_label_.textColor = UIColor.secondaryLabelColor;
   status_label_.numberOfLines = 0;
@@ -284,7 +285,7 @@ NSString* ElapsedString(CFTimeInterval seconds) {
 
   elapsed_label_ = [[UILabel alloc] init];
   const CGFloat footnote_size =
-      [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote].pointSize;
+      xe_text_style_font(UIFontTextStyleFootnote).pointSize;
   elapsed_label_.font = [UIFont monospacedDigitSystemFontOfSize:footnote_size
                                                          weight:UIFontWeightRegular];
   elapsed_label_.textColor = UIColor.tertiaryLabelColor;
@@ -292,7 +293,7 @@ NSString* ElapsedString(CFTimeInterval seconds) {
   elapsed_label_.hidden = YES;
 
   hint_label_ = [[UILabel alloc] init];
-  hint_label_.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+  hint_label_.font = xe_text_style_font(UIFontTextStyleFootnote);
   hint_label_.adjustsFontForContentSizeCategory = YES;
   hint_label_.textColor = UIColor.secondaryLabelColor;
   hint_label_.textAlignment = NSTextAlignmentCenter;
@@ -304,11 +305,10 @@ NSString* ElapsedString(CFTimeInterval seconds) {
   cancel_config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
   cancel_config.buttonSize = UIButtonConfigurationSizeSmall;
   __block XeniaLaunchStatusView* block_self = self;
-  cancel_button_ = [[UIButton buttonWithConfiguration:cancel_config
-                                        primaryAction:[UIAction actionWithHandler:^(
+  cancel_button_ = [xe_make_custom_button(cancel_config, [UIAction actionWithHandler:^(
                                                                     __unused UIAction* action) {
-                                          [block_self cancelTapped];
-                                        }]] retain];
+                                     [block_self cancelTapped];
+                                   }]) retain];
   cancel_button_.hidden = YES;
 
   UIButtonConfiguration* play_config = [UIButtonConfiguration filledButtonConfiguration];
@@ -317,11 +317,10 @@ NSString* ElapsedString(CFTimeInterval seconds) {
                                      @"being prepared");
   play_config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
   play_config.buttonSize = UIButtonConfigurationSizeSmall;
-  play_button_ =
-      [[UIButton buttonWithConfiguration:play_config
-                           primaryAction:[UIAction actionWithHandler:^(__unused UIAction* action) {
-                             [block_self playNow];
-                           }]] retain];
+  play_button_ = [xe_make_custom_button(play_config, [UIAction actionWithHandler:^(
+                                                              __unused UIAction* action) {
+                                   [block_self playNow];
+                                 }]) retain];
   play_button_.hidden = YES;
 
   button_row_ = [[UIStackView alloc] initWithArrangedSubviews:@[ play_button_, cancel_button_ ]];

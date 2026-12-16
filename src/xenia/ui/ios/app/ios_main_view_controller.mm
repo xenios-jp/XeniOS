@@ -115,6 +115,7 @@
 #import "xenia/ui/ios/shared/ios_system_link.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_update_check.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 #import "xenia/ui/ios/touch/touch_control_shell_view_ios.h"
@@ -2880,8 +2881,16 @@ static bool XeJITUsable() {
   profile.showsDismissButton = YES;
   XeniaLandscapeNavigationController* navigation_controller =
       [[XeniaLandscapeNavigationController alloc] initWithRootViewController:profile];
-  // A glass card from the avatar, like Friends from its pill.
-  XEPrepareGlassCard(navigation_controller);
+  if (xe_host_is_mac()) {
+    // A Mac sheet with its title, Add Profile pull-down and Done inside it: the card's bar
+    // would go into the Library window's title bar, away from the card, over a dimmed window.
+    XEConfigureDestinationPresentation(navigation_controller, self.view, CGSizeMake(480.0, 520.0),
+                                       NO);
+    navigation_controller.navigationBar.prefersLargeTitles = NO;
+  } else {
+    // A glass card from the avatar, like Friends from its pill.
+    XEPrepareGlassCard(navigation_controller);
+  }
   navigation_controller.presentationController.delegate = self;
 
   UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
@@ -3210,7 +3219,7 @@ static bool XeJITUsable() {
       alertControllerWithTitle:NSLocalizedString(@"Select Profile",
                                                  @"Action sheet title: choose a profile")
                        message:message
-                preferredStyle:UIAlertControllerStyleActionSheet];
+                preferredStyle:XEActionSheetStyle()];
 
   [sheet addAction:[UIAlertAction
                        actionWithTitle:NSLocalizedString(@"Create Profile",
@@ -4450,6 +4459,16 @@ static bool XeJITUsable() {
   UINavigationController* sheet_navigation =
       [[[XeniaLandscapeNavigationController alloc] initWithRootViewController:sheet] autorelease];
   sheet_navigation.navigationBarHidden = YES;
+  if (xe_host_is_mac()) {
+    // Mac: a sheet like any other, sized to the panel; its heading names it (no bar above).
+    sheet.sourceRect = CGRectZero;
+    XEConfigureDestinationPresentation(sheet_navigation, nil,
+                                       CGSizeMake(kXEMacSheetWidthRegular, 400.0), NO);
+    sheet_navigation.presentationController.delegate = self;
+    UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
+    [presenter presentViewController:sheet_navigation animated:YES completion:nil];
+    return;
+  }
   // Over the library, which stays visible and dimmed: the panel floats as a glass card.
   sheet_navigation.view.backgroundColor = [UIColor clearColor];
   sheet_navigation.modalPresentationStyle = UIModalPresentationOverFullScreen;
@@ -5223,7 +5242,7 @@ static bool XeJITUsable() {
   UIAlertController* confirm =
       [UIAlertController alertControllerWithTitle:title
                                           message:message
-                                   preferredStyle:UIAlertControllerStyleActionSheet];
+                                   preferredStyle:XEActionSheetStyle()];
   // Reached from a menu, so there is no row to point at on iPad.
   confirm.popoverPresentationController.sourceView = presenter.view;
   confirm.popoverPresentationController.sourceRect =
@@ -6201,7 +6220,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   hint.text = NSLocalizedString(@"Tap anywhere to open the menu.",
                                 @"Device screen hint while the game is on an external display "
                                 @"and a controller is connected");
-  hint.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+  hint.font = xe_text_style_font(UIFontTextStyleSubheadline);
   hint.adjustsFontForContentSizeCategory = YES;
   hint.textColor = [UIColor secondaryLabelColor];
   hint.textAlignment = NSTextAlignmentCenter;
@@ -6503,22 +6522,31 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
       alertControllerWithTitle:NSLocalizedString(@"Add to Library",
                                                  @"Action sheet title: add games to the library")
                        message:nil
-                preferredStyle:UIAlertControllerStyleActionSheet];
+                preferredStyle:XEActionSheetStyle()];
 
   __unsafe_unretained XeniaViewController* unsafe_self = self;
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(
-                                           @"Import Copy",
-                                           @"Action sheet button: copies a game into the app")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(__unused UIAlertAction* action) {
-                                 XELOGI("iOS library action: Import Copy selected");
-                                 [unsafe_self.documentImportCoordinator presentGameImportPicker];
-                               }]];
+  // A Mac adds games only by linking their folder.
+  if (!xe_host_is_mac()) {
+    [alert addAction:[UIAlertAction
+                         actionWithTitle:NSLocalizedString(
+                                             @"Import Copy",
+                                             @"Action sheet button: copies a game into the app")
+                                   style:UIAlertActionStyleDefault
+                                 handler:^(__unused UIAlertAction* action) {
+                                   XELOGI("iOS library action: Import Copy selected");
+                                   [unsafe_self.documentImportCoordinator presentGameImportPicker];
+                                 }]];
+  }
   [alert
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(
-                                                   @"Link Folder",
-                                                   @"Action sheet button: links a folder in place")
+      addAction:[UIAlertAction actionWithTitle:xe_host_is_mac()
+                                                   ? NSLocalizedString(
+                                                         @"Add Game Folder…",
+                                                         @"Action sheet button: links a folder of "
+                                                         @"games (Mac)")
+                                                   : NSLocalizedString(
+                                                         @"Link Folder",
+                                                         @"Action sheet button: links a folder in "
+                                                         @"place")
                                          style:UIAlertActionStyleDefault
                                        handler:^(__unused UIAlertAction* action) {
                                          XELOGI("iOS library action: Link External Folder "

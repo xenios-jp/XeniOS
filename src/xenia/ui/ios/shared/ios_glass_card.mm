@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
@@ -304,6 +305,14 @@ UIBarButtonItem* LeadingTitleItem(NSString* title) {
 @end
 
 void XEPrepareGlassCard(UINavigationController* navigation) {
+  if (xe_host_is_mac()) {
+    // A Mac sheet in the system appearance, with its title and buttons inside it: a custom
+    // presentation's bar would go into the window's title bar.
+    XEConfigureDestinationPresentation(navigation, nil,
+                                       CGSizeMake(kXEMacSheetWidthNarrow + 60.0, 480.0), NO);
+    navigation.navigationBar.prefersLargeTitles = NO;
+    return;
+  }
   // The presented controller holds its transitioning delegate weakly: one for the whole app.
   static XEGlassCardTransition* transition = [[XEGlassCardTransition alloc] init];
   navigation.modalPresentationStyle = UIModalPresentationCustom;
@@ -369,6 +378,8 @@ void XEFitGlassCardToTable(UITableViewController* page) {
 }
 
 void XEFitGlassCardToHeight(UIViewController* page, CGFloat content_height) {
+  // On a Mac the card is a sheet (XEPrepareGlassCard), sized the same way.
+  XEFitMacSheetToHeight(page, content_height, 0.0);
   XEGlassCardPresentationController* presentation = CardPresentation(page);
   if (!presentation || page.navigationController.topViewController != page) {
     return;

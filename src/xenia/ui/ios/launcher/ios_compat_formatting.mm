@@ -114,8 +114,8 @@ NSString* xe_compat_perf_label(NSString* perf) {
 }
 
 UIButton* xe_new_compat_capsule(void) {
-  UIButton* line = [UIButton buttonWithConfiguration:[UIButtonConfiguration plainButtonConfiguration]
-                                       primaryAction:nil];
+  // A status line that opens the reports: text with a chevron, not a push button, on a Mac too.
+  UIButton* line = xe_make_custom_button([UIButtonConfiguration plainButtonConfiguration], nil);
   line.translatesAutoresizingMaskIntoConstraints = NO;
   return line;
 }

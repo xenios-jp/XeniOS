@@ -196,6 +196,8 @@ target_sources(xenia-ui-ios PRIVATE
   shared/ios_live_account_real.mm
   shared/ios_live_social_bridge.h
   shared/ios_live_social_bridge.mm
+  shared/ios_mac_form.h
+  shared/ios_mac_form.mm
   shared/ios_microphone.h
   shared/ios_microphone.mm
   shared/ios_party_voice.h

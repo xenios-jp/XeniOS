@@ -13,6 +13,7 @@
 #include <deque>
 #include <string>
 
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
@@ -22,6 +23,18 @@ constexpr NSTimeInterval kXeniaAchievementToastHoldSeconds = 4.5;
 constexpr CGFloat kXeniaAchievementToastHeight = 74.0;
 constexpr CGFloat kXeniaAchievementToastMargin = 18.0;
 constexpr size_t kXeniaAchievementToastQueueLimit = 5;
+// A Mac's is a compact banner, a notification's size: 360 wide, 60 tall, 12 from the edges.
+constexpr CGFloat kXeniaMacAchievementToastWidth = 360.0;
+constexpr CGFloat kXeniaMacAchievementToastHeight = 60.0;
+constexpr CGFloat kXeniaMacAchievementToastMargin = 12.0;
+
+CGFloat ToastHeight() {
+  return xe_host_is_mac() ? kXeniaMacAchievementToastHeight : kXeniaAchievementToastHeight;
+}
+
+CGFloat ToastMargin() {
+  return xe_host_is_mac() ? kXeniaMacAchievementToastMargin : kXeniaAchievementToastMargin;
+}
 
 NSString* NSStringFromStdString(const std::string& value) {
   if (value.empty()) {
@@ -85,7 +98,8 @@ CGFloat FinalToastWidthForView(UIView* host_view) {
     return 0.0;
   }
   const CGFloat preferred_width =
-      std::max<CGFloat>(300.0, std::min<CGFloat>(520.0, safe_width * 0.52));
+      xe_host_is_mac() ? kXeniaMacAchievementToastWidth
+                       : std::max<CGFloat>(300.0, std::min<CGFloat>(520.0, safe_width * 0.52));
   return std::min<CGFloat>(preferred_width, maximum_width);
 }
 
@@ -150,7 +164,7 @@ ToastVerticalPosition VerticalPosition(uint8_t position_id) {
   self.backgroundColor = [UIColor clearColor];
   self.clipsToBounds = YES;
   self.userInteractionEnabled = YES;
-  self.layer.cornerRadius = XeniaRadiusXxl;
+  self.layer.cornerRadius = xe_host_is_mac() ? XeniaRadiusLg : XeniaRadiusXxl;
   self.layer.borderWidth = 1.0;
   self.layer.borderColor = [XeniaTheme border].CGColor;
 
@@ -217,8 +231,8 @@ ToastVerticalPosition VerticalPosition(uint8_t position_id) {
     [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
     [row.topAnchor constraintEqualToAnchor:self.topAnchor],
     [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
-    [icon_view.widthAnchor constraintEqualToConstant:56.0],
-    [icon_view.heightAnchor constraintEqualToConstant:56.0]
+    [icon_view.widthAnchor constraintEqualToConstant:xe_host_is_mac() ? 40.0 : 56.0],
+    [icon_view.heightAnchor constraintEqualToConstant:xe_host_is_mac() ? 40.0 : 56.0]
   ]];
 
   self.isAccessibilityElement = YES;
@@ -353,19 +367,19 @@ ToastVerticalPosition VerticalPosition(uint8_t position_id) {
   UILayoutGuide* safe_area = host_view_.safeAreaLayoutGuide;
   NSMutableArray<NSLayoutConstraint*>* constraints = [NSMutableArray arrayWithArray:@[
     [banner.widthAnchor constraintEqualToConstant:final_width],
-    [banner.heightAnchor constraintEqualToConstant:kXeniaAchievementToastHeight]
+    [banner.heightAnchor constraintEqualToConstant:ToastHeight()]
   ]];
 
   switch (HorizontalPosition(payload.position_id)) {
     case ToastHorizontalPosition::kLeft:
       [constraints
           addObject:[banner.leadingAnchor constraintEqualToAnchor:safe_area.leadingAnchor
-                                                         constant:kXeniaAchievementToastMargin]];
+                                                         constant:ToastMargin()]];
       break;
     case ToastHorizontalPosition::kRight:
       [constraints
           addObject:[banner.trailingAnchor constraintEqualToAnchor:safe_area.trailingAnchor
-                                                          constant:-kXeniaAchievementToastMargin]];
+                                                          constant:-ToastMargin()]];
       break;
     case ToastHorizontalPosition::kCenter:
       [constraints
@@ -377,7 +391,7 @@ ToastVerticalPosition VerticalPosition(uint8_t position_id) {
     case ToastVerticalPosition::kTop:
       [constraints
           addObject:[banner.topAnchor constraintEqualToAnchor:safe_area.topAnchor
-                                                     constant:kXeniaAchievementToastMargin]];
+                                                     constant:ToastMargin()]];
       break;
     case ToastVerticalPosition::kCenter:
       [constraints
@@ -386,7 +400,7 @@ ToastVerticalPosition VerticalPosition(uint8_t position_id) {
     case ToastVerticalPosition::kBottom:
       [constraints
           addObject:[banner.bottomAnchor constraintEqualToAnchor:safe_area.bottomAnchor
-                                                        constant:-kXeniaAchievementToastMargin]];
+                                                        constant:-ToastMargin()]];
       break;
   }
 

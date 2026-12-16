@@ -21,6 +21,7 @@
 #import "xenia/ui/ios/shared/ios_live_social_bridge.h"
 #import "xenia/ui/ios/shared/ios_party_voice.h"
 #import "xenia/ui/ios/shared/ios_glass_card.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_system_link.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
@@ -125,6 +126,22 @@ UIColor* InviteBlue() { return HexColor(0x0A84FF); }
 // rounded button; otherwise a capsule.
 UIButton* Capsule(NSString* title, NSString* image, BOOL primary, BOOL wide,
                   void (^action)(UIButton* sender)) {
+  if (xe_host_is_mac()) {
+    // Mac: a push button; the one thing to do is the default (accent) button.
+    UIButton* button = xe_mac_push_button(
+        title, primary ? XEMacButtonRoleDefault : XEMacButtonRoleNormal, nil);
+    if (image) {
+      [button setImage:[UIImage systemImageNamed:image] forState:UIControlStateNormal];
+    }
+    if (action) {
+      void (^handler)(UIButton*) = [[action copy] autorelease];
+      [button addAction:[UIAction actionWithHandler:^(__kindof UIAction* a) {
+                handler((UIButton*)a.sender);
+              }]
+       forControlEvents:UIControlEventTouchUpInside];
+    }
+    return button;
+  }
   UIButtonConfiguration* config = [UIButtonConfiguration filledButtonConfiguration];
   config.cornerStyle = wide ? UIButtonConfigurationCornerStyleFixed
                             : UIButtonConfigurationCornerStyleCapsule;
@@ -150,7 +167,7 @@ UIButton* Capsule(NSString* title, NSString* image, BOOL primary, BOOL wide,
         out[NSFontAttributeName] = font;
         return out;
       } copy] autorelease];
-  UIButton* button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+  UIButton* button = xe_make_button(config, nil);
   button.translatesAutoresizingMaskIntoConstraints = NO;
   if (action) {
     void (^handler)(UIButton*) = [[action copy] autorelease];
@@ -266,7 +283,7 @@ UIView* Row(UIView* leading, NSString* name, NSString* detail, BOOL leader,
              : name;
   if (tapped) {
     void (^handler)(void) = [[tapped copy] autorelease];
-    UIButton* hit = [UIButton buttonWithType:UIButtonTypeCustom];
+    UIButton* hit = xe_make_button_of_type(UIButtonTypeCustom);
     hit.translatesAutoresizingMaskIntoConstraints = NO;
     hit.accessibilityLabel = name_label.accessibilityLabel;
     hit.accessibilityValue = detail;
@@ -322,7 +339,8 @@ UIView* Chevron() {
 UIView* Hairline() {
   UIView* line = [[[UIView alloc] init] autorelease];
   line.translatesAutoresizingMaskIntoConstraints = NO;
-  line.backgroundColor = [XeniaTheme glassHairline];
+  // Mac: the system separator, in either appearance; the glass line is for the dark card.
+  line.backgroundColor = xe_host_is_mac() ? [UIColor separatorColor] : [XeniaTheme glassHairline];
   [line.heightAnchor constraintEqualToConstant:1.0 / UIScreen.mainScreen.scale].active = YES;
   return line;
 }
@@ -331,8 +349,10 @@ UIView* Hairline() {
 UIView* Group(NSArray<UIView*>* rows, UIColor* tint) {
   UIView* box = [[[UIView alloc] init] autorelease];
   box.translatesAutoresizingMaskIntoConstraints = NO;
-  box.backgroundColor = tint ?: [XeniaTheme glassGroupFill];
-  box.layer.cornerRadius = [XeniaTheme glassGroupRadius];
+  // Mac: System Settings' grouped box, in either appearance.
+  box.backgroundColor =
+      tint ?: (xe_host_is_mac() ? [UIColor quaternarySystemFillColor] : [XeniaTheme glassGroupFill]);
+  box.layer.cornerRadius = xe_host_is_mac() ? 10.0 : [XeniaTheme glassGroupRadius];
   box.layer.cornerCurve = kCACornerCurveContinuous;
   NSMutableArray<UIView*>* items = [NSMutableArray array];
   for (UIView* row in rows) {
@@ -426,6 +446,28 @@ UIView* EmptyState(NSString* symbol_name, NSString* title, NSString* detail) {
 
 // A round 32 pt icon button for the header, with an optional blue count on its corner.
 UIButton* IconButton(NSString* symbol, NSString* label, NSInteger badge, void (^action)(void)) {
+  if (xe_host_is_mac()) {
+    // Mac: a push button with the symbol, as a sheet's toolbar-like commands are.
+    UIButton* button = xe_mac_push_button(nil, XEMacButtonRoleNormal, nil);
+    [button setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
+    button.accessibilityLabel = label;
+    button.toolTip = label;
+    void (^handler)(void) = [[action copy] autorelease];
+    [button addAction:[UIAction actionWithHandler:^(__kindof UIAction* __unused a) {
+              handler();
+            }]
+     forControlEvents:UIControlEventTouchUpInside];
+    if (badge > 0) {
+      button.accessibilityValue =
+          [NSString stringWithFormat:NSLocalizedString(@"%ld waiting",
+                                                       @"Online panel, VoiceOver; %ld requests "
+                                                       @"waiting"),
+                                     (long)badge];
+      [button setTitle:[NSString stringWithFormat:@"%ld", (long)badge]
+              forState:UIControlStateNormal];
+    }
+    return button;
+  }
   UIButtonConfiguration* config = [UIButtonConfiguration plainButtonConfiguration];
   config.image = [UIImage systemImageNamed:symbol];
   config.baseForegroundColor = [XeniaTheme textPrimary];
@@ -436,7 +478,7 @@ UIButton* IconButton(NSString* symbol, NSString* label, NSInteger badge, void (^
   // its background view, which left these as rounded squares.
   config.background.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.1];
   config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-  UIButton* button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+  UIButton* button = xe_make_button(config, nil);
   button.translatesAutoresizingMaskIntoConstraints = NO;
   button.accessibilityLabel = label;
   void (^handler)(void) = [[action copy] autorelease];
@@ -474,7 +516,7 @@ UIButton* IconButton(NSString* symbol, NSString* label, NSInteger badge, void (^
 
 // A small round decline button for an invite or request.
 UIButton* DeclineButton(NSString* label, void (^action)(void)) {
-  UIButton* decline = [UIButton buttonWithType:UIButtonTypeSystem];
+  UIButton* decline = xe_make_button_of_type(UIButtonTypeSystem);
   decline.translatesAutoresizingMaskIntoConstraints = NO;
   [decline setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
   decline.tintColor = [XeniaTheme textSecondary];
@@ -577,7 +619,7 @@ UIViewController* PresenterFor(UIView* view) {
       [_stack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
       [_stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
     ]];
-    _more = [[UIButton buttonWithType:UIButtonTypeSystem] retain];
+    _more = [xe_make_button_of_type(UIButtonTypeSystem) retain];
     _more.translatesAutoresizingMaskIntoConstraints = NO;
     [_more setImage:[UIImage systemImageNamed:@"ellipsis.circle"
                             withConfiguration:[UIImageSymbolConfiguration
@@ -1602,7 +1644,7 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
 #pragma mark Header pieces
 
 - (UIButton*)backButtonTo:(NSString*)title action:(SEL)action {
-  UIButton* back = [UIButton buttonWithType:UIButtonTypeSystem];
+  UIButton* back = xe_make_button_of_type(UIButtonTypeSystem);
   back.translatesAutoresizingMaskIntoConstraints = NO;
   UIButtonConfiguration* config = [UIButtonConfiguration plainButtonConfiguration];
   config.title = title;
@@ -1629,20 +1671,34 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
 // "‹ Online" on the left, a centred title, and room on the right to balance.
 - (UIView*)navHeaderBack:(NSString*)back_title action:(SEL)action title:(NSString*)title {
   __unsafe_unretained XeniaIOSOnlinePanel* unsafe_self = self;
-  UIButton* back = IconButton(@"chevron.left",
+  // A Mac's back is a push button that names the page it goes back to ("‹ Friends").
+  UIButton* back = xe_host_is_mac() ? xe_mac_push_button(back_title, XEMacButtonRoleNormal,
+                                                         [UIAction actionWithHandler:^(
+                                                                       __kindof UIAction* __unused a) {
+                                                           [unsafe_self performSelector:action];
+                                                         }])
+                                    : IconButton(@"chevron.left",
                               [NSString stringWithFormat:NSLocalizedString(@"Back to %@",
                                                                            @"VoiceOver; %@ is a page"),
                                                          back_title],
                               0, ^{
                                 [unsafe_self performSelector:action];
                               });
+  if (xe_host_is_mac()) {
+    [back setImage:[UIImage systemImageNamed:@"chevron.backward"] forState:UIControlStateNormal];
+  }
   UILabel* label =
       NewLabel(title, UIFontTextStyleHeadline, 17.0, UIFontWeightSemibold, [XeniaTheme textPrimary]);
   label.textAlignment = NSTextAlignmentCenter;
   label.accessibilityTraits = UIAccessibilityTraitHeader;
   UIView* balance = [[[UIView alloc] init] autorelease];
   balance.translatesAutoresizingMaskIntoConstraints = NO;
-  [balance.widthAnchor constraintEqualToConstant:S([XeniaTheme glassControlSize])].active = YES;
+  // As wide as the back button, so the title stays centred.
+  if (xe_host_is_mac()) {
+    [balance.widthAnchor constraintEqualToAnchor:back.widthAnchor].active = YES;
+  } else {
+    [balance.widthAnchor constraintEqualToConstant:S([XeniaTheme glassControlSize])].active = YES;
+  }
   UIStackView* row =
       [[[UIStackView alloc] initWithArrangedSubviews:@[ back, label, balance ]] autorelease];
   row.axis = UILayoutConstraintAxisHorizontal;
@@ -2247,7 +2303,7 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
       }
       if (!member.me) {
         void (^open)(void) = [self cardOpener:member.xuid gamertag:member.gamertag];
-        UIButton* hit = [UIButton buttonWithType:UIButtonTypeCustom];
+        UIButton* hit = xe_make_button_of_type(UIButtonTypeCustom);
         hit.translatesAutoresizingMaskIntoConstraints = NO;
         hit.accessibilityLabel = name.accessibilityLabel;
         [hit addAction:[UIAction actionWithHandler:^(__kindof UIAction* __unused a) {
@@ -2287,8 +2343,12 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
              // One more tap to leave.
              unsafe_self->_leaveArmed = YES;
              UIButtonConfiguration* config = button.configuration;
-             config.title = NSLocalizedString(@"Tap to Leave", @"Online panel: confirm leaving "
-                                                               @"the party");
+             config.title =
+                 xe_host_is_mac()
+                     ? NSLocalizedString(@"Click to Leave",
+                                         @"Online panel: confirm leaving the party (Mac)")
+                     : NSLocalizedString(@"Tap to Leave", @"Online panel: confirm leaving "
+                                                          @"the party");
              button.configuration = config;
              return;
            }
@@ -2464,12 +2524,14 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
     _codeField.returnKeyType = UIReturnKeyDone;
     _codeField.textColor = [XeniaTheme textPrimary];
     _codeField.font = xe_scaled_system_font(UIFontTextStyleBody, 16.0, UIFontWeightMedium);
-    _codeField.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.1];
-    _codeField.layer.cornerRadius = 14.0;
+    _codeField.backgroundColor = xe_host_is_mac() ? [UIColor tertiarySystemFillColor]
+                                                  : [UIColor colorWithWhite:1.0 alpha:0.1];
+    _codeField.layer.cornerRadius = xe_host_is_mac() ? 6.0 : 14.0;
     _codeField.layer.cornerCurve = kCACornerCurveContinuous;
     _codeField.leftView = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 14, 1)] autorelease];
     _codeField.leftViewMode = UITextFieldViewModeAlways;
-    [_codeField.heightAnchor constraintEqualToConstant:44.0].active = YES;
+    [_codeField.heightAnchor constraintEqualToConstant:xe_host_is_mac() ? 28.0 : 44.0].active =
+        YES;
     [_codeField addAction:[UIAction actionWithHandler:^(__kindof UIAction* __unused a) {
                   [unsafe_self addFriendFromField];
                 }]
@@ -2544,7 +2606,9 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
 - (void)buildSearch {
   __unsafe_unretained XeniaIOSOnlinePanel* unsafe_self = self;
   if (!_searchField) {
-    _searchField = [[UITextField alloc] init];
+    // A Mac's is the system search field: its magnifier, fill, rounding and height are its own.
+    const BOOL mac = xe_host_is_mac();
+    _searchField = mac ? [[UISearchTextField alloc] init] : [[UITextField alloc] init];
     _searchField.translatesAutoresizingMaskIntoConstraints = NO;
     _searchField.placeholder = NSLocalizedString(@"Search friends and players",
                                                  @"Online panel: search field");
@@ -2552,26 +2616,28 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
     _searchField.spellCheckingType = UITextSpellCheckingTypeNo;
     _searchField.returnKeyType = UIReturnKeySearch;
     _searchField.clearButtonMode = UITextFieldViewModeWhileEditing;
-    _searchField.textColor = [XeniaTheme textPrimary];
+    _searchField.textColor = mac ? [UIColor labelColor] : [XeniaTheme textPrimary];
     // Blue is for invites; the cursor and Cancel take the accent, like every other field.
     _searchField.tintColor = [XeniaTheme accent];
     _searchField.font = xe_scaled_system_font(UIFontTextStyleBody, 16.0, UIFontWeightRegular);
-    _searchField.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.1];
-    _searchField.layer.cornerRadius = S(18.0);
-    _searchField.layer.cornerCurve = kCACornerCurveContinuous;
-    UIImageView* glass = [[[UIImageView alloc]
-        initWithImage:[UIImage systemImageNamed:@"magnifyingglass"]] autorelease];
-    glass.tintColor = [XeniaTheme textSecondary];
-    glass.contentMode = UIViewContentModeCenter;
-    // In a box, so the field keeps the magnifier clear of its round end and the text where the
-    // library's search field has it.
-    UIView* glass_box = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 40, 36)] autorelease];
-    glass.frame = CGRectMake(10, 0, 24, 36);
-    [glass_box addSubview:glass];
-    [glass_box.widthAnchor constraintEqualToConstant:40].active = YES;
-    _searchField.leftView = glass_box;
-    _searchField.leftViewMode = UITextFieldViewModeAlways;
-    [_searchField.heightAnchor constraintEqualToConstant:S(36.0)].active = YES;
+    if (!mac) {
+      _searchField.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.1];
+      _searchField.layer.cornerRadius = S(18.0);
+      _searchField.layer.cornerCurve = kCACornerCurveContinuous;
+      UIImageView* glass = [[[UIImageView alloc]
+          initWithImage:[UIImage systemImageNamed:@"magnifyingglass"]] autorelease];
+      glass.tintColor = [XeniaTheme textSecondary];
+      glass.contentMode = UIViewContentModeCenter;
+      // In a box, so the field keeps the magnifier clear of its round end and the text where the
+      // library's search field has it.
+      UIView* glass_box = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 40, 36)] autorelease];
+      glass.frame = CGRectMake(10, 0, 24, 36);
+      [glass_box addSubview:glass];
+      [glass_box.widthAnchor constraintEqualToConstant:40].active = YES;
+      _searchField.leftView = glass_box;
+      _searchField.leftViewMode = UITextFieldViewModeAlways;
+      [_searchField.heightAnchor constraintEqualToConstant:S(36.0)].active = YES;
+    }
     [_searchField addAction:[UIAction actionWithHandler:^(__kindof UIAction* __unused a) {
                     [unsafe_self searchTextChanged];
                   }]
@@ -2582,11 +2648,17 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
            forControlEvents:UIControlEventEditingDidEndOnExit];
   }
   _searchField.text = _query ?: @"";
-  UIButton* cancel = [UIButton buttonWithType:UIButtonTypeSystem];
-  cancel.translatesAutoresizingMaskIntoConstraints = NO;
-  [cancel setTitle:NSLocalizedString(@"Cancel", @"Online panel: leave search") forState:UIControlStateNormal];
-  cancel.tintColor = [XeniaTheme accent];
-  cancel.titleLabel.font = xe_scaled_system_font(UIFontTextStyleBody, 16.0, UIFontWeightRegular);
+  NSString* cancel_title = NSLocalizedString(@"Cancel", @"Online panel: leave search");
+  UIButton* cancel;
+  if (xe_host_is_mac()) {
+    cancel = xe_mac_push_button(cancel_title, XEMacButtonRoleNormal, nil);
+  } else {
+    cancel = xe_make_button_of_type(UIButtonTypeSystem);
+    cancel.translatesAutoresizingMaskIntoConstraints = NO;
+    [cancel setTitle:cancel_title forState:UIControlStateNormal];
+    cancel.tintColor = [XeniaTheme accent];
+    cancel.titleLabel.font = xe_scaled_system_font(UIFontTextStyleBody, 16.0, UIFontWeightRegular);
+  }
   [cancel addTarget:self action:@selector(cancelSearch:) forControlEvents:UIControlEventTouchUpInside];
   [cancel setContentHuggingPriority:UILayoutPriorityRequired
                             forAxis:UILayoutConstraintAxisHorizontal];
@@ -2594,7 +2666,7 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
       [[[UIStackView alloc] initWithArrangedSubviews:@[ _searchField, cancel ]] autorelease];
   row.axis = UILayoutConstraintAxisHorizontal;
   row.alignment = UIStackViewAlignmentCenter;
-  row.spacing = 10.0;
+  row.spacing = xe_host_is_mac() ? 8.0 : 10.0;
   [_header addArrangedSubview:row];
   [self buildSearchResults];
 }
@@ -2889,6 +2961,7 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
 // However it closes (its Close button, a swipe, a tap outside), once it's gone.
 - (void)viewDidDisappear:(BOOL)animated {
   [super viewDidDisappear:animated];
+  XEDetachFormCommit(self);
   if (!_dismissedHandler ||
       !(self.isBeingDismissed || self.navigationController.isBeingDismissed ||
         !self.navigationController.presentingViewController)) {
@@ -2961,6 +3034,13 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
 
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
+  if (xe_host_is_mac()) {
+    // The sheet grows and shrinks with the panel's rows; no card grows out of the button.
+    if (_panel && !CGRectIsEmpty(_panel.frame)) {
+      XEFitMacSheetToHeight(self, _panel.frame.size.height + 16.0, kXEMacSheetWidthRegular);
+    }
+    return;
+  }
   if (_expanded || !_panel || CGRectIsEmpty(_panel.frame)) {
     return;
   }
@@ -3046,14 +3126,65 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
       }];
 }
 
+// Mac: a sheet in the system appearance, closed with Done, sized to the panel.
+- (void)loadMacSheet {
+  self.view.backgroundColor = [UIColor systemBackgroundColor];
+  __unsafe_unretained XeniaIOSOnlineSheetViewController* unsafe_self = self;
+  _panel = [[XeniaIOSOnlinePanel alloc] initWithFrame:CGRectZero];
+  _panel.translatesAutoresizingMaskIntoConstraints = NO;
+  _panel.acceptInviteHandler = ^(XeniaLiveInvite* invite) {
+    void (^handler)(XeniaLiveInvite*) = [[unsafe_self->_acceptInviteHandler copy] autorelease];
+    XeniaLiveInvite* held = [[invite retain] autorelease];
+    [unsafe_self dismissViewControllerAnimated:YES
+                                    completion:^{
+                                      if (handler) handler(held);
+                                    }];
+  };
+  _panel.joinFriendHandler = ^(XeniaLiveFriend* peer) {
+    void (^handler)(XeniaLiveFriend*) = [[unsafe_self->_joinFriendHandler copy] autorelease];
+    XeniaLiveFriend* held = [[peer retain] autorelease];
+    [unsafe_self dismissViewControllerAnimated:YES
+                                    completion:^{
+                                      if (handler) handler(held);
+                                    }];
+  };
+  // No close handler: the sheet's Done closes it, so the panel has no ✕.
+  _panel.embedded = YES;
+  _panel.fitsContent = YES;
+  [self.view addSubview:_panel];
+  UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
+  [NSLayoutConstraint activateConstraints:@[
+    [_panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8.0],
+    [_panel.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor],
+    [_panel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:4.0],
+    [_panel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-4.0],
+  ]];
+  XESetSheetClose(self, self, @selector(closeAnimated));
+  [[XeniaLiveSocial shared] refresh];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+  [super viewWillAppear:animated];
+  XEAttachFormCommit(self);  // A Mac sheet's Done.
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+  [super viewWillDisappear:animated];
+  XEFormCommitWillDisappear(self);
+}
+
 - (void)viewDidLoad {
   [super viewDidLoad];
+  if (xe_host_is_mac()) {
+    [self loadMacSheet];
+    return;
+  }
   // Dark glass whatever the system setting, like the panel over a game.
   self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
   // The home screen stays visible and dimmed; the panel floats over it as the glass card it is
   // in the game menu. A tap beside it closes it.
   self.view.backgroundColor = [XeniaTheme glassDim];
-  UIButton* outside = [UIButton buttonWithType:UIButtonTypeCustom];
+  UIButton* outside = xe_make_button_of_type(UIButtonTypeCustom);
   outside.translatesAutoresizingMaskIntoConstraints = NO;
   outside.isAccessibilityElement = NO;
   [self.view addSubview:outside];
@@ -3206,7 +3337,7 @@ void xe_ios_present_gamer_card(UIView* host, uint64_t xuid, void (^join_friend)(
                         withTarget:overlay
                             action:@selector(updateLayout)];
   // A tap beside the card closes it, like B on a controller would.
-  UIButton* outside = [UIButton buttonWithType:UIButtonTypeCustom];
+  UIButton* outside = xe_make_button_of_type(UIButtonTypeCustom);
   outside.frame = overlay.bounds;
   outside.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
   outside.isAccessibilityElement = NO;
@@ -3331,10 +3462,14 @@ NSString* JoinedNames(NSArray<NSString*>* names, NSUInteger shown) {
 
 - (void)viewDidLoad {
   [super viewDidLoad];
-  self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
   // A glass card from the globe: the card's own glass is the backdrop, its bar holds the title
-  // and the ✕.
-  self.view.backgroundColor = [UIColor clearColor];
+  // and the ✕. A Mac sheet in the system appearance instead, closed with Done.
+  if (xe_host_is_mac()) {
+    self.view.backgroundColor = [UIColor systemBackgroundColor];
+  } else {
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.view.backgroundColor = [UIColor clearColor];
+  }
   self.title = NSLocalizedString(@"Public Games", @"Public Games: page title");
   XESetSheetClose(self, self, @selector(closeTapped));
   _openedAt = CFAbsoluteTimeGetCurrent();
@@ -3408,8 +3543,14 @@ NSString* JoinedNames(NSArray<NSString*>* names, NSUInteger shown) {
 
 - (void)viewWillAppear:(BOOL)animated {
   [super viewWillAppear:animated];
+  XEAttachFormCommit(self);  // A Mac sheet's Done.
   xe_ios_system_link_keep_online(YES);
   xe_ios_system_link_refresh_online();
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+  [super viewWillDisappear:animated];
+  XEFormCommitWillDisappear(self);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -3429,6 +3570,7 @@ NSString* JoinedNames(NSArray<NSString*>* names, NSUInteger shown) {
 
 - (void)viewDidDisappear:(BOOL)animated {
   [super viewDidDisappear:animated];
+  XEDetachFormCommit(self);
   xe_ios_system_link_keep_online(NO);
 }
 

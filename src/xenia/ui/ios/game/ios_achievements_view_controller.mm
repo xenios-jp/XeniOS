@@ -14,7 +14,10 @@
 #include <string>
 
 #import "xenia/ui/ios/app/windowed_app_context_ios.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
+#import "xenia/ui/ios/shared/ios_mac_form.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 namespace {
 
@@ -88,6 +91,11 @@ UIImage* ImageForAchievement(const xe::ui::IOSAchievementEntry& entry, BOOL reve
   self.tableView.rowHeight = UITableViewAutomaticDimension;
   self.tableView.estimatedRowHeight = 88.0;
   self.tableView.sectionHeaderTopPadding = 0;
+  if (xe_host_is_mac()) {
+    // A Mac's form: its rows and margins (ios_mac_form.h), as in Settings.
+    self.viewRespectsSystemMinimumLayoutMargins = NO;
+    self.tableView.estimatedRowHeight = kXEMacFormRowMinHeight;
+  }
 
   if (app_context_) {
     snapshot_ = app_context_->LoadAchievementsSnapshot(user_index_, title_id_);
@@ -114,6 +122,9 @@ UIImage* ImageForAchievement(const xe::ui::IOSAchievementEntry& entry, BOOL reve
 
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
+  if (xe_host_is_mac()) {
+    XEMacFormLayoutTable(self.tableView);
+  }
   [self updateHeaderLayout];
 }
 
@@ -155,7 +166,9 @@ UIImage* ImageForAchievement(const xe::ui::IOSAchievementEntry& entry, BOOL reve
   title.translatesAutoresizingMaskIntoConstraints = NO;
   title.textColor = [XeniaTheme textPrimary];
   title.numberOfLines = 2;
-  title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+  title.font = xe_host_is_mac()
+                   ? xe_scaled_system_font(UIFontTextStyleHeadline, 17.0, UIFontWeightSemibold)
+                   : xe_text_style_font(UIFontTextStyleHeadline);
   title.text =
       snapshot_.title_name.empty()
           ? [NSString
@@ -169,7 +182,9 @@ UIImage* ImageForAchievement(const xe::ui::IOSAchievementEntry& entry, BOOL reve
   UILabel* progress = [[[UILabel alloc] init] autorelease];
   progress.translatesAutoresizingMaskIntoConstraints = NO;
   progress.textColor = [XeniaTheme textSecondary];
-  progress.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+  progress.font = xe_host_is_mac()
+                      ? xe_scaled_system_font(UIFontTextStyleFootnote, 13.0, UIFontWeightRegular)
+                      : xe_text_style_font(UIFontTextStyleSubheadline);
   progress.text =
       [NSString stringWithFormat:
                     NSLocalizedString(
@@ -281,16 +296,29 @@ UIImage* ImageForAchievement(const xe::ui::IOSAchievementEntry& entry, BOOL reve
 
   cell.selectionStyle = UITableViewCellSelectionStyleNone;
   cell.accessoryView = nil;
-  UIListContentConfiguration* content = [UIListContentConfiguration subtitleCellConfiguration];
-  content.textProperties.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+  UIListContentConfiguration* content =
+      xe_style_list_content([UIListContentConfiguration subtitleCellConfiguration]);
+  content.textProperties.font = xe_text_style_font(UIFontTextStyleHeadline);
   content.textProperties.color = [XeniaTheme textPrimary];
   content.textProperties.numberOfLines = 0;
-  content.secondaryTextProperties.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  content.secondaryTextProperties.font = xe_text_style_font(UIFontTextStyleBody);
   content.secondaryTextProperties.color = [XeniaTheme textSecondary];
   content.secondaryTextProperties.numberOfLines = 0;
   content.imageProperties.maximumSize = CGSizeMake(48.0, 48.0);
   content.imageProperties.cornerRadius = 8.0;
   content.imageToTextPadding = 12.0;
+  if (xe_host_is_mac()) {
+    // The form's 13-pt rows, the badge at a Mac list's icon size, inside the row's margins.
+    content.textProperties.font =
+        xe_scaled_system_font(UIFontTextStyleBody, 17.0, UIFontWeightSemibold);
+    content.secondaryTextProperties.font =
+        xe_scaled_system_font(UIFontTextStyleFootnote, 13.0, UIFontWeightRegular);
+    content.imageProperties.maximumSize = CGSizeMake(32.0, 32.0);
+    content.imageProperties.reservedLayoutSize = CGSizeMake(32.0, 32.0);
+    content.imageProperties.cornerRadius = 6.0;
+    content.imageToTextPadding = 10.0;
+    content = XEMacFormListContent(content);
+  }
 
   if (snapshot_.achievements.empty()) {
     content.text =
@@ -345,7 +373,9 @@ UIImage* ImageForAchievement(const xe::ui::IOSAchievementEntry& entry, BOOL reve
                                      @"%u G", @"Gamerscore of one achievement; %u is the score"),
                                  entry.gamerscore];
   score.textColor = entry.unlocked ? [XeniaTheme accent] : [XeniaTheme textMuted];
-  score.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+  score.font = xe_host_is_mac()
+                   ? xe_scaled_system_font(UIFontTextStyleFootnote, 13.0, UIFontWeightRegular)
+                   : xe_text_style_font(UIFontTextStyleSubheadline);
   [score sizeToFit];
   cell.accessoryView = score;
   cell.isAccessibilityElement = YES;

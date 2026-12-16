@@ -10,6 +10,7 @@
 #import "xenia/ui/ios/settings/ios_acknowledgements_view_controller.h"
 
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 namespace {
 
@@ -59,7 +60,7 @@ NSString* AcknowledgementsFallbackText() {
   self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
   self.navigationItem.title = @"";
   NSMutableAttributedString* text = [[[NSMutableAttributedString alloc] init] autorelease];
-  UIFont* body_font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+  UIFont* body_font = xe_text_style_font(UIFontTextStyleFootnote);
   NSDictionary* body = @{
     NSFontAttributeName : body_font,
     NSForegroundColorAttributeName : [XeniaTheme textPrimary],
@@ -200,6 +201,7 @@ NSString* AcknowledgementsFallbackText() {
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
   }
   NSDictionary* entry = entries_[indexPath.row];
   NSString* usage = [entry[@"usage"] isKindOfClass:[NSString class]] ? entry[@"usage"] : @"";

@@ -18,8 +18,10 @@
 #include <vector>
 
 #import "xenia/ui/ios/launcher/ios_system_link_view_controller.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_live_account.h"
 #import "xenia/ui/ios/shared/ios_live_social_bridge.h"
+#import "xenia/ui/ios/shared/ios_mac_form.h"
 #import "xenia/ui/ios/shared/ios_online_features.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
@@ -42,6 +44,9 @@ NSString* DateText(NSDate* date) {
 }
 
 NSString* SizeText(uint64_t bytes) {
+  if (!bytes) {
+    return NSLocalizedString(@"None", @"Copy profile sheet: size of something with nothing in it");
+  }
   return [NSByteCountFormatter stringFromByteCount:(long long)bytes
                                         countStyle:NSByteCountFormatterCountStyleFile];
 }
@@ -126,7 +131,7 @@ NSUInteger CodeLength(NSString* formatted) {
     _label = [[UILabel alloc] init];
     _label.translatesAutoresizingMaskIntoConstraints = NO;
     _label.numberOfLines = 0;
-    xe_apply_label_font(_label, UIFontTextStyleFootnote, 13.0, UIFontWeightRegular);
+    xe_apply_form_label_font(_label, UIFontTextStyleFootnote, 13.0, UIFontWeightRegular);
     _label.textColor = [XeniaTheme textSecondary];
     [self addSubview:_label];
     [NSLayoutConstraint activateConstraints:@[
@@ -166,10 +171,12 @@ static CGFloat TextWidth(UITableView* table) {
 }
 
 @implementation XEForm {
+  BOOL _hasCommit;
   XEFormText* _header;
   XEFormText* _footer;
   NSString* _headerText;
   NSString* _footerText;
+  UIColor* _footerColor;
 }
 
 - (instancetype)init {
@@ -186,6 +193,7 @@ static CGFloat TextWidth(UITableView* table) {
   [_footer release];
   [_headerText release];
   [_footerText release];
+  [_footerColor release];
   [super dealloc];
 }
 
@@ -202,7 +210,26 @@ static CGFloat TextWidth(UITableView* table) {
   XESetSheetClose(self, self, @selector(closeTapped));
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+  // A Mac sheet closes with push buttons at the bottom: a form without a commit button gets
+  // Done there (with one, its close becomes Cancel beside it).
+  if (xe_host_is_mac() && !_hasCommit && XESheetCloseItem(self) &&
+      self.navigationController.viewControllers.firstObject == self) {
+    _hasCommit = YES;
+    XESetFormCommit(self, NSLocalizedString(@"Done", @"Account sheet: button (Mac)"), self,
+                    @selector(closeTapped))
+        .enabled = YES;
+  }
+  [super viewWillAppear:animated];
+}
+
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  XEFitMacSheetToTable(self, 620.0);  // A Mac sheet fits its rows.
+}
+
 - (UIButton*)addDoneButtonWithTitle:(NSString*)title {
+  _hasCommit = YES;
   return XESetFormCommit(self, title, self, @selector(doneTapped));
 }
 
@@ -227,6 +254,13 @@ static CGFloat TextWidth(UITableView* table) {
 
 - (void)setFooterText:(NSString*)text color:(UIColor*)color {
   _footer.label.textColor = color ?: [XeniaTheme textSecondary];
+  if (color != _footerColor) {
+    [_footerColor release];
+    _footerColor = [color retain];
+    if (xe_host_is_mac() && self.isViewLoaded && _footerText.length) {
+      [self.tableView reloadData];
+    }
+  }
   if ((!text.length && !_footerText.length) || [text isEqualToString:_footerText]) {
     return;
   }
@@ -235,24 +269,46 @@ static CGFloat TextWidth(UITableView* table) {
   _footer.label.text = text;
   if (self.isViewLoaded) {
     // Later, so the rows a caller is about to change have changed (an empty update checks them).
+    // A Mac's footer is a fresh view each time it is asked for: the section is asked again.
     XEForm* unsafe_self = [self retain];
     dispatch_async(dispatch_get_main_queue(), ^{
-      [unsafe_self.tableView beginUpdates];
-      [unsafe_self.tableView endUpdates];
+      if (xe_host_is_mac()) {
+        [unsafe_self.tableView reloadData];
+      } else {
+        [unsafe_self.tableView beginUpdates];
+        [unsafe_self.tableView endUpdates];
+      }
       [unsafe_self release];
     });
   }
 }
 
-- (UIView*)tableView:(UITableView* __unused)tableView viewForHeaderInSection:(NSInteger)section {
+// A Mac form's text and gaps are the form metrics' (ios_mac_form.h): the note above the first
+// group and the message under it on the rows' text line, the other groups' titles and footers
+// from the base page.
+- (UIView*)tableView:(UITableView*)tableView viewForHeaderInSection:(NSInteger)section {
+  if (xe_host_is_mac()) {
+    return section == 0 ? XEMacFormTextView(tableView, _headerText, nil, 0.0, kXEMacFormHeaderBottom)
+                        : [super tableView:tableView viewForHeaderInSection:section];
+  }
   return section == 0 && _headerText.length ? _header : nil;
 }
 
-- (UIView*)tableView:(UITableView* __unused)tableView viewForFooterInSection:(NSInteger)section {
-  return section == 0 && _footerText.length ? _footer : nil;
+- (UIView*)tableView:(UITableView*)tableView viewForFooterInSection:(NSInteger)section {
+  if (xe_host_is_mac() && section == 0 && _footerText.length) {
+    return XEMacFormTextView(tableView, _footerText, _footerColor, kXEMacFormFooterTop, 0.0);
+  }
+  return section == 0 && _footerText.length
+             ? _footer
+             : [super tableView:tableView viewForFooterInSection:section];
 }
 
 - (CGFloat)tableView:(UITableView*)tableView heightForHeaderInSection:(NSInteger)section {
+  if (xe_host_is_mac()) {
+    return section == 0 ? (_headerText.length ? UITableViewAutomaticDimension
+                                              : XEMacFormEmptyHeaderHeight(YES))
+                        : [super tableView:tableView heightForHeaderInSection:section];
+  }
   if (section == 0) {
     return _headerText.length ? [_header heightForWidth:TextWidth(tableView)] : 12;
   }
@@ -260,6 +316,11 @@ static CGFloat TextWidth(UITableView* table) {
 }
 
 - (CGFloat)tableView:(UITableView*)tableView heightForFooterInSection:(NSInteger)section {
+  if (xe_host_is_mac()) {
+    return section == 0 && _footerText.length
+               ? UITableViewAutomaticDimension
+               : [super tableView:tableView heightForFooterInSection:section];
+  }
   if (section == 0) {
     return _footerText.length ? [_footer heightForWidth:TextWidth(tableView)] : 12;
   }
@@ -275,8 +336,11 @@ namespace {
 void PresentForm(UIViewController* presenter, XEForm* form, BOOL modal) {
   UINavigationController* navigation =
       [[[UINavigationController alloc] initWithRootViewController:form] autorelease];
-  navigation.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-  navigation.view.backgroundColor = [XeniaTheme bgPrimary];
+  // A Mac's sheet is the system's form in the system's appearance.
+  if (!xe_host_is_mac()) {
+    navigation.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    navigation.view.backgroundColor = [XeniaTheme bgPrimary];
+  }
   XEConfigureDestinationPresentation(navigation, TopOf(presenter).view,
                                      CGSizeMake(620.0, 720.0), modal);
   navigation.navigationBar.prefersLargeTitles = NO;
@@ -287,9 +351,11 @@ void PresentForm(UIViewController* presenter, XEForm* form, BOOL modal) {
 UITableViewCell* ActionCell(NSString* title) {
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                   reuseIdentifier:nil] autorelease];
-  UIListContentConfiguration* content = [UIListContentConfiguration cellConfiguration];
+  UIListContentConfiguration* content =
+      xe_style_list_content([UIListContentConfiguration cellConfiguration]);
   content.text = title;
-  content.textProperties.color = [XeniaTheme accent];
+  // A Mac keeps the accent for the default button and the selection: its choices are plain rows.
+  content.textProperties.color = xe_host_is_mac() ? [UIColor labelColor] : [XeniaTheme accent];
   cell.contentConfiguration = content;
   return cell;
 }
@@ -301,6 +367,22 @@ UITableViewCell* FieldCell(UITextField* field) {
   cell.selectionStyle = UITableViewCellSelectionStyleNone;
   field.translatesAutoresizingMaskIntoConstraints = NO;
   [cell.contentView addSubview:field];
+  if (xe_host_is_mac()) {
+    // A Mac's field is a bordered text field on the form's row metrics.
+    field.borderStyle = UITextBorderStyleRoundedRect;
+    [NSLayoutConstraint activateConstraints:@[
+      [field.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor
+                                          constant:kXEMacFormRowInset],
+      [field.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor
+                                           constant:-kXEMacFormRowInset],
+      [field.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor
+                                      constant:kXEMacFormRowPadding * 0.5],
+      [field.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor
+                                         constant:-kXEMacFormRowPadding * 0.5],
+      [field.heightAnchor constraintGreaterThanOrEqualToConstant:28.0],
+    ]];
+    return cell;
+  }
   [NSLayoutConstraint activateConstraints:@[
     [field.leadingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.leadingAnchor],
     [field.trailingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.trailingAnchor],
@@ -321,7 +403,9 @@ UITableViewCell* CodeCell(NSString* text, CGFloat size, UIColor* color, CGFloat 
   label.text = text;
   label.textAlignment = NSTextAlignmentCenter;
   label.textColor = color;
-  label.font = [UIFont monospacedSystemFontOfSize:size weight:UIFontWeightBold];
+  label.font = xe_host_is_mac()
+                   ? xe_scaled_monospaced_font(UIFontTextStyleTitle1, size, UIFontWeightBold)
+                   : [UIFont monospacedSystemFontOfSize:size weight:UIFontWeightBold];
   label.adjustsFontSizeToFitWidth = YES;
   label.accessibilityLabel = [[text componentsSeparatedByString:@"-"] componentsJoinedByString:@" "];
   [cell.contentView addSubview:label];
@@ -466,7 +550,7 @@ typedef NS_ENUM(NSInteger, XEGamertagState) {
   _field = [[UITextField alloc] init];
   _field.delegate = self;
   _field.placeholder = NSLocalizedString(@"Gamertag", @"Gamertag sheet: field placeholder");
-  _field.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  _field.font = xe_text_style_font(UIFontTextStyleBody);
   _field.adjustsFontForContentSizeCategory = YES;
   _field.textColor = [XeniaTheme textPrimary];
   _field.autocapitalizationType = UITextAutocapitalizationTypeWords;
@@ -895,18 +979,22 @@ typedef NS_ENUM(NSInteger, XEGamertagState) {
     return CodeCell(_code, 26, [XeniaTheme textPrimary], 22);
   }
   if (indexPath.section == 1) {
-    return ActionCell(indexPath.row == 0
-                          ? (_copied ? NSLocalizedString(@"Copied", @"Recovery code sheet: row after copying")
-                                     : NSLocalizedString(@"Copy", @"Recovery code sheet: row"))
-                          : NSLocalizedString(@"Save to Files…", @"Recovery code sheet: row"));
+    return ActionCell(
+        indexPath.row == 0
+            ? (_copied ? NSLocalizedString(@"Copied", @"Recovery code sheet: row after copying")
+                       : NSLocalizedString(@"Copy", @"Recovery code sheet: row"))
+        // The Mac's share menu has no Save to Files.
+        : xe_host_is_mac() ? NSLocalizedString(@"Share…", @"Recovery code sheet: row (Mac)")
+                           : NSLocalizedString(@"Save to Files…", @"Recovery code sheet: row"));
   }
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                   reuseIdentifier:nil] autorelease];
   cell.selectionStyle = UITableViewCellSelectionStyleNone;
-  UIListContentConfiguration* content = [UIListContentConfiguration cellConfiguration];
+  UIListContentConfiguration* content =
+      xe_style_list_content([UIListContentConfiguration cellConfiguration]);
   content.text = NSLocalizedString(@"I’ve kept it somewhere safe", @"Recovery code sheet: switch");
   cell.contentConfiguration = content;
-  UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
+  UISwitch* toggle = xe_make_switch();
   toggle.on = _saved;
   toggle.onTintColor = [XeniaTheme accent];
   toggle.accessibilityLabel = content.text;
@@ -1040,12 +1128,13 @@ typedef NS_ENUM(NSInteger, XEGamertagState) {
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                   reuseIdentifier:nil] autorelease];
   cell.selectionStyle = UITableViewCellSelectionStyleNone;
-  UIListContentConfiguration* content = [UIListContentConfiguration subtitleCellConfiguration];
+  UIListContentConfiguration* content =
+      xe_style_list_content([UIListContentConfiguration subtitleCellConfiguration]);
   content.text = game.name;
   content.secondaryText = SizeText(game.bytes);
   content.secondaryTextProperties.color = [XeniaTheme textSecondary];
   cell.contentConfiguration = content;
-  UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
+  UISwitch* toggle = xe_make_switch();
   toggle.on = game.shared;
   toggle.onTintColor = [XeniaTheme accent];
   toggle.tag = indexPath.row;
@@ -1164,12 +1253,13 @@ typedef NS_ENUM(NSInteger, XEGamertagState) {
         cellForRowAtIndexPath:(NSIndexPath*)indexPath {
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                   reuseIdentifier:nil] autorelease];
-  UIListContentConfiguration* content = [UIListContentConfiguration cellConfiguration];
+  UIListContentConfiguration* content =
+      xe_style_list_content([UIListContentConfiguration cellConfiguration]);
   if (indexPath.section == 0) {
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     content.text = NSLocalizedString(@"Share With Every Profile", @"Share saves: switch");
     cell.contentConfiguration = content;
-    UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
+    UISwitch* toggle = xe_make_switch();
     toggle.on = [self all];
     toggle.onTintColor = [XeniaTheme accent];
     toggle.accessibilityLabel = content.text;
@@ -1178,7 +1268,7 @@ typedef NS_ENUM(NSInteger, XEGamertagState) {
     return cell;
   }
   XeniaLiveLocalProfile* profile = _others[(NSUInteger)indexPath.row];
-  content = [UIListContentConfiguration valueCellConfiguration];
+  content = xe_style_list_content([UIListContentConfiguration valueCellConfiguration]);
   content.text = profile.gamertag;
   content.image = xe_profile_avatar_image(profile.gamertag, NO, 32.0);
   NSNumber* count = _sharedCounts[profile.profileId];
@@ -1397,13 +1487,13 @@ NSString* PlatformSymbol(NSString* platform) {
     _code.accessibilityLabel = NSLocalizedString(@"QR code", @"Link device: accessibility label");
     [_tile addSubview:_code];
     _title = [[UILabel alloc] init];
-    _title.font = xe_scaled_system_font(UIFontTextStyleTitle3, 20.0, UIFontWeightSemibold);
+    _title.font = xe_form_font(UIFontTextStyleTitle3, 20.0, UIFontWeightSemibold);
     _title.adjustsFontForContentSizeCategory = YES;
     _title.textColor = [XeniaTheme textPrimary];
     _title.textAlignment = NSTextAlignmentCenter;
     _title.numberOfLines = 0;
     _subtitle = [[UILabel alloc] init];
-    xe_apply_label_font(_subtitle, UIFontTextStyleFootnote, 13.0, UIFontWeightRegular);
+    xe_apply_form_label_font(_subtitle, UIFontTextStyleFootnote, 13.0, UIFontWeightRegular);
     _subtitle.textColor = [XeniaTheme textSecondary];
     _subtitle.textAlignment = NSTextAlignmentCenter;
     _subtitle.numberOfLines = 0;
@@ -1568,7 +1658,8 @@ NSString* ApproveTitle() {
   switch (indexPath.section) {
     case 0: {
       cell.selectionStyle = UITableViewCellSelectionStyleNone;
-      UIListContentConfiguration* content = [UIListContentConfiguration subtitleCellConfiguration];
+      UIListContentConfiguration* content =
+          xe_style_list_content([UIListContentConfiguration subtitleCellConfiguration]);
       content.text = _approval.deviceName;
       content.secondaryText = _approval.platformText;
       content.image = Glyph(PlatformSymbol(_approval.platform));
@@ -1579,7 +1670,7 @@ NSString* ApproveTitle() {
       cell.selectionStyle = UITableViewCellSelectionStyleNone;
       NSMutableArray* buttons = [NSMutableArray array];
       for (NSString* choice in _approval.choices) {
-        UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIButton* button = xe_make_button_of_type(UIButtonTypeSystem);
         UIButtonConfiguration* config = [UIButtonConfiguration plainButtonConfiguration];
         config.title = choice;
         config.baseForegroundColor = [XeniaTheme textPrimary];
@@ -1616,17 +1707,19 @@ NSString* ApproveTitle() {
       break;
     }
     case 2: {
-      UIListContentConfiguration* content = [UIListContentConfiguration cellConfiguration];
+      UIListContentConfiguration* content =
+          xe_style_list_content([UIListContentConfiguration cellConfiguration]);
       content.text = _busy ? NSLocalizedString(@"Approving…", @"Incoming approval: while waiting")
                            : ApproveTitle();
       content.textProperties.color = _chosen ? [XeniaTheme accent] : [XeniaTheme textMuted];
       content.textProperties.alignment = UIListContentTextAlignmentCenter;
-      content.textProperties.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+      content.textProperties.font = xe_text_style_font(UIFontTextStyleHeadline);
       cell.contentConfiguration = content;
       break;
     }
     default: {
-      UIListContentConfiguration* content = [UIListContentConfiguration cellConfiguration];
+      UIListContentConfiguration* content =
+          xe_style_list_content([UIListContentConfiguration cellConfiguration]);
       content.text = NSLocalizedString(@"Deny", @"Incoming approval: button");
       content.textProperties.color = [UIColor systemRedColor];
       content.textProperties.alignment = UIListContentTextAlignmentCenter;
@@ -1775,6 +1868,14 @@ void FitTableHeader(UIView* header, UITableView* table) {
 
 // The page's one white button, as in the Games and TV apps.
 UIButton* PrimaryButton(NSString* title, id target, SEL action) {
+  if (xe_host_is_mac()) {
+    // A Mac push button, the default one (accent, Return), at its own width.
+    UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:title forState:UIControlStateNormal];
+    button.role = UIButtonRolePrimary;
+    [button addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+  }
   UIButtonConfiguration* config = [UIButtonConfiguration filledButtonConfiguration];
   config.title = title;
   config.baseBackgroundColor = [XeniaTheme textPrimary];
@@ -1784,10 +1885,10 @@ UIButton* PrimaryButton(NSString* title, id target, SEL action) {
   config.titleTextAttributesTransformer =
       ^NSDictionary<NSAttributedStringKey, id>*(NSDictionary<NSAttributedStringKey, id>* in) {
         NSMutableDictionary* out = [[in mutableCopy] autorelease];
-        out[NSFontAttributeName] = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+        out[NSFontAttributeName] = xe_text_style_font(UIFontTextStyleHeadline);
         return out;
       };
-  UIButton* button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+  UIButton* button = xe_make_button(config, nil);
   [button addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
   return button;
 }
@@ -1850,19 +1951,19 @@ UIView* AttentionAccessory() {
     _avatar.contentMode = UIViewContentModeScaleAspectFit;
     _avatar.isAccessibilityElement = NO;
     _name = [[UILabel alloc] init];
-    _name.font = xe_scaled_system_font(UIFontTextStyleTitle2, 24.0, UIFontWeightBold);
+    _name.font = xe_form_font(UIFontTextStyleTitle2, 24.0, UIFontWeightBold);
     _name.adjustsFontForContentSizeCategory = YES;
     _name.textColor = [XeniaTheme textPrimary];
     _name.textAlignment = NSTextAlignmentCenter;
     _name.numberOfLines = 0;
     _name.accessibilityTraits = UIAccessibilityTraitHeader;
     _status = [[UILabel alloc] init];
-    xe_apply_label_font(_status, UIFontTextStyleSubheadline, 15.0, UIFontWeightRegular);
+    xe_apply_form_label_font(_status, UIFontTextStyleSubheadline, 15.0, UIFontWeightRegular);
     _status.textColor = [XeniaTheme textSecondary];
     _status.textAlignment = NSTextAlignmentCenter;
     _status.numberOfLines = 0;
     _caption = [[UILabel alloc] init];
-    xe_apply_label_font(_caption, UIFontTextStyleFootnote, 13.0, UIFontWeightRegular);
+    xe_apply_form_label_font(_caption, UIFontTextStyleFootnote, 13.0, UIFontWeightRegular);
     _caption.textColor = [XeniaTheme textSecondary];
     _caption.textAlignment = NSTextAlignmentCenter;
     _caption.numberOfLines = 0;
@@ -1871,7 +1972,11 @@ UIView* AttentionAccessory() {
     edit.title = NSLocalizedString(@"Edit", @"Profile page: button under the gamer picture");
     edit.buttonSize = UIButtonConfigurationSizeSmall;
     edit.contentInsets = NSDirectionalEdgeInsetsMake(2, 8, 2, 8);
-    _editPicture = [[UIButton buttonWithConfiguration:edit primaryAction:nil] retain];
+    if (xe_host_is_mac()) {
+      // The accent is for the default button.
+      edit.baseForegroundColor = [UIColor secondaryLabelColor];
+    }
+    _editPicture = [xe_make_button(edit, nil) retain];
     _editPicture.accessibilityLabel =
         NSLocalizedString(@"Edit Gamer Picture", @"Profile page: VoiceOver label");
     _editPicture.hidden = YES;
@@ -1891,6 +1996,17 @@ UIView* AttentionAccessory() {
       [_stack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-24],
       [_stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-14],
     ]];
+    if (xe_host_is_mac()) {
+      // A Mac's Edit is a small button under the picture, not a bar across the sheet: the column
+      // centres its items, the text keeps the column's width.
+      _stack.alignment = UIStackViewAlignmentCenter;
+      [NSLayoutConstraint activateConstraints:@[
+        [_avatar.widthAnchor constraintEqualToConstant:72],
+        [_name.widthAnchor constraintEqualToAnchor:_stack.widthAnchor],
+        [_status.widthAnchor constraintEqualToAnchor:_stack.widthAnchor],
+        [_caption.widthAnchor constraintEqualToAnchor:_stack.widthAnchor],
+      ]];
+    }
   }
   return self;
 }
@@ -1910,15 +2026,30 @@ UIView* AttentionAccessory() {
   if (_button == button) {
     return;
   }
+  if (_button.superview && _button.superview != _stack) {
+    [_button.superview removeFromSuperview];  // A Mac button's centring view.
+  }
   [_button removeFromSuperview];
   [_button release];
   _button = [button retain];
   if (button) {
-    // Under the status line, above its caption.
-    [_stack insertArrangedSubview:button
+    // Under the status line, above its caption. A Mac push button keeps its own width, centred.
+    UIView* arranged = button;
+    if (xe_host_is_mac()) {
+      arranged = [[[UIView alloc] init] autorelease];
+      button.translatesAutoresizingMaskIntoConstraints = NO;
+      [arranged addSubview:button];
+      [NSLayoutConstraint activateConstraints:@[
+        [button.centerXAnchor constraintEqualToAnchor:arranged.centerXAnchor],
+        [button.topAnchor constraintEqualToAnchor:arranged.topAnchor],
+        [button.bottomAnchor constraintEqualToAnchor:arranged.bottomAnchor],
+        [button.widthAnchor constraintLessThanOrEqualToAnchor:arranged.widthAnchor],
+      ]];
+    }
+    [_stack insertArrangedSubview:arranged
                           atIndex:[_stack.arrangedSubviews indexOfObject:_status] + 1];
     [_stack setCustomSpacing:18 afterView:_status];
-    [_stack setCustomSpacing:10 afterView:button];
+    [_stack setCustomSpacing:10 afterView:arranged];
   } else {
     [_stack setCustomSpacing:4 afterView:_status];
   }
@@ -1932,7 +2063,7 @@ UIView* AttentionAccessory() {
 
 // ---- Copy Profile: what, then where ----------------------------------------------------------
 
-@interface XECopyProfileForm : XEForm
+@interface XECopyProfileForm : XEForm <UIDocumentPickerDelegate>
 @end
 
 @implementation XECopyProfileForm {
@@ -1940,9 +2071,24 @@ UIView* AttentionAccessory() {
   NSArray<NSString*>* _sizes;
   NSArray<XeniaLiveLocalProfile*>* _others;
   BOOL _busy;
+  // The exported file while the Save panel is open; removed when it closes.
+  NSURL* _saving;
+  // A Mac sheet's push buttons for where it goes: Save… (default), Share… and, with other
+  // profiles here, Copy to Another Profile… at the left. The Mac's share menu has no Save to
+  // Files, so Save… is the Save panel.
+  UIButton* _save;
+  UIButton* _share;
+  UIButton* _toProfile;
 }
 
 - (void)dealloc {
+  if (_saving) {
+    [[NSFileManager defaultManager] removeItemAtURL:_saving error:nil];
+  }
+  [_saving release];
+  [_save release];
+  [_share release];
+  [_toProfile release];
   [_options release];
   [_sizes release];
   [_others release];
@@ -1953,6 +2099,14 @@ UIView* AttentionAccessory() {
   [super viewDidLoad];
   self.title = NSLocalizedString(@"Copy Profile", @"Copy profile sheet title");
   [self addCloseButton];
+  if (xe_host_is_mac()) {
+    _save = [[self
+        addDoneButtonWithTitle:NSLocalizedString(@"Save…", @"Copy profile sheet: button (Mac)")]
+        retain];
+    _share =
+        [XESetFormCancel(self, NSLocalizedString(@"Share…", @"Copy profile sheet: button (Mac)"),
+                         self, @selector(shareTapped:)) retain];
+  }
   _options = [[XeniaLiveExportOptions alloc] init];
   _options.saves = _options.achievements = _options.settings = YES;
   // Graphics and patches are tuned to each device: off unless asked for.
@@ -1975,16 +2129,48 @@ UIView* AttentionAccessory() {
         }
         [unsafe_self->_others release];
         unsafe_self->_others = [others copy];
-        [unsafe_self.tableView reloadData];
+        if (xe_host_is_mac() && others.count && !unsafe_self->_toProfile) {
+          unsafe_self->_toProfile = [XESetFormExtra(
+              unsafe_self,
+              NSLocalizedString(@"Copy to Another Profile…", @"Copy profile sheet: button (Mac)"),
+              unsafe_self, @selector(toProfileTapped:)) retain];
+        }
+        [unsafe_self reloadChoices];
       }];
+  [self updateMacButtons];
 }
 
 - (BOOL)anything {
   return _options.saves || _options.achievements || _options.settings || _options.gameSettings;
 }
 
+// The destinations, enabled while there is something to copy and no copy is running.
+- (void)updateMacButtons {
+  _save.enabled = !_busy && [self anything];
+  _share.enabled = !_busy && [self anything];
+  _toProfile.enabled = !_busy && _options.saves && _others.count;
+}
+
+- (void)reloadChoices {
+  [self.tableView reloadData];
+  [self updateMacButtons];
+}
+
+- (void)doneTapped {
+  [self exportToFile:YES from:_save rect:_save.bounds];
+}
+
+- (void)shareTapped:(UIButton*)sender {
+  [self exportToFile:NO from:sender rect:sender.bounds];
+}
+
+- (void)toProfileTapped:(UIButton*)sender {
+  [self chooseProfileFrom:sender];
+}
+
+// A Mac has the What group only: where it goes are the sheet's buttons.
 - (NSInteger)numberOfSectionsInTableView:(UITableView* __unused)tableView {
-  return 2;
+  return xe_host_is_mac() ? 1 : 2;
 }
 
 - (NSInteger)tableView:(UITableView* __unused)tableView numberOfRowsInSection:(NSInteger)section {
@@ -1997,8 +2183,13 @@ UIView* AttentionAccessory() {
                       : NSLocalizedString(@"What", @"Copy profile sheet: header");
 }
 
-- (UIView*)tableView:(UITableView* __unused)tableView viewForHeaderInSection:(NSInteger __unused)section {
-  return nil;
+- (UIView*)tableView:(UITableView*)tableView viewForHeaderInSection:(NSInteger)section {
+  // A Mac's titles are the form's group titles (ios_mac_form.h).
+  return xe_host_is_mac()
+             ? XEMacFormHeaderView(tableView,
+                                   [self tableView:tableView titleForHeaderInSection:section],
+                                   section == 0)
+             : nil;
 }
 
 - (CGFloat)tableView:(UITableView* __unused)tableView heightForHeaderInSection:(NSInteger __unused)section {
@@ -2006,6 +2197,12 @@ UIView* AttentionAccessory() {
 }
 
 - (NSString*)tableView:(UITableView* __unused)tableView titleForFooterInSection:(NSInteger)section {
+  if (xe_host_is_mac()) {
+    return _others.count ? NSLocalizedString(@"Copy to Another Profile… gives a profile here the "
+                                             @"game saves; its newer saves are kept.",
+                                             @"Copy profile sheet: footer (Mac)")
+                         : nil;
+  }
   if (section != 1) {
     return nil;
   }
@@ -2019,10 +2216,10 @@ UIView* AttentionAccessory() {
         cellForRowAtIndexPath:(NSIndexPath*)indexPath {
   if (indexPath.section == 1) {
     const BOOL to_profile = indexPath.row == 1;
-    UITableViewCell* cell =
-        ActionCell(to_profile ? NSLocalizedString(@"Another Profile on This Device…",
-                                                  @"Copy profile sheet: row")
-                              : NSLocalizedString(@"AirDrop or Files…", @"Copy profile sheet: row"));
+    UITableViewCell* cell = ActionCell(
+        to_profile
+            ? NSLocalizedString(@"Another Profile on This Device…", @"Copy profile sheet: row")
+            : NSLocalizedString(@"AirDrop or Files…", @"Copy profile sheet: row"));
     const BOOL enabled =
         !_busy && (to_profile ? (_options.saves && _others.count) : [self anything]);
     cell.userInteractionEnabled = enabled;
@@ -2040,7 +2237,8 @@ UIView* AttentionAccessory() {
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                   reuseIdentifier:nil] autorelease];
   cell.selectionStyle = UITableViewCellSelectionStyleNone;
-  UIListContentConfiguration* content = [UIListContentConfiguration subtitleCellConfiguration];
+  UIListContentConfiguration* content =
+      xe_style_list_content([UIListContentConfiguration subtitleCellConfiguration]);
   content.text = rows[index][0];
   if (index < 3) {
     content.secondaryText = _sizes[index].length ? _sizes[index] : nil;
@@ -2051,7 +2249,7 @@ UIView* AttentionAccessory() {
   content.secondaryTextProperties.color = [XeniaTheme textSecondary];
   content.image = Glyph(rows[index][1]);
   cell.contentConfiguration = content;
-  UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
+  UISwitch* toggle = xe_make_switch();
   toggle.on = index == 0   ? _options.saves
               : index == 1 ? _options.achievements
               : index == 2 ? _options.settings
@@ -2079,6 +2277,10 @@ UIView* AttentionAccessory() {
       _options.gameSettings = toggle.on;
       break;
   }
+  if (xe_host_is_mac()) {
+    [self updateMacButtons];
+    return;
+  }
   [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:1]
                 withRowAnimation:UITableViewRowAnimationNone];
 }
@@ -2091,11 +2293,41 @@ UIView* AttentionAccessory() {
   if (indexPath.row == 1) {
     [self chooseProfileFrom:[tableView cellForRowAtIndexPath:indexPath]];
   } else {
-    [self exportFrom:indexPath];
+    // The table, not the cell: the reload when the export ends recycles the cell, and a
+    // popover anchored to it lands in the iPad window's corner.
+    [self exportToFile:NO from:tableView rect:[tableView rectForRowAtIndexPath:indexPath]];
   }
 }
 
-- (void)exportFrom:(NSIndexPath*)row {
+// The Save panel: the file is copied where the player chooses; the export goes either way.
+- (void)saveExportedFile:(NSURL*)file {
+  [_saving release];
+  _saving = [file retain];
+  UIDocumentPickerViewController* picker =
+      [[[UIDocumentPickerViewController alloc] initForExportingURLs:@[ file ]
+                                                             asCopy:YES] autorelease];
+  picker.delegate = self;
+  [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)finishSaving {
+  if (_saving) {
+    [[NSFileManager defaultManager] removeItemAtURL:_saving error:nil];
+    [_saving release];
+    _saving = nil;
+  }
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController* __unused)controller
+    didPickDocumentsAtURLs:(NSArray<NSURL*>* __unused)urls {
+  [self finishSaving];
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController* __unused)controller {
+  [self finishSaving];
+}
+
+- (void)exportToFile:(BOOL)to_file from:(UIView*)source rect:(CGRect)source_rect {
   _busy = YES;
   // Kept until the export ends, which can take a while: the sheet may be closed meanwhile.
   __unsafe_unretained XECopyProfileForm* unsafe_self = self;
@@ -2111,21 +2343,22 @@ UIView* AttentionAccessory() {
                         }
                         return;
                       }
-                      [unsafe_self.tableView reloadData];
+                      [unsafe_self reloadChoices];
                       if (!file) {
                         ShowAlert(unsafe_self,
                                   NSLocalizedString(@"Couldn’t Copy", @"Copy profile sheet: alert title"),
                                   error.localizedDescription);
                         return;
                       }
+                      if (to_file) {
+                        [unsafe_self saveExportedFile:file];
+                        return;
+                      }
                       UIActivityViewController* share = [[[UIActivityViewController alloc]
                           initWithActivityItems:@[ file ]
                           applicationActivities:nil] autorelease];
-                      // The table, not the cell: the reload above recycles the cell, and a
-                      // popover anchored to it lands in the iPad window's corner.
-                      share.popoverPresentationController.sourceView = unsafe_self.tableView;
-                      share.popoverPresentationController.sourceRect =
-                          [unsafe_self.tableView rectForRowAtIndexPath:row];
+                      share.popoverPresentationController.sourceView = source;
+                      share.popoverPresentationController.sourceRect = source_rect;
                       share.completionWithItemsHandler =
                           ^(UIActivityType __unused type, BOOL __unused completed,
                             NSArray* __unused items, NSError* __unused e) {
@@ -2133,14 +2366,14 @@ UIView* AttentionAccessory() {
                           };
                       [unsafe_self presentViewController:share animated:YES completion:nil];
                     }];
-  [self.tableView reloadData];
+  [self reloadChoices];
 }
 
 - (void)chooseProfileFrom:(UIView*)source {
   UIAlertController* sheet = [UIAlertController
       alertControllerWithTitle:NSLocalizedString(@"Copy Game Saves To", @"Copy profile sheet: menu title")
                        message:nil
-                preferredStyle:UIAlertControllerStyleActionSheet];
+                preferredStyle:XEActionSheetStyle()];
   __unsafe_unretained XECopyProfileForm* unsafe_self = self;
   for (XeniaLiveLocalProfile* profile in _others) {
     [sheet addAction:[UIAlertAction actionWithTitle:profile.gamertag
@@ -2159,7 +2392,7 @@ UIView* AttentionAccessory() {
 
 - (void)copyToProfile:(XeniaLiveLocalProfile*)profile {
   _busy = YES;
-  [self.tableView reloadData];
+  [self reloadChoices];
   __unsafe_unretained XECopyProfileForm* unsafe_self = self;
   [self retain];  // Until the copy ends: the sheet may be closed meanwhile.
   NSString* name = [[profile.gamertag copy] autorelease];
@@ -2171,7 +2404,7 @@ UIView* AttentionAccessory() {
                 if (!unsafe_self.view.window) {
                   return;
                 }
-                [unsafe_self.tableView reloadData];
+                [unsafe_self reloadChoices];
                 if (error) {
                   ShowAlert(unsafe_self, NSLocalizedString(@"Couldn’t Copy", @"Copy profile sheet: alert title"),
                             error.localizedDescription);
@@ -2323,7 +2556,8 @@ UIView* AttentionAccessory() {
   }
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                   reuseIdentifier:nil] autorelease];
-  UIListContentConfiguration* content = [UIListContentConfiguration subtitleCellConfiguration];
+  UIListContentConfiguration* content =
+      xe_style_list_content([UIListContentConfiguration subtitleCellConfiguration]);
   content.text = NSLocalizedString(@"Also Copy Profile…", @"Add a device sheet: row");
   content.secondaryText = NSLocalizedString(@"Saves, achievements and settings",
                                             @"Add a device sheet: row detail");
@@ -2357,6 +2591,9 @@ UIView* AttentionAccessory() {
 @property(nonatomic, copy) NSString* testText;
 // The camera frame's height: 220 under a form's field; taller on a page that is only the camera.
 @property(nonatomic) CGFloat frameHeight;
+// Shown because the player asked to scan (a Mac's Scan QR Code…): the camera comes on at once,
+// without the Use Camera button first.
+@property(nonatomic) BOOL startsWhenShown;
 - (void)resume;
 @end
 
@@ -2377,13 +2614,13 @@ UIView* AttentionAccessory() {
     _frame = [[UIView alloc] init];
     _frameHeight = [[_frame.heightAnchor constraintEqualToConstant:220] retain];
     _frame.backgroundColor = [UIColor blackColor];
-    _frame.layer.cornerRadius = 20;
+    _frame.layer.cornerRadius = xe_host_is_mac() ? 8 : 20;
     _frame.layer.cornerCurve = kCACornerCurveContinuous;
     _frame.layer.masksToBounds = YES;
     _frame.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:_frame];
     _hint = [[UILabel alloc] init];
-    xe_apply_label_font(_hint, UIFontTextStyleFootnote, 13.0, UIFontWeightSemibold);
+    xe_apply_form_label_font(_hint, UIFontTextStyleFootnote, 13.0, UIFontWeightSemibold);
     _hint.textColor = [UIColor whiteColor];
     _hint.textAlignment = NSTextAlignmentCenter;
     _hint.numberOfLines = 0;
@@ -2457,10 +2694,47 @@ UIView* AttentionAccessory() {
   [super didMoveToWindow];
   if (self.window && !_started) {
     _started = YES;
-    [self startCamera];
+    // A Mac's camera looks at the player, not at a phone: it comes on when asked rather than as
+    // the sheet opens (macOS then asks for it once). Once allowed, it starts as on iPhone.
+    if (xe_host_is_mac() && !self.startsWhenShown &&
+        [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo] &&
+        [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo] ==
+            AVAuthorizationStatusNotDetermined) {
+      [self offerCamera];
+    } else {
+      [self startCamera];
+    }
   } else if (!self.window) {
     [_session stopRunning];
   }
+}
+
+- (void)offerCamera {
+  NSString* hint = [[_hint.text copy] autorelease];
+  _hint.text = NSLocalizedString(@"Hold the QR code on your other device up to this Mac’s camera, "
+                                 @"or type the code below.",
+                                 @"Sign in sheet: camera hint before the camera is on (Mac)");
+  UIButtonConfiguration* config = [UIButtonConfiguration grayButtonConfiguration];
+  config.title =
+      NSLocalizedString(@"Use Camera", @"Sign in sheet: button that turns the camera on (Mac)");
+  config.image = [UIImage systemImageNamed:@"camera"];
+  config.imagePadding = 6;
+  config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+  UIButton* use = xe_make_button(config, nil);
+  use.translatesAutoresizingMaskIntoConstraints = NO;
+  __unsafe_unretained XECodeScannerView* unsafe_self = self;
+  __unsafe_unretained UIButton* unsafe_use = use;
+  [use addAction:[UIAction actionWithHandler:^(__unused UIAction* action) {
+         [unsafe_use removeFromSuperview];
+         unsafe_self->_hint.text = hint;
+         [unsafe_self startCamera];
+       }]
+      forControlEvents:UIControlEventPrimaryActionTriggered];
+  [_frame addSubview:use];
+  [NSLayoutConstraint activateConstraints:@[
+    [use.centerXAnchor constraintEqualToAnchor:_frame.centerXAnchor],
+    [use.centerYAnchor constraintEqualToAnchor:_frame.centerYAnchor constant:-12],
+  ]];
 }
 
 - (void)layoutSubviews {
@@ -2536,7 +2810,7 @@ UIView* AttentionAccessory() {
   UIButtonConfiguration* config = [UIButtonConfiguration grayButtonConfiguration];
   config.title = @"Use Test Code";
   config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-  UIButton* test = [UIButton buttonWithConfiguration:config primaryAction:nil];
+  UIButton* test = xe_make_button(config, nil);
   test.translatesAutoresizingMaskIntoConstraints = NO;
   [test addTarget:self action:@selector(useTestCode) forControlEvents:UIControlEventTouchUpInside];
   [_frame addSubview:test];
@@ -2668,6 +2942,8 @@ typedef NS_ENUM(NSInteger, XESignInMode) {
   NSString* _initialCode;
   XESignInMode _mode;
   XECodeScannerView* _scanner;
+  // A Mac's camera is a choice under the field (Scan QR Code…): shown once chosen.
+  BOOL _scanning;
   UITextField* _field;
   UIButton* _doneItem;
   BOOL _busy;
@@ -2739,9 +3015,60 @@ typedef NS_ENUM(NSInteger, XESignInMode) {
 
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
-  if (_mode == XESignInModeCode) {
+  if (_mode == XESignInModeCode && !xe_host_is_mac()) {
     FitTableHeader(_scanner, self.tableView);
   }
+}
+
+// On a Mac the code typed is the way in: the field leads, the camera is a push button under it
+// (Scan QR Code…) that shows a small viewfinder in its place, and the other ways in follow.
+- (NSInteger)macScanSection {
+  return xe_host_is_mac() && _mode == XESignInModeCode ? 1 : -1;
+}
+
+- (NSInteger)otherModesSection {
+  return [self macScanSection] == 1 ? 2 : 1;
+}
+
+- (void)scanTapped {
+  if (_scanning) {
+    return;
+  }
+  _scanning = YES;
+  _scanner.startsWhenShown = YES;
+  _scanner.frameHeight = 180;
+  [self.tableView reloadData];
+  // Shown again after another mode: the session stopped when it left the window.
+  [_scanner resume];
+}
+
+- (UITableViewCell*)macScanCell {
+  if (!_scanning) {
+    __unsafe_unretained XESignInForm* unsafe_self = self;
+    UIButton* scan = xe_mac_push_button(
+        NSLocalizedString(@"Scan QR Code…", @"Sign in sheet: button that shows the camera (Mac)"),
+        XEMacButtonRoleNormal, [UIAction actionWithHandler:^(__unused UIAction* action) {
+          [unsafe_self scanTapped];
+        }]);
+    return XEMacButtonRowCell(@[ scan ]);
+  }
+  UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                                  reuseIdentifier:nil] autorelease];
+  cell.selectionStyle = UITableViewCellSelectionStyleNone;
+  [_scanner removeFromSuperview];
+  _scanner.translatesAutoresizingMaskIntoConstraints = NO;
+  _scanner.preservesSuperviewLayoutMargins = NO;
+  _scanner.directionalLayoutMargins =
+      NSDirectionalEdgeInsetsMake(0, kXEMacFormRowInset, 0, kXEMacFormRowInset);
+  [cell.contentView addSubview:_scanner];
+  [NSLayoutConstraint activateConstraints:@[
+    [_scanner.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor],
+    [_scanner.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor],
+    [_scanner.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor],
+    [_scanner.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor
+                                          constant:-kXEMacFormRowPadding * 0.5],
+  ]];
+  return cell;
 }
 
 - (NSUInteger)limit {
@@ -2777,9 +3104,13 @@ typedef NS_ENUM(NSInteger, XESignInMode) {
 - (void)applyMode {
   switch (_mode) {
     case XESignInModeCode:
-      [self setHeaderText:NSLocalizedString(@"Or type the code from Add a Device on your other "
-                                            @"device.",
-                                            @"Sign in sheet: text above the field")];
+      [self setHeaderText:xe_host_is_mac()
+                              ? NSLocalizedString(@"Type the code from Add a Device on your other "
+                                                  @"device.",
+                                                  @"Sign in sheet: text above the field (Mac)")
+                              : NSLocalizedString(@"Or type the code from Add a Device on your "
+                                                  @"other device.",
+                                                  @"Sign in sheet: text above the field")];
       break;
     case XESignInModeAsk:
       [self setHeaderText:NSLocalizedString(@"Type your gamertag. Your other device, signed in "
@@ -2799,8 +3130,15 @@ typedef NS_ENUM(NSInteger, XESignInMode) {
   _field.attributedPlaceholder = [[[NSAttributedString alloc]
       initWithString:placeholder
           attributes:@{NSForegroundColorAttributeName : [XeniaTheme textMuted]}] autorelease];
-  _field.font = asking ? [UIFont systemFontOfSize:22 weight:UIFontWeightSemibold]
-                       : [UIFont monospacedSystemFontOfSize:24 weight:UIFontWeightBold];
+  if (xe_host_is_mac()) {
+    // A Mac field's text is a step over Body, the code in the monospaced face.
+    _field.font = asking ? xe_text_style_font(UIFontTextStyleTitle3)
+                         : xe_scaled_monospaced_font(UIFontTextStyleTitle3, 20.0,
+                                                     UIFontWeightSemibold);
+  } else {
+    _field.font = asking ? [UIFont systemFontOfSize:22 weight:UIFontWeightSemibold]
+                         : [UIFont monospacedSystemFontOfSize:24 weight:UIFontWeightBold];
+  }
   _field.autocapitalizationType =
       asking ? UITextAutocapitalizationTypeWords : UITextAutocapitalizationTypeAllCharacters;
   _field.text = @"";
@@ -2810,7 +3148,12 @@ typedef NS_ENUM(NSInteger, XESignInMode) {
                                   : NSLocalizedString(@"Code", @"Sign in sheet: field");
   [self setFooterText:nil color:nil];
   _doneItem.enabled = NO;
-  if (_mode == XESignInModeCode) {
+  if (xe_host_is_mac()) {
+    // The camera goes away with the code mode; the field is ready for typing in every mode.
+    _scanning = NO;
+    [_scanner removeFromSuperview];
+    [_field becomeFirstResponder];
+  } else if (_mode == XESignInModeCode) {
     [self.view setNeedsLayout];
   } else {
     self.tableView.tableHeaderView = nil;
@@ -2820,24 +3163,33 @@ typedef NS_ENUM(NSInteger, XESignInMode) {
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView* __unused)tableView {
-  return 2;
+  return [self otherModesSection] + 1;
 }
 
 - (NSInteger)tableView:(UITableView* __unused)tableView numberOfRowsInSection:(NSInteger)section {
-  return section == 1 ? (NSInteger)[self otherModes].count : 1;
+  return section == [self otherModesSection] ? (NSInteger)[self otherModes].count : 1;
 }
 
 - (UITableViewCell*)tableView:(UITableView* __unused)tableView
         cellForRowAtIndexPath:(NSIndexPath*)indexPath {
-  if (indexPath.section == 1) {
+  if (indexPath.section == [self macScanSection]) {
+    return [self macScanCell];
+  }
+  if (indexPath.section == [self otherModesSection]) {
     return ActionCell([self
         titleForMode:(XESignInMode)[self otherModes][(NSUInteger)indexPath.row].integerValue]);
   }
   return FieldCell(_field);
 }
 
+- (NSString*)tableView:(UITableView* __unused)tableView titleForHeaderInSection:(NSInteger)section {
+  return xe_host_is_mac() && section == [self otherModesSection]
+             ? NSLocalizedString(@"Other Ways to Sign In", @"Sign in sheet: section (Mac)")
+             : nil;
+}
+
 - (NSString*)tableView:(UITableView* __unused)tableView titleForFooterInSection:(NSInteger)section {
-  return section == 1 && _mode == XESignInModeRecovery
+  return section == [self otherModesSection] && _mode == XESignInModeRecovery
              ? NSLocalizedString(@"Lost the recovery code too? Nothing can bring the account back.",
                                  @"Sign in sheet: footer")
              : nil;
@@ -2845,7 +3197,7 @@ typedef NS_ENUM(NSInteger, XESignInMode) {
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
   [tableView deselectRowAtIndexPath:indexPath animated:YES];
-  if (indexPath.section == 1 && !_busy) {
+  if (indexPath.section == [self otherModesSection] && !_busy) {
     _mode = (XESignInMode)[self otherModes][(NSUInteger)indexPath.row].integerValue;
     [self applyMode];
   }
@@ -3072,7 +3424,7 @@ typedef NS_ENUM(NSInteger, XESignInMode) {
   [_note.heightAnchor constraintEqualToConstant:112.0].active = YES;
   _note.backgroundColor = [UIColor clearColor];
   _note.textColor = [XeniaTheme textPrimary];
-  _note.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  _note.font = xe_text_style_font(UIFontTextStyleBody);
   _note.adjustsFontForContentSizeCategory = YES;
   _note.textContainerInset = UIEdgeInsetsMake(10, 0, 10, 0);
   _note.textContainer.lineFragmentPadding = 0;
@@ -3084,7 +3436,7 @@ typedef NS_ENUM(NSInteger, XESignInMode) {
   _counter.label.textAlignment = NSTextAlignmentNatural;
   [self updateCounter];
 
-  _block = [[UISwitch alloc] init];
+  _block = [xe_make_switch() retain];
   _block.on = YES;
   _block.onTintColor = [XeniaTheme accent];
 }
@@ -3141,7 +3493,8 @@ typedef NS_ENUM(NSInteger, XESignInMode) {
         cellForRowAtIndexPath:(NSIndexPath*)indexPath {
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                   reuseIdentifier:nil] autorelease];
-  UIListContentConfiguration* content = [UIListContentConfiguration cellConfiguration];
+  UIListContentConfiguration* content =
+      xe_style_list_content([UIListContentConfiguration cellConfiguration]);
   if (indexPath.section == 0) {
     content.text = [self reasonTitle:indexPath.row];
     cell.contentConfiguration = content;
@@ -3379,7 +3732,8 @@ typedef NS_ENUM(NSInteger, XESignInMode) {
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                   reuseIdentifier:nil] autorelease];
   cell.selectionStyle = UITableViewCellSelectionStyleNone;
-  UIListContentConfiguration* content = [UIListContentConfiguration subtitleCellConfiguration];
+  UIListContentConfiguration* content =
+      xe_style_list_content([UIListContentConfiguration subtitleCellConfiguration]);
   if (player.gamertag.length) {
     content.text = player.gamertag;
   } else {
@@ -3396,7 +3750,7 @@ typedef NS_ENUM(NSInteger, XESignInMode) {
   config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
   config.buttonSize = UIButtonConfigurationSizeSmall;
   config.baseForegroundColor = [XeniaTheme accent];
-  UIButton* unblock = [UIButton buttonWithConfiguration:config primaryAction:nil];
+  UIButton* unblock = xe_make_button(config, nil);
   unblock.accessibilityLabel = [NSString
       stringWithFormat:NSLocalizedString(@"Unblock %@", @"Blocked players: VoiceOver for a row's "
                                                         @"button; %@ is a gamertag"),
@@ -3494,11 +3848,21 @@ typedef NS_ENUM(NSInteger, XEPageRow) {
   return _active && xe_ios_live_account_service().summary.online;
 }
 
+- (void)deleteProfileTapped:(id)__unused sender {
+  if (_deleteProfile) {
+    _deleteProfile(self);
+  }
+}
+
 - (void)viewDidLoad {
   [super viewDidLoad];
   self.tableView.backgroundColor = [UIColor clearColor];
   self.tableView.sectionHeaderTopPadding = 0;
   self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+  if (_deleteProfile && xe_host_is_mac()) {
+    XESetFormExtra(self, NSLocalizedString(@"Delete Profile…", @"Profile page: row"), self,
+                   @selector(deleteProfileTapped:));
+  }
   _header = [[XEProfileHeader alloc] init];
   [_header.editPicture addTarget:self
                           action:@selector(editPictureTapped)
@@ -3646,9 +4010,11 @@ typedef NS_ENUM(NSInteger, XEPageRow) {
   _header.name.text = name;
   _header.status.textColor = [XeniaTheme textSecondary];
   _header.caption.text = nil;
-  NSString* device = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad
-                         ? NSLocalizedString(@"On this iPad only", @"Profile page: status")
-                         : NSLocalizedString(@"On this iPhone only", @"Profile page: status");
+  NSString* device =
+      xe_host_is_mac() ? NSLocalizedString(@"On this Mac only", @"Profile page: status")
+      : UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad
+          ? NSLocalizedString(@"On this iPad only", @"Profile page: status")
+          : NSLocalizedString(@"On this iPhone only", @"Profile page: status");
   if (!_active) {
     _header.status.text = device;
     [_header setButton:_switchTo ? PrimaryButton([NSString stringWithFormat:NSLocalizedString(
@@ -3728,7 +4094,9 @@ typedef NS_ENUM(NSInteger, XEPageRow) {
       [titles addObject:@""];
     }
   }
-  if (_deleteProfile) {
+  // A Mac page has Delete Profile… as a push button at the bottom left (viewDidLoad), as Users &
+  // Groups has Delete User….
+  if (_deleteProfile && !xe_host_is_mac()) {
     [sections addObject:@[ @(XEPageRowDeleteProfile) ]];
     [titles addObject:@""];
   }
@@ -3751,12 +4119,18 @@ typedef NS_ENUM(NSInteger, XEPageRow) {
 // Tighter than UIKit's grouped defaults: the page is one column of short groups, and the default
 // gaps pushed most of it off the sheet.
 - (CGFloat)tableView:(UITableView*)tableView heightForHeaderInSection:(NSInteger)section {
+  if (xe_host_is_mac()) {
+    return [super tableView:tableView heightForHeaderInSection:section];
+  }
   return [self tableView:tableView titleForHeaderInSection:section].length
              ? UITableViewAutomaticDimension
              : 8.0;
 }
 
 - (CGFloat)tableView:(UITableView*)tableView heightForFooterInSection:(NSInteger)section {
+  if (xe_host_is_mac()) {
+    return [super tableView:tableView heightForFooterInSection:section];
+  }
   return [self tableView:tableView titleForFooterInSection:section].length
              ? UITableViewAutomaticDimension
              : 6.0;
@@ -3804,12 +4178,13 @@ typedef NS_ENUM(NSInteger, XEPageRow) {
   }
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                   reuseIdentifier:nil] autorelease];
-  UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
+  UIListContentConfiguration* content =
+      xe_style_list_content([UIListContentConfiguration valueCellConfiguration]);
   content.secondaryTextProperties.color = [XeniaTheme textSecondary];
   cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
   if (row >= XEPageRowDevice) {
     XeniaLiveDevice* device = _devices[(NSUInteger)(row - XEPageRowDevice)];
-    content = [UIListContentConfiguration subtitleCellConfiguration];
+    content = xe_style_list_content([UIListContentConfiguration subtitleCellConfiguration]);
     content.text = device.thisDevice
                        ? [NSString stringWithFormat:NSLocalizedString(
                                                         @"%@ (This Device)",
@@ -3867,12 +4242,12 @@ typedef NS_ENUM(NSInteger, XEPageRow) {
       }
       break;
     case XEPageRowAppearOffline: {
-      content = [UIListContentConfiguration cellConfiguration];
+      content = xe_style_list_content([UIListContentConfiguration cellConfiguration]);
       content.text = NSLocalizedString(@"Appear Offline", @"Profile page: switch");
       content.image = Glyph(@"eye.slash");
       cell.accessoryType = UITableViewCellAccessoryNone;
       cell.selectionStyle = UITableViewCellSelectionStyleNone;
-      UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
+      UISwitch* toggle = xe_make_switch();
       toggle.on = [XeniaLiveSocial shared].appearOffline;
       toggle.onTintColor = [XeniaTheme accent];
       toggle.accessibilityLabel = content.text;
@@ -3885,7 +4260,7 @@ typedef NS_ENUM(NSInteger, XEPageRow) {
     case XEPageRowRequestsAnyone:
     case XEPageRowRequestsCode: {
       // A choice: a checkmark on the one the service has.
-      content = [UIListContentConfiguration cellConfiguration];
+      content = xe_style_list_content([UIListContentConfiguration cellConfiguration]);
       const BOOL code = row == XEPageRowRequestsCode;
       content.text = code ? NSLocalizedString(@"Only with My Code",
                                               @"Profile page: friend requests only by friend code")
@@ -3952,7 +4327,7 @@ typedef NS_ENUM(NSInteger, XEPageRow) {
   }
   switch (row) {
     case XEPageRowDeleteProfile:
-      _deleteProfile(self);
+      [self deleteProfileTapped:nil];
       break;
     // No field to type in, so these push inside the card, like Shared Saves.
     case XEPageRowAddDevice:

@@ -347,6 +347,7 @@ std::vector<std::pair<uint32_t, NSInteger>> SortedOnline() {
                                    reuseIdentifier:kCellIdentifier] autorelease];
     cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
     cell.detailTextLabel.numberOfLines = 2;
+    xe_style_table_cell(cell);  // The Mac's row sizes.
   }
   NSString* code = xe_ios_system_link_room(title_id_);
   NSString* title = nil;
@@ -506,7 +507,7 @@ void xe_ios_present_system_link_join_alert(UIViewController* presenter, uint32_t
     field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
     field.autocorrectionType = UITextAutocorrectionTypeNo;
     field.spellCheckingType = UITextSpellCheckingTypeNo;
-    field.font = [UIFont monospacedSystemFontOfSize:17.0 weight:UIFontWeightRegular];
+    field.font = xe_scaled_monospaced_font(UIFontTextStyleBody, 17.0, UIFontWeightRegular);
   }];
   [alert addAction:[UIAlertAction
                        actionWithTitle:NSLocalizedString(@"Cancel",
@@ -1107,7 +1108,7 @@ constexpr size_t kMaxStatusOtherGames = 10;
     field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
     field.autocorrectionType = UITextAutocorrectionTypeNo;
     field.spellCheckingType = UITextSpellCheckingTypeNo;
-    field.font = [UIFont monospacedSystemFontOfSize:17.0 weight:UIFontWeightRegular];
+    field.font = xe_scaled_monospaced_font(UIFontTextStyleBody, 17.0, UIFontWeightRegular);
   }];
   [alert addAction:[UIAlertAction
                        actionWithTitle:NSLocalizedString(@"Cancel",

@@ -32,7 +32,7 @@
    zar conversion coordinator: label text */
 "%1$@ of %2$@" = "%1$@ of %2$@";
 
-/* Signed in elsewhere; %1$@ is the gamertag, %2$@ the other device's name (or \"another device\"), %3$@ this device's kind (iPhone, iPad) */
+/* Signed in elsewhere; %1$@ is the gamertag, %2$@ the other device's name (or \"another device\"), %3$@ this device's kind (iPhone, iPad, Mac) */
 "%1$@ signed in on %2$@. You’re offline on this %3$@." = "%1$@ signed in on %2$@. You’re offline on this %3$@.";
 
 /* config view controller: user-visible text */
@@ -59,16 +59,19 @@
 /* zar conversion coordinator: user-visible text */
 "%1$@: %2$lu." = "%1$@: %2$lu.";
 
+/* file transfer: message with no progress bar (Mac) */
+"%1$@\n%2$@ of %3$@ (%4$d%%)" = "%1$@\n%2$@ of %3$@ (%4$d%%)";
+
 /* file transfer: message */
 "%1$@\n%2$@ of %3$@\n" = "%1$@\n%2$@ of %3$@\n";
 
 /* Alert message; %1$@ is the guidance text, %2$@ the game title */
 "%1$@\n\nYou can still try launching %2$@, but it may crash." = "%1$@\n\nYou can still try launching %2$@, but it may crash.";
 
-/* Account deleted; %1$@ is the gamertag, %2$@ this device's kind (iPhone, iPad) */
+/* Account deleted; %1$@ is the gamertag, %2$@ this device's kind (iPhone, iPad, Mac) */
 "%1$@’s online account was deleted on another device. The profile and its saves stay on this %2$@, offline." = "%1$@’s online account was deleted on another device. The profile and its saves stay on this %2$@, offline.";
 
-/* Account deleted by an earlier request from this device; %1$@ is the gamertag, %2$@ this device's kind (iPhone, iPad) */
+/* Account deleted by an earlier request from this device; %1$@ is the gamertag, %2$@ this device's kind (iPhone, iPad, Mac) */
 "%1$@’s online account was deleted, as you asked from this %2$@. The profile and its saves stay here, offline." = "%1$@’s online account was deleted, as you asked from this %2$@. The profile and its saves stay here, offline.";
 
 /* storage: delete selected; how many, the device's kind, their size */
@@ -507,6 +510,9 @@
 /* game page: under Updates & Add-ons */
 "Add from Files…" = "Add from Files…";
 
+/* Action sheet button: links a folder of games (Mac) */
+"Add Game Folder…" = "Add Game Folder…";
+
 /* launcher overlay view: user-visible text */
 "Add Games" = "Add Games";
 
@@ -526,7 +532,8 @@
 "Add me as a friend · %@" = "Add me as a friend · %@";
 
 /* profile view controller: button
-   profile view controller: empty state button */
+   profile view controller: empty state button
+   profile view controller: pull-down (Mac) */
 "Add Profile" = "Add Profile";
 
 /* compat report cells: label text */
@@ -765,6 +772,7 @@
 
 /* Button leaving the touch layout library
    Display page: returns to the pause menu
+   Mac sheet: back button
    Name of a controller button in a touch control preview
    page pushed inside the game page */
 "Back" = "Back";
@@ -832,6 +840,9 @@
 
 /* FPS counter position */
 "Bottom Right" = "Bottom Right";
+
+/* profile view controller: help title (Mac) */
+"Bring a Profile From Another Device" = "Bring a Profile From Another Device";
 
 /* compat report cells: label text */
 "Build" = "Build";
@@ -915,6 +926,7 @@
    game content view controller: title
    In-game menu: exit choice
    Launch screen button: stop a slow launch
+   Mac sheet: button that closes it
    Online panel: leave search
    Profile import: confirm button
    Profile page: alert button
@@ -1022,6 +1034,9 @@
 /* dashboard setup: button, picks the update in Files */
 "Choose a Downloaded Update" = "Choose a Downloaded Update";
 
+/* dashboard setup: Mac button, picks the update */
+"Choose a Downloaded Update…" = "Choose a Downloaded Update…";
+
 /* External display idle screen; the argument is iPhone or iPad */
 "Choose a game on your %@ to play it here." = "Choose a game on your %@ to play it here.";
 
@@ -1098,6 +1113,12 @@
 
 /* settings hub view controller: title */
 "Clear This Game's Shaders" = "Clear This Game's Shaders";
+
+/* Online panel: confirm leaving the party (Mac) */
+"Click to Leave" = "Click to Leave";
+
+/* profile view controller: detail text (Mac) */
+"Click to sign in" = "Click to sign in";
 
 /* Gamer card button
    Message box button
@@ -1327,6 +1348,12 @@
 
 /* Profile page: row */
 "Copy Profile…" = "Copy Profile…";
+
+/* Copy profile sheet: button (Mac) */
+"Copy to Another Profile…" = "Copy to Another Profile…";
+
+/* Copy profile sheet: footer (Mac) */
+"Copy to Another Profile… gives a profile here the game saves; its newer saves are kept." = "Copy to Another Profile… gives a profile here the game saves; its newer saves are kept.";
 
 /* Error shown when saving a touch layout; %s is the system error */
 "Could not close layout file: %s" = "Could not close layout file: %s";
@@ -1838,9 +1865,12 @@
 /* Diagnostics question: button */
 "Don't Share" = "Don't Share";
 
-/* Button that finishes repositioning
+/* Account sheet: button (Mac)
+   Button that finishes repositioning
    Button that leaves touch control editing
    config view controller: title
+   Mac sheet: button that closes it
+   profile view controller: button (Mac)
    Recovery code sheet: button
    storage: header button */
 "Done" = "Done";
@@ -2473,6 +2503,9 @@
 /* Assignment summary; %@ is an analog output such as Look or Move */
 "Held Slide: %@" = "Held Slide: %@";
 
+/* Mac sheet: the help button */
+"Help" = "Help";
+
 /* settings hub view controller: title */
 "Help and news." = "Help and news.";
 
@@ -2496,6 +2529,9 @@
 
 /* Menu item; %@ is a button name */
 "Hold %@" = "Hold %@";
+
+/* Sign in sheet: camera hint before the camera is on (Mac) */
+"Hold the QR code on your other device up to this Mac’s camera, or type the code below." = "Hold the QR code on your other device up to this Mac’s camera, or type the code below.";
 
 /* Slider label in the touch analog tuning screen */
 "Horizontal Sensitivity" = "Horizontal Sensitivity";
@@ -2737,12 +2773,10 @@
 /* compat report cells: label text */
 "iOS Version" = "iOS Version";
 
-/* Microphone: this device's name
-   This device's kind */
+/* This device's kind */
 "iPad" = "iPad";
 
-/* Microphone: this device's name
-   This device's kind */
+/* This device's kind */
 "iPhone" = "iPhone";
 
 /* Online account: a device with no name */
@@ -3381,7 +3415,8 @@
 /* Launcher label: a profile exists but none is signed in */
 "No profile signed in" = "No profile signed in";
 
-/* profile view controller: empty state title */
+/* profile view controller: empty list (Mac)
+   profile view controller: empty state title */
 "No Profiles" = "No Profiles";
 
 /* Public Games: empty state */
@@ -3441,8 +3476,10 @@
 /* system link view controller: room row detail, after \"Everyone playing this game.\" */
 "Nobody is there now." = "Nobody is there now.";
 
-/* game page: Updates & Add-ons row; nothing added
-   settings hub view controller: no pending reports */
+/* Copy profile sheet: size of something with nothing in it
+   game page: Updates & Add-ons row; nothing added
+   settings hub view controller: no pending reports
+   Size of something with nothing in it (not \"Zero KB\") */
 "None" = "None";
 
 /* game patches view controller: empty detail */
@@ -3595,7 +3632,8 @@
    compat formatting: user-visible text
    compat report view controller: title
    Message box button
-   Profile import: alert button */
+   Profile import: alert button
+   profile view controller: button */
 "OK" = "OK";
 
 /* config catalog: toggle value
@@ -3624,6 +3662,12 @@
 
 /* Profile page: status */
 "On this iPhone only" = "On this iPhone only";
+
+/* profile view controller: section */
+"On This Mac" = "On This Mac";
+
+/* Profile page: status */
+"On this Mac only" = "On this Mac only";
 
 /* Sign in sheet: while waiting for the other device; %@ is two digits */
 "On your other device, choose %@." = "On your other device, choose %@.";
@@ -3834,6 +3878,9 @@
 
 /* JIT sheet: tertiary button */
 "Other Ways to Enable JIT" = "Other Ways to Enable JIT";
+
+/* Sign in sheet: section (Mac) */
+"Other Ways to Sign In" = "Other Ways to Sign In";
 
 /* Slider label in the touch analog tuning screen */
 "Output Cap" = "Output Cap";
@@ -4560,6 +4607,9 @@
 /* game disc view controller: user-visible text */
 "Saves, updates and add-ons are shared by every disc." = "Saves, updates and add-ons are shared by every disc.";
 
+/* Copy profile sheet: button (Mac) */
+"Save…" = "Save…";
+
 /* Display page row */
 "Scaling" = "Scaling";
 
@@ -4569,6 +4619,9 @@
 
 /* Add a device sheet: text under the code */
 "Scan it with the other device’s camera, or type the code there in I Have a Gamertag." = "Scan it with the other device’s camera, or type the code there in I Have a Gamertag.";
+
+/* Sign in sheet: button that shows the camera (Mac) */
+"Scan QR Code…" = "Scan QR Code…";
 
 /* zar conversion coordinator: detail text */
 "Scanned %1$lu of %2$lu item%3$@ (%4$.0f%%)" = "Scanned %1$lu of %2$lu item%3$@ (%4$.0f%%)";
@@ -4796,6 +4849,10 @@
    Shared saves title */
 "Shared Saves" = "Shared Saves";
 
+/* Copy profile sheet: button (Mac)
+   Recovery code sheet: row (Mac) */
+"Share…" = "Share…";
+
 /* Submenu title in the Add Control menu */
 "Shoulders / Triggers" = "Shoulders / Triggers";
 
@@ -4865,6 +4922,9 @@
 
 /* profile view controller: add menu (Mac) */
 "Sign In From Another Device…" = "Sign In From Another Device…";
+
+/* profile view controller: help text (Mac) */
+"Sign In From Another Device… brings your gamertag and friends, with a code or an approval from a device signed in to it. It needs Online Features.\n\nTo bring saves and achievements, open the profile’s page in XeniOS on the other device, choose Copy Profile…, and AirDrop or save the file. Then choose Import Profile File…, open the file in Finder, or drag it onto this list." = "Sign In From Another Device… brings your gamertag and friends, with a code or an approval from a device signed in to it. It needs Online Features.\n\nTo bring saves and achievements, open the profile’s page in XeniOS on the other device, choose Copy Profile…, and AirDrop or save the file. Then choose Import Profile File…, open the file in Finder, or drag it onto this list.";
 
 /* Friends action: take the account back from the other device
    Signed in elsewhere: take the account back on this device */
@@ -5510,7 +5570,7 @@
 /* Friends toast: a party invite to a member */
 "They're already in your party." = "They're already in your party.";
 
-/* Removed from the account; %1$@ is this device's kind (iPhone, iPad), %2$@ the gamertag */
+/* Removed from the account; %1$@ is this device's kind (iPhone, iPad, Mac), %2$@ the gamertag */
 "This %1$@ was removed from %2$@’s account. To sign in again, use a code from one of its other devices." = "This %1$@ was removed from %2$@’s account. To sign in again, use a code from one of its other devices.";
 
 /* Microphone choice: this device's own microphone; %@ is iPhone or iPad */
@@ -5877,6 +5937,9 @@
 /* Notification text under the pairing code */
 "Type it in Settings to pair with XeniOS." = "Type it in Settings to pair with XeniOS.";
 
+/* Sign in sheet: text above the field (Mac) */
+"Type the code from Add a Device on your other device." = "Type the code from Add a Device on your other device.";
+
 /* Sign in sheet: text above the field */
 "Type the recovery code you kept. Your gamertag, friends and blocks come back to this device." = "Type the recovery code you kept. Your gamertag, friends and blocks come back to this device.";
 
@@ -6029,6 +6092,9 @@
 
 /* Sign in sheet: row */
 "Use a Recovery Code Instead" = "Use a Recovery Code Instead";
+
+/* Sign in sheet: button that turns the camera on (Mac) */
+"Use Camera" = "Use Camera";
 
 /* Menu item in the touch control label menu */
 "Use Default Label" = "Use Default Label";

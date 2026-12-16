@@ -20,6 +20,7 @@
 
 #include "xenia/gpu/metal/metal_compile_activity.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 namespace {
 
@@ -334,7 +335,7 @@ void xe_ios_set_shader_compile_status_enabled(BOOL enabled) {
 
 - (UILabel*)labelWithStyle:(UIFontTextStyle)style weight:(UIFontWeight)weight {
   UILabel* label = [[[UILabel alloc] init] autorelease];
-  UIFont* base = [UIFont preferredFontForTextStyle:style];
+  UIFont* base = xe_text_style_font(style);
   label.font = [[UIFontMetrics metricsForTextStyle:style]
       scaledFontForFont:[UIFont systemFontOfSize:base.pointSize weight:weight]];
   label.adjustsFontForContentSizeCategory = YES;
@@ -364,13 +365,13 @@ void xe_ios_set_shader_compile_status_enabled(BOOL enabled) {
   wait_config.baseForegroundColor = [XeniaTheme bgPrimary];
   wait_config.buttonSize = UIButtonConfigurationSizeLarge;
   wait_config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-  wait_button_ = [[UIButton buttonWithConfiguration:wait_config primaryAction:nil] retain];
+  wait_button_ = [xe_make_custom_button(wait_config, nil) retain];
   [wait_button_ addTarget:self action:@selector(waitTapped) forControlEvents:UIControlEventTouchUpInside];
 
   UIButtonConfiguration* play_config = [UIButtonConfiguration plainButtonConfiguration];
   play_config.title = NSLocalizedString(@"Play now", @"Button that starts the game while shaders keep building");
   play_config.buttonSize = UIButtonConfigurationSizeLarge;
-  play_button_ = [[UIButton buttonWithConfiguration:play_config primaryAction:nil] retain];
+  play_button_ = [xe_make_custom_button(play_config, nil) retain];
   [play_button_ addTarget:self action:@selector(playTapped) forControlEvents:UIControlEventTouchUpInside];
 
   UIStackView* stack = [[[UIStackView alloc] initWithArrangedSubviews:@[

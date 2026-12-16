@@ -11,6 +11,7 @@
 
 #import "xenia/ui/ios/game/ios_shader_compile_indicator.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 namespace {
 // Plain-language relabel of the three scaling modes (see proposal §5). The third
@@ -96,7 +97,7 @@ constexpr NSInteger kSectionOptions = 1;
 }
 
 - (UISwitch*)switchWithOn:(BOOL)on action:(SEL)action {
-  UISwitch* control = [[[UISwitch alloc] init] autorelease];
+  UISwitch* control = xe_make_switch();
   control.on = on;
   control.onTintColor = [XeniaTheme accent];
   [control addTarget:self action:action forControlEvents:UIControlEventValueChanged];
@@ -111,6 +112,7 @@ constexpr NSInteger kSectionOptions = 1;
     if (!cell) {
       cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                      reuseIdentifier:kModeCell] autorelease];
+      xe_style_table_cell(cell);
     }
     const ScreenModeOption& option = kScreenModes[(size_t)indexPath.row];
     cell.textLabel.text = ScreenModeTitle(option.mode);
@@ -135,6 +137,7 @@ constexpr NSInteger kSectionOptions = 1;
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                    reuseIdentifier:kToggleCell] autorelease];
+    xe_style_table_cell(cell);
   }
   cell.selectionStyle = UITableViewCellSelectionStyleNone;
   cell.textLabel.textColor = [XeniaTheme textPrimary];

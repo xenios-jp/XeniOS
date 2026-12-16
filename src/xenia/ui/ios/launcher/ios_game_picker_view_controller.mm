@@ -10,6 +10,7 @@
 #import "xenia/ui/ios/launcher/ios_game_picker_view_controller.h"
 
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 @implementation XeniaIOSGamePickerItem
 
@@ -93,6 +94,7 @@
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
     cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     cell.textLabel.numberOfLines = 2;

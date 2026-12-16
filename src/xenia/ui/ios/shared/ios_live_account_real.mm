@@ -20,6 +20,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/kernel/xam/profile_package.h"
 #include "xenia/kernel/xam/xam_system_link.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_live_account.h"
 #import "xenia/ui/ios/shared/ios_live_social_bridge.h"
 #import "xenia/ui/ios/shared/ios_online_features.h"
@@ -174,7 +175,7 @@ XeniaLiveDevice* DeviceFrom(const live::Device& device) {
   NSString* name = ToNS(device.name);
   if (!name.length) {
     if (device.current) {
-      name = pad ? @"iPad" : @"iPhone";
+      name = xe_host_device_noun();
     } else if (device.platform == "macos") {
       name = @"Mac";
     } else if (device.platform == "windows") {
@@ -189,7 +190,7 @@ XeniaLiveDevice* DeviceFrom(const live::Device& device) {
   }
   result.name = name;
   if (device.current) {
-    result.kind = pad ? @"ipad" : @"iphone";
+    result.kind = xe_host_is_mac() ? @"mac" : pad ? @"ipad" : @"iphone";
   } else if (device.platform == "ios") {
     result.kind = [name rangeOfString:@"iPad"].location != NSNotFound ? @"ipad" : @"iphone";
   } else {
@@ -653,8 +654,8 @@ NSArray* TakeWaiters(NSMutableArray* list) {
       stringWithFormat:NSLocalizedString(@"This %1$@ was removed from %2$@’s account. To sign in "
                                          @"again, use a code from one of its other devices.",
                                          @"Removed from the account; %1$@ is this device's kind "
-                                         @"(iPhone, iPad), %2$@ the gamertag"),
-                       [UIDevice currentDevice].model, ToNS(profile->gamertag)];
+                                         @"(iPhone, iPad, Mac), %2$@ the gamertag"),
+                       xe_host_device_noun(), ToNS(profile->gamertag)];
   [[NSNotificationCenter defaultCenter]
       postNotificationName:XeniaLiveSocialSignedOutNotification
                     object:[XeniaLiveSocial shared]
@@ -703,13 +704,13 @@ NSArray* TakeWaiters(NSMutableArray* list) {
                                  @"%1$@’s online account was deleted, as you asked from this "
                                  @"%2$@. The profile and its saves stay here, offline.",
                                  @"Account deleted by an earlier request from this device; %1$@ "
-                                 @"is the gamertag, %2$@ this device's kind (iPhone, iPad)")
+                                 @"is the gamertag, %2$@ this device's kind (iPhone, iPad, Mac)")
                            : NSLocalizedString(
                                  @"%1$@’s online account was deleted on another device. "
                                  @"The profile and its saves stay on this %2$@, offline.",
                                  @"Account deleted; %1$@ is the gamertag, %2$@ this "
-                                 @"device's kind (iPhone, iPad)"),
-                       ToNS(profile->gamertag), [UIDevice currentDevice].model];
+                                 @"device's kind (iPhone, iPad, Mac)"),
+                       ToNS(profile->gamertag), xe_host_device_noun()];
   [[NSNotificationCenter defaultCenter]
       postNotificationName:XeniaLiveSocialSignedOutNotification
                     object:[XeniaLiveSocial shared]
@@ -744,8 +745,8 @@ NSArray* TakeWaiters(NSMutableArray* list) {
       stringWithFormat:NSLocalizedString(@"%1$@ signed in on %2$@. You’re offline on this %3$@.",
                                          @"Signed in elsewhere; %1$@ is the gamertag, %2$@ the "
                                          @"other device's name (or \"another device\"), %3$@ "
-                                         @"this device's kind (iPhone, iPad)"),
-                       gamertag, where, [UIDevice currentDevice].model];
+                                         @"this device's kind (iPhone, iPad, Mac)"),
+                       gamertag, where, xe_host_device_noun()];
   // Friends says it too, with Sign In Here, until the profile is online again.
   [[XeniaLiveSocial shared] noteSignedInElsewhere:message profile:profile->xuid];
   [[NSNotificationCenter defaultCenter]
@@ -1400,8 +1401,9 @@ NSArray* TakeWaiters(NSMutableArray* list) {
   export_options.app = ToStd([NSString stringWithFormat:@"XeniOS %@ (%@)",
                                                         info[@"CFBundleShortVersionString"] ?: @"",
                                                         info[@"CFBundleVersion"] ?: @""]);
+  // The Mac app files its exports as iPad ones, as the iPad layout it shares.
   export_options.platform =
-      UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? "ipad" : "iphone";
+      UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone ? "iphone" : "ipad";
   NSURL* url = [NSURL
       fileURLWithPath:[NSTemporaryDirectory()
                           stringByAppendingPathComponent:

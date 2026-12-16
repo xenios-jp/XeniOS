@@ -10,18 +10,17 @@
 
 #import "xenia/ui/ios/launcher/ios_compat_cache.h"
 
+#import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 NSString* xe_discussion_cache_path(uint32_t title_id) {
-  NSString* caches =
-      NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+  NSString* caches = @(xe_get_ios_caches_path().c_str());
   return [caches
       stringByAppendingPathComponent:[NSString stringWithFormat:@"discussion-%08X.json", title_id]];
 }
 
 NSString* xe_compat_cache_path(void) {
-  NSString* caches =
-      NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+  NSString* caches = @(xe_get_ios_caches_path().c_str());
   return [caches stringByAppendingPathComponent:@"compat-data.json"];
 }
 

@@ -349,7 +349,7 @@ NSAttributedString* BuildConsoleText(NSString* log, LogFilter filter, BOOL detai
   latest.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
   latest.baseBackgroundColor = ConsoleColor([XeniaTheme accent]);
   latest.baseForegroundColor = ConsoleColor([XeniaTheme accentFg]);
-  latestButton_ = [[UIButton buttonWithConfiguration:latest primaryAction:nil] retain];
+  latestButton_ = [xe_make_button(latest, nil) retain];
   latestButton_.translatesAutoresizingMaskIntoConstraints = NO;
   latestButton_.hidden = YES;
   [latestButton_ addTarget:self

@@ -208,6 +208,63 @@ Public Games has to stay calm at 1,000+ players and hundreds of rooms changing e
 | Push inside a page or card | Slides in from the trailing edge; the art and wash stay still. From the game page (Game Settings, Compatibility, Disc, Content) the page's text and rows drift 48 pt and fade while the art blurs under a 42% page dim (never sharp art behind text); ‹ or an edge swipe brings them back, ✕ closes both (`XEPreparePagePush`, `ios_page_push.h`) |
 | Live list change | New rows wait behind the pill; nothing reorders under a finger |
 
+## The Mac app (Mac Catalyst)
+
+The same app also builds for the Mac with Mac Catalyst. It is a third build beside iOS and
+the desktop (wx) Mac app, and it changes neither.
+
+**Building.** Configure the iOS build with the macOS SDK; CMake then builds it as Catalyst
+(`XE_IOS_CATALYST`). The options that differ from an iOS device build:
+
+```sh
+cmake -S . -B build/catalyst -G "Ninja Multi-Config" -DCMAKE_SYSTEM_NAME=iOS \
+  -DCMAKE_OSX_SYSROOT=macosx -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0   # plus the iOS build's data and shader options
+cmake --build build/catalyst --config Release --target xenia-app
+```
+
+The app is `bin/iOS/Release/XeniOS.app`, signed ad hoc with `xenia_catalyst.entitlements`.
+`tools/build_apple_release.sh --catalyst-build-dir DIR` stamps its version and packages it
+as a DMG. Launch options work as on the desktop: `open -a XeniOS.app --args --cvar=value GAME`.
+
+**Data.** Everything the app writes is in `~/Library/Application Support/XeniOS`, laid out
+like the iOS app's container: `Documents` (games, content, config, the log) and
+`Library/Caches`. `--storage_root` moves `Documents`, as on the desktop.
+
+**Ask the host, not the device type.** Where a screen would assume a phone, ask
+`shared/ios_host_capabilities.h`: `xe_host_has_touch_screen()`, `xe_host_needs_jit_helper()`,
+`xe_host_has_hardware_keyboard()`, `xe_host_device_noun()`, and `xe_host_is_mac()` only for
+what is really the Mac's (file locations, quitting, the window). These are run-time checks;
+`#if TARGET_OS_MACCATALYST` is only for an API one SDK lacks (the titlebar, a window's system
+frame). Layout follows size classes, as on iPad.
+
+**Keyboard.** `app/ios_main_menu.mm` builds the Mac menu bar, which is also the iPad's ⌘ list.
+In a game, keys go to the upstream keyboard input driver with its default bindings
+(`src/xenia/hid/keyboard/keyboard_binding_table.inc`, changeable as the `HID.Key` settings).
+Elsewhere the arrows, Return, Space and Esc move through menus as the D-pad, A and B do. The
+keyboard counts as a controller only where there is one: always on a Mac, and on iPhone and
+iPad while one is connected.
+
+**The same code as iPad, in the Mac idiom.** The Mac app runs in the Mac idiom (1:1 Mac
+points, not the iPad's 77% scale) and keeps the iPad's screens. What differs: no touch controls
+or JIT helper; a window with a minimum size (900x600) and a plain titlebar; the game drawn at the
+window's pixel size; added games played where they are instead of copied; losing focus doesn't
+pause a game (hiding or minimising does). The idiom's own choices are made once:
+
+- Controls come from the factories in `shared/ios_theme_controls.h`. `xe_make_button` keeps a
+  configured button's design (the Mac would drop its fill) and gives it the Mac's hover lift;
+  `xe_make_switch` is the sliding switch, not a checkbox. Pop-up and pull-down menus, sliders,
+  text fields and tables are left to the Mac.
+- Text styles go through `xe_text_style_font`, which keeps the iOS sizes; the Mac's own are
+  about a quarter smaller and would not match the custom-sized text beside them.
+- Sheets come from `XEConfigureTaskSheet` and `XEConfigureDestinationPresentation`: a Mac page
+  sheet of the size asked for, never larger than the window, closed with Esc or ⌘W as a swipe
+  closes it on iPad.
+- Mouse: a click picks a library tile and a double-click plays it; a right-click (or a
+  trackpad's, on iPad) opens the tile's menu; game files and folders dropped on the window are
+  added as from Add Game; the pointer hides over a running game after two idle seconds and
+  shows again on movement or with any menu.
+
 ## Migration
 
 What the code still does differently from this document:

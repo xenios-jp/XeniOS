@@ -15,6 +15,7 @@
 #import <CoreImage/CoreImage.h>
 #import <objc/runtime.h>
 
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
@@ -119,6 +120,14 @@ UIImage* XEArtWashImage(void) { return g_art_wash_image; }
 @end
 
 void XEUseArtWash(UIViewController* page) {
+  if (xe_host_is_mac()) {
+    // A Mac's pages are opaque forms in the system's appearance, as System Settings draws them:
+    // no art behind them, no forced dark and no glass rows.
+    if (page.isViewLoaded && ![page isKindOfClass:[UITableViewController class]]) {
+      page.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    }
+    return;
+  }
   objc_setAssociatedObject(page, &kXEUsesArtWashKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   page.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
   if ([page isKindOfClass:[XESheetTableViewController class]]) {

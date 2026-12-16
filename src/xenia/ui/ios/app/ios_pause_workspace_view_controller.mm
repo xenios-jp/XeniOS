@@ -11,6 +11,7 @@
 
 #import "xenia/ui/ios/app/ios_landscape_navigation_controller.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 @interface XeniaPauseWorkspaceViewController () <XeniaPauseDashboardViewControllerDelegate,
                                                  UISplitViewControllerDelegate>
@@ -67,7 +68,7 @@
   hint.text = NSLocalizedString(
       @"Select an option", @"Placeholder shown in the pause workspace before a choice is made");
   hint.textColor = [XeniaTheme textMuted];
-  hint.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  hint.font = xe_text_style_font(UIFontTextStyleBody);
   [placeholder.view addSubview:hint];
   [NSLayoutConstraint activateConstraints:@[
     [hint.centerXAnchor constraintEqualToAnchor:placeholder.view.centerXAnchor],

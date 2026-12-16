@@ -10,6 +10,7 @@
 #import "xenia/ui/ios/settings/ios_choice_list_view_controller.h"
 
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 @implementation XeniaChoiceListViewController {
   std::vector<IOSConfigChoice> choices_;
@@ -49,7 +50,7 @@
     UILabel* header_label = [[UILabel alloc] initWithFrame:CGRectZero];
     header_label.text = subtitle_;
     header_label.textColor = [XeniaTheme textSecondary];
-    xe_apply_label_font(header_label, UIFontTextStyleFootnote, 13.0, UIFontWeightRegular);
+    xe_apply_form_label_font(header_label, UIFontTextStyleFootnote, 13.0, UIFontWeightRegular);
     header_label.numberOfLines = 0;
     header_label.textAlignment = NSTextAlignmentLeft;
     header_label.translatesAutoresizingMaskIntoConstraints = NO;
@@ -99,6 +100,7 @@
     cell = [[[UITableViewCell alloc] initWithStyle:has_subtitle ? UITableViewCellStyleSubtitle
                                                                 : UITableViewCellStyleDefault
                                    reuseIdentifier:identifier] autorelease];
+    xe_style_table_cell(cell);
   }
   if (indexPath.row < 0 || indexPath.row >= static_cast<NSInteger>(choices_.size())) {
     cell.textLabel.text = @"";

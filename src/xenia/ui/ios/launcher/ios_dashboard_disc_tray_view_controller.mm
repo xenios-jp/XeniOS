@@ -14,6 +14,7 @@
 
 #import "xenia/ui/ios/launcher/ios_game_art.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 namespace {
 
@@ -267,13 +268,14 @@ UIImage* DrawCover(UIImage* cover, UIGraphicsImageRendererFormat* format) {
   UIImage* cover = [self coverForDisc:disc];
   UIImage* icon = cover ?: [self iconForDisc:disc];
 
-  UIListContentConfiguration* content = [UIListContentConfiguration subtitleCellConfiguration];
+  UIListContentConfiguration* content =
+      xe_style_list_content([UIListContentConfiguration subtitleCellConfiguration]);
   content.text = disc.title;
   content.textProperties.color = [XeniaTheme textPrimary];
-  content.textProperties.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  content.textProperties.font = xe_text_style_font(UIFontTextStyleBody);
   content.secondaryText = disc.detail.length ? disc.detail : nil;
   content.secondaryTextProperties.color = [XeniaTheme textSecondary];
-  content.secondaryTextProperties.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+  content.secondaryTextProperties.font = xe_text_style_font(UIFontTextStyleFootnote);
   content.textToSecondaryTextVerticalPadding = 2.0;
   content.image = icon ?: [UIImage systemImageNamed:@"opticaldisc"];
   content.imageProperties.tintColor = [XeniaTheme textSecondary];

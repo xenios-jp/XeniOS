@@ -12,6 +12,7 @@
 #import "xenia/ui/ios/launcher/ios_compat_data.h"
 #import "xenia/ui/ios/launcher/ios_compat_report_cells.h"
 #import "xenia/ui/ios/launcher/ios_compat_report_submission.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_online_features.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 
@@ -142,7 +143,10 @@
   if (textView != notes_text_view_) {
     return;
   }
-  XESetSheetActions(self, @[ keyboard_done_button_ ]);
+  // A Mac has no on-screen keyboard to close: Done stays the sheet's own.
+  if (!xe_host_is_mac()) {
+    XESetSheetActions(self, @[ keyboard_done_button_ ]);
+  }
   [self scrollNotesEditorIntoViewAnimated:YES];
 }
 

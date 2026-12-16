@@ -35,7 +35,12 @@
 #import "xenia/ui/ios/shared/ios_diagnostics.h"
 #import "xenia/ui/ios/shared/ios_diagnostics_outbox.h"
 #import "xenia/ui/ios/shared/ios_online_features.h"
+#import "xenia/ui/ios/shared/ios_art_wash.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
+#import "xenia/ui/ios/shared/ios_mac_form.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
+#import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 DECLARE_string(cpu);
 DECLARE_path(target_trace_file);
@@ -552,6 +557,21 @@ typedef NS_ENUM(NSInteger, XeniaGpuLabSection) {
   [super viewDidLoad];
   self.title = @"GPU Lab";
   self.tableView.backgroundColor = [XeniaTheme bgPrimary];
+  if (xe_host_is_mac()) {
+    // A Mac's Settings page: the form's rows and gaps (ios_mac_form.h) on the art wash.
+    self.viewRespectsSystemMinimumLayoutMargins = NO;
+    self.tableView.sectionHeaderTopPadding = 0.0;
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = kXEMacFormRowMinHeight;
+    XEUseArtWash(self);
+  }
+}
+
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  if (xe_host_is_mac()) {
+    XEMacFormLayoutTable(self.tableView);
+  }
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -562,6 +582,8 @@ typedef NS_ENUM(NSInteger, XeniaGpuLabSection) {
     xe::app::EnsureFrameMetadata(path);
   }
   [self.tableView reloadData];
+  // A Mac's sheet closes with Done at the bottom of the page (XESetSheetClose).
+  XEAttachFormCommit(self);
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
@@ -592,13 +614,17 @@ typedef NS_ENUM(NSInteger, XeniaGpuLabSection) {
   UILabel* title = [[[UILabel alloc]
       initWithFrame:CGRectMake(16, 4, tableView.bounds.size.width - 32, 22)] autorelease];
   title.text = @"Captured Frames";
-  title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+  title.font = xe_host_is_mac() ? xe_scaled_system_font(UIFontTextStyleHeadline, 17.0,
+                                                        UIFontWeightSemibold)
+                                : [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
   title.textColor = [XeniaTheme textPrimary];
   UILabel* summary = [[[UILabel alloc]
       initWithFrame:CGRectMake(16, 27, tableView.bounds.size.width - 32, 18)] autorelease];
   summary.text = [NSString
       stringWithFormat:@"%lu frames · %.1f MB", (unsigned long)_traces.count, bytes / 1048576.0];
-  summary.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+  summary.font = xe_host_is_mac()
+                     ? xe_scaled_system_font(UIFontTextStyleFootnote, 13.0, UIFontWeightRegular)
+                     : [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
   summary.textColor = [XeniaTheme textSecondary];
   [header addSubview:title];
   [header addSubview:summary];
@@ -612,6 +638,20 @@ typedef NS_ENUM(NSInteger, XeniaGpuLabSection) {
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
   return @"Captured frames contain the game's own graphics code and data. Keep them for your own "
          @"devices — don't post or send them to other people.";
+}
+
+- (UIView*)tableView:(UITableView*)tableView viewForFooterInSection:(NSInteger)section {
+  return xe_host_is_mac()
+             ? XEMacFormFooterView(tableView,
+                                   [self tableView:tableView titleForFooterInSection:section], nil)
+             : nil;
+}
+
+- (CGFloat)tableView:(UITableView*)tableView heightForFooterInSection:(NSInteger)section {
+  return xe_host_is_mac()
+             ? XEMacFormViewHeight(tableView,
+                                   [self tableView:tableView viewForFooterInSection:section])
+             : UITableViewAutomaticDimension;
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView
@@ -694,6 +734,13 @@ typedef NS_ENUM(NSInteger, XeniaGpuLabSection) {
       c.image = [UIImage systemImageNamed:@"square.and.arrow.down"];
       c.imageProperties.tintColor = [XeniaTheme accent];
     }
+  }
+  if (xe_host_is_mac()) {
+    // The form's 13-pt rows with their padding, not the Mac idiom's compact list rows.
+    c.textProperties.font = xe_scaled_system_font(UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+    c.secondaryTextProperties.font =
+        xe_scaled_system_font(UIFontTextStyleFootnote, 13.0, UIFontWeightRegular);
+    c = XEMacFormListContent(c);
   }
   cell.contentConfiguration = c;
   return cell;

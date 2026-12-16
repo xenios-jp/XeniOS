@@ -14,6 +14,7 @@
 #import "xenia/ui/ios/app/ios_display_page.h"
 #import "xenia/ui/ios/app/ios_online_panel.h"
 #import "xenia/ui/ios/launcher/ios_game_art.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_live_social_bridge.h"
 #import "xenia/ui/ios/shared/ios_microphone.h"
 #import "xenia/ui/ios/shared/ios_system_link.h"
@@ -260,6 +261,8 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
                      imageName:@"hand.raised"
                     menuAction:XeniaIOSInGameMenuActionEditControls
                         action:@selector(editControlsPressed:)];
+  // The touch controls' editor: nothing to edit on a screen without touch.
+  _editControlsButton.hidden = !xe_host_has_touch_screen();
   _settingsButton = [self newButtonWithTitle:NSLocalizedString(@"Settings", @"In-game menu button")
                                    imageName:@"slider.horizontal.3"
                                   menuAction:XeniaIOSInGameMenuActionSettings
@@ -576,7 +579,7 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
     config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration
         configurationWithFont:[UIFont systemFontOfSize:20.0 weight:UIFontWeightMedium]];
   }
-  UIButton* button = [[UIButton buttonWithConfiguration:config primaryAction:nil] retain];
+  UIButton* button = [xe_make_custom_button(config, nil) retain];
   button.translatesAutoresizingMaskIntoConstraints = NO;
   if (resume) {
     xe_apply_button_title_font(button, UIFontTextStyleBody, 17.0, UIFontWeightSemibold);
@@ -681,7 +684,13 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
 }
 
 - (NSArray<UIButton*>*)tileButtons {
-  return @[ _editControlsButton, _displayButton, _graphicsButton, _settingsButton ];
+  NSMutableArray<UIButton*>* shown = [NSMutableArray array];
+  for (UIButton* button in @[ _editControlsButton, _displayButton, _graphicsButton, _settingsButton ]) {
+    if (!button.hidden) {
+      [shown addObject:button];
+    }
+  }
+  return shown;
 }
 
 - (NSArray<UIButton*>*)secondaryButtons {
@@ -1776,7 +1785,7 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
   if (!_onlinePanel) {
     __unsafe_unretained XeniaIOSInGameMenuOverlay* unsafe_self = self;
     // Below the panel, over the menu: a tap beside a dropped-down panel closes it.
-    _onlineDismissArea = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+    _onlineDismissArea = [xe_make_custom_button_of_type(UIButtonTypeCustom) retain];
     _onlineDismissArea.frame = self.bounds;
     _onlineDismissArea.autoresizingMask =
         UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;

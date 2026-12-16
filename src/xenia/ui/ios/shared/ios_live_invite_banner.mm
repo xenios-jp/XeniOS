@@ -13,6 +13,7 @@
 
 #include "xenia/base/logging.h"
 #import "xenia/ui/ios/launcher/ios_game_art.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
@@ -21,6 +22,8 @@ namespace {
 // Long enough to read and reach for the screen; the invite stays in Friends after.
 constexpr NSTimeInterval kBannerLifetime = 20.0;
 constexpr CGFloat kBannerMaxWidth = 520.0;
+// A Mac's banner is a notification's size, at the window's top-trailing corner.
+constexpr CGFloat kMacBannerWidth = 360.0;
 // Over a game the player's thumbs are on the screen: a tap that lands on the
 // banner as it slides in is the game's, not an answer. Its buttons wait this
 // long after it shows (2026-11-07: an invite was accepted 0.7 s after it came,
@@ -68,11 +71,17 @@ constexpr NSTimeInterval kOverGameArmDelay = 1.2;
   banner.translatesAutoresizingMaskIntoConstraints = NO;
   [host addSubview:banner];
   UILayoutGuide* safe = host.safeAreaLayoutGuide;
-  NSLayoutConstraint* width = [banner.widthAnchor constraintEqualToConstant:kBannerMaxWidth];
+  const BOOL mac = xe_host_is_mac();
+  NSLayoutConstraint* width =
+      [banner.widthAnchor constraintEqualToConstant:mac ? kMacBannerWidth : kBannerMaxWidth];
   width.priority = UILayoutPriorityDefaultHigh;
+  NSLayoutConstraint* place =
+      mac ? [banner.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12.0]
+          : [banner.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor];
+  place.priority = UILayoutPriorityDefaultHigh;
   [NSLayoutConstraint activateConstraints:@[
     width,
-    [banner.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+    place,
     [banner.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:12.0],
     [banner.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-12.0],
     [banner.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8.0],
@@ -105,8 +114,12 @@ constexpr NSTimeInterval kOverGameArmDelay = 1.2;
   accept_ = [accept copy];
   decline_ = [decline copy];
   armed_at_ = CACurrentMediaTime() + (over_game ? kOverGameArmDelay : 0.0);
-  // Dark glass, as the library's header over its art, whatever is under it.
-  self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+  // Dark glass, as the library's header over its art, whatever is under it. A Mac's banner is a
+  // notification: the system appearance.
+  const BOOL mac = xe_host_is_mac();
+  if (!mac) {
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+  }
   xe_apply_glass_card_chrome(self, NO);
   self.layer.cornerRadius = XeniaRadiusXl;
   self.layer.cornerCurve = kCACornerCurveContinuous;
@@ -123,7 +136,7 @@ constexpr NSTimeInterval kOverGameArmDelay = 1.2;
   NSString* game = [social nameForTitle:invite.titleId];
 
   UIImageView* avatar = [[[UIImageView alloc]
-      initWithImage:xe_profile_avatar_image(invite.gamertag, YES, 40.0)] autorelease];
+      initWithImage:xe_profile_avatar_image(invite.gamertag, YES, mac ? 32.0 : 40.0)] autorelease];
   avatar.translatesAutoresizingMaskIntoConstraints = NO;
 
   UILabel* title = [[[UILabel alloc] init] autorelease];
@@ -196,7 +209,7 @@ constexpr NSTimeInterval kOverGameArmDelay = 1.2;
       initWithArrangedSubviews:@[ decline_button, accept_button ]] autorelease];
   buttons.axis = UILayoutConstraintAxisHorizontal;
   buttons.distribution = UIStackViewDistributionFillEqually;
-  buttons.spacing = 10.0;
+  buttons.spacing = mac ? kXEMacButtonSpacing : 10.0;
 
   UIStackView* content =
       [[[UIStackView alloc] initWithArrangedSubviews:@[ top, buttons ]] autorelease];
@@ -204,16 +217,17 @@ constexpr NSTimeInterval kOverGameArmDelay = 1.2;
   content.axis = UILayoutConstraintAxisVertical;
   content.spacing = 12.0;
   [self addSubview:content];
+  const CGFloat inset = mac ? 12.0 : 14.0;
   [NSLayoutConstraint activateConstraints:@[
-    [avatar.widthAnchor constraintEqualToConstant:40.0],
-    [avatar.heightAnchor constraintEqualToConstant:40.0],
-    [cover_.widthAnchor constraintEqualToConstant:33.0],
-    [cover_.heightAnchor constraintEqualToConstant:44.0],
-    [content.topAnchor constraintEqualToAnchor:self.topAnchor constant:14.0],
-    [content.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14.0],
-    [content.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14.0],
-    [content.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-14.0],
-    [decline_button.heightAnchor constraintGreaterThanOrEqualToConstant:40.0],
+    [avatar.widthAnchor constraintEqualToConstant:mac ? 32.0 : 40.0],
+    [avatar.heightAnchor constraintEqualToConstant:mac ? 32.0 : 40.0],
+    [cover_.widthAnchor constraintEqualToConstant:mac ? 27.0 : 33.0],
+    [cover_.heightAnchor constraintEqualToConstant:mac ? 36.0 : 44.0],
+    [content.topAnchor constraintEqualToAnchor:self.topAnchor constant:inset],
+    [content.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:inset],
+    [content.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-inset],
+    [content.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-inset],
+    [decline_button.heightAnchor constraintGreaterThanOrEqualToConstant:mac ? 0.0 : 40.0],
   ]];
 
   // Swiping it up puts it away; the invite stays in Friends.
@@ -257,6 +271,13 @@ constexpr NSTimeInterval kOverGameArmDelay = 1.2;
 }
 
 - (UIButton*)buttonWithTitle:(NSString*)title primary:(BOOL)primary action:(SEL)action {
+  if (xe_host_is_mac()) {
+    // A Mac's push buttons: Accept is the default (Return).
+    UIButton* button = xe_mac_push_button(
+        title, primary ? XEMacButtonRoleDefault : XEMacButtonRoleNormal, nil);
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+  }
   // Accept as the library's white Play capsule; Decline as its glass ⋯.
   UIButtonConfiguration* config = primary ? [UIButtonConfiguration filledButtonConfiguration]
                                           : [UIButtonConfiguration glassButtonConfiguration];
@@ -282,7 +303,7 @@ constexpr NSTimeInterval kOverGameArmDelay = 1.2;
         xe_scaled_system_font(UIFontTextStyleHeadline, 16.0, UIFontWeightSemibold);
     return updated;
   };
-  UIButton* button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+  UIButton* button = xe_make_custom_button(config, nil);
   [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
   return button;
 }

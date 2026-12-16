@@ -37,6 +37,7 @@
 #import "xenia/ui/ios/settings/ios_log_view_controller.h"
 #import "xenia/ui/ios/settings/ios_system_software_view_controller.h"
 #import "xenia/ui/ios/shared/ios_art_wash.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_microphone.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
@@ -1547,7 +1548,10 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     }
     UISlider* slider = [[[UISlider alloc] init] autorelease];
     slider.tag = kXeniaConfigSliderTag;
-    slider.minimumTrackTintColor = [XeniaTheme accent];
+    // The Mac idiom refuses a slider's track tint (an exception): a Mac keeps the system's.
+    if (!xe_host_is_mac()) {
+      slider.minimumTrackTintColor = [XeniaTheme accent];
+    }
     [slider addTarget:self
                   action:@selector(sliderChanged:)
         forControlEvents:UIControlEventValueChanged];

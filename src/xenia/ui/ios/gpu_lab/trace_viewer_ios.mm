@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "xenia/base/cvar.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 
 DEFINE_string(trace_viewer_mode, "step",
@@ -557,8 +558,11 @@ NSArray<NSString*>* XeniaTraceViewerTraces() {
   _rateButton.showsMenuAsPrimaryAction = YES;
   [self rebuildRateMenu];
   _scrubber = [[UISlider alloc] init];
-  _scrubber.minimumTrackTintColor = [XeniaTheme accent];
-  _scrubber.maximumTrackTintColor = [XeniaTheme bgSurface3];
+  // A Mac's slider keeps the system's colours: the Mac idiom refuses track tints (an exception).
+  if (!xe_host_is_mac()) {
+    _scrubber.minimumTrackTintColor = [XeniaTheme accent];
+    _scrubber.maximumTrackTintColor = [XeniaTheme bgSurface3];
+  }
   _scrubber.continuous = YES;
   [_scrubber addTarget:self
                 action:@selector(scrubStarted)

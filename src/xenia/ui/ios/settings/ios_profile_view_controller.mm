@@ -21,6 +21,7 @@
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_live_account.h"
 #import "xenia/ui/ios/shared/ios_live_account_real.h"
+#import "xenia/ui/ios/shared/ios_mac_form.h"
 #import "xenia/ui/ios/shared/ios_online_features.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
@@ -89,9 +90,13 @@ static UIImage* PlaceholderAvatarImage(CGFloat diameter, UIColor* color) {
   create_button_ = XESetFormCommit(
       self, NSLocalizedString(@"Create Profile", @"profile view controller: button"), self,
       @selector(doneTapped:));
+  if (xe_host_is_mac() && [self isPushed]) {
+    // Cancel goes back to the list, beside Create Profile.
+    XESetFormCancel(self, nil, self, @selector(cancelPushed:));
+  }
   field_ = [[UITextField alloc] init];
   field_.placeholder = NSLocalizedString(@"Gamertag", @"profile view controller: placeholder");
-  field_.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  field_.font = xe_text_style_font(UIFontTextStyleBody);
   field_.adjustsFontForContentSizeCategory = YES;
   field_.textColor = [XeniaTheme textPrimary];
   field_.autocapitalizationType = UITextAutocapitalizationTypeWords;
@@ -170,6 +175,11 @@ static UIImage* PlaceholderAvatarImage(CGFloat diameter, UIColor* color) {
   [self dismissViewControllerAnimated:YES completion:nil];
 }
 
+- (void)cancelPushed:(id)__unused sender {
+  [field_ resignFirstResponder];
+  [self.navigationController popViewControllerAnimated:YES];
+}
+
 - (void)doneTapped:(id)__unused sender {
   NSString* gamertag = [[[self gamertag] copy] autorelease];
   if (!gamertag.length) {
@@ -234,7 +244,9 @@ static UTType* ProfileFileType(void) {
              ?: [UTType typeWithFilenameExtension:@"xeniosprofile"];
 }
 
-@interface XeniaProfileViewController () <UIDocumentPickerDelegate>
+@interface XeniaProfileViewController () <UIDocumentPickerDelegate,
+                                          UIDropInteractionDelegate,
+                                          UINavigationControllerDelegate>
 @end
 
 @implementation XeniaProfileViewController {
@@ -272,22 +284,37 @@ static UTType* ProfileFileType(void) {
 - (void)viewDidLoad {
   [super viewDidLoad];
   self.tableView.backgroundColor = [UIColor clearColor];
-  if (shows_dismiss_button_) {
+  if (shows_dismiss_button_ && xe_host_is_mac()) {
+    // A Mac sheet's Done is its default push button, at the bottom right.
+    XESetFormCommit(self, NSLocalizedString(@"Done", @"profile view controller: button (Mac)"),
+                    self, @selector(doneTapped:))
+        .enabled = YES;
+  } else if (shows_dismiss_button_) {
     XESetSheetClose(self, self, @selector(doneTapped:));
   }
-  // + adds a profile, just before ✕: a new one, the account from another device, or a file.
-  UIBarButtonItem* add = nil;
-  if ([self addChoices].count > 1) {
-    add = [[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"plus"]
-                                             menu:[self addProfileMenu]] autorelease];
+  if (xe_host_is_mac()) {
+    // A Mac page has its Add Profile pull-down under the list, as Users & Groups has Add User…,
+    // not a button in the title bar; a profile file dragged from Finder is imported.
+    [self.tableView addInteraction:[[[UIDropInteraction alloc] initWithDelegate:self] autorelease]];
+    self.tableView.tableFooterView = [self macFooterView];
+    if (shows_dismiss_button_) {
+      XESetFormHelp(self, self, @selector(helpTapped:));
+    }
   } else {
-    add = [[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"plus"]
-                                            style:UIBarButtonItemStylePlain
-                                           target:self
-                                           action:@selector(addTapped:)] autorelease];
+    // + adds a profile, just before ✕: a new one, the account from another device, or a file.
+    UIBarButtonItem* add = nil;
+    if ([self addChoices].count > 1) {
+      add = [[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"plus"]
+                                               menu:[self addProfileMenu]] autorelease];
+    } else {
+      add = [[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"plus"]
+                                              style:UIBarButtonItemStylePlain
+                                             target:self
+                                             action:@selector(addTapped:)] autorelease];
+    }
+    add.accessibilityLabel = NSLocalizedString(@"Add Profile", @"profile view controller: button");
+    XESetSheetActions(self, @[ add ]);
   }
-  add.accessibilityLabel = NSLocalizedString(@"Add Profile", @"profile view controller: button");
-  XESetSheetActions(self, @[ add ]);
   [[NSNotificationCenter defaultCenter] addObserver:self
                                            selector:@selector(reloadProfiles)
                                                name:XeniaLiveAccountDidChangeNotification
@@ -409,7 +436,7 @@ static UTType* ProfileFileType(void) {
       alertControllerWithTitle:NSLocalizedString(@"Add a Profile",
                                                  @"profile view controller: choices title")
                        message:nil
-                preferredStyle:UIAlertControllerStyleActionSheet];
+                preferredStyle:XEActionSheetStyle()];
   __unsafe_unretained XeniaProfileViewController* unsafe_self = self;
   for (NSNumber* number in choices) {
     const XEAddProfileChoice choice = (XEAddProfileChoice)number.integerValue;
@@ -427,6 +454,74 @@ static UTType* ProfileFileType(void) {
   sheet.popoverPresentationController.sourceView = anchor;
   sheet.popoverPresentationController.sourceRect = anchor.bounds;
   [self presentViewController:sheet animated:YES completion:nil];
+}
+
+// Under a Mac list, at its trailing edge, the Add Profile pull-down, as Users & Groups has Add
+// User… under its list; the help button is the sheet's, at its bottom left.
+- (UIView*)macFooterView {
+  UIButton* add = xe_mac_pull_down(
+      NSLocalizedString(@"Add Profile", @"profile view controller: pull-down (Mac)"), nil,
+      [self addProfileMenu]);
+  add.translatesAutoresizingMaskIntoConstraints = NO;
+  UIView* footer = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 40)] autorelease];
+  footer.preservesSuperviewLayoutMargins = YES;
+  [footer addSubview:add];
+  [NSLayoutConstraint activateConstraints:@[
+    [add.trailingAnchor constraintEqualToAnchor:footer.layoutMarginsGuide.trailingAnchor],
+    [add.topAnchor constraintEqualToAnchor:footer.topAnchor constant:kXEMacFormSectionGap * 0.5],
+  ]];
+  return footer;
+}
+
+// How a profile comes over from another device, on a Mac: the long text out of the page.
+- (void)helpTapped:(UIButton* __unused)sender {
+  UIAlertController* alert = [UIAlertController
+      alertControllerWithTitle:NSLocalizedString(@"Bring a Profile From Another Device",
+                                                 @"profile view controller: help title (Mac)")
+                       message:NSLocalizedString(
+                                   @"Sign In From Another Device… brings your gamertag and "
+                                   @"friends, with a code or an approval from a device signed in "
+                                   @"to it. It needs Online Features.\n\nTo bring saves and "
+                                   @"achievements, open the profile’s page in XeniOS on the other "
+                                   @"device, choose Copy Profile…, and AirDrop or save the file. "
+                                   @"Then choose Import Profile File…, open the file in Finder, or "
+                                   @"drag it onto this list.",
+                                   @"profile view controller: help text (Mac)")
+                preferredStyle:UIAlertControllerStyleAlert];
+  [alert addAction:[UIAlertAction
+                       actionWithTitle:NSLocalizedString(@"OK", @"profile view controller: button")
+                                 style:UIAlertActionStyleDefault
+                               handler:nil]];
+  [self presentViewController:alert animated:YES completion:nil];
+}
+
+// A Mac sheet is as tall as the page on top (its list, a pushed page) and its buttons, up to
+// the window.
+- (void)fitMacSheetTo:(UIViewController*)page {
+  if (shows_dismiss_button_) {
+    XEFitMacSheetToTable(page, 480.0);
+  }
+}
+
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  [self fitMacSheetTo:self];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+  [super viewDidAppear:animated];
+  // In the Mac sheet, every page it shows sizes it (navigationController:didShowViewController:).
+  UINavigationController* navigation = self.navigationController;
+  if (xe_host_is_mac() && shows_dismiss_button_ && navigation.presentingViewController &&
+      !navigation.delegate) {
+    navigation.delegate = self;
+  }
+}
+
+- (void)navigationController:(UINavigationController* __unused)navigation
+       didShowViewController:(UIViewController*)page
+                    animated:(BOOL __unused)animated {
+  [self fitMacSheetTo:page];
 }
 
 - (void)presentProfileFilePicker {
@@ -468,6 +563,36 @@ static UTType* ProfileFileType(void) {
     return;
   }
   xe_ios_profile_import_handle_url(url, self);
+}
+
+// A profile file dragged from Finder onto the page (Mac).
+- (BOOL)dropInteraction:(UIDropInteraction* __unused)interaction
+       canHandleSession:(id<UIDropSession>)session {
+  return session.items.count == 1 &&
+         [session hasItemsConformingToTypeIdentifiers:@[ ProfileFileType().identifier ]];
+}
+
+- (UIDropProposal*)dropInteraction:(UIDropInteraction* __unused)interaction
+                  sessionDidUpdate:(id<UIDropSession> __unused)session {
+  return [[[UIDropProposal alloc] initWithDropOperation:UIDropOperationCopy] autorelease];
+}
+
+- (void)dropInteraction:(UIDropInteraction* __unused)interaction
+            performDrop:(id<UIDropSession>)session {
+  NSItemProvider* provider = session.items.firstObject.itemProvider;
+  [self retain];  // Until the file arrives: the page may close meanwhile.
+  [provider loadInPlaceFileRepresentationForTypeIdentifier:ProfileFileType().identifier
+                                         completionHandler:^(NSURL* url, BOOL __unused in_place,
+                                                             NSError* __unused error) {
+                                           [url retain];
+                                           dispatch_async(dispatch_get_main_queue(), ^{
+                                             if (url && self.view.window) {
+                                               xe_ios_profile_import_handle_url(url, self);
+                                             }
+                                             [url release];
+                                             [self release];
+                                           });
+                                         }];
 }
 
 - (void)scheduleProfileServicesReload {
@@ -543,7 +668,9 @@ static UTType* ProfileFileType(void) {
 }
 
 - (BOOL)showsEmptyState {
-  return profiles_.empty() && (!app_context_ || app_context_->ProfileServicesReady());
+  // A Mac list says it is empty in itself, with Add Profile under it.
+  return !xe_host_is_mac() && profiles_.empty() &&
+         (!app_context_ || app_context_->ProfileServicesReady());
 }
 
 // Without a profile the sheet is one centred message and the button that adds one.
@@ -568,7 +695,7 @@ static UTType* ProfileFileType(void) {
   button.titleTextAttributesTransformer =
       ^NSDictionary<NSAttributedStringKey, id>*(NSDictionary<NSAttributedStringKey, id>* in) {
         NSMutableDictionary* out = [[in mutableCopy] autorelease];
-        out[NSFontAttributeName] = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+        out[NSFontAttributeName] = xe_text_style_font(UIFontTextStyleHeadline);
         return out;
       };
   config.button = button;
@@ -595,8 +722,17 @@ static UTType* ProfileFileType(void) {
   return 1;
 }
 
+// A Mac list with no profile shows one line saying so, as System Settings' lists do.
+- (BOOL)showsMacPlaceholder {
+  return xe_host_is_mac() && profiles_.empty() && app_context_ &&
+         app_context_->ProfileServicesReady();
+}
+
 - (NSInteger)tableView:(UITableView* __unused)tableView
     numberOfRowsInSection:(NSInteger)section {
+  if (xe_host_is_mac()) {
+    return [self showsMacPlaceholder] ? 1 : static_cast<NSInteger>(profiles_.size());
+  }
   if ([self showsEmptyState]) {
     return 0;
   }
@@ -607,6 +743,9 @@ static UTType* ProfileFileType(void) {
     titleForHeaderInSection:(NSInteger)section {
   if ([self showsEmptyState]) {
     return nil;
+  }
+  if (xe_host_is_mac()) {
+    return NSLocalizedString(@"On This Mac", @"profile view controller: section");
   }
   return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad
              ? NSLocalizedString(@"On this iPad", @"profile view controller: section")
@@ -626,13 +765,29 @@ static UTType* ProfileFileType(void) {
                            @"profile view controller: footer");
 }
 
+- (UITableViewCell*)macPlaceholderCell {
+  UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                                  reuseIdentifier:nil] autorelease];
+  UIListContentConfiguration* content = [UIListContentConfiguration cellConfiguration];
+  content.text = NSLocalizedString(@"No Profiles", @"profile view controller: empty list (Mac)");
+  content.textProperties.color = [UIColor secondaryLabelColor];
+  content.textProperties.alignment = UIListContentTextAlignmentCenter;
+  cell.contentConfiguration = content;
+  cell.selectionStyle = UITableViewCellSelectionStyleNone;
+  return cell;
+}
+
 - (UITableViewCell*)tableView:(UITableView*)tableView
         cellForRowAtIndexPath:(NSIndexPath*)indexPath {
+  if ([self showsMacPlaceholder]) {
+    return [self macPlaceholderCell];
+  }
   static NSString* const kCellIdentifier = @"XeniaProfileCell";
   UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:kCellIdentifier];
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
   }
 
   cell.textLabel.numberOfLines = 1;
@@ -665,12 +820,16 @@ static UTType* ProfileFileType(void) {
     cell.detailTextLabel.text =
         live ? (online ? NSLocalizedString(@"Online", @"profile view controller: detail text")
                        : NSLocalizedString(@"Offline", @"profile view controller: detail text"))
-             : NSLocalizedString(@"Tap to sign in", @"profile view controller: detail text");
+             : xe_host_is_mac()
+                 ? NSLocalizedString(@"Click to sign in",
+                                     @"profile view controller: detail text (Mac)")
+                 : NSLocalizedString(@"Tap to sign in", @"profile view controller: detail text");
   }
   if (live) {
     // Tap the row to switch to it; ⓘ opens its page (account, devices and data), as Wi-Fi does.
-    UIButton* info = [UIButton buttonWithType:UIButtonTypeDetailDisclosure];
-    info.tintColor = [XeniaTheme accent];
+    UIButton* info = xe_make_button_of_type(UIButtonTypeDetailDisclosure);
+    // A Mac keeps the accent for the default button and the selection.
+    info.tintColor = xe_host_is_mac() ? [UIColor secondaryLabelColor] : [XeniaTheme accent];
     info.tag = indexPath.row;
     info.accessibilityLabel = [NSString
         stringWithFormat:NSLocalizedString(@"%@ details", @"profile view controller: ⓘ button; %@ is a gamertag"),
@@ -680,9 +839,10 @@ static UTType* ProfileFileType(void) {
     cell.accessoryView = info;
   }
   cell.imageView.image = xe_profile_avatar_image(gamertag, profile.signed_in, 36.0);
-  cell.textLabel.font = xe_scaled_system_font(UIFontTextStyleBody, 17.0, UIFontWeightSemibold);
-  cell.detailTextLabel.font =
-      xe_scaled_system_font(UIFontTextStyleSubheadline, 14.0, UIFontWeightRegular);
+  // A Mac's names are plain Body, as in Users & Groups.
+  cell.textLabel.font = xe_form_font(UIFontTextStyleBody, 17.0,
+                                     xe_host_is_mac() ? UIFontWeightRegular : UIFontWeightSemibold);
+  cell.detailTextLabel.font = xe_form_font(UIFontTextStyleSubheadline, 14.0, UIFontWeightRegular);
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
   XEApplyAccessibility(cell, gamertag, cell.detailTextLabel.text, nil,
                        profile.signed_in ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
@@ -709,9 +869,10 @@ static UTType* ProfileFileType(void) {
       initWithCreate:^(NSString* gamertag) {
         [unsafe_self createProfileWithGamertag:gamertag];
       }] autorelease];
-  if (XEIsInGlassCard(self)) {
+  if (XEIsInGlassCard(self) || (xe_host_is_mac() && self.navigationController)) {
     // In the Profiles card it is the card's next page, like Add Friend in Friends: the card grows
-    // to fit the avatar, field and Create Profile, and ‹ comes back to the list.
+    // to fit the avatar, field and Create Profile, and ‹ comes back to the list. On a Mac too
+    // (the Profiles sheet, or its page in Settings), rather than a sheet over a sheet.
     [self.navigationController pushViewController:new_profile animated:YES];
     return;
   }
@@ -771,7 +932,8 @@ static UTType* ProfileFileType(void) {
 
 - (UISwipeActionsConfiguration*)tableView:(UITableView*)__unused tableView
     trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath*)indexPath {
-  if (indexPath.row < 0 || indexPath.row >= static_cast<NSInteger>(profiles_.size())) {
+  if ([self showsMacPlaceholder] || indexPath.row < 0 ||
+      indexPath.row >= static_cast<NSInteger>(profiles_.size())) {
     return nil;
   }
   const uint64_t xuid = profiles_[indexPath.row].xuid;
@@ -820,7 +982,7 @@ static UTType* ProfileFileType(void) {
   }
   NSString* gamertag = ToNSString(found->gamertag);
   const BOOL online = [self isOnlineProfile:*found];
-  NSString* device = UIDevice.currentDevice.model;
+  NSString* device = xe_host_device_noun();
   NSString* message = [NSString
       stringWithFormat:NSLocalizedString(@"Its saves, achievements and settings are deleted from "
                                          @"this %@. This can’t be undone.",
@@ -923,7 +1085,7 @@ static UTType* ProfileFileType(void) {
                                            @"account’s gamertag and its device and network "
                                            @"identifiers, so a deleted account can still be banned.",
                                            @"Delete account: message; %@ is the device's kind"),
-                                       UIDevice.currentDevice.model]
+                                       xe_host_device_noun()]
                 preferredStyle:UIAlertControllerStyleAlert];
   [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel",
                                                                     @"Delete account: button")

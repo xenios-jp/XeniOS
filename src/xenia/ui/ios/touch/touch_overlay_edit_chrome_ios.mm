@@ -24,7 +24,7 @@ constexpr CGFloat kHeaderGap = 8.0f;
 constexpr CGFloat kLayoutsWidth = 64.0f;
 
 UIButton* CreateChromeButton(NSString* title, id target, SEL selector) {
-  UIButton* button = [[UIButton buttonWithType:UIButtonTypeSystem] retain];
+  UIButton* button = [xe_make_custom_button_of_type(UIButtonTypeSystem) retain];
   button.hidden = YES;
   button.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:[XeniaTheme opacitySoft]];
   button.layer.cornerRadius = XeniaRadiusLg;

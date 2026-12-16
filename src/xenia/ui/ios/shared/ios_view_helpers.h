@@ -23,6 +23,18 @@
 
 NSString* ToNSString(const std::string& value);
 
+// A size for people: "None" for 0 (NSByteCountFormatter says "Zero KB"), else the file-size
+// style ("7.06 GB").
+NSString* XEFormatByteCount(uint64_t bytes);
+
+// Mac sheet metrics, one source for every Mac screen: content and buttons 20 pt from a sheet's
+// edges, push buttons 12 pt apart, and the sheet widths.
+constexpr CGFloat kXEMacContentInset = 20.0;
+constexpr CGFloat kXEMacButtonSpacing = 12.0;
+constexpr CGFloat kXEMacSheetWidthNarrow = 420.0;
+constexpr CGFloat kXEMacSheetWidthRegular = 520.0;
+constexpr CGFloat kXEMacSheetWidthWide = 640.0;
+
 // Title ID → 8-digit hex NSString (zero-padded), uppercase or lowercase.
 NSString* XEFormatTitleIDHexUpper(uint32_t title_id);
 NSString* XEFormatTitleIDHexLower(uint32_t title_id);
@@ -122,9 +134,26 @@ void xe_apply_shadow_token(UIView* view, XeniaShadowElevation elevation);
 // mint accent); nil otherwise. Autoreleased, cached per symbol and colour.
 UIImage* XERowSymbolImage(NSString* symbol, UIColor* state_color);
 
+// The controller to present on above |root|: the top of its presentation chain, stopping below
+// a controller that is being dismissed (it would take what is presented on it along) and below
+// a document picker. A picker ends by dismissing itself, and with something presented on it that
+// dismissal removes the other controller instead: the picker stays presented (on a Mac its open
+// panel stays alive off screen) and the window takes no more input. So under a picker this
+// returns the picker's presenter, which is busy: a presentation there fails instead of sticking.
+// XEPresentationIsIdle says whether a presentation on |presenter| can happen now.
+UIViewController* XETopPresenterAbove(UIViewController* root);
+BOOL XEPresentationIsIdle(UIViewController* presenter);
+
 // Presents a one-button "OK" alert. No-ops when `presenter` is nil.
 void XEPresentOKAlert(UIViewController* presenter, NSString* title, NSString* message);
+// The style for a choice or confirmation that is an action sheet on iPhone and iPad. A Mac has no
+// action sheets: it asks with an alert, the buttons stacked when there are more than two.
+UIAlertControllerStyle XEActionSheetStyle(void);
 
+// On a Mac none of this goes in the bar: a sheet closes with push buttons at its bottom right
+// (Done, the default button, or Cancel beside a form's commit), Esc and Command-W.
+// XESheetCloseItem's enabled state carries over to that push button.
+//
 // The one header (docs/ios_design_language.md, rule 4). ✕ is always last on the trailing side
 // and closes whatever was presented; the system ‹ is the only thing on the leading side, and
 // only on pushed pages. Extra actions (⋯, +, search) sit just before ✕.
@@ -142,12 +171,33 @@ UIBarButtonItem* XESheetCloseItem(UIViewController* view_controller);
 // The action next to ✕ (the last in reading order), for a controller's quick-action button.
 UIBarButtonItem* XESheetPrimaryAction(UIViewController* view_controller);
 
+// Mac: sizes the presented sheet that shows `page` (a table page on top of it) to the page's rows,
+// bar and bottom buttons, `width` wide (0: kXEMacSheetWidthRegular) unless the sheet already has
+// a width, and no taller than its window leaves room for. XESheetTableViewController does it for
+// every Mac sheet page; other platforms and pages that are not on top are left alone.
+void XEFitMacSheetToTable(UIViewController* page, CGFloat width);
+// The same for a page that isn't a table: |content_height| points of content under the bar, above
+// the bottom buttons. Call from viewDidLayoutSubviews.
+void XEFitMacSheetToHeight(UIViewController* page, CGFloat content_height, CGFloat width);
+
 // A form's one commit button (rule 4): a white capsule, 52 high, 16 from the sides, at the
 // bottom of the screen and above the keyboard while it is up. It shows while |view_controller|
 // is on screen (the XESheet* base classes attach and detach it) and starts disabled; enable it
 // through the returned button. Busy swaps the title for a spinner and stops taps.
+//
+// On a Mac it is the sheet's default push button at the bottom right (Return presses it), with
+// Cancel to its left: XESetFormCancel's, or the sheet's close (which then leaves the bar).
 UIButton* XESetFormCommit(UIViewController* view_controller, NSString* title, id target,
                           SEL action);
+// A Mac form's Cancel button (|title| nil: "Cancel"; or a second action such as Share…), left of
+// the commit; nil and nothing elsewhere.
+UIButton* XESetFormCancel(UIViewController* view_controller, NSString* title, id target,
+                          SEL action);
+// A Mac form's alternative action, a push button at the bottom left; nil and nothing elsewhere.
+UIButton* XESetFormExtra(UIViewController* view_controller, NSString* title, id target, SEL action);
+// A Mac sheet's help button (the round ?) in the extra's place at the bottom left, as AppKit
+// sheets have it; nil and nothing elsewhere.
+UIButton* XESetFormHelp(UIViewController* view_controller, id target, SEL action);
 void XESetFormCommitBusy(UIViewController* view_controller, BOOL busy);
 void XESetFormCommitHidden(UIViewController* view_controller, BOOL hidden);
 // The form's commit button while it can be pressed (shown, enabled, not busy), else nil.
@@ -157,6 +207,14 @@ void XEDetachFormCommit(UIViewController* view_controller);
 // From viewWillDisappear: a page pushed over or popped fades its button out with the
 // transition; a sheet being dismissed keeps it, so it slides away with the page.
 void XEFormCommitWillDisappear(UIViewController* view_controller);
+
+// Mac commands in a list are push buttons, never rows of accent text (System Settings' idiom).
+// XEMacButtonRowCell: a row holding only |buttons|, trailing-aligned at the rows' text inset, on
+// the page background (no group fill), as System Settings puts commands under a group.
+// XEMacRowButtonAccessory: a row's trailing push button, after |value| (a size; nil for none),
+// for a row's accessoryView. Mac screens only.
+UITableViewCell* XEMacButtonRowCell(NSArray<UIButton*>* buttons);
+UIView* XEMacRowButtonAccessory(NSString* value, UIButton* button);
 
 // A page's status headline (rule 5: status is a dot and words): a 12-pt dot and a 28-pt bold
 // line over a plain detail line, as the table's header. Compatibility and System Software use it.
@@ -169,13 +227,26 @@ void XEFormCommitWillDisappear(UIViewController* view_controller);
 - (void)fitAsHeaderOfTable:(UITableView*)table;
 @end
 
+// A Mac's Control-click menu for a row with swipe actions, which a mouse can't reach: the same
+// actions in a menu, run with the row's cell as their source view. nil without actions.
+UIContextMenuConfiguration* XEContextMenuForSwipeActions(UITableView* table_view,
+                                                         NSIndexPath* index_path,
+                                                         UISwipeActionsConfiguration* actions);
+
 // UITableViewController base class with the orientation overrides every
 // Xenia sheet shares: rotates freely (no upside-down) and starts in
-// whatever orientation the host launcher is currently using.
+// whatever orientation the host launcher is currently using. On a Mac, a row's
+// trailing swipe actions are also its Control-click menu.
 @interface XESheetTableViewController : UITableViewController
 // Dark glass, like the Friends and Public Games sheets: always dark, the list clear over the
-// sheet's own material, rows a faint white wash. Set before the view loads. Off by default.
+// sheet's own material, rows a faint white wash. Set before the view loads. Off by default, and
+// always off on a Mac, whose pages are the system's opaque forms.
 @property(nonatomic) BOOL glassStyle;
+// A Mac sheet sizes itself to this page's rows (XEFitMacSheetToTable) unless this is set.
+@property(nonatomic) BOOL macKeepsSheetSize;
+// A Mac page is a form on ios_mac_form.h's metrics (groups centred and capped in width, group
+// titles, footers and the gaps between groups) unless this is set (the Settings sidebar).
+@property(nonatomic) BOOL macKeepsTableLayout;
 @end
 
 // UIViewController base class with the same orientation overrides as

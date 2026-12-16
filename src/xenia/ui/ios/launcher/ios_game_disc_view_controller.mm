@@ -10,6 +10,8 @@
 #import "xenia/ui/ios/launcher/ios_game_disc_view_controller.h"
 
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 NSString* XeniaGameDiscDetail(const xe::ui::IOSDiscoveredGame::Disc& disc) {
@@ -100,6 +102,7 @@ NSString* XeniaGameDiscDetail(const xe::ui::IOSDiscoveredGame::Disc& disc) {
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kDiscCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
   }
 
   if (discs_.empty()) {
@@ -120,7 +123,9 @@ NSString* XeniaGameDiscDetail(const xe::ui::IOSDiscoveredGame::Disc& disc) {
   cell.detailTextLabel.text = XeniaGameDiscDetail(disc);
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
   cell.imageView.image = XERowSymbolImage(@"opticaldisc", nil);
-  cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+  // A click starts the disc: a Mac row that acts has no chevron (that opens a page).
+  cell.accessoryType = xe_host_is_mac() ? UITableViewCellAccessoryNone
+                                        : UITableViewCellAccessoryDisclosureIndicator;
   cell.selectionStyle = UITableViewCellSelectionStyleDefault;
   cell.accessibilityLabel = cell.textLabel.text;
   cell.accessibilityValue = cell.detailTextLabel.text;

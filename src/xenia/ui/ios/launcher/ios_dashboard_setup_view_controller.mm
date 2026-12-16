@@ -15,7 +15,9 @@
 #include <memory>
 
 #include "xenia/ui/ios/launcher/ios_dashboard.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 #include "xenia/ui/ios/shared/ios_view_helpers.h"
 
 namespace {
@@ -44,6 +46,10 @@ constexpr CGFloat kContentWidth = 440.0;
   UIButton* secondary_button_;
   UIProgressView* progress_view_;
   UILabel* footnote_label_;
+  // Mac: the stage's commands are the sheet's bottom push buttons.
+  UIButton* mac_commit_button_;
+  UIButton* mac_extra_button_;
+  UIStackView* stack_;
 }
 
 - (instancetype)initWithStartHandler:(void (^)(void))start_handler {
@@ -68,6 +74,9 @@ constexpr CGFloat kContentWidth = 440.0;
   [secondary_button_ release];
   [progress_view_ release];
   [footnote_label_ release];
+  [mac_commit_button_ release];
+  [mac_extra_button_ release];
+  [stack_ release];
   [super dealloc];
 }
 
@@ -75,7 +84,7 @@ constexpr CGFloat kContentWidth = 440.0;
   UILabel* label = [[UILabel alloc] init];
   label.numberOfLines = 0;
   label.textAlignment = NSTextAlignmentCenter;
-  label.font = [UIFont preferredFontForTextStyle:style];
+  label.font = xe_text_style_font(style);
   label.adjustsFontForContentSizeCategory = YES;
   label.textColor = color;
   return label;
@@ -88,13 +97,17 @@ constexpr CGFloat kContentWidth = 440.0;
   hero_view_ = [[UIImageView alloc] init];
   hero_view_.contentMode = UIViewContentModeScaleAspectFit;
   hero_view_.tintColor = [XeniaTheme accent];
-  hero_view_.preferredSymbolConfiguration =
-      [UIImageSymbolConfiguration configurationWithPointSize:56.0 weight:UIImageSymbolWeightMedium];
+  hero_view_.preferredSymbolConfiguration = [UIImageSymbolConfiguration
+      configurationWithPointSize:xe_host_is_mac() ? 48.0 : 56.0
+                          weight:UIImageSymbolWeightMedium];
   hero_view_.isAccessibilityElement = NO;
 
   title_label_ = [self newLabelWithStyle:UIFontTextStyleTitle2 color:[XeniaTheme textPrimary]];
-  title_label_.font = [UIFontMetrics.defaultMetrics
-      scaledFontForFont:[UIFont systemFontOfSize:24.0 weight:UIFontWeightBold]];
+  title_label_.font =
+      xe_host_is_mac()
+          ? xe_scaled_system_font(UIFontTextStyleTitle2, 24.0, UIFontWeightBold)
+          : [UIFontMetrics.defaultMetrics
+                scaledFontForFont:[UIFont systemFontOfSize:24.0 weight:UIFontWeightBold]];
   title_label_.accessibilityTraits = UIAccessibilityTraitHeader;
   body_label_ = [self newLabelWithStyle:UIFontTextStyleBody color:[XeniaTheme textSecondary]];
   footnote_label_ = [self newLabelWithStyle:UIFontTextStyleFootnote color:[XeniaTheme textMuted]];
@@ -106,7 +119,7 @@ constexpr CGFloat kContentWidth = 440.0;
   primary.buttonSize = UIButtonConfigurationSizeLarge;
   primary.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
   primary.imagePadding = 8.0;
-  primary_button_ = [[UIButton buttonWithConfiguration:primary primaryAction:nil] retain];
+  primary_button_ = [xe_make_button(primary, nil) retain];
   [primary_button_ addTarget:self
                       action:@selector(primaryTapped:)
             forControlEvents:UIControlEventTouchUpInside];
@@ -114,7 +127,7 @@ constexpr CGFloat kContentWidth = 440.0;
   UIButtonConfiguration* secondary = [UIButtonConfiguration plainButtonConfiguration];
   secondary.baseForegroundColor = [XeniaTheme accent];
   secondary.buttonSize = UIButtonConfigurationSizeLarge;
-  secondary_button_ = [[UIButton buttonWithConfiguration:secondary primaryAction:nil] retain];
+  secondary_button_ = [xe_make_button(secondary, nil) retain];
   [secondary_button_ addTarget:self
                         action:@selector(secondaryTapped:)
               forControlEvents:UIControlEventTouchUpInside];
@@ -129,16 +142,32 @@ constexpr CGFloat kContentWidth = 440.0;
   stack.translatesAutoresizingMaskIntoConstraints = NO;
   stack.axis = UILayoutConstraintAxisVertical;
   stack.alignment = UIStackViewAlignmentFill;
-  stack.spacing = 12.0;
-  [stack setCustomSpacing:20.0 afterView:hero_view_];
+  stack.spacing = xe_host_is_mac() ? 8.0 : 12.0;
+  [stack setCustomSpacing:xe_host_is_mac() ? 16.0 : 20.0 afterView:hero_view_];
   [stack setCustomSpacing:24.0 afterView:body_label_];
   [stack setCustomSpacing:24.0 afterView:progress_view_];
 
   UIScrollView* scroll = [[[UIScrollView alloc] init] autorelease];
   scroll.translatesAutoresizingMaskIntoConstraints = NO;
   scroll.alwaysBounceVertical = YES;
+  if (xe_host_is_mac()) {
+    // Mac: between the bar and the bottom buttons, sized to the text, so nothing scrolls.
+    scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    scroll.alwaysBounceVertical = NO;
+  }
   [self.view addSubview:scroll];
   [scroll addSubview:stack];
+
+  stack_ = [stack retain];
+  if (xe_host_is_mac()) {
+    // The sheet's bottom push buttons carry the commands; the page fits its text.
+    primary_button_.hidden = YES;
+    secondary_button_.hidden = YES;
+    [stack removeArrangedSubview:primary_button_];
+    [stack removeArrangedSubview:secondary_button_];
+    [primary_button_ removeFromSuperview];
+    [secondary_button_ removeFromSuperview];
+  }
 
   UILayoutGuide* content = scroll.contentLayoutGuide;
   UILayoutGuide* frame = scroll.frameLayoutGuide;
@@ -147,8 +176,13 @@ constexpr CGFloat kContentWidth = 440.0;
   NSLayoutConstraint* centered = [stack.centerYAnchor constraintEqualToAnchor:frame.centerYAnchor];
   centered.priority = UILayoutPriorityDefaultLow;
   [NSLayoutConstraint activateConstraints:@[
-    [scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-    [scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    [scroll.topAnchor constraintEqualToAnchor:xe_host_is_mac()
+                                                  ? self.view.safeAreaLayoutGuide.topAnchor
+                                                  : self.view.topAnchor],
+    // Mac: above the sheet's bottom buttons.
+    [scroll.bottomAnchor constraintEqualToAnchor:xe_host_is_mac()
+                                                     ? self.view.safeAreaLayoutGuide.bottomAnchor
+                                                     : self.view.bottomAnchor],
     [scroll.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor],
     [scroll.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor],
     [stack.topAnchor constraintGreaterThanOrEqualToAnchor:content.topAnchor constant:24.0],
@@ -165,7 +199,40 @@ constexpr CGFloat kContentWidth = 440.0;
   self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
   self.navigationItem.title = @"";
   XESetSheetClose(self, self, @selector(closeTapped:));
+  if (xe_host_is_mac()) {
+    mac_commit_button_ = [XESetFormCommit(self, @"", self, @selector(primaryTapped:)) retain];
+    mac_commit_button_.enabled = YES;
+    mac_extra_button_ =
+        [XESetFormExtra(self, @"", self, @selector(secondaryTapped:)) retain];
+    XESetFormCancel(self, nil, self, @selector(macCancelTapped:));
+  }
   [self showStage];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+  [super viewWillAppear:animated];
+  if (xe_host_is_mac()) {
+    // The page's heading names it, as in a Mac sheet; an empty bar above it is only space.
+    [self.navigationController setNavigationBarHidden:YES animated:NO];
+  }
+  XEAttachFormCommit(self);
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+  [super viewWillDisappear:animated];
+  XEFormCommitWillDisappear(self);
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+  [super viewDidDisappear:animated];
+  XEDetachFormCommit(self);
+}
+
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  if (xe_host_is_mac()) {
+    XEFitMacSheetToHeight(self, stack_.frame.size.height + 48.0, kXEMacSheetWidthRegular);
+  }
 }
 
 #pragma mark - Stages
@@ -176,6 +243,26 @@ constexpr CGFloat kContentWidth = 440.0;
   configuration.image = symbol ? [UIImage systemImageNamed:symbol] : nil;
   button.configuration = configuration;
   button.hidden = title == nil;
+  if (!xe_host_is_mac()) {
+    return;
+  }
+  // Mac: the same command as the sheet's push button; the page's own button stays hidden.
+  button.hidden = YES;
+  UIButton* mac_button = button == primary_button_ ? mac_commit_button_ : mac_extra_button_;
+  if (mac_button == mac_commit_button_) {
+    [mac_button setTitle:title forState:UIControlStateNormal];
+    XESetFormCommitHidden(self, title == nil);
+    return;
+  }
+  // The extra only picks a downloaded update (it opens a file picker, hence the ellipsis); the
+  // sheet's Cancel already stops an install.
+  const BOOL picks = stage_ == SetupStage::kGetUpdate && title != nil;
+  if (picks) {
+    [mac_button setTitle:NSLocalizedString(@"Choose a Downloaded Update…",
+                                           @"dashboard setup: Mac button, picks the update")
+                forState:UIControlStateNormal];
+  }
+  mac_button.hidden = !picks;
 }
 
 - (void)showStage {
@@ -233,6 +320,17 @@ constexpr CGFloat kContentWidth = 440.0;
 }
 
 #pragma mark - Actions
+
+// Mac: Cancel stops an install, or else closes the sheet.
+- (void)macCancelTapped:(id)sender {
+  if (stage_ == SetupStage::kInstalling) {
+    if (cancel_) {
+      cancel_->store(true);
+    }
+    return;
+  }
+  [self closeTapped:sender];
+}
 
 - (void)closeTapped:(id)__unused sender {
   [self.navigationController.presentingViewController dismissViewControllerAnimated:YES

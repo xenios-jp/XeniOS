@@ -31,7 +31,8 @@ UIImage* XEArtWashImage(void);
 // Puts |page| on the wash: its own backgrounds go clear, table rows take the glass group look,
 // and one wash sits behind the navigation (or split) controller that holds it, so pushed pages
 // slide over a backdrop that stays put. Call from viewDidLoad; the XESheet* base classes finish
-// the job in viewWillAppear, once the page is in its container.
+// the job in viewWillAppear, once the page is in its container. On a Mac the page stays an
+// opaque form in the system's appearance instead (a plain page gets the grouped background).
 void XEUseArtWash(UIViewController* page);
 void XEInstallArtWashIfNeeded(UIViewController* page);
 

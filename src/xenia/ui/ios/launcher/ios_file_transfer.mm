@@ -21,6 +21,7 @@
 #include <system_error>
 
 #include "xenia/base/logging.h"
+#include "xenia/ui/ios/shared/ios_host_capabilities.h"
 #include "xenia/ui/ios/shared/ios_idle_timer.h"
 #include "xenia/ui/ios/shared/ios_view_helpers.h"
 
@@ -593,9 +594,12 @@ size_t XeniaIOSSweepStalePartFiles(const std::filesystem::path& directory) {
   progress_alert->_baseMessage = [message copy];
   progress_alert->_cancelHandler = [cancelHandler copy];
 
+  // A Mac draws the alert as its own panel, which shows no added views: the progress is
+  // written in the message there, with no blank lines kept for a bar.
+  const BOOL bar_shown = !xe_host_is_mac();
   UIAlertController* alert = [UIAlertController
       alertControllerWithTitle:title
-                       message:[message stringByAppendingString:@"\n\n"]
+                       message:bar_shown ? [message stringByAppendingString:@"\n\n"] : message
                 preferredStyle:UIAlertControllerStyleAlert];
   progress_alert->_alert = [alert retain];
   // Not retained by the block: the caller owns the object until it has called
@@ -616,6 +620,11 @@ size_t XeniaIOSSweepStalePartFiles(const std::filesystem::path& directory) {
                              }];
   [alert addAction:progress_alert->_cancelAction];
 
+  if (!bar_shown) {
+    [progress_alert beginActivity];
+    [progress_alert tryPresentFrom:presenter attemptsLeft:6];
+    return progress_alert;
+  }
   UIProgressView* bar =
       [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
   bar.translatesAutoresizingMaskIntoConstraints = NO;
@@ -697,11 +706,20 @@ size_t XeniaIOSSweepStalePartFiles(const std::filesystem::path& directory) {
     return;
   }
   if (total > 0) {
-    _progressView.progress = static_cast<float>(static_cast<double>(copied) / total);
-    _alert.message =
-        [NSString stringWithFormat:NSLocalizedString(@"%1$@\n%2$@ of %3$@\n", @"file transfer: message"),
-                                   _baseMessage, XeniaIOSFormatByteCount(copied),
-                                   XeniaIOSFormatByteCount(total)];
+    const double fraction = static_cast<double>(copied) / total;
+    if (_progressView) {
+      _progressView.progress = static_cast<float>(fraction);
+      _alert.message = [NSString
+          stringWithFormat:NSLocalizedString(@"%1$@\n%2$@ of %3$@\n", @"file transfer: message"),
+                           _baseMessage, XeniaIOSFormatByteCount(copied),
+                           XeniaIOSFormatByteCount(total)];
+    } else {
+      _alert.message = [NSString
+          stringWithFormat:NSLocalizedString(@"%1$@\n%2$@ of %3$@ (%4$d%%)",
+                                             @"file transfer: message with no progress bar (Mac)"),
+                           _baseMessage, XeniaIOSFormatByteCount(copied),
+                           XeniaIOSFormatByteCount(total), static_cast<int>(fraction * 100.0)];
+    }
   }
 }
 

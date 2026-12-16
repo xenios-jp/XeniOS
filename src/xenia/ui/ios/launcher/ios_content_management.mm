@@ -380,7 +380,7 @@ bool HasContentSidecarDataDirectory(const std::filesystem::path& path) {
 std::filesystem::path xe_title_content_root(uint32_t title_id) {
   char title_id_buffer[9] = {};
   std::snprintf(title_id_buffer, sizeof(title_id_buffer), "%08X", title_id);
-  return xe_get_ios_documents_path() / "content" / "0000000000000000" / title_id_buffer;
+  return xe_get_ios_storage_root() / "content" / "0000000000000000" / title_id_buffer;
 }
 
 std::filesystem::path xe_title_update_content_root(uint32_t title_id) {
@@ -524,7 +524,7 @@ bool xe_copy_content_package_into_root(const IOSSelectedContentPackage& package_
 void xe_exclude_installed_content_from_backup() {
   @autoreleasepool {
     const std::filesystem::path user_root =
-        xe_get_ios_documents_path() / "content" / "0000000000000000";
+        xe_get_ios_storage_root() / "content" / "0000000000000000";
     std::error_code ec;
     std::filesystem::directory_iterator it(user_root, ec);
     std::filesystem::directory_iterator end;
@@ -563,7 +563,7 @@ void xe_migrate_nested_dlc_packages() {
     return;
   }
   const std::filesystem::path user_root =
-      xe_get_ios_documents_path() / "content" / "0000000000000000";
+      xe_get_ios_storage_root() / "content" / "0000000000000000";
   std::error_code ec;
   std::filesystem::directory_iterator it(user_root, ec);
   std::filesystem::directory_iterator end;
@@ -679,7 +679,7 @@ static std::vector<std::filesystem::path> TitleSaveRoots(uint32_t title_id) {
   std::snprintf(type, sizeof(type), "%08X", static_cast<uint32_t>(xe::XContentType::kSavedGame));
   std::error_code ec;
   for (const auto& owner :
-       std::filesystem::directory_iterator(xe_get_ios_documents_path() / "content", ec)) {
+       std::filesystem::directory_iterator(xe_get_ios_storage_root() / "content", ec)) {
     if (owner.path().filename().string().size() == 16) {
       const std::filesystem::path root = owner.path() / title / type;
       std::error_code exists_ec;
