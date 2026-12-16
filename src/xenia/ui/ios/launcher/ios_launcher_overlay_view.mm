@@ -826,6 +826,9 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   // Upright, the grid, its search row and the notices stay inside the safe area at the sides (the
   // Duo has a status column down the right); the art above them still runs to the edges.
   UIEdgeInsets _gridSideInsets;
+  // The same, less the empty part of the Duo's band beside its rail: the columns are counted in
+  // _gridSideInsets, but the tiles grow to sit one margin from the rail's buttons.
+  UIEdgeInsets _gridTileInsets;
   NSLayoutConstraint* _topInfoLeading;
   NSLayoutConstraint* _topInfoTrailing;
   NSLayoutConstraint* _heroTextTrailing;
@@ -1726,8 +1729,8 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     [_heroView addGestureRecognizer:hero_hover];
     [self buildInspector];
   }
-  // The patch chips on the covers: read off the main thread and kept per title until a switch
-  // changes that game's patches.
+  // The patch chips on the covers, on every device: read off the main thread and kept per title
+  // until a switch changes that game's patches.
   _patchChips = [[NSMutableDictionary alloc] init];
   _patchChipsLoading = [[NSMutableSet alloc] init];
   _patchChipsQueue = dispatch_queue_create("xenios.library.patch-chips", DISPATCH_QUEUE_SERIAL);
@@ -2374,25 +2377,48 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
         CGRectMake(rail_x, bounds.size.height - MAX(safe.bottom, 12.0) - rail_size.height,
                    rail_size.width, rail_size.height);
   }
+  // The rail stands centred in its band, so a grid kept out of the whole band sat further from
+  // the rail's buttons than from the other edge: the tiles take the band's empty part back and
+  // end one margin from the buttons. The columns are still counted without it.
+  CGFloat rail_give_left = 0.0;
+  CGFloat rail_give_right = 0.0;
+  if (_railActive) {
+    const CGFloat rail_width = CGRectGetWidth(_sideRail.frame);
+    if (safe.right >= safe.left) {
+      rail_give_right = MAX(floor((safe.right - rail_width) * 0.5), 0.0);
+    } else {
+      rail_give_left = MAX(floor((safe.left - rail_width) * 0.5), 0.0);
+    }
+  }
 
   // The notices and search sit in the grid's top inset, so the inset needs their height at the
   // width they will have, not their last frame: after a text-size change they wrap onto more
   // lines, and a stale height would push them up over the header.
+  const CGFloat side_give_left = hero ? 0.0 : rail_give_left;
   const CGFloat grid_width =
-      side ? bounds.size.width - (hero ? floor(bounds.size.width * 0.42) : safe.left) - safe.right
+      side ? bounds.size.width - (hero ? floor(bounds.size.width * 0.42) : safe.left) - safe.right +
+                 side_give_left + rail_give_right
            : bounds.size.width - inspector_width;
   // Upright, the rows of games, the search and the notices keep clear of the side insets.
+  // grid_sides counts the columns; tile_sides places the tiles (and the band's give, above).
   const UIEdgeInsets grid_sides =
-      side ? UIEdgeInsetsZero : UIEdgeInsetsMake(0, safe.left, 0, safe.right);
-  if (!UIEdgeInsetsEqualToEdgeInsets(grid_sides, _gridSideInsets)) {
+      side ? UIEdgeInsetsMake(0, side_give_left, 0, rail_give_right)
+           : UIEdgeInsetsMake(0, safe.left, 0, safe.right);
+  const UIEdgeInsets tile_sides =
+      side ? UIEdgeInsetsZero
+           : UIEdgeInsetsMake(0, safe.left - rail_give_left, 0, safe.right - rail_give_right);
+  if (!UIEdgeInsetsEqualToEdgeInsets(grid_sides, _gridSideInsets) ||
+      !UIEdgeInsetsEqualToEdgeInsets(tile_sides, _gridTileInsets)) {
     _gridSideInsets = grid_sides;
+    _gridTileInsets = tile_sides;
     [_gamesCollectionView.collectionViewLayout invalidateLayout];
   }
-  _topInfoLeading.constant = XELibraryMargin() + grid_sides.left;
-  _topInfoTrailing.constant = -(XELibraryMargin() + grid_sides.right);
+  // The search and the notices line up with the tiles' edges.
+  _topInfoLeading.constant = XELibraryMargin() + tile_sides.left;
+  _topInfoTrailing.constant = -(XELibraryMargin() + tile_sides.right);
   _heroTextTrailing.constant = side ? -XELibraryMargin() : -right;
   const CGFloat info_width =
-      MAX(grid_width - 2.0 * XELibraryMargin() - grid_sides.left - grid_sides.right, 0.0);
+      MAX(grid_width - 2.0 * XELibraryMargin() - tile_sides.left - tile_sides.right, 0.0);
   [self fitNoticeCardsToWidth:info_width];
   const CGFloat stack_height =
       _topInfoStack.hidden
@@ -2427,8 +2453,11 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     // The grid runs up under the header, which blurs in behind it as it scrolls, so rows
     // don't end at a hard edge.
     const CGFloat grid_left = hero ? hero_width : safe.left;
-    grid_frame = CGRectMake(grid_left, 0.0, bounds.size.width - grid_left - safe.right,
-                            bounds.size.height);
+    // Beside the Duo's rail the grid reaches into the empty part of its band.
+    const CGFloat tiles_left = hero ? hero_width : safe.left - rail_give_left;
+    grid_frame =
+        CGRectMake(tiles_left, 0.0, bounds.size.width - tiles_left - safe.right + rail_give_right,
+                   bounds.size.height);
     // The game's rows start at the top, level with ✕; the header has nothing else on that side.
     // Their list insets its first row past the fade at its top edge.
     XEPlaceSlidingView(_detailRows,
@@ -4902,7 +4931,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                               columns:(NSInteger)columns
                      interitemSpacing:(CGFloat)spacing {
   CGFloat contentWidth =
-      collectionView.bounds.size.width - _gridSideInsets.left - _gridSideInsets.right;
+      collectionView.bounds.size.width - _gridTileInsets.left - _gridTileInsets.right;
   CGFloat totalSpacing = spacing * MAX(columns - 1, 0);
   CGFloat availableWidth = MAX(contentWidth - totalSpacing - 2.0 * XELibraryMargin(), 0.0f);
   CGFloat tileWidth = availableWidth / MAX(columns, 1);
@@ -5459,15 +5488,15 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                                                columns:columns
                                       interitemSpacing:spacing];
   CGFloat consumedWidth = tileWidth * columns + spacing * MAX(columns - 1, 0);
-  CGFloat remainder = MAX(collectionView.bounds.size.width - _gridSideInsets.left -
-                              _gridSideInsets.right - consumedWidth,
+  CGFloat remainder = MAX(collectionView.bounds.size.width - _gridTileInsets.left -
+                              _gridTileInsets.right - consumedWidth,
                           0.0f);
   CGFloat screenScale =
       collectionView.window.screen ? collectionView.window.screen.scale : UIScreen.mainScreen.scale;
   CGFloat leftInset = floor((remainder * 0.5f) * screenScale) / screenScale;
   CGFloat rightInset = MAX(remainder - leftInset, 0.0f);
-  return UIEdgeInsetsMake(0.0f, leftInset + _gridSideInsets.left, 0.0f,
-                          rightInset + _gridSideInsets.right);
+  return UIEdgeInsetsMake(0.0f, leftInset + _gridTileInsets.left, 0.0f,
+                          rightInset + _gridTileInsets.right);
 }
 
 @end
