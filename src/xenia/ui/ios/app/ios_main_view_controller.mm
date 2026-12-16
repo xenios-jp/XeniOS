@@ -17,6 +17,7 @@
 
 #import "xenia/ui/ios/settings/ios_profile_import.h"
 #import "xenia/ui/ios/shared/ios_background_refresh.h"
+#include "xenia/app/game_title_db.h"
 #include "xenia/ui/ios/shared/ios_edge_adapter.h"
 
 #include <algorithm>
@@ -77,6 +78,8 @@
 #import "xenia/ui/ios/launcher/ios_external_folders_view_controller.h"
 #import "xenia/ui/ios/launcher/ios_external_url.h"
 #import "xenia/ui/ios/launcher/ios_game_actions_view_controller.h"
+#import "xenia/ui/ios/launcher/ios_library_inspector_view.h"
+#import "xenia/ui/ios/launcher/ios_patch_kinds.h"
 #import "xenia/ui/ios/launcher/ios_game_art.h"
 #import "xenia/ui/ios/launcher/ios_game_compatibility_view_controller.h"
 #import "xenia/ui/ios/launcher/ios_game_content_view_controller.h"
@@ -342,6 +345,14 @@ static bool XeJITUsable();
 
 @implementation XeniaViewController {
   std::vector<IOSDiscoveredGame> discovered_games_;
+  // The page in the Mac Library's game panel: a tab of the game page, or its settings.
+  UIViewController* mac_inspector_controller_;
+  // The next page, made out of sight until its rows are in, then swapped in for the shown one;
+  // and the game (its path) and tab the shown page is for.
+  UIViewController* mac_inspector_pending_;
+  NSString* mac_inspector_game_;
+  NSInteger mac_inspector_tab_;
+  NSUInteger mac_inspector_generation_;
   // Watches whether the device is online only over cellular, where built-in JIT can't attach.
   nw_path_monitor_t network_path_monitor_;
   BOOL on_cellular_only_;
@@ -364,16 +375,16 @@ static bool XeJITUsable();
   std::shared_ptr<std::atomic<bool>> library_scan_stop_;
   // Ends the reading of game names after a scan (fillLibraryNames).
   std::shared_ptr<std::atomic<bool>> library_names_stop_;
+  // The saved list shown at launch: how many games, how long after the launch (for the log).
+  size_t library_saved_shown_count_;
+  int64_t library_saved_shown_ms_;
+  int64_t library_saved_read_from_ms_;
   // The app went to the background since the last library scan began: what is in the folders
   // may have changed (games added in Files), so the next return scans them again.
   BOOL library_left_since_scan_;
   // A scan that couldn't read a network folder is tried again after this long, longer each
   // time it fails (0: none waiting), so a server that answers again is read without a restart.
   NSTimeInterval library_retry_delay_;
-  // The saved list shown at launch: how many games, how long after the launch (for the log).
-  size_t library_saved_shown_count_;
-  int64_t library_saved_shown_ms_;
-  int64_t library_saved_read_from_ms_;
   BOOL library_retry_pending_;
   BOOL pruned_game_art_;
   BOOL compat_fetch_started_;
@@ -709,18 +720,18 @@ static bool XeJITUsable();
                                              object:nil];
   // Show the last scan's result at once (read from disk, no folder walk), then
   // rescan in the background.
+  library_saved_read_from_ms_ = xe_ms_since_launch();
   discovered_games_ = xe::ui::LoadCachedIOSGameLibrary();
   [self finishImportedGamesRefresh];
+  // Logged with the first scan's result: the log isn't open yet.
+  library_saved_shown_ms_ = xe_ms_since_launch();
+  library_saved_shown_count_ = discovered_games_.size();
   xe::ui::InstallIOSNetworkFileRecovery();
   xe::ui::StartIOSMainThreadWatchdogForTest();
   [self refreshImportedGamesAsync];
 
-  library_saved_read_from_ms_ = xe_ms_since_launch();
   // Start polling for JIT.
   [self startJITPoll];
-  // Logged with the first scan's result: the log isn't open yet.
-  library_saved_shown_ms_ = xe_ms_since_launch();
-  library_saved_shown_count_ = discovered_games_.size();
   [self startNetworkPathMonitor];
   [self.controllerNavigationCoordinator start];
 
@@ -1580,6 +1591,20 @@ static bool XeJITUsable();
   return self.launcherOverlayView.showsGameDetail ? in_place_actions_controller_ : nil;
 }
 
+- (UIViewController*)controllerNavigationLibraryInspectorController {
+  XeniaIOSLauncherOverlayView* library = self.launcherOverlayView;
+  return library.inspectorShown && !library.hidden ? mac_inspector_controller_ : nil;
+}
+
+- (void)controllerNavigationSwitchInspectorTab:(NSInteger)delta {
+  XeniaIOSLauncherOverlayView* library = self.launcherOverlayView;
+  if (!library.inspectorShown) {
+    return;
+  }
+  const NSInteger count = XeniaLibraryInspectorTabCount;
+  [library selectInspectorTab:((library.inspectorTab + delta) % count + count) % count];
+}
+
 - (void)controllerNavigationCloseGameDetail {
   [self.launcherOverlayView hideGameDetailAnimated:YES];
 }
@@ -2007,6 +2032,35 @@ static bool XeJITUsable() {
   self.launcherOverlayView.gameMenuProvider = ^UIMenu*(NSUInteger gameIndex) {
     return [unsafe_self libraryTileMenuForIndex:gameIndex];
   };
+  if (xe_host_is_mac()) {
+    // The Mac Library's game panel: its page, its ⋯ menu, and the patch chips on the covers.
+    self.launcherOverlayView.inspectorContentHandler =
+        ^(NSUInteger gameIndex, NSInteger tab, UIView* container) {
+          [unsafe_self showLibraryInspectorPageForIndex:gameIndex tab:tab inView:container];
+        };
+    self.launcherOverlayView.inspectorMenuProvider = ^UIMenu*(NSUInteger gameIndex) {
+      return [unsafe_self libraryInspectorMenuForIndex:gameIndex];
+    };
+    // Made when it opens: finding where each disc really is reads the disk.
+    self.launcherOverlayView.inspectorDiscMenuProvider = ^UIMenu*(NSUInteger gameIndex) {
+      return [UIMenu menuWithChildren:@[ [UIDeferredMenuElement
+                                          elementWithUncachedProvider:^(
+                                              void (^completion)(NSArray<UIMenuElement*>*)) {
+                                            completion([unsafe_self
+                                                playDiscActionsForIndex:gameIndex]);
+                                          }] ]];
+    };
+    // The patch chips on the covers. Called off the main thread: reads only the app context's
+    // patch files, which take locks.
+    self.launcherOverlayView.patchChipsLoader = ^XeniaPatchChips*(uint32_t titleId) {
+      xe::ui::IOSWindowedAppContext* app_context = unsafe_self.appContext;
+      // Nil, not "no chips", while the app is still starting: the Library asks again.
+      if (!app_context || !titleId || !app_context->CanListPatchFiles()) {
+        return nil;
+      }
+      return [XeniaPatchChips chipsForFiles:app_context->ListPatchFiles(titleId)];
+    };
+  }
   self.launcherOverlayView.tilePickedHandler = ^(NSInteger item) {
     [unsafe_self.controllerNavigationCoordinator focusLibraryGameAtIndex:item];
   };
@@ -2123,10 +2177,20 @@ static bool XeJITUsable() {
                                        unsafe_self.launcherOverlayView.gameLaunchedHandler(
                                            game_index);
                                      }]];
+  // A Mac: Play Disc 1, Play Disc 2… for a game on more than one disc.
+  if (xe_host_is_mac()) {
+    [items addObjectsFromArray:[self playDiscActionsForIndex:game_index]];
+  }
   [items addObject:[UIAction actionWithTitle:NSLocalizedString(@"Game Page", @"Library tile menu")
                                        image:[UIImage systemImageNamed:@"info.circle"]
                                   identifier:XeniaLibraryTileMenuGamePageIdentifier
                                      handler:^(__kindof UIAction* __unused action) {
+                                       // A Mac's game page is the panel beside the grid.
+                                       if (xe_host_is_mac()) {
+                                         [unsafe_self.launcherOverlayView
+                                             showGameInPanelAtIndex:game_index];
+                                         return;
+                                       }
                                        [unsafe_self presentGameActionsSheetForIndex:game_index];
                                      }]];
   if (xe_host_is_mac()) {
@@ -3754,6 +3818,12 @@ static bool XeJITUsable() {
       delete scanned_games;
       [unsafe_self finishImportedGamesRefresh];
       XELOGI("iOS library: showing {} games", unsafe_self->discovered_games_.size());
+      if (unsafe_self->library_saved_shown_count_ != SIZE_MAX) {
+        XELOGI("iOS library: showed {} saved games {} ms after launch (read from {} ms)",
+               unsafe_self->library_saved_shown_count_, unsafe_self->library_saved_shown_ms_,
+               unsafe_self->library_saved_read_from_ms_);
+        unsafe_self->library_saved_shown_count_ = SIZE_MAX;
+      }
       // The Storage screen reads the saved list, which the scan updated.
       [[NSNotificationCenter defaultCenter] postNotificationName:XeniaStorageDidChangeNotification
                                                           object:nil];
@@ -3765,12 +3835,6 @@ static bool XeJITUsable() {
       // missing games, and their covers would be deleted.
       if (!unsafe_self->pruned_game_art_ && complete) {
         unsafe_self->pruned_game_art_ = YES;
-      if (unsafe_self->library_saved_shown_count_ != SIZE_MAX) {
-        XELOGI("iOS library: showed {} saved games {} ms after launch (read from {} ms)",
-               unsafe_self->library_saved_shown_count_, unsafe_self->library_saved_shown_ms_,
-               unsafe_self->library_saved_read_from_ms_);
-        unsafe_self->library_saved_shown_count_ = SIZE_MAX;
-      }
         NSMutableSet<NSNumber*>* keep = [NSMutableSet set];
         for (const IOSDiscoveredGame& game : unsafe_self->discovered_games_) {
           [keep addObject:@(game.title_id)];
@@ -4017,6 +4081,25 @@ static bool XeJITUsable() {
   NSString* display_name = [self displayNameForGamePath:game_path];
   [self launchGameAtPath:game_path
              displayName:display_name.length ? display_name : path.lastPathComponent];
+}
+
+// The name the game menu shows: the library's, else the title database's, else the folder's for
+// a bare executable ("default.xex" names nothing).
+- (NSString*)menuTitleForDisplayName:(NSString*)display_name
+                             titleID:(uint32_t)title_id
+                                path:(const std::filesystem::path&)path {
+  const BOOL bare_file =
+      !display_name.length || [display_name.pathExtension.lowercaseString isEqualToString:@"xex"];
+  if (!bare_file) {
+    return display_name;
+  }
+  if (const xe::app::GameTitleInfo* info = xe::app::GetGameTitleInfo(title_id)) {
+    if (!info->name.empty()) {
+      return ToNSString(info->name);
+    }
+  }
+  const std::filesystem::path folder = path.parent_path().filename();
+  return folder.empty() ? display_name : ToNSString(folder.string());
 }
 
 - (NSString*)displayNameForGamePath:(const std::filesystem::path&)game_path {
@@ -5233,7 +5316,8 @@ static bool XeJITUsable() {
             [self updateTouchControlsOverlayVisibilityAnimated:YES];
           }];
       [self retainExternalGameAccessesForLaunch:launch_external_accesses replaceExisting:NO];
-      self.inGameMenuOverlay.gameTitle = display_name;
+      self.inGameMenuOverlay.gameTitle =
+        [self menuTitleForDisplayName:display_name titleID:launch_title_id path:launch_path];
       self.inGameMenuOverlay.sessionStartDate = [NSDate date];
       [self recordGamePlayed:launch_title_id dashboard:launches_dashboard];
       [self noteLaunchForLiveInvite:launch_title_id];
@@ -5265,7 +5349,8 @@ static bool XeJITUsable() {
 
   if (self.appContext) {
     [self retainExternalGameAccessesForLaunch:launch_external_accesses replaceExisting:YES];
-    self.inGameMenuOverlay.gameTitle = display_name;
+    self.inGameMenuOverlay.gameTitle =
+        [self menuTitleForDisplayName:display_name titleID:launch_title_id path:launch_path];
     self.inGameMenuOverlay.sessionStartDate = [NSDate date];
     [self recordGamePlayed:launch_title_id dashboard:launches_dashboard];
     [self noteLaunchForLiveInvite:launch_title_id];
@@ -5311,8 +5396,49 @@ static bool XeJITUsable() {
 }
 
 - (void)presentGameActionsSheetForIndex:(size_t)game_index {
-  if (game_index >= discovered_games_.size()) {
+  XeniaIOSGameActionsViewController* actions_controller =
+      [self newGameActionsControllerForIndex:game_index];
+  if (!actions_controller) {
     return;
+  }
+
+  // A phone: the Library turns into the game's page where it stands.
+  XeniaIOSLauncherOverlayView* library = self.launcherOverlayView;
+  const BOOL in_place = !self.presentedViewController && library.canShowGameDetailInPlace;
+  [self wireLeavingRowsOf:actions_controller forIndex:game_index inPlace:in_place];
+  if (in_place) {
+    [self showGameActionsInPlace:actions_controller forIndex:game_index];
+    [actions_controller release];
+    return;
+  }
+
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  actions_controller.actionHandler = ^(XeniaIOSGameAction action) {
+    // Play and Convert leave the game page; every other sheet opens over it, so closing that
+    // sheet comes back to the game.
+    if (action != XeniaIOSGameActionPlay && action != XeniaIOSGameActionConvertToZar) {
+      [unsafe_self performGameAction:action forIndex:game_index];
+      return;
+    }
+    [unsafe_self dismissViewControllerAnimated:YES
+                                    completion:^{
+                                      [unsafe_self performGameAction:action forIndex:game_index];
+                                    }];
+  };
+
+  XeniaLandscapeNavigationController* navigation_controller =
+      [[XeniaLandscapeNavigationController alloc] initWithRootViewController:actions_controller];
+  XEConfigureDestinationPresentation(navigation_controller, self.view, CGSizeMake(520.0, 620.0),
+                                     NO);
+  [self presentViewController:navigation_controller animated:YES completion:nil];
+  [navigation_controller release];
+  [actions_controller release];
+}
+
+// The game page for a game, not yet shown or wired to leave; the caller owns it.
+- (XeniaIOSGameActionsViewController*)newGameActionsControllerForIndex:(size_t)game_index {
+  if (game_index >= discovered_games_.size()) {
+    return nil;
   }
 
   const IOSDiscoveredGame& game = discovered_games_[game_index];
@@ -5358,38 +5484,265 @@ static bool XeJITUsable() {
     actions_controller.compatibilityPerformance = ToNSString(game.compat_perf);
     actions_controller.compatibilityNotes = ToNSString(game.compat_notes);
   }
+  return actions_controller;
+}
 
-  // A phone: the Library turns into the game's page where it stands.
-  XeniaIOSLauncherOverlayView* library = self.launcherOverlayView;
-  const BOOL in_place = !self.presentedViewController && library.canShowGameDetailInPlace;
-  [self wireLeavingRowsOf:actions_controller forIndex:game_index inPlace:in_place];
-  if (in_place) {
-    [self showGameActionsInPlace:actions_controller forIndex:game_index];
-    [actions_controller release];
+#pragma mark - The Mac Library's game panel
+
+// Puts the page for |tab| of the game at |game_index| in the panel, in place of the one there;
+// NSNotFound takes the page out.
+- (void)showLibraryInspectorPageForIndex:(NSUInteger)game_index
+                                     tab:(NSInteger)tab
+                                  inView:(UIView*)container {
+  // A page still being made for an earlier pick is dropped; the shown one stays until the new
+  // one is ready, so the panel never shows an empty or half-filled page between games.
+  [self dropMacInspectorPage:&mac_inspector_pending_];
+  if (game_index == NSNotFound || game_index >= discovered_games_.size() || !container) {
+    [self dropMacInspectorPage:&mac_inspector_controller_];
     return;
   }
-
-  __unsafe_unretained XeniaViewController* unsafe_self = self;
-  actions_controller.actionHandler = ^(XeniaIOSGameAction action) {
-    // Play and Convert leave the game page; every other sheet opens over it, so closing that
-    // sheet comes back to the game.
-    if (action != XeniaIOSGameActionPlay && action != XeniaIOSGameActionConvertToZar) {
-      [unsafe_self performGameAction:action forIndex:game_index];
+  const IOSDiscoveredGame& game = discovered_games_[game_index];
+  UIViewController* page = nil;
+  if (tab == XeniaLibraryInspectorTabSettings) {
+    if (!game.title_id) {
+      [self dropMacInspectorPage:&mac_inspector_controller_];
       return;
     }
-    [unsafe_self dismissViewControllerAnimated:YES
-                                    completion:^{
-                                      [unsafe_self performGameAction:action forIndex:game_index];
-                                    }];
+    NSString* game_title =
+        game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
+    XeniaConfigViewController* config_controller =
+        [[XeniaConfigViewController alloc] initWithCatalogKind:IOSConfigCatalogKind::kPerGame
+                                                         style:UITableViewStyleInsetGrouped
+                                                   gameTitleID:game.title_id
+                                                     gameTitle:game_title];
+    config_controller.appContext = self.appContext;
+    config_controller.gameRunning = self.gameRunning;
+    config_controller.originalXbox = game.original_xbox;
+    page = config_controller;
+  } else {
+    XeniaIOSGameActionsViewController* actions_controller =
+        [self newGameActionsControllerForIndex:game_index];
+    if (!actions_controller) {
+      [self dropMacInspectorPage:&mac_inspector_controller_];
+      return;
+    }
+    actions_controller.showsRowsOnly = YES;
+    actions_controller.pagePart = tab == XeniaLibraryInspectorTabContent ? XeniaGamePagePartContent
+                                  : tab == XeniaLibraryInspectorTabOnline
+                                      ? XeniaGamePagePartOnline
+                                      : XeniaGamePagePartPatches;
+    [self wireLeavingRowsOf:actions_controller forIndex:game_index inPlace:YES];
+    __unsafe_unretained XeniaViewController* unsafe_self = self;
+    actions_controller.actionHandler = ^(XeniaIOSGameAction action) {
+      [unsafe_self performGameAction:action forIndex:game_index];
+    };
+    page = actions_controller;
+  }
+  NSString* game_key = ToNSString(game.path.string());
+  const BOOL same_page = mac_inspector_controller_ && tab == mac_inspector_tab_ &&
+                         [game_key isEqualToString:mac_inspector_game_];
+  mac_inspector_pending_ = page;
+  const NSUInteger generation = ++mac_inspector_generation_;
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  void (^reveal)(void) = ^{
+    [unsafe_self revealMacInspectorPageOfGeneration:generation
+                                               game:game_key
+                                                tab:tab
+                                         keepScroll:same_page];
   };
+  // Before the page loads: a part says when its rows are in.
+  if ([page isKindOfClass:[XeniaIOSGameActionsViewController class]]) {
+    ((XeniaIOSGameActionsViewController*)page).partReadyHandler = reveal;
+  }
+  [self addChildViewController:page];
+  page.view.frame = container.bounds;
+  page.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+  page.view.backgroundColor = UIColor.clearColor;
+  page.view.hidden = YES;
+  [container insertSubview:page.view atIndex:0];
+  [page didMoveToParentViewController:self];
+  if ([page isKindOfClass:[UITableViewController class]]) {
+    // Settings' groups start under the panel's tabs as the other tabs' do, whatever insets the
+    // window's bars would give a table.
+    UITableView* table = ((UITableViewController*)page).tableView;
+    table.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    table.contentInset = UIEdgeInsetsMake(8.0, 0.0, 12.0, 0.0);
+    table.contentOffset = CGPointMake(0.0, -8.0);
+    dispatch_async(dispatch_get_main_queue(), reveal);
+  }
+  // Shown anyway if its rows are slow to come (a patch file on a slow disk).
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(0.5 * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), reveal);
+}
 
-  XeniaLandscapeNavigationController* navigation_controller =
-      [[XeniaLandscapeNavigationController alloc] initWithRootViewController:actions_controller];
-  XEConfigureDestinationPresentation(navigation_controller, self.view, CGSizeMake(520.0, 620.0),
-                                     NO);
-  [self presentViewController:navigation_controller animated:YES completion:nil];
-  [navigation_controller release];
-  [actions_controller release];
+// Takes a page of the panel out.
+- (void)dropMacInspectorPage:(UIViewController**)slot {
+  UIViewController* old = *slot;
+  if (!old) {
+    return;
+  }
+  *slot = nil;
+  [old willMoveToParentViewController:nil];
+  [old.view removeFromSuperview];
+  [old removeFromParentViewController];
+  [old release];
+}
+
+static UIScrollView* XeniaFirstScrollView(UIView* view) {
+  if ([view isKindOfClass:[UIScrollView class]]) {
+    return (UIScrollView*)view;
+  }
+  for (UIView* subview in view.subviews) {
+    if (UIScrollView* found = XeniaFirstScrollView(subview)) {
+      return found;
+    }
+  }
+  return nil;
+}
+
+// Swaps the made page in for the shown one in one frame, with no animation. The same game's
+// page, made again, keeps where it was scrolled to; another game's starts at the top.
+- (void)revealMacInspectorPageOfGeneration:(NSUInteger)generation
+                                      game:(NSString*)game
+                                       tab:(NSInteger)tab
+                                keepScroll:(BOOL)keep_scroll {
+  UIViewController* page = mac_inspector_pending_;
+  if (!page || generation != mac_inspector_generation_) {
+    return;
+  }
+  mac_inspector_pending_ = nil;
+  UIViewController* old = mac_inspector_controller_;
+  mac_inspector_controller_ = page;
+  [mac_inspector_game_ release];
+  mac_inspector_game_ = [game copy];
+  mac_inspector_tab_ = tab;
+  [UIView performWithoutAnimation:^{
+    [page.view layoutIfNeeded];
+    UIScrollView* old_scroll = keep_scroll && old ? XeniaFirstScrollView(old.view) : nil;
+    UIScrollView* new_scroll = old_scroll ? XeniaFirstScrollView(page.view) : nil;
+    if (new_scroll) {
+      const CGFloat top = -new_scroll.adjustedContentInset.top;
+      const CGFloat bottom = MAX(top, new_scroll.contentSize.height -
+                                          CGRectGetHeight(new_scroll.bounds) +
+                                          new_scroll.adjustedContentInset.bottom);
+      new_scroll.contentOffset =
+          CGPointMake(0.0, MIN(MAX(old_scroll.contentOffset.y, top), bottom));
+    }
+    page.view.hidden = NO;
+    UIViewController* dropped = old;
+    [self dropMacInspectorPage:&dropped];
+  }];
+}
+
+// For a game on more than one disc, an item per disc that plays it ("Play Disc 2", with the
+// disc's own label under it); none for a game on one disc.
+- (NSArray<UIMenuElement*>*)playDiscActionsForIndex:(NSUInteger)game_index {
+  NSMutableArray<UIMenuElement*>* actions = [NSMutableArray array];
+  if (game_index >= discovered_games_.size() || discovered_games_[game_index].discs.size() < 2) {
+    return actions;
+  }
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  const auto& discs = discovered_games_[game_index].discs;
+  // Each disc once, by where it really is; two copies of one disc in different folders are both
+  // kept, and told apart by their folder.
+  std::vector<NSUInteger> shown;
+  std::vector<std::filesystem::path> places;
+  NSCountedSet* labels = [[[NSCountedSet alloc] init] autorelease];
+  for (NSUInteger disc_index = 0; disc_index < discs.size(); ++disc_index) {
+    std::error_code ec;
+    std::filesystem::path place = std::filesystem::weakly_canonical(discs[disc_index].path, ec);
+    if (ec) {
+      place = discs[disc_index].path.lexically_normal();
+    }
+    if (std::find(places.begin(), places.end(), place) != places.end()) {
+      continue;
+    }
+    places.push_back(place);
+    shown.push_back(disc_index);
+    [labels addObject:ToNSString(discs[disc_index].label)];
+  }
+  for (NSUInteger disc_index : shown) {
+    const auto& disc = discs[disc_index];
+    NSString* title =
+        disc.disc_number
+            ? [NSString stringWithFormat:NSLocalizedString(@"Play Disc %u",
+                                                           @"Library: plays one disc of a game "
+                                                           @"on several; %u is the disc's "
+                                                           @"number"),
+                                         unsigned(disc.disc_number)]
+            : [NSString stringWithFormat:NSLocalizedString(@"Play %@",
+                                                           @"Library: plays one disc of a game "
+                                                           @"on several; %@ is the disc's name"),
+                                         ToNSString(disc.label)];
+    UIAction* action = [UIAction actionWithTitle:title
+                                           image:[UIImage systemImageNamed:@"opticaldisc"]
+                                      identifier:nil
+                                         handler:^(__kindof UIAction* __unused a) {
+                                           [unsafe_self launchDisc:disc_index
+                                                       ofGameIndex:game_index];
+                                         }];
+    NSString* label = ToNSString(disc.label);
+    // A disc found twice, in two folders, shows the folder each copy is in.
+    action.subtitle = [labels countForObject:label] > 1
+                          ? ToNSString(disc.path.parent_path().filename().string())
+                          : (label.length ? label : XeniaGameDiscDetail(disc));
+    [actions addObject:action];
+  }
+  return actions;
+}
+
+// The panel's ⋯ menu: what the game page's own menu has, for the selected game.
+- (UIMenu*)libraryInspectorMenuForIndex:(NSUInteger)game_index {
+  if (game_index >= discovered_games_.size()) {
+    return nil;
+  }
+  const IOSDiscoveredGame& game = discovered_games_[game_index];
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  NSMutableArray<UIMenuElement*>* items = [NSMutableArray array];
+  NSURL* url = [NSURL fileURLWithPath:ToNSString(game.path.string())];
+  [items addObject:[UIAction actionWithTitle:NSLocalizedString(@"Show in Finder",
+                                                               @"Library tile menu")
+                                       image:[UIImage systemImageNamed:@"folder"]
+                                  identifier:nil
+                                     handler:^(__kindof UIAction* __unused action) {
+                                       xe_host_reveal_in_finder(url);
+                                     }]];
+  [items addObject:[UIAction actionWithTitle:NSLocalizedString(@"Copy Launch Link",
+                                                               @"Library game panel: more menu")
+                                       image:[UIImage systemImageNamed:@"link"]
+                                  identifier:nil
+                                     handler:^(__kindof UIAction* __unused action) {
+                                       [unsafe_self copyLaunchURLForGameAtIndex:game_index];
+                                     }]];
+  NSMutableArray<UIMenuElement*>* settings = [NSMutableArray array];
+  if (game.title_id) {
+    [settings addObject:[UIAction actionWithTitle:NSLocalizedString(
+                                                      @"Reset Game Settings…",
+                                                      @"Library game panel: more menu")
+                                            image:[UIImage systemImageNamed:@"arrow.counterclockwise"]
+                                       identifier:nil
+                                          handler:^(__kindof UIAction* __unused action) {
+                                            [unsafe_self
+                                                confirmResetGameSettingsForIndex:game_index];
+                                          }]];
+  }
+  UIAction* remove = [UIAction
+      actionWithTitle:XeniaGameHasImportedDisc(game)
+                          ? NSLocalizedString(@"Delete Game…", @"Library tile menu")
+                          : NSLocalizedString(@"Remove from Library…", @"Library tile menu")
+                image:[UIImage systemImageNamed:@"trash"]
+           identifier:nil
+              handler:^(__kindof UIAction* __unused action) {
+                [unsafe_self confirmDeleteGameAtIndex:game_index];
+              }];
+  remove.attributes = UIMenuElementAttributesDestructive;
+  [settings addObject:remove];
+  return [UIMenu menuWithChildren:@[
+    [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
+                 children:items],
+    [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
+                 children:settings],
+  ]];
 }
 
 // Rows on the game page that leave it: a disc to play, a way to convert. In place the page goes
@@ -7349,6 +7702,9 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   [[NSNotificationCenter defaultCenter] removeObserver:self];
   [compat_data_ release];
   [in_place_actions_controller_ release];
+  [mac_inspector_controller_ release];
+  [mac_inspector_pending_ release];
+  [mac_inspector_game_ release];
   [launcher_icon_cache_ release];
   [launcher_snapshot_signature_ release];
   [_controllerNavigationCoordinator release];

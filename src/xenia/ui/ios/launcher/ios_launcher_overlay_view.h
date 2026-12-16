@@ -14,6 +14,8 @@
 
 #import <UIKit/UIKit.h>
 
+@class XeniaPatchChips;
+
 // Lightweight snapshot the root controller builds from its IOSDiscoveredGame
 // vector. The launcher view never imports files or launches games directly.
 // A controller's focus in the Library, other than a game.
@@ -187,6 +189,28 @@ NSDate* XeniaIOSLastPlayedDate(uint32_t title_id);
 // Public Games) as |item|'s, which the window shows as its toolbar, in place of the header drawn
 // over the art. Call once, with the root controller's navigation item. Nothing elsewhere.
 - (void)installMacToolbarInNavigationItem:(UINavigationItem*)item;
+
+#pragma mark - A Mac's game panel
+
+// Beside the grid, the selected game's panel (ios_library_inspector_view.h) replaces the banner.
+// The root puts the tab's page in |container| (gameIndex NSNotFound: none, take it out).
+@property(nonatomic, copy) void (^inspectorContentHandler)
+    (NSUInteger gameIndex, NSInteger tab, UIView* container);
+// The panel's ⋯ menu for a game.
+@property(nonatomic, copy) UIMenu* (^inspectorMenuProvider)(NSUInteger gameIndex);
+// A game on more than one disc: the menu of the panel's Disc pop-up, an item per disc.
+@property(nonatomic, copy) UIMenu* (^inspectorDiscMenuProvider)(NSUInteger gameIndex);
+// A game's cover chips (ios_patch_kinds.h), called off the main thread; nil while they can't be
+// read yet (they are asked for again).
+@property(nonatomic, copy) XeniaPatchChips* (^patchChipsLoader)(uint32_t titleId);
+@property(nonatomic, readonly) BOOL inspectorShown;
+@property(nonatomic, readonly) NSInteger inspectorTab;
+- (void)setInspectorShown:(BOOL)shown animated:(BOOL)animated;
+- (void)selectInspectorTab:(NSInteger)tab;
+// Plays the panel's game (the selected one).
+- (void)playInspectorGame;
+// Selects the game at |gameIndex| (an index into the games given) and shows the panel.
+- (void)showGameInPanelAtIndex:(NSUInteger)gameIndex;
 // The signed-in profile's gamertag (nil: none), for the Mac toolbar's profile button.
 - (void)setProfileGamertag:(NSString*)gamertag;
 

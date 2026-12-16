@@ -14,9 +14,12 @@
 #include <cmath>
 
 #import "xenia/ui/ios/launcher/ios_compat_data.h"
+#import "xenia/ui/ios/launcher/ios_game_actions_view_controller.h"
 #import "xenia/ui/ios/launcher/ios_game_art.h"
 #import "xenia/ui/ios/launcher/ios_game_tile_cell.h"
 #import "xenia/ui/ios/launcher/ios_library_ambient_view.h"
+#import "xenia/ui/ios/launcher/ios_library_inspector_view.h"
+#import "xenia/ui/ios/launcher/ios_patch_kinds.h"
 #import "xenia/ui/ios/shared/ios_system_link.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_art_wash.h"
@@ -264,6 +267,10 @@ constexpr CGFloat kSearchMinWidth = 120.0;
 // A Mac's banner over the grid, and the slim bar it becomes once scrolled away.
 constexpr CGFloat kMacHeroHeight = 300.0;
 constexpr CGFloat kMacMiniBarHeight = 56.0;
+// A Mac's game panel beside the grid, and where its open state and tab are kept.
+constexpr CGFloat kMacInspectorWidth = 340.0;
+NSString* const kMacInspectorShownDefaultsKey = @"XeniaLibraryInspectorShown";
+NSString* const kMacInspectorTabDefaultsKey = @"XeniaLibraryInspectorTab";
 // Height over width of a tile's art: a box cover (300 x 219).
 constexpr CGFloat kCoverAspect = 300.0 / 219.0;
 // Space above the notices and between the Library row and the first games.
@@ -920,6 +927,23 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   UILabel* _macShelfCount;
   CGFloat _macHeroHeight;
   NSString* _macProfileGamertag;
+  // A Mac's game panel in place of the banner: whether it's open, its tab, the item (game index,
+  // or -2 for the Dashboard) and game its page was made for, and its toolbar button.
+  XeniaLibraryInspectorView* _inspector;
+  BOOL _inspectorShown;
+  NSInteger _inspectorTab;
+  NSInteger _inspectorContentIndex;
+  // The item the pointer rested on, which the panel shows over the selection until the next
+  // selection; -1 for none. _inspectorHoverPending is the one it is resting on now.
+  NSInteger _inspectorPreviewItem;
+  NSInteger _inspectorHoverPending;
+  NSInteger _inspectorContentTab;
+  XeniaIOSLauncherGameSnapshot* _inspectorContentGame;
+  UIBarButtonItem* _inspectorBarItem;
+  // Cover chips by title ID, each read once off the main thread (NSNull for none).
+  NSMutableDictionary<NSNumber*, id>* _patchChips;
+  NSMutableSet<NSNumber*>* _patchChipsLoading;
+  dispatch_queue_t _patchChipsQueue;
 }
 
 // A 44 pt glass circle with a white symbol, autoreleased.
@@ -1700,9 +1724,307 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                                                    action:@selector(heroHovered:)] autorelease];
     hero_hover.delegate = self;
     [_heroView addGestureRecognizer:hero_hover];
+    [self buildInspector];
   }
+  // The patch chips on the covers: read off the main thread and kept per title until a switch
+  // changes that game's patches.
+  _patchChips = [[NSMutableDictionary alloc] init];
+  _patchChipsLoading = [[NSMutableSet alloc] init];
+  _patchChipsQueue = dispatch_queue_create("xenios.library.patch-chips", DISPATCH_QUEUE_SERIAL);
+  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(patchesChanged:)
+                                               name:XeniaGamePatchesDidChangeNotification
+                                             object:nil];
   [self applyLibraryBackground];
   return self;
+}
+
+#pragma mark - A Mac's game panel
+
+- (void)buildInspector {
+  NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
+  _inspectorShown = [defaults objectForKey:kMacInspectorShownDefaultsKey]
+                        ? [defaults boolForKey:kMacInspectorShownDefaultsKey]
+                        : YES;
+  _inspectorTab = MIN(MAX([defaults integerForKey:kMacInspectorTabDefaultsKey], (NSInteger)0),
+                      (NSInteger)XeniaLibraryInspectorTabCount - 1);
+  _inspectorContentIndex = -1;
+  _inspectorPreviewItem = -1;
+  _inspectorHoverPending = -1;
+  _inspectorContentTab = -1;
+  // The backdrop is the selected game's art, blurred and dimmed to about 0.38 of its brightness.
+  _ambientDim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
+
+  _inspector = [[XeniaLibraryInspectorView alloc] initWithFrame:CGRectZero];
+  _inspector.selectedTab = XeniaLibraryInspectorTab(_inspectorTab);
+  _inspector.hidden = !_inspectorShown;
+  __unsafe_unretained XeniaIOSLauncherOverlayView* unsafe_self = self;
+  _inspector.tabChangedHandler = ^(XeniaLibraryInspectorTab tab) {
+    [unsafe_self selectInspectorTab:tab];
+  };
+  [_inspector.playButton addTarget:self
+                            action:@selector(playInspectorGame)
+                  forControlEvents:UIControlEventTouchUpInside];
+  _inspector.moreButton.menu = [UIMenu menuWithChildren:@[ [UIDeferredMenuElement
+      elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement*>*)) {
+        const NSInteger index = unsafe_self->_inspectorContentIndex;
+        UIMenu* menu = index >= 0 && unsafe_self->_inspectorMenuProvider
+                           ? unsafe_self->_inspectorMenuProvider(NSUInteger(index))
+                           : nil;
+        completion(menu.children ?: @[]);
+      }] ]];
+  [self insertSubview:_inspector aboveSubview:_gamesCollectionView];
+}
+
+- (BOOL)inspectorShown {
+  return _inspector && _inspectorShown;
+}
+
+- (NSInteger)inspectorTab {
+  return _inspectorTab;
+}
+
+- (void)setInspectorShown:(BOOL)shown animated:(BOOL)animated {
+  if (!_inspector || shown == _inspectorShown) {
+    return;
+  }
+  _inspectorShown = shown;
+  [[NSUserDefaults standardUserDefaults] setBool:shown forKey:kMacInspectorShownDefaultsKey];
+  _inspectorBarItem.selected = shown;
+  if (shown) {
+    _inspector.hidden = NO;
+    [self updateInspector];
+  }
+  // The grid narrows or widens with the panel; its columns follow.
+  [_gamesCollectionView.collectionViewLayout invalidateLayout];
+  [self setNeedsLayout];
+  void (^layout)(void) = ^{
+    [self layoutIfNeeded];
+  };
+  void (^done)(BOOL) = ^(BOOL __unused finished) {
+    if (!_inspectorShown) {
+      _inspector.hidden = YES;
+      // Its page goes with it; it is made again when the panel opens.
+      [self reloadInspectorContent];
+    }
+  };
+  if (animated && self.window) {
+    [UIView animateWithDuration:0.25
+                          delay:0.0
+                        options:UIViewAnimationOptionCurveEaseInOut
+                     animations:layout
+                     completion:done];
+  } else {
+    layout();
+    done(YES);
+  }
+}
+
+- (void)toggleInspectorTapped:(id)__unused sender {
+  [self setInspectorShown:!_inspectorShown animated:YES];
+}
+
+- (void)selectInspectorTab:(NSInteger)tab {
+  if (!_inspector || tab < 0 || tab >= XeniaLibraryInspectorTabCount) {
+    return;
+  }
+  _inspectorTab = tab;
+  _inspector.selectedTab = XeniaLibraryInspectorTab(tab);
+  [[NSUserDefaults standardUserDefaults] setInteger:tab forKey:kMacInspectorTabDefaultsKey];
+  [self reloadInspectorContent];
+}
+
+// The item the panel is for: the selected one, else the game the backdrop shows.
+- (NSInteger)inspectorItem {
+  if (_inspectorPreviewItem >= 0 && _inspectorPreviewItem < [self libraryItemCount]) {
+    return _inspectorPreviewItem;
+  }
+  if (_focusedGameIndex >= 0 && _focusedGameIndex < [self libraryItemCount]) {
+    return _focusedGameIndex;
+  }
+  const NSUInteger index = _shownHeroGame ? [_shownGames indexOfObjectIdenticalTo:_shownHeroGame]
+                                          : NSNotFound;
+  return index == NSNotFound ? -1 : NSInteger(index) + [self gameItemOffset];
+}
+
+- (void)showGameInPanelAtIndex:(NSUInteger)gameIndex {
+  if (!_inspector || gameIndex >= _games.count) {
+    return;
+  }
+  const NSUInteger shown = [_shownGames indexOfObjectIdenticalTo:_games[gameIndex]];
+  if (shown == NSNotFound) {
+    return;
+  }
+  const NSInteger item = NSInteger(shown) + [self gameItemOffset];
+  [self setInspectorShown:YES animated:YES];
+  if (_tilePickedHandler) {
+    _tilePickedHandler(item);
+  }
+  [_gamesCollectionView scrollToItemAtIndexPath:[NSIndexPath indexPathForItem:item inSection:0]
+                               atScrollPosition:UICollectionViewScrollPositionNone
+                                       animated:YES];
+}
+
+- (void)playInspectorGame {
+  const NSInteger item = [self inspectorItem];
+  if (item >= 0 && _actionsEnabled) {
+    [self playItem:item];
+  }
+}
+
+// The panel's name, status and art for the selected item, now; its page a moment later, once the
+// selection settles (a controller running along a row makes no page per game it passes).
+- (void)updateInspector {
+  if (!_inspector || !_inspectorShown) {
+    return;
+  }
+  const NSInteger item = [self inspectorItem];
+  _inspector.showsNothing = item < 0;
+  if ([self isDashboardItem:item]) {
+    XeniaIOSDashboardTile* tile = [self dashboardTileAtItem:item];
+    [_inspector showTitle:NSLocalizedString(@"Xbox 360 Dashboard",
+                                            @"launcher overlay view: user-visible text")
+                   detail:tile.version
+                   status:nil
+              statusColor:nil
+                     tabs:NO];
+    [_inspector setCover:xe_dashboard_tile_art(tile)];
+    _inspector.moreButton.hidden = YES;
+    [_inspector setDiscMenu:nil];
+  } else if (XeniaIOSLauncherGameSnapshot* game = [self gameAtItem:item]) {
+    NSMutableArray<NSString*>* detail = [NSMutableArray array];
+    if (game.titleId) {
+      [detail addObject:[NSString stringWithFormat:@"%08X", game.titleId]];
+    }
+    if (game.lastPlayed) {
+      NSRelativeDateTimeFormatter* formatter =
+          [[[NSRelativeDateTimeFormatter alloc] init] autorelease];
+      formatter.unitsStyle = NSRelativeDateTimeFormatterUnitsStyleFull;
+      NSDate* now = [NSDate date];
+      [detail addObject:[now timeIntervalSinceDate:game.lastPlayed] < 60.0
+                            ? NSLocalizedString(@"Played just now",
+                                                @"launcher overlay view: Continue Playing")
+                            : [NSString stringWithFormat:NSLocalizedString(
+                                                             @"Played %@",
+                                                             @"launcher overlay view: Continue "
+                                                             @"Playing; %@ is like \"2 hours "
+                                                             @"ago\""),
+                                                         [formatter
+                                                             localizedStringForDate:game.lastPlayed
+                                                                     relativeToDate:now]]];
+    } else if (game.contentTypeName.length) {
+      [detail addObject:game.contentTypeName];
+    }
+    [_inspector showTitle:game.title
+                   detail:[detail componentsJoinedByString:@" · "]
+                   status:game.hasCompatInfo ? xe_compat_status_label(game.compatStatus) : nil
+              statusColor:game.hasCompatInfo ? xe_compat_status_color(game.compatStatus) : nil
+                     tabs:YES];
+    [_inspector setCover:(game.supportsRemoteArt ? (xe_cached_game_art_thumbnail(game.titleId)
+                                                        ?: xe_cached_game_art(game.titleId))
+                                                 : nil)
+                             ?: [self placeholderImageForGame:game]];
+    _inspector.moreButton.hidden = NO;
+    const NSInteger game_index = [self gameIndexForItem:item];
+    [_inspector setDiscMenu:game.discCount > 1 && game_index >= 0 && _inspectorDiscMenuProvider
+                                ? _inspectorDiscMenuProvider(NSUInteger(game_index))
+                                : nil];
+  }
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                           selector:@selector(reloadInspectorContentIfChanged)
+                                             object:nil];
+  // Next turn of the run loop: changes made together load one page. The root keeps the shown
+  // page until the new one is ready, so a click shows the game at once with no empty frame.
+  [self performSelector:@selector(reloadInspectorContentIfChanged) withObject:nil afterDelay:0.0];
+}
+
+- (void)reloadInspectorContentIfChanged {
+  const NSInteger item = [self inspectorItem];
+  const NSInteger game_index = [self isDashboardItem:item] ? -2 : [self gameIndexForItem:item];
+  XeniaIOSLauncherGameSnapshot* game =
+      game_index >= 0 && game_index < NSInteger(_games.count) ? _games[game_index] : nil;
+  // The same game at the same place, as it was: its page stays, scrolled and opened as it is.
+  if (_inspectorShown && game_index == _inspectorContentIndex &&
+      _inspectorTab == _inspectorContentTab &&
+      (game == _inspectorContentGame ||
+       (game && _inspectorContentGame && xe_snapshot_same_game(game, _inspectorContentGame) &&
+        xe_snapshot_same_content(game, _inspectorContentGame)))) {
+    return;
+  }
+  [self reloadInspectorContent];
+}
+
+// Asks the root for the tab's page of the panel's game, or to take the page out.
+- (void)reloadInspectorContent {
+  if (!_inspector) {
+    return;
+  }
+  const NSInteger item = [self inspectorItem];
+  NSInteger game_index = [self isDashboardItem:item] ? -2 : [self gameIndexForItem:item];
+  if (!_inspectorShown || self.hidden) {
+    game_index = -1;
+  }
+  XeniaIOSLauncherGameSnapshot* game =
+      game_index >= 0 && game_index < NSInteger(_games.count) ? _games[game_index] : nil;
+  [game retain];
+  [_inspectorContentGame release];
+  _inspectorContentGame = game;
+  _inspectorContentIndex = game_index;
+  _inspectorContentTab = _inspectorTab;
+  if (_inspectorContentHandler) {
+    _inspectorContentHandler(game_index >= 0 ? NSUInteger(game_index) : NSNotFound,
+                             _inspectorTab, _inspector.contentView);
+  }
+}
+
+// A switch changed a game's patches: its chips are read again.
+- (void)patchesChanged:(NSNotification*)notification {
+  const uint32_t title_id = [notification.object unsignedIntValue];
+  [_patchChips removeObjectForKey:@(title_id)];
+  [self loadPatchChipsForTitleId:title_id];
+}
+
+// The game's chips: from the cache, or read off the main thread and put on its tiles when read.
+- (XeniaPatchChips*)patchChipsForTitleId:(uint32_t)title_id {
+  if (!_patchChips || !title_id) {
+    return nil;
+  }
+  id chips = _patchChips[@(title_id)];
+  if (!chips) {
+    [self loadPatchChipsForTitleId:title_id];
+  }
+  return [chips isKindOfClass:[XeniaPatchChips class]] ? chips : nil;
+}
+
+- (void)loadPatchChipsForTitleId:(uint32_t)title_id {
+  NSNumber* key = @(title_id);
+  if (!_patchChipsLoader || !title_id || [_patchChipsLoading containsObject:key]) {
+    return;
+  }
+  [_patchChipsLoading addObject:key];
+  XeniaPatchChips* (^loader)(uint32_t) = [[_patchChipsLoader copy] autorelease];
+  dispatch_async(_patchChipsQueue, ^{
+    XeniaPatchChips* chips = [loader(title_id) retain];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [_patchChipsLoading removeObject:key];
+      if (!chips) {
+        // Not readable yet (the app is still starting): asked again in a moment.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(),
+                       ^{
+                         [self loadPatchChipsForTitleId:title_id];
+                       });
+        return;
+      }
+      _patchChips[key] = !chips.empty ? (id)chips : (id)[NSNull null];
+      [chips release];
+      for (UICollectionViewCell* visible in _gamesCollectionView.visibleCells) {
+        XeniaGameTileCell* cell = (XeniaGameTileCell*)visible;
+        if ([cell isKindOfClass:[XeniaGameTileCell class]] && cell.representedTitleId == title_id) {
+          cell.patchChips = [self patchChipsForTitleId:title_id];
+        }
+      }
+    });
+  });
 }
 
 // The page shows through where the Library Background draws.
@@ -1759,6 +2081,14 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   if (!hidden) {
     // Covers may have been dropped under memory pressure while the game ran.
     [self refreshVisibleCoversSoon];
+  }
+  if (_inspector) {
+    // The panel's page goes while a game runs and comes back with the Library.
+    if (hidden) {
+      [self reloadInspectorContent];
+    } else {
+      [self updateInspector];
+    }
   }
 }
 
@@ -2013,9 +2343,11 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
       [self refreshVisibleCoversSoon];
     }
   }
-  const BOOL hero = _heroGame != nil || (_macChrome && _shownHeroGame != nil) ||
-                    _detailGame != nil || _detailClosing;
+  // A Mac has no banner: the game panel beside the grid shows the selected game.
+  const BOOL hero =
+      !_macChrome && (_heroGame != nil || _detailGame != nil || _detailClosing);
   _heroView.hidden = !hero;
+  const CGFloat inspector_width = _inspector && _inspectorShown ? kMacInspectorWidth : 0.0;
 
   // Header: clear of the Dynamic Island and the corners on both sides.
   const CGFloat left = MAX(safe.left, XELibraryMargin());
@@ -2048,7 +2380,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   // lines, and a stale height would push them up over the header.
   const CGFloat grid_width =
       side ? bounds.size.width - (hero ? floor(bounds.size.width * 0.42) : safe.left) - safe.right
-           : bounds.size.width;
+           : bounds.size.width - inspector_width;
   // Upright, the rows of games, the search and the notices keep clear of the side insets.
   const UIEdgeInsets grid_sides =
       side ? UIEdgeInsetsZero : UIEdgeInsetsMake(0, safe.left, 0, safe.right);
@@ -2123,6 +2455,13 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     // Art across the top, under the header, scrolling away with the grid.
     _gamesCollectionView.maskView = nil;
     grid_frame = bounds;
+    if (_inspector) {
+      // The panel at the right, under the toolbar; the grid takes the rest.
+      grid_frame.size.width -= inspector_width;
+      _inspector.frame = CGRectMake(bounds.size.width - inspector_width, header_bottom,
+                                    kMacInspectorWidth,
+                                    MAX(bounds.size.height - header_bottom, 0.0));
+    }
     if (_macChrome) {
       // A Mac's toolbar is clear: the banner and the covers end at its bottom edge instead of
       // passing under the window's title and controls.
@@ -2181,8 +2520,10 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   // The turning colour field read too saturated behind rows; it stays for the green background.
   const BOOL game_colours =
       XeniaLibraryBackgroundSetting() == XeniaLibraryBackgroundGameColours;
-  const BOOL ambient =
-      hero && (_detailGame != nil || game_colours) && _ambientArt.image != nil;
+  // A Mac's backdrop is always the selected game's art, blurred and dimmed, with the game colours.
+  const BOOL ambient = (_macChrome ? _shownHeroGame != nil && game_colours
+                                   : hero && (_detailGame != nil || game_colours)) &&
+                       _ambientArt.image != nil;
   _ambientArt.frame = bounds;
   _ambientDim.frame = _ambientArt.bounds;
   _ambientArt.alpha = ambient ? 1.0 : 0.0;
@@ -2413,6 +2754,11 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   if (!_macChrome || _detailGame) {
     return _heroGame;
   }
+  // The panel's game: the one the pointer rested on, else the selected one.
+  if (_inspector) {
+    return [self gameAtItem:[self inspectorItem]]
+               ?: (_heroGame ?: [self gameAtItem:[self gameItemOffset]]);
+  }
   XeniaIOSLauncherGameSnapshot* hovered = _hoverItem >= 0 ? [self gameAtItem:_hoverItem] : nil;
   if (hovered) {
     return hovered;
@@ -2446,6 +2792,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 
 - (void)followHero {
   XeniaIOSLauncherGameSnapshot* game = [self wantedHeroGame];
+  [self updateInspector];
   if (!game || _detailGame) {
     return;
   }
@@ -2476,6 +2823,34 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   if (item == _hoverItem) {
     return;
   }
+  if (_inspector) {
+    // The tile under the pointer brightens and shows Play. The panel shows its game once the
+    // pointer has rested on it for 0.6 s, the wait starting again on each cover, so passing
+    // over covers on the way to the panel never changes it; off the grid (into the panel, say)
+    // the wait ends and the panel keeps the game it shows.
+    [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                             selector:@selector(previewHoveredItem)
+                                               object:nil];
+    _inspectorHoverPending = item;
+    if (item >= 0) {
+      [self performSelector:@selector(previewHoveredItem) withObject:nil afterDelay:0.6];
+    }
+    for (NSInteger changed : {_hoverItem, item}) {
+      XeniaGameTileCell* cell = changed >= 0 ? (XeniaGameTileCell*)[_gamesCollectionView
+                                                   cellForItemAtIndexPath:
+                                                       [NSIndexPath indexPathForItem:changed
+                                                                           inSection:0]]
+                                             : nil;
+      if ([cell isKindOfClass:[XeniaGameTileCell class]]) {
+        cell.pointerOver = changed == item;
+      }
+    }
+    _hoverItem = item;
+    if (item >= 0) {
+      [self prefetchHeroArtAroundItem:item];
+    }
+    return;
+  }
   _hoverItem = item;
   if (item >= 0) {
     _heroMenuHold = NO;
@@ -2485,6 +2860,15 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   }
   // Off the games (or in a gap between two), it waits longer before going back.
   [self followHeroAfter:item >= 0 ? 0.15 : 0.6];
+}
+
+- (void)previewHoveredItem {
+  const NSInteger item = _inspectorHoverPending;
+  if (!_inspector || item < 0 || item != _hoverItem || item == [self inspectorItem]) {
+    return;
+  }
+  _inspectorPreviewItem = item == _focusedGameIndex ? -1 : item;
+  [self followHero];
 }
 
 - (void)heroHovered:(UIHoverGestureRecognizer*)hover {
@@ -2575,6 +2959,8 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     _ambientArt.image = blurred;
   }
   [self publishArtWash];
+  // The panel's band at the top: the wide art, or the cover's blur.
+  [_inspector setArt:_heroArtIsCover ? blurred : image];
   [_ambientField setGameImage:image
                           key:image ? [NSString stringWithFormat:@"%08X-%d", _heroArtTitleId,
                                                                  _heroArtIsCover]
@@ -2663,10 +3049,23 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [self setNeedsLayout];
 }
 
-// The game the hero shows: the open page's, else the last one played.
+// The game the hero shows: the open page's, else (on a Mac) the one it follows, else the last
+// one played. A refresh while a page is open replaces the snapshots, so a game no longer in the
+// list is found again by title.
 - (NSUInteger)heroGameIndex {
-  XeniaIOSLauncherGameSnapshot* game = _detailGame ?: (_shownHeroGame ?: _heroGame);
-  return game ? [_games indexOfObjectIdenticalTo:game] : NSNotFound;
+  XeniaIOSLauncherGameSnapshot* game =
+      _detailGame ?: (_macChrome ? (_shownHeroGame ?: _heroGame) : _heroGame);
+  if (!game) {
+    return NSNotFound;
+  }
+  const NSUInteger index = [_games indexOfObjectIdenticalTo:game];
+  if (index != NSNotFound) {
+    return index;
+  }
+  return [_games indexOfObjectPassingTest:^BOOL(XeniaIOSLauncherGameSnapshot* other, NSUInteger,
+                                                BOOL*) {
+    return xe_snapshot_same_game(other, game);
+  }];
 }
 
 - (void)heroTouchLayoutTapped:(UIButton*)__unused sender {
@@ -2691,6 +3090,10 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 
 // Phones, either way up; an iPad keeps the page as a sheet.
 - (BOOL)canShowGameDetailInPlace {
+  // A Mac's game panel is the page in place; Game Page opens as a sheet.
+  if (_inspector) {
+    return NO;
+  }
   const CGSize size = self.bounds.size;
   return self.window && MIN(size.width, size.height) < 500.0;
 }
@@ -2845,6 +3248,9 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   XeniaIOSLauncherGameSnapshot* shown = [[_detailGame retain] autorelease];
   [_detailGame release];
   _detailGame = nil;
+  // -updateHero skipped this while the page was open.
+  [_shownHeroGame release];
+  _shownHeroGame = [[self wantedHeroGame] retain];
   UIView* rows = [[_detailRows retain] autorelease];
   [_detailRows release];
   _detailRows = nil;
@@ -3236,8 +3642,17 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                     title:NSLocalizedString(@"Profile", @"launcher overlay view: user-visible text")
                    action:@selector(profileTapped:)];
   [self applyMacProfileImage];
-  // Right to left: the profile at the window's edge, as an account sits in Mac toolbars.
-  item.rightBarButtonItems = @[ _profileBarItem, _settingsBarItem, _addBarItem, _sortBarItem ];
+  // The game panel's button, as Finder's preview and Keynote's inspector have one (⌥⌘I).
+  _inspectorBarItem = [self
+      newMacBarItem:@"sidebar.right"
+              title:NSLocalizedString(@"Game Panel", @"launcher overlay view: toolbar button that "
+                                                     @"shows or hides the game panel (Mac)")
+             action:@selector(toggleInspectorTapped:)];
+  _inspectorBarItem.selected = _inspectorShown;
+  // Right to left: the panel's button at the window's edge, over the panel; then the profile.
+  item.rightBarButtonItems =
+      _inspector ? @[ _inspectorBarItem, _profileBarItem, _settingsBarItem, _addBarItem, _sortBarItem ]
+                 : @[ _profileBarItem, _settingsBarItem, _addBarItem, _sortBarItem ];
   [self applyActionsEnabledState];
 }
 
@@ -3356,13 +3771,31 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 }
 
 - (void)reloadShownGames {
+  // A Mac's panel stays on its game while a search narrows the grid, if the game is still in it;
+  // else it goes to the first game shown.
+  XeniaIOSLauncherGameSnapshot* selected =
+      _inspector ? [[self gameAtItem:_focusedGameIndex] retain] : nil;
   [_shownGames release];
   _shownGames = [[self shownGamesFrom:_games] copy];
+  if (_inspector) {
+    _inspectorPreviewItem = -1;
+    const NSUInteger index = selected ? [_shownGames indexOfObjectIdenticalTo:selected]
+                                      : NSNotFound;
+    if (index != NSNotFound) {
+      _focusedGameIndex = NSInteger(index) + [self gameItemOffset];
+    } else if (_shownGames.count) {
+      _focusedGameIndex = [self gameItemOffset];
+    }
+    [selected release];
+  }
   if (_focusedGameIndex >= [self libraryItemCount]) {
     _focusedGameIndex = [self libraryItemCount] > 0 ? 0 : -1;
   }
   [_gamesCollectionView reloadData];
   [self updateMacShelf];
+  if (_inspector) {
+    [self followHero];
+  }
 }
 
 - (void)dealloc {
@@ -3440,6 +3873,18 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [_macShelfHeader release];
   [_macShelfCount release];
   [_macProfileGamertag release];
+  [_inspector release];
+  [_inspectorContentGame release];
+  [_inspectorBarItem release];
+  [_inspectorContentHandler release];
+  [_inspectorMenuProvider release];
+  [_inspectorDiscMenuProvider release];
+  [_patchChipsLoader release];
+  [_patchChips release];
+  [_patchChipsLoading release];
+  if (_patchChipsQueue) {
+    dispatch_release(_patchChipsQueue);
+  }
   [_detailGame release];
   [_detailRows release];
   [_onlineButton release];
@@ -3631,7 +4076,9 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   cell.contentTypePill.layer.borderColor = [UIColor clearColor].CGColor;
   cell.compatPill.hidden = NO;
   cell.controllerFocused =
-      _controllerNavigationEnabled && _libraryFocusActive && _focusedGameIndex == item;
+      _focusedGameIndex == item &&
+      ((_controllerNavigationEnabled && _libraryFocusActive) || _inspector != nil);
+  cell.pointerOver = _inspector && _hoverItem == item;
   cell.accessibilityLabel = title;
   cell.accessibilityValue =
       installed ? nil
@@ -3990,27 +4437,37 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                                            @"launcher overlay view: empty library message (Mac)")
                        : NSLocalizedString(@"Add games with Files or Finder.",
                                            @"launcher overlay view: empty library message");
-  UIButtonConfiguration* importCfg = [UIButtonConfiguration filledButtonConfiguration];
+  // A Mac gets its own default push button (accent bezel, white title) and a plain one beside
+  // it, at Mac size; iPhone and iPad keep the white capsule.
+  UIButtonConfiguration* importCfg = xe_host_is_mac()
+                                         ? [UIButtonConfiguration borderedProminentButtonConfiguration]
+                                         : [UIButtonConfiguration filledButtonConfiguration];
   importCfg.title =
       xe_host_is_mac()
           ? NSLocalizedString(@"Add Game Folder…", @"launcher overlay view: button title (Mac)")
           : NSLocalizedString(@"Import Games", @"launcher overlay view: button title");
-  importCfg.baseBackgroundColor = [XeniaTheme textPrimary];
-  importCfg.baseForegroundColor = [XeniaTheme bgPrimary];
-  importCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+  if (!xe_host_is_mac()) {
+    importCfg.baseBackgroundColor = [XeniaTheme textPrimary];
+    importCfg.baseForegroundColor = [XeniaTheme bgPrimary];
+    importCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+  }
   empty.button = importCfg;
   XeniaLauncherEmptyStateActionProxy* proxy = _emptyStateProxy;
   empty.buttonProperties.primaryAction =
       [UIAction actionWithHandler:^(__unused UIAction* action) {
         [proxy importGames];
       }];
-  UIButtonConfiguration* dashboardCfg = [UIButtonConfiguration plainButtonConfiguration];
+  UIButtonConfiguration* dashboardCfg = xe_host_is_mac()
+                                            ? [UIButtonConfiguration borderedButtonConfiguration]
+                                            : [UIButtonConfiguration plainButtonConfiguration];
   dashboardCfg.title = _dashboardTiles.count > 0
                            ? NSLocalizedString(@"Start the Xbox 360 Dashboard",
                                                @"launcher overlay view: button title")
                            : NSLocalizedString(@"Set Up the Xbox 360 Dashboard",
                                                @"launcher overlay view: button title");
-  dashboardCfg.baseForegroundColor = [XeniaTheme accent];
+  if (!xe_host_is_mac()) {
+    dashboardCfg.baseForegroundColor = [XeniaTheme accent];
+  }
   empty.secondaryButton = dashboardCfg;
   empty.secondaryButtonProperties.primaryAction =
       [UIAction actionWithHandler:^(__unused UIAction* action) {
@@ -4025,6 +4482,8 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 - (void)setGames:(NSArray<XeniaIOSLauncherGameSnapshot*>*)games {
   // The grid shows `_shownGames`, so the diff runs over what it showed and what it will show.
   const BOOL hadGames = _games != nil;
+  // The game the panel previews for the pointer, found again in the new list below.
+  XeniaIOSLauncherGameSnapshot* previewGame = [[self gameAtItem:_inspectorPreviewItem] retain];
   NSArray<XeniaIOSLauncherGameSnapshot*>* oldGames = [_shownGames retain];
   const NSInteger oldOffset = [self gameItemOffset];
   [_games release];
@@ -4104,7 +4563,45 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   } else if (_focusedGameIndex < 0 || _focusedGameIndex >= [self libraryItemCount]) {
     _focusedGameIndex = 0;
   }
+  if (_inspector && !hadGames && _heroGame) {
+    // A Mac's panel opens on the last game played, selected as a click would select it.
+    const NSUInteger hero = [_shownGames indexOfObjectIdenticalTo:_heroGame];
+    if (hero != NSNotFound && _tilePickedHandler) {
+      const NSInteger item = NSInteger(hero) + newOffset;
+      _focusedGameIndex = item;
+      void (^picked)(NSInteger) = [[_tilePickedHandler copy] autorelease];
+      dispatch_async(dispatch_get_main_queue(), ^{
+        picked(item);
+      });
+    }
+  }
+  if (_inspector) {
+    NSUInteger preview = NSNotFound;
+    if (previewGame) {
+      preview = [_shownGames indexOfObjectPassingTest:^BOOL(XeniaIOSLauncherGameSnapshot* game,
+                                                            NSUInteger __unused index,
+                                                            BOOL* __unused stop) {
+        return xe_snapshot_same_game(game, previewGame);
+      }];
+    }
+    _inspectorPreviewItem = preview == NSNotFound ? -1 : NSInteger(preview) + newOffset;
+  }
+  [previewGame release];
   [self applyActionsEnabledState];
+  [self updateInspector];
+  // Every game's chips are read in the background now, the visible ones first, so each cover
+  // has them when it scrolls into view.
+  for (UICollectionViewCell* visible in _gamesCollectionView.visibleCells) {
+    XeniaGameTileCell* cell = (XeniaGameTileCell*)visible;
+    if ([cell isKindOfClass:[XeniaGameTileCell class]] && cell.representedTitleId) {
+      cell.patchChips = [self patchChipsForTitleId:cell.representedTitleId];
+    }
+  }
+  for (XeniaIOSLauncherGameSnapshot* game in _games) {
+    if (game.titleId) {
+      [self patchChipsForTitleId:game.titleId];
+    }
+  }
 
   if (deletes.count == 0 && inserts.count == 0 && changed.count == 0) {
     // Nothing the grid shows has changed: leave the cells alone.
@@ -4199,6 +4696,13 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   }
   NSInteger previous = _focusedGameIndex;
   _focusedGameIndex = index;
+  if (_inspectorPreviewItem >= 0) {
+    // A selection (a click, the keyboard, a controller) takes the panel back from the pointer.
+    _inspectorPreviewItem = -1;
+    if (index == previous) {
+      [self followHeroAfter:0.0];
+    }
+  }
 
   NSMutableArray<NSIndexPath*>* reloadPaths = [NSMutableArray array];
   if (previous >= 0 && previous < itemCount) {
@@ -4221,7 +4725,8 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     if (_focusedGameIndex >= 0) {
       [self prefetchHeroArtAroundItem:_focusedGameIndex];
     }
-    [self followHeroAfter:0.15];
+    // The panel's name and art follow the selection at once.
+    [self followHeroAfter:_inspector ? 0.0 : 0.15];
   }
 }
 
@@ -4419,6 +4924,17 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   XeniaGameTileCell* cell =
       [collectionView dequeueReusableCellWithReuseIdentifier:@"ImportedGameCell"
                                                 forIndexPath:indexPath];
+  if (!cell.playHandler) {
+    // The hover play button plays the tile's game, whichever the reused cell shows now.
+    __unsafe_unretained XeniaIOSLauncherOverlayView* unsafe_self = self;
+    __unsafe_unretained UICollectionView* unsafe_view = collectionView;
+    cell.playHandler = ^(XeniaGameTileCell* tapped) {
+      NSIndexPath* path = [unsafe_view indexPathForCell:tapped];
+      if (path && path.item < [unsafe_self libraryItemCount]) {
+        [unsafe_self playItem:path.item];
+      }
+    };
+  }
   if ([self isDashboardItem:indexPath.item]) {
     [self configureDashboardCell:cell item:indexPath.item];
     xe_ios_system_link_show_online_label(cell.compatPill.superview, 0);
@@ -4469,8 +4985,14 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     cell.compatPill.text = @"";
     cell.compatPill.hidden = YES;
   }
+  // A Mac's selection keeps its ring without a controller too: the panel shows that game.
   cell.controllerFocused =
-      _controllerNavigationEnabled && _libraryFocusActive && _focusedGameIndex == indexPath.item;
+      _focusedGameIndex == indexPath.item &&
+      ((_controllerNavigationEnabled && _libraryFocusActive) || _inspector != nil);
+  cell.patchChips = game.titleId ? [self patchChipsForTitleId:game.titleId] : nil;
+  if (_inspector) {
+    cell.pointerOver = _hoverItem == indexPath.item;
+  }
   NSMutableArray<NSString*>* accessibility_values = [NSMutableArray array];
   if (game.onNetworkFolder) {
     [accessibility_values
@@ -4695,6 +5217,9 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   const uint32_t titleId = [notification.object unsignedIntValue];
   if (titleId && _gamesCollectionView) {
     [self loadCoverForTitleId:titleId collectionView:_gamesCollectionView];
+  }
+  if (_inspector && titleId && [self gameAtItem:[self inspectorItem]].titleId == titleId) {
+    [self updateInspector];
   }
 }
 

@@ -302,6 +302,9 @@
 /* zar conversion coordinator: user-visible text */
 "%zu items" = "%zu items";
 
+/* game panel: Patches tab (Mac) */
+"%zu patches are for other versions." = "%zu patches are for other versions.";
+
 /* game page: under Ask for Support */
 "%zu patches are not for this version. Opens a GitHub issue with the game, its title ID and version, and those patches' names; nothing else." = "%zu patches are not for this version. Opens a GitHub issue with the game, its title ID and version, and those patches' names; nothing else.";
 
@@ -344,6 +347,9 @@
 
 /* In-game menu: System Link card */
 "1 other player, not connected yet" = "1 other player, not connected yet";
+
+/* game panel: Patches tab (Mac) */
+"1 patch is for another version." = "1 patch is for another version.";
 
 /* game page: under Ask for Support */
 "1 patch is not for this version. Opens a GitHub issue with the game, its title ID and version, and that patch's name; nothing else." = "1 patch is not for this version. Opens a GitHub issue with the game, its title ID and version, and that patch's name; nothing else.";
@@ -1057,6 +1063,9 @@
 /* Profile page: alert message */
 "Check your connection and try again." = "Check your connection and try again.";
 
+/* game panel: Patches tab (Mac); shown before the game's first run, when its version isn't known yet */
+"Checked against your copy when the game starts." = "Checked against your copy when the game starts.";
+
 /* settings hub view controller: label text */
 "Checking for Updates…" = "Checking for Updates…";
 
@@ -1196,6 +1205,9 @@
 /* storage: alert message */
 "Close the game first. Its files are in use while it runs." = "Close the game first. Its files are in use while it runs.";
 
+/* game page: accessibility value of a list hidden */
+"Closed" = "Closed";
+
 /* VoiceOver hint for the disc tray's Leave Empty button */
 "Closes the tray with no disc in the drive." = "Closes the tray with no disc in the drive.";
 
@@ -1250,7 +1262,9 @@
    system link status view controller: state */
 "Connecting…" = "Connecting…";
 
-/* content management: user-visible text */
+/* content management: user-visible text
+   Mac Library panel: tab
+   Main menu: the game panel's Content tab (Mac) */
 "Content" = "Content";
 
 /* game content view controller: message */
@@ -1410,6 +1424,9 @@
 
 /* Copy profile sheet: menu title */
 "Copy Game Saves To" = "Copy Game Saves To";
+
+/* Library game panel: more menu */
+"Copy Launch Link" = "Copy Launch Link";
 
 /* game page: more menu */
 "Copy Launch URL" = "Copy Launch URL";
@@ -1890,7 +1907,8 @@
 /* game patches view controller: accessibility value */
 "Disabled" = "Disabled";
 
-/* storage: game page row; a disc without a label */
+/* Mac Library panel: pop-up that plays a chosen disc
+   storage: game page row; a disc without a label */
 "Disc" = "Disc";
 
 /* dashboard disc tray: which disc of a game */
@@ -2276,6 +2294,9 @@
    Screen mode option: crop to fill the screen */
 "Fill" = "Fill";
 
+/* Library cover chip (Mac) */
+"Fills the screen" = "Fills the screen";
+
 /* zar conversion coordinator: label text */
 "Finalizing" = "Finalizing";
 
@@ -2311,14 +2332,26 @@
 /* external folders view controller: title */
 "Folder Unavailable" = "Folder Unavailable";
 
+/* game panel: Patches tab (Mac); %@ lists the versions a patch is for */
+"For %@" = "For %@";
+
+/* game panel: Patches tab (Mac) */
+"For another version" = "For another version";
+
 /* Display page row */
 "FPS Counter" = "FPS Counter";
 
 /* Display page row */
 "FPS Counter Position" = "FPS Counter Position";
 
+/* Mac Library panel: patch group */
+"Frame Rate" = "Frame Rate";
+
 /* Display page row */
 "Frame Rate Limit (FPS)" = "Frame Rate Limit (FPS)";
+
+/* Library cover chip (Mac) */
+"Frame rate unlocked" = "Frame rate unlocked";
 
 /* storage: section */
 "Free Up Space" = "Free Up Space";
@@ -2425,6 +2458,9 @@
 
 /* Library tile menu */
 "Game Page" = "Game Page";
+
+/* launcher overlay view: toolbar button that shows or hides the game panel (Mac) */
+"Game Panel" = "Game Panel";
 
 /* Alert title: no game running */
 "Game Required" = "Game Required";
@@ -2567,6 +2603,7 @@
 /* compat report cells: label text
    compatibility report
    In-game menu button
+   Mac Library panel: patch group
    Pause menu row
    settings hub view controller: title */
 "Graphics" = "Graphics";
@@ -2616,6 +2653,9 @@
 
 /* Value shown in the Label row of the touch control edit panel */
 "Hidden" = "Hidden";
+
+/* Main menu: hides the Library's game panel (Mac) */
+"Hide Game Panel" = "Hide Game Panel";
 
 /* Navigation bar button toggling hidden achievement details */
 "Hide Hidden" = "Hide Hidden";
@@ -3367,6 +3407,7 @@
    game page: more button
    Gamer card: VoiceOver for the ⋯ menu with Report and Block
    launcher overlay view: Continue Playing actions button
+   Mac Library panel: patch group (everything else)
    Section header in the pause menu */
 "More" = "More";
 
@@ -3609,6 +3650,9 @@
 /* game patches view controller: empty detail */
 "None of the patch files is for title ID %08X." = "None of the patch files is for title ID %08X.";
 
+/* game panel: Patches tab (Mac); %@ is the game's build or version hash */
+"None of this game's patches are for your version (%@)." = "None of this game's patches are for your version (%@).";
+
 /* Public Games: filtered state */
 "None of your games right now" = "None of your games right now";
 
@@ -3807,6 +3851,8 @@
 
 /* Friends: a friend online but in no game
    In-game menu: online game pill
+   Mac Library panel: tab
+   Main menu: the game panel's Online tab (Mac)
    Online panel: back to the list
    Profile page: status
    profile view controller: detail text
@@ -3857,7 +3903,8 @@
 /* Row title in the touch control edit panel */
 "Opacity" = "Opacity";
 
-/* NAT type: no NAT in the way of other players */
+/* game page: accessibility value of a list shown
+   NAT type: no NAT in the way of other players */
 "Open" = "Open";
 
 /* document import coordinator: title */
@@ -4010,6 +4057,9 @@
 /* NAT type explanation: open */
 "Other players can connect to you directly." = "Other players can connect to you directly.";
 
+/* game panel: Patches tab (Mac); the patches for other versions of the game; %zu is how many */
+"Other versions (%zu)" = "Other versions (%zu)";
+
 /* JIT sheet: tertiary button */
 "Other Ways to Enable JIT" = "Other Ways to Enable JIT";
 
@@ -4080,6 +4130,9 @@
 /* game patches view controller: user-visible text */
 "Patch changes are saved immediately and take effect the next time the game launches." = "Patch changes are saved immediately and take effect the next time the game launches.";
 
+/* game panel: Patches tab */
+"Patch file" = "Patch file";
+
 /* Alert title and message: patches unavailable */
 "Patch management is unavailable." = "Patch management is unavailable.";
 
@@ -4087,7 +4140,9 @@
 "Patch Not Saved" = "Patch Not Saved";
 
 /* game page: row
-   game patches view controller: title */
+   game patches view controller: title
+   Mac Library panel: tab
+   Main menu: the game panel's Patches tab (Mac) */
 "Patches" = "Patches";
 
 /* Binding name of the pause button
@@ -4164,8 +4219,15 @@
 /* System Link invite text; %1$@ is the game, %2$@ the room code */
 "Play %1$@ with me over System Link in XeniOS. Room code: %2$@" = "Play %1$@ with me over System Link in XeniOS. Room code: %2$@";
 
-/* launcher overlay view: accessibility label; %@ is the game */
+/* launcher overlay view: accessibility label; %@ is the game
+   Library: plays one disc of a game on several; %@ is the disc's name */
 "Play %@" = "Play %@";
+
+/* Mac Library panel: the disc pop-up's spoken name */
+"Play a Disc" = "Play a Disc";
+
+/* Library: plays one disc of a game on several; %u is the disc's number */
+"Play Disc %u" = "Play Disc %u";
 
 /* settings hub view controller: title */
 "Play games from Files, USB drives or network shares without copying them." = "Play games from Files, USB drives or network shares without copying them.";
@@ -4543,6 +4605,9 @@
 /* Toast; %@ is the new layout name */
 "Renamed %@." = "Renamed %@.";
 
+/* Library cover chip (Mac) */
+"Renders above 720p" = "Renders above 720p";
+
 /* system software view controller: action */
 "Replace" = "Replace";
 
@@ -4611,6 +4676,9 @@
    config view controller: title */
 "Reset Game Settings?" = "Reset Game Settings?";
 
+/* Library game panel: more menu */
+"Reset Game Settings…" = "Reset Game Settings…";
+
 /* Display page row */
 "Reset Position" = "Reset Position";
 
@@ -4619,6 +4687,9 @@
 
 /* Config recovery button: use the defaults */
 "Reset to Defaults" = "Reset to Defaults";
+
+/* Mac Library panel: patch group */
+"Resolution" = "Resolution";
 
 /* Slider label in the touch analog tuning screen */
 "Response" = "Response";
@@ -4788,7 +4859,8 @@
 "Scanning %1$lu item%2$@..." = "Scanning %1$lu item%2$@...";
 
 /* Display page row
-   Frame rate limit: the screen's own */
+   Frame rate limit: the screen's own
+   Mac Library panel: patch group (fill screen) */
 "Screen" = "Screen";
 
 /* Section header in display settings */
@@ -4911,6 +4983,8 @@
 
 /* In-game menu button
    launcher overlay view: user-visible text
+   Mac Library panel: tab
+   Main menu: the game panel's Settings tab (Mac)
    settings hub view controller: title */
 "Settings" = "Settings";
 
@@ -5040,6 +5114,9 @@
 
 /* Main menu: opens the in-game menu */
 "Show Game Menu" = "Show Game Menu";
+
+/* Main menu: shows the Library's game panel (Mac) */
+"Show Game Panel" = "Show Game Panel";
 
 /* Navigation bar button that reveals hidden achievements
    Navigation bar button toggling hidden achievement details */
@@ -6244,6 +6321,9 @@
 /* Touch control preview when nothing is mapped */
 "Unused" = "Unused";
 
+/* Library cover chip (Mac); %@ is a number */
+"Up to %@ frames a second" = "Up to %@ frames a second";
+
 /* new profile sheet: footer */
 "Up to 15 characters. Games show it to other players." = "Up to 15 characters. Games show it to other players.";
 
@@ -6321,7 +6401,8 @@
 /* system software view controller: the version games use */
 "Used for Games" = "Used for Games";
 
-/* game patches view controller: footer; %@ is the file's name */
+/* game panel: Patches tab; %@ is the file
+   game patches view controller: footer; %@ is the file's name */
 "Uses %@ from the patches folder, not the built-in file." = "Uses %@ from the patches folder, not the built-in file.";
 
 /* zar conversion coordinator: user-visible text */

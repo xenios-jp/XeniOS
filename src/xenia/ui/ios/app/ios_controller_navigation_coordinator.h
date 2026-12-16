@@ -41,6 +41,10 @@
 - (UIViewController*)controllerNavigationGameDetailController;
 - (void)controllerNavigationCloseGameDetail;
 - (void)controllerNavigationPlayGameDetail;
+// The page in the Mac Library's game panel, or nil (always nil on iPhone and iPad).
+- (UIViewController*)controllerNavigationLibraryInspectorController;
+// Moves the game panel's tabs by |delta|, wrapping.
+- (void)controllerNavigationSwitchInspectorTab:(NSInteger)delta;
 - (BOOL)controllerNavigationHasConnectedController;
 // The app's window is the one in front: presses made in another app aren't the app's.
 - (BOOL)controllerNavigationWindowInFront;

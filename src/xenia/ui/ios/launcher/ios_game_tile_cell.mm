@@ -9,6 +9,7 @@
 
 #import "xenia/ui/ios/launcher/ios_game_tile_cell.h"
 
+#import "xenia/ui/ios/launcher/ios_patch_kinds.h"
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
 
 @interface XeniaGameTileCell ()
@@ -38,9 +39,199 @@
 namespace {
 // The cover's corners, as in the mockups' grid.
 constexpr CGFloat kCoverRadius = 8.0;
+
+// A chip at the foot of a Mac's cover: 10-pt bold text or a symbol in |color|, on a dark blur with
+// a thin outline of the same colour.
+UIView* NewPatchChip(UIColor* color, NSString* text, NSString* symbol) {
+  UIVisualEffectView* chip = [[[UIVisualEffectView alloc]
+      initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]]
+      autorelease];
+  chip.translatesAutoresizingMaskIntoConstraints = NO;
+  chip.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+  chip.layer.cornerRadius = 9.0;
+  chip.layer.cornerCurve = kCACornerCurveContinuous;
+  chip.layer.borderWidth = 1.0;
+  chip.layer.borderColor = [color colorWithAlphaComponent:0.4].CGColor;
+  chip.clipsToBounds = YES;
+  UIView* mark = nil;
+  if (symbol) {
+    UIImageView* image = [[[UIImageView alloc]
+        initWithImage:[UIImage systemImageNamed:symbol
+                              withConfiguration:[UIImageSymbolConfiguration
+                                                    configurationWithPointSize:10.0
+                                                                        weight:
+                                                                            UIImageSymbolWeightBold]]]
+        autorelease];
+    image.tintColor = color;
+    image.contentMode = UIViewContentModeCenter;
+    mark = image;
+  } else {
+    UILabel* label = [[[UILabel alloc] init] autorelease];
+    label.text = text;
+    label.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightBold];
+    label.textColor = color;
+    mark = label;
+  }
+  mark.translatesAutoresizingMaskIntoConstraints = NO;
+  [chip.contentView addSubview:mark];
+  const CGFloat inset = symbol ? 5.0 : 6.0;
+  [NSLayoutConstraint activateConstraints:@[
+    [chip.heightAnchor constraintEqualToConstant:18.0],
+    [mark.leadingAnchor constraintEqualToAnchor:chip.contentView.leadingAnchor constant:inset],
+    [mark.trailingAnchor constraintEqualToAnchor:chip.contentView.trailingAnchor constant:-inset],
+    [mark.centerYAnchor constraintEqualToAnchor:chip.contentView.centerYAnchor],
+  ]];
+  return chip;
+}
 }  // namespace
 
-@implementation XeniaGameTileCell
+@implementation XeniaGameTileCell {
+  XeniaPatchChips* _patchChips;
+  UIStackView* _chipStack;
+  // The pointer's look: a light wash over the cover and a play button in a dark circle.
+  UIView* _pointerWash;
+  UIVisualEffectView* _pointerPlay;
+}
+
+- (void)playClicked:(UITapGestureRecognizer*)click {
+  if (click.state == UIGestureRecognizerStateRecognized && _playHandler) {
+    _playHandler(self);
+  }
+}
+
+- (void)dealloc {
+  [_patchChips release];
+  [_chipStack release];
+  [_pointerWash release];
+  [_pointerPlay release];
+  [_playHandler release];
+  [super dealloc];
+}
+
+- (XeniaPatchChips*)patchChips {
+  return _patchChips;
+}
+
+// Fill screen, the frame rate a patch unlocks, and HD, in that order; nothing for no patches.
+- (void)setPatchChips:(XeniaPatchChips*)chips {
+  if (chips == _patchChips) {
+    return;
+  }
+  [_patchChips release];
+  _patchChips = [chips retain];
+  for (UIView* chip in _chipStack.arrangedSubviews) {
+    [chip removeFromSuperview];
+  }
+  if (!chips || chips.empty) {
+    _chipStack.hidden = YES;
+    return;
+  }
+  if (!_chipStack) {
+    _chipStack = [[UIStackView alloc] init];
+    _chipStack.translatesAutoresizingMaskIntoConstraints = NO;
+    _chipStack.axis = UILayoutConstraintAxisHorizontal;
+    _chipStack.spacing = 4.0;
+    _chipStack.userInteractionEnabled = NO;
+    [self.cardView addSubview:_chipStack];
+    [NSLayoutConstraint activateConstraints:@[
+      [_chipStack.leadingAnchor constraintEqualToAnchor:self.cardView.leadingAnchor constant:6.0],
+      [_chipStack.bottomAnchor constraintEqualToAnchor:self.cardView.bottomAnchor constant:-6.0],
+      [_chipStack.trailingAnchor constraintLessThanOrEqualToAnchor:self.cardView.trailingAnchor
+                                                          constant:-6.0],
+    ]];
+    if (xe_host_is_mac()) {
+      // Clear of the disc count at the other corner of the foot (iPhone and iPad show the count
+      // at the top).
+      [_chipStack.trailingAnchor constraintLessThanOrEqualToAnchor:self.discBadge.leadingAnchor
+                                                          constant:-4.0]
+          .active = YES;
+    }
+  }
+  _chipStack.hidden = NO;
+  NSMutableArray<NSString*>* spoken = [NSMutableArray array];
+  if (chips.fillsScreen) {
+    [_chipStack addArrangedSubview:NewPatchChip(XeniaPatchKindColor(XeniaPatchKindScreen), nil,
+                                                @"viewfinder")];
+    [spoken addObject:NSLocalizedString(@"Fills the screen", @"Library cover chip (Mac)")];
+  }
+  if (chips.frameRate) {
+    UIColor* green = XeniaPatchKindColor(XeniaPatchKindFrameRate);
+    // An uncapped game names no rate: it goes as fast as the display shows frames.
+    const NSInteger display_rate =
+        (self.window.windowScene.screen ?: UIScreen.mainScreen).maximumFramesPerSecond;
+    NSString* rate = chips.frameRate.length ? chips.frameRate
+                     : display_rate > 0     ? [NSString stringWithFormat:@"%ld", (long)display_rate]
+                                            : nil;
+    [_chipStack addArrangedSubview:rate ? NewPatchChip(green, rate, nil)
+                                        : NewPatchChip(green, nil, @"speedometer")];
+    [spoken addObject:rate
+                          ? [NSString stringWithFormat:NSLocalizedString(
+                                                           @"Up to %@ frames a second",
+                                                           @"Library cover chip (Mac); %@ is a "
+                                                           @"number"),
+                                                       rate]
+                          : NSLocalizedString(@"Frame rate unlocked", @"Library cover chip (Mac)")];
+  }
+  if (chips.highResolution) {
+    [_chipStack addArrangedSubview:NewPatchChip(XeniaPatchKindColor(XeniaPatchKindResolution),
+                                                @"HD", nil)];
+    [spoken addObject:NSLocalizedString(@"Renders above 720p", @"Library cover chip (Mac)")];
+  }
+  _chipStack.accessibilityLabel = [spoken componentsJoinedByString:@", "];
+}
+
+- (void)setPointerOver:(BOOL)pointerOver {
+  if (_pointerOver == pointerOver) {
+    return;
+  }
+  _pointerOver = pointerOver;
+  if (pointerOver && !_pointerWash) {
+    _pointerWash = [[UIView alloc] init];
+    _pointerWash.translatesAutoresizingMaskIntoConstraints = NO;
+    _pointerWash.userInteractionEnabled = NO;
+    _pointerWash.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.18];
+    // A light disc with a dark triangle, as Music and TV show Play over art.
+    _pointerPlay = [[UIVisualEffectView alloc]
+        initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight]];
+    _pointerPlay.translatesAutoresizingMaskIntoConstraints = NO;
+    // Clicking the button plays; elsewhere on the cover the click selects.
+    [_pointerPlay addGestureRecognizer:[[[UITapGestureRecognizer alloc]
+                                           initWithTarget:self
+                                                   action:@selector(playClicked:)] autorelease]];
+    _pointerPlay.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.78];
+    _pointerPlay.layer.cornerRadius = 26.0;
+    _pointerPlay.layer.cornerCurve = kCACornerCurveCircular;
+    _pointerPlay.clipsToBounds = YES;
+    UIImageView* play = [[[UIImageView alloc]
+        initWithImage:[UIImage systemImageNamed:@"play.fill"
+                              withConfiguration:[UIImageSymbolConfiguration
+                                                    configurationWithPointSize:20.0
+                                                                        weight:
+                                                                            UIImageSymbolWeightBold]]]
+        autorelease];
+    play.tintColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+    play.translatesAutoresizingMaskIntoConstraints = NO;
+    [_pointerPlay.contentView addSubview:play];
+    [self.cardView insertSubview:_pointerWash aboveSubview:self.iconView];
+    [self.cardView addSubview:_pointerPlay];
+    [NSLayoutConstraint activateConstraints:@[
+      [_pointerWash.topAnchor constraintEqualToAnchor:self.cardView.topAnchor],
+      [_pointerWash.leadingAnchor constraintEqualToAnchor:self.cardView.leadingAnchor],
+      [_pointerWash.trailingAnchor constraintEqualToAnchor:self.cardView.trailingAnchor],
+      [_pointerWash.bottomAnchor constraintEqualToAnchor:self.cardView.bottomAnchor],
+      [_pointerPlay.widthAnchor constraintEqualToConstant:52.0],
+      [_pointerPlay.heightAnchor constraintEqualToConstant:52.0],
+      [_pointerPlay.centerXAnchor constraintEqualToAnchor:self.cardView.centerXAnchor],
+      [_pointerPlay.centerYAnchor constraintEqualToAnchor:self.cardView.centerYAnchor],
+      // The triangle's weight sits left of its box; two points right reads as centred.
+      [play.centerXAnchor constraintEqualToAnchor:_pointerPlay.contentView.centerXAnchor
+                                         constant:2.0],
+      [play.centerYAnchor constraintEqualToAnchor:_pointerPlay.contentView.centerYAnchor],
+    ]];
+  }
+  _pointerWash.hidden = !pointerOver;
+  _pointerPlay.hidden = !pointerOver;
+}
 
 - (instancetype)initWithFrame:(CGRect)frame {
   self = [super initWithFrame:frame];
@@ -201,10 +392,27 @@ constexpr CGFloat kCoverRadius = 8.0;
     [self.metadataStackView.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor],
     [self.metadataStackView.trailingAnchor
         constraintLessThanOrEqualToAnchor:self.contentView.trailingAnchor],
-    [self.discBadge.topAnchor constraintEqualToAnchor:self.cardView.topAnchor constant:6.0],
     [self.discBadge.trailingAnchor constraintEqualToAnchor:self.cardView.trailingAnchor
                                                   constant:-6.0],
   ]];
+  if (xe_host_is_mac()) {
+    // A Mac's covers keep their top band clear: the count sits at the foot, across from the
+    // patch chips and in their style.
+    self.discBadge.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightBold];
+    self.discBadge.padding = UIEdgeInsetsMake(2.0, 6.0, 2.0, 6.0);
+    self.discBadge.layer.cornerRadius = 9.0;
+    self.discBadge.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
+    self.discBadge.layer.borderWidth = 1.0;
+    self.discBadge.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.3].CGColor;
+    [NSLayoutConstraint activateConstraints:@[
+      [self.discBadge.bottomAnchor constraintEqualToAnchor:self.cardView.bottomAnchor
+                                                  constant:-6.0],
+      [self.discBadge.heightAnchor constraintEqualToConstant:18.0],
+    ]];
+  } else {
+    [self.discBadge.topAnchor constraintEqualToAnchor:self.cardView.topAnchor constant:6.0].active =
+        YES;
+  }
   return self;
 }
 
@@ -236,6 +444,8 @@ constexpr CGFloat kCoverRadius = 8.0;
   self.accessibilityValue = nil;
   self.representedTitleId = 0;
   _controllerFocused = NO;
+  self.patchChips = nil;
+  self.pointerOver = NO;
   // Setting _controllerFocused directly bypassed -setControllerFocused:, so
   // request the configuration pass by hand to keep recycled cells looking
   // identical to fresh ones.

@@ -10,6 +10,7 @@
 #import "xenia/ui/ios/launcher/ios_game_actions_view_controller.h"
 
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,6 +22,7 @@
 #import "xenia/ui/ios/launcher/ios_game_art.h"
 #import "xenia/ui/ios/launcher/ios_game_content_view_controller.h"
 #import "xenia/ui/ios/launcher/ios_game_patches_view_controller.h"
+#import "xenia/ui/ios/launcher/ios_patch_kinds.h"
 #import "xenia/ui/ios/launcher/ios_system_link_view_controller.h"
 #import "xenia/ui/ios/launcher/ios_zar_conversion_coordinator.h"
 #import "xenia/ui/ios/shared/ios_art_wash.h"
@@ -79,6 +81,9 @@ UIButton* NewGlassCircle(NSString* symbol, CGFloat side, NSString* label) {
 
 }  // namespace
 
+NSNotificationName const XeniaGamePatchesDidChangeNotification =
+    @"XeniaGamePatchesDidChangeNotification";
+
 // What a row under a heading is.
 typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   XeniaGameRowChildKindInfo,    // reads only
@@ -101,6 +106,8 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
 @property(nonatomic, assign) BOOL opensLink;
 // A tap copies what it shows (its handler does), so it has a copy symbol.
 @property(nonatomic, assign) BOOL copies;
+// A tap opens or closes rows under it, where it is (|on|: open), so it has a chevron that turns.
+@property(nonatomic, assign) BOOL opensInPlace;
 // A tap, or a switch flipped (|on| is already the new state).
 @property(nonatomic, copy) void (^handler)(XeniaGameRowChild* child, UIView* source);
 // Swiping it away: the swipe action's title and what it does.
@@ -182,6 +189,13 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   NSArray<XeniaIOSZarConversionChoice*>* conversion_choices_;
   BOOL conversion_loading_;
   NSString* delete_title_;
+  XeniaGamePagePart page_part_;
+  // A panel's Patches tab: its groups, each @{title, color, rows}; the title and colour may be
+  // missing. The patches load off the main thread there, the newest load wins.
+  NSArray<NSDictionary*>* panel_sections_;
+  // The Patches tab's list of patches for other versions of the game is open.
+  BOOL panel_others_open_;
+  uint64_t patches_generation_;
 }
 
 @synthesize actionHandler = action_handler_;
@@ -192,6 +206,7 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
 @synthesize discLabels = disc_labels_;
 @synthesize discDetails = disc_details_;
 @synthesize discHandler = disc_handler_;
+@synthesize partReadyHandler = part_ready_handler_;
 @synthesize contentHost = content_host_;
 @synthesize compatibilityStatus = compatibility_status_;
 @synthesize compatibilityPerformance = compatibility_performance_;
@@ -199,6 +214,7 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
 @synthesize conversionChoicesLoader = conversion_choices_loader_;
 @synthesize deleteTitle = delete_title_;
 @synthesize fallbackIcon = fallback_icon_;
+@synthesize pagePart = page_part_;
 
 - (instancetype)initWithGameTitle:(NSString*)gameTitle
                           titleID:(uint32_t)titleID
@@ -228,6 +244,7 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   [disc_labels_ release];
   [disc_details_ release];
   [disc_handler_ release];
+  [part_ready_handler_ release];
   [compatibility_status_ release];
   [compatibility_performance_ release];
   [compatibility_notes_ release];
@@ -236,6 +253,7 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   [conversion_choices_ release];
   [game_title_ release];
   [delete_title_ release];
+  [panel_sections_ release];
   [fallback_icon_ release];
   [rows_ release];
   [action_handler_ release];
@@ -290,7 +308,26 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
     add(XeniaIOSGameActionConvertToZar,
         NSLocalizedString(@"Convert to ZAR", @"game page: row"), @"archivebox");
   }
-  return values;
+  if (page_part_ == XeniaGamePagePartAll) {
+    return values;
+  }
+  // A panel's tab keeps its own headings: Content the game's files, Online the room and how
+  // well it runs. Patches has none; its switches are the rows.
+  NSMutableArray<NSValue*>* part = [NSMutableArray array];
+  for (NSValue* value in values) {
+    XeniaIOSGameActionRow row = {};
+    [value getValue:&row];
+    const BOOL content = row.action == XeniaIOSGameActionManageContent ||
+                         row.action == XeniaIOSGameActionLaunchDisc ||
+                         row.action == XeniaIOSGameActionConvertToZar;
+    const BOOL online = row.action == XeniaIOSGameActionSystemLink ||
+                        row.action == XeniaIOSGameActionCompatibility;
+    if ((page_part_ == XeniaGamePagePartContent && content) ||
+        (page_part_ == XeniaGamePagePartOnline && online)) {
+      [part addObject:value];
+    }
+  }
+  return part;
 }
 
 - (void)viewDidLoad {
@@ -299,7 +336,11 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   self.view.backgroundColor = [XeniaTheme bgPrimary];
   rows_ = [[self buildRows] retain];
 
-  table_view_ = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStylePlain];
+  // A panel's tab shows its rows in groups, as a Mac form does.
+  table_view_ = [[UITableView alloc]
+      initWithFrame:self.view.bounds
+              style:page_part_ != XeniaGamePagePartAll ? UITableViewStyleInsetGrouped
+                                                       : UITableViewStylePlain];
   table_view_.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
   table_view_.dataSource = self;
   table_view_.delegate = self;
@@ -323,12 +364,23 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
              selector:@selector(systemLinkChanged:)
                  name:XeniaIOSSystemLinkOnlineDidChangeNotification
                object:nil];
-  // The headings say what they're set to, so what they need loads now.
-  if (supports_patches_ && app_context_) {
+  // The headings say what they're set to, so what they need loads now. A panel's tab loads only
+  // what it shows, and its patches off the main thread: it is made again for every game picked.
+  if (page_part_ == XeniaGamePagePartPatches) {
+    [self loadPanelPatches];
+  } else if (page_part_ != XeniaGamePagePartAll) {
+    [self partReady];
+  } else if (supports_patches_ && app_context_ && page_part_ == XeniaGamePagePartAll) {
     [self loadPatches];
   }
-  if (supports_manage_content_) {
+  if (supports_manage_content_ && page_part_ != XeniaGamePagePartPatches &&
+      page_part_ != XeniaGamePagePartOnline) {
     [self contentChanged:nil];
+  }
+  if (page_part_ != XeniaGamePagePartAll) {
+    table_view_.separatorColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    table_view_.sectionHeaderTopPadding = 0.0;
+    table_view_.contentInset = UIEdgeInsetsMake(0.0, 0.0, 12.0, 0.0);
   }
   if (shows_rows_only_) {
     self.view.backgroundColor = [UIColor clearColor];
@@ -387,9 +439,12 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
 
 - (void)viewWillAppear:(BOOL)animated {
   [super viewWillAppear:animated];
-  [self.navigationController setNavigationBarHidden:YES animated:animated];
+  // A part in the Mac Library's panel is a child of the Library, whose toolbar stays.
+  if (page_part_ == XeniaGamePagePartAll) {
+    [self.navigationController setNavigationBarHidden:YES animated:animated];
+  }
   // Another page may have changed the patches while this one was under it.
-  if (patches_loaded_) {
+  if (patches_loaded_ && page_part_ == XeniaGamePagePartAll) {
     [self loadPatches];
     [self refreshChildrenForAction:XeniaIOSGameActionPatches];
   }
@@ -698,17 +753,20 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
   const UIEdgeInsets safe = self.view.safeAreaInsets;
   if (shows_rows_only_) {
     table_view_.frame = self.view.bounds;
+    // A part in a Mac Library's panel sits right under the panel's tabs: a short fade, and its
+    // first group starts below it, about 12 pt under the tabs.
+    const BOOL part = page_part_ != XeniaGamePagePartAll;
     // Rows fade out as they scroll up under the Library's header, as its covers do.
     CAGradientLayer* fade = [CAGradientLayer layer];
     fade.frame = self.view.bounds;
     fade.colors = @[ (id)UIColor.clearColor.CGColor, (id)UIColor.blackColor.CGColor ];
-    fade.locations = @[ @0.0, @(16.0 / MAX(size.height, 1.0)) ];
+    fade.locations = @[ @0.0, @((part ? 6.0 : 16.0) / MAX(size.height, 1.0)) ];
     UIView* mask = [[[UIView alloc] initWithFrame:self.view.bounds] autorelease];
     [mask.layer addSublayer:fade];
     self.view.maskView = mask;
     // Beside the art the rows start at the top of the screen, so the first one starts below the
     // fade rather than in it.
-    const CGFloat top = size.width > size.height ? 16.0 : 0.0;
+    const CGFloat top = part ? 4.0 : (size.width > size.height ? 16.0 : 0.0);
     const BOOL at_top = table_view_.contentOffset.y <= -table_view_.contentInset.top + 1.0;
     table_view_.contentInset = UIEdgeInsetsMake(top, 0.0, safe.bottom + 16.0, 0.0);
     if (at_top) {
@@ -848,13 +906,56 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
 }
 
 - (void)loadPatches {
+  [self applyPatchFiles:app_context_ && title_id_ ? app_context_->ListPatchFiles(title_id_)
+                                                  : std::vector<xe::ui::IOSPatchFileSummary>()];
+}
+
+// A panel's patches: read off the main thread (a game's file can be thousands of lines), shown
+// when they arrive unless a newer read started.
+- (void)loadPanelPatches {
+  if (!supports_patches_ || !app_context_ || !title_id_) {
+    [self applyPatchFiles:std::vector<xe::ui::IOSPatchFileSummary>()];
+    [self refreshPanelPatches];
+    [self partReady];
+    return;
+  }
+  const uint64_t generation = ++patches_generation_;
+  xe::ui::IOSWindowedAppContext* context = app_context_;
+  const uint32_t title_id = title_id_;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    auto files = std::make_shared<std::vector<xe::ui::IOSPatchFileSummary>>(
+        context->ListPatchFiles(title_id));
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (generation == patches_generation_) {
+        [self applyPatchFiles:*files];
+        [self refreshPanelPatches];
+        [self partReady];
+      }
+    });
+  });
+}
+
+// Tells the host once, after this run of the main queue: the rows are in by then.
+- (void)partReady {
+  void (^handler)(void) = part_ready_handler_;
+  if (!handler) {
+    return;
+  }
+  part_ready_handler_ = nil;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    handler();
+  });
+  [handler autorelease];
+}
+
+- (void)applyPatchFiles:(const std::vector<xe::ui::IOSPatchFileSummary>&)files {
   patches_.clear();
   module_hash_ = 0;
   build_.clear();
   patch_title_name_.clear();
   unavailable_.clear();
-  if (app_context_ && title_id_) {
-    for (const auto& file : app_context_->ListPatchFiles(title_id_)) {
+  {
+    for (const auto& file : files) {
       if (!module_hash_ && file.module_hash) {
         module_hash_ = file.module_hash;
         build_ = file.build;
@@ -947,10 +1048,18 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
+  if (page_part_ == XeniaGamePagePartPatches) {
+    return NSInteger(panel_sections_.count);
+  }
   return 1;
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
+  if (page_part_ == XeniaGamePagePartPatches) {
+    return section < NSInteger(panel_sections_.count)
+               ? NSInteger([panel_sections_[section][@"rows"] count])
+               : 0;
+  }
   NSInteger count = NSInteger(rows_.count);
   for (NSArray* children in shown_children_.allValues) {
     count += NSInteger(children.count);
@@ -985,6 +1094,10 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
 // The symbol sits on the page's leading edge and the chevron on its trailing one, both clear of
 // the sensor housing in landscape.
 - (void)applyMarginsToCell:(UITableViewCell*)cell {
+  if (page_part_ != XeniaGamePagePartAll) {
+    [self applyPanelMarginsToCell:cell];
+    return;
+  }
   const UIEdgeInsets safe = table_view_.safeAreaInsets;
   cell.insetsLayoutMarginsFromSafeArea = NO;
   cell.preservesSuperviewLayoutMargins = NO;
@@ -1001,6 +1114,36 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
         vertical, kMargin - 4.0 + (child ? kSymbolWidth + kSymbolPadding : 0.0), vertical, 0.0);
     cell.contentConfiguration = content;
   }
+}
+
+// A panel's rows on the Mac form's metrics (ios_mac_form.h): rows under a heading start where
+// its title does, past the symbol's slot.
+- (void)applyPanelMarginsToCell:(UITableViewCell*)cell {
+  cell.insetsLayoutMarginsFromSafeArea = NO;
+  cell.preservesSuperviewLayoutMargins = NO;
+  cell.layoutMargins = UIEdgeInsetsMake(0.0, kXEMacFormRowInset, 0.0, kXEMacFormRowInset);
+  UIListContentConfiguration* content = (UIListContentConfiguration*)cell.contentConfiguration;
+  if (![content isKindOfClass:[UIListContentConfiguration class]]) {
+    return;
+  }
+  content = [[content copy] autorelease];
+  const BOOL child = [cell.reuseIdentifier isEqualToString:kChildCellIdentifier];
+  const BOOL under_heading = child && page_part_ != XeniaGamePagePartPatches;
+  const CGFloat vertical = child ? 8.0 : kXEMacFormRowPadding;
+  // A configuration's margins are from the cell's edge, not its layout margins: the row's inset
+  // is in them, and the separator starts where the text does, as in System Settings.
+  const CGFloat leading =
+      kXEMacFormRowInset + (under_heading ? kXEMacFormIconSize + kXEMacFormIconTextGap : 0.0);
+  content.directionalLayoutMargins =
+      NSDirectionalEdgeInsetsMake(vertical, leading, vertical, kXEMacFormRowInset);
+  cell.separatorInset = UIEdgeInsetsMake(
+      0.0, child ? leading : kXEMacFormRowInset + kXEMacFormIconSize + kXEMacFormIconTextGap, 0.0,
+      kXEMacFormRowInset);
+  if (!child) {
+    content.imageToTextPadding = kXEMacFormIconTextGap;
+    content.imageProperties.reservedLayoutSize = CGSizeMake(kXEMacFormIconSize, 0.0);
+  }
+  cell.contentConfiguration = content;
 }
 
 // What a heading says on its trailing side: "2 On", "Playable", "Public Lobby".
@@ -1155,21 +1298,7 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
         [children addObjectsFromArray:[self versionChildren]];
       }
       for (size_t i = 0; i < patches_.size(); ++i) {
-        const auto& patch = patches_[i].second;
-        // Only what went wrong; "Applied" under every switch that is on says nothing new.
-        NSString* state = patch.apply_status == "applied" ? nil : XeniaPatchStateText(patch);
-        NSString* detail = patch.description.empty() ? nil : ToNSString(patch.description);
-        if (state) {
-          detail = detail ? [NSString stringWithFormat:@"%@\n%@", state, detail] : state;
-        }
-        XeniaGameRowChild* child = [self newChild:XeniaGameRowChildKindSwitch
-                                            title:XeniaPatchDisplayName(patch)
-                                           detail:detail];
-        child.on = patch.is_enabled;
-        child.handler = ^(XeniaGameRowChild* toggled, UIView* __unused source) {
-          [unsafe_self setPatch:i enabled:toggled.on];
-        };
-        [children addObject:child];
+        [children addObject:[self patchChildAtIndex:i]];
       }
     } break;
     case XeniaIOSGameActionManageContent: {
@@ -1255,6 +1384,309 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
       break;
   }
   return children;
+}
+
+// A patch's switch, with what went wrong with it and its description under it.
+- (XeniaGameRowChild*)patchChildAtIndex:(size_t)i {
+  __unsafe_unretained XeniaIOSGameActionsViewController* unsafe_self = self;
+  const auto& patch = patches_[i].second;
+  // Only what went wrong; "Applied" under every switch that is on says nothing new.
+  NSString* state = patch.apply_status == "applied" ? nil : XeniaPatchStateText(patch);
+  NSString* detail = patch.description.empty() ? nil : ToNSString(patch.description);
+  if (state) {
+    detail = detail ? [NSString stringWithFormat:@"%@\n%@", state, detail] : state;
+  }
+  XeniaGameRowChild* child = [self newChild:XeniaGameRowChildKindSwitch
+                                      title:XeniaPatchDisplayName(patch)
+                                     detail:detail];
+  child.on = patch.is_enabled;
+  child.handler = ^(XeniaGameRowChild* toggled, UIView* __unused source) {
+    [unsafe_self setPatch:i enabled:toggled.on];
+  };
+  return child;
+}
+
+#pragma mark - A Mac panel's Patches tab
+
+// The builds a patch is for, as the file names them ("tu10, tu26"), or nil for every build.
+static NSString* XeniaPatchBuildsText(const xe::ui::IOSPatchEntrySummary& patch) {
+  if (patch.builds.empty()) {
+    return nil;
+  }
+  NSMutableArray<NSString*>* names = [NSMutableArray array];
+  for (const std::string& build : patch.builds) {
+    [names addObject:ToNSString(build)];
+  }
+  return [names componentsJoinedByString:@", "];
+}
+
+// The switches for the game's version in groups by what they do (ios_patch_kinds.h), in the
+// chips' order; the patches for other versions under one row that opens in place; then the
+// game's version. Before the game's first run its version isn't known: every patch shows, and
+// those for named versions are in a group per version when there is more than one. Before the
+// patches have loaded, no groups.
+- (NSArray<NSDictionary*>*)newPanelSections {
+  NSMutableArray<NSDictionary*>* sections = [NSMutableArray array];
+  if (!patches_loaded_) {
+    return sections;
+  }
+  if (patches_.empty()) {
+    [sections addObject:@{@"rows" : [self childrenForAction:XeniaIOSGameActionPatches]}];
+    return sections;
+  }
+  // As the patcher sorts them when the game loads (XeniaPatchMatchVersion).
+  std::vector<size_t> applicable;
+  std::vector<size_t> others;
+  // The versions the patches name while the game's isn't known, in the file's order.
+  NSMutableOrderedSet<NSString*>* versions = [NSMutableOrderedSet orderedSet];
+  for (size_t i = 0; i < patches_.size(); ++i) {
+    switch (XeniaPatchMatchVersion(patches_[i].second, module_hash_, build_)) {
+      case XeniaPatchVersionMatch::kApplies:
+        applicable.push_back(i);
+        break;
+      case XeniaPatchVersionMatch::kVersionUnknown:
+        applicable.push_back(i);
+        [versions addObject:XeniaPatchBuildsText(patches_[i].second)];
+        break;
+      case XeniaPatchVersionMatch::kOtherVersion:
+        others.push_back(i);
+        break;
+    }
+  }
+  const BOOL by_version = versions.count > 1;
+  if (!module_hash_) {
+    [sections addObject:@{
+      @"rows" : @[ [self newChild:XeniaGameRowChildKindInfo
+                            title:NSLocalizedString(
+                                      @"Checked against your copy when the game starts.",
+                                      @"game panel: Patches tab (Mac); shown before the game's "
+                                      @"first run, when its version isn't known yet")
+                           detail:nil] ]
+    }];
+  }
+  // A name the list would show twice gets what tells the entries apart: their builds, else
+  // which of them it is.
+  NSCountedSet* names = [[[NSCountedSet alloc] init] autorelease];
+  for (size_t i : applicable) {
+    if (!by_version || patches_[i].second.builds.empty()) {
+      [names addObject:XeniaPatchDisplayName(patches_[i].second)];
+    }
+  }
+  NSMutableDictionary<NSString*, NSNumber*>* seen = [NSMutableDictionary dictionary];
+  NSString* version = build_.empty()
+                          ? [NSString stringWithFormat:@"%016llX",
+                                                       static_cast<unsigned long long>(module_hash_)]
+                          : ToNSString(build_);
+  if (applicable.empty()) {
+    XeniaGameRowChild* none = [self
+        newChild:XeniaGameRowChildKindInfo
+           title:[NSString stringWithFormat:NSLocalizedString(
+                                                @"None of this game's patches are for your "
+                                                @"version (%@).",
+                                                @"game panel: Patches tab (Mac); %@ is the "
+                                                @"game's build or version hash"),
+                                            version]
+          detail:others.size() == 1
+                     ? NSLocalizedString(@"1 patch is for another version.",
+                                         @"game panel: Patches tab (Mac)")
+                     : [NSString stringWithFormat:NSLocalizedString(
+                                                      @"%zu patches are for other versions.",
+                                                      @"game panel: Patches tab (Mac)"),
+                                                  others.size()]];
+    [sections addObject:@{@"rows" : @[ none ]}];
+  }
+  for (XeniaPatchKind kind : {XeniaPatchKindScreen, XeniaPatchKindFrameRate,
+                              XeniaPatchKindResolution, XeniaPatchKindGraphics,
+                              XeniaPatchKindOther}) {
+    NSMutableArray<XeniaGameRowChild*>* rows = [NSMutableArray array];
+    for (size_t i : applicable) {
+      const auto& patch = patches_[i].second;
+      if (XeniaPatchKindOf(patch) != kind || (by_version && !patch.builds.empty())) {
+        continue;
+      }
+      XeniaGameRowChild* child = [self patchChildAtIndex:i];
+      if ([names countForObject:child.title] > 1) {
+        const NSInteger nth = [seen[child.title] integerValue] + 1;
+        seen[child.title] = @(nth);
+        NSString* builds = XeniaPatchBuildsText(patch);
+        child.title = [NSString stringWithFormat:@"%@ (%@)", child.title,
+                                                 builds ?: [NSString stringWithFormat:@"%ld",
+                                                                                      (long)nth]];
+      }
+      [rows addObject:child];
+    }
+    if (!rows.count) {
+      continue;
+    }
+    NSMutableDictionary* section = [NSMutableDictionary dictionary];
+    section[@"rows"] = rows;
+    section[@"title"] = XeniaPatchKindTitle(kind);
+    if (UIColor* color = XeniaPatchKindColor(kind)) {
+      section[@"color"] = color;
+    }
+    [sections addObject:section];
+  }
+  // One group per version, its patches in the kinds' order.
+  for (NSString* version_name in by_version ? versions : nil) {
+    NSMutableArray<XeniaGameRowChild*>* rows = [NSMutableArray array];
+    for (XeniaPatchKind kind : {XeniaPatchKindScreen, XeniaPatchKindFrameRate,
+                                XeniaPatchKindResolution, XeniaPatchKindGraphics,
+                                XeniaPatchKindOther}) {
+      for (size_t i : applicable) {
+        const auto& patch = patches_[i].second;
+        if (XeniaPatchKindOf(patch) == kind &&
+            [XeniaPatchBuildsText(patch) isEqualToString:version_name]) {
+          [rows addObject:[self patchChildAtIndex:i]];
+        }
+      }
+    }
+    [sections addObject:@{
+      @"rows" : rows,
+      @"title" : [NSString stringWithFormat:NSLocalizedString(
+                                                @"For %@",
+                                                @"game panel: Patches tab (Mac); %@ lists the "
+                                                @"versions a patch is for"),
+                                            version_name]
+    }];
+  }
+  if (!others.empty()) {
+    __unsafe_unretained XeniaIOSGameActionsViewController* unsafe_self = self;
+    NSMutableArray<XeniaGameRowChild*>* rows = [NSMutableArray array];
+    XeniaGameRowChild* heading = [self
+        newChild:XeniaGameRowChildKindItem
+           title:[NSString stringWithFormat:NSLocalizedString(
+                                                @"Other versions (%zu)",
+                                                @"game panel: Patches tab (Mac); the patches "
+                                                @"for other versions of the game; %zu is how "
+                                                @"many"),
+                                            others.size()]
+          detail:nil];
+    heading.opensInPlace = YES;
+    heading.on = panel_others_open_;
+    heading.handler = ^(XeniaGameRowChild* __unused child, UIView* __unused source) {
+      unsafe_self->panel_others_open_ = !unsafe_self->panel_others_open_;
+      [unsafe_self refreshPanelPatches];
+    };
+    [rows addObject:heading];
+    if (panel_others_open_) {
+      // Read only: what each is and the versions it is for.
+      for (size_t i : others) {
+        const auto& patch = patches_[i].second;
+        NSString* builds = XeniaPatchBuildsText(patch);
+        [rows addObject:[self newChild:XeniaGameRowChildKindInfo
+                                 title:XeniaPatchDisplayName(patch)
+                                detail:builds ? [NSString stringWithFormat:NSLocalizedString(
+                                                                               @"For %@",
+                                                                               @"game panel: "
+                                                                               @"Patches tab "
+                                                                               @"(Mac); %@ "
+                                                                               @"lists the "
+                                                                               @"versions a "
+                                                                               @"patch is for"),
+                                                                           builds]
+                                              : NSLocalizedString(
+                                                    @"For another version",
+                                                    @"game panel: Patches tab (Mac)")]];
+      }
+    }
+    [sections addObject:@{@"rows" : rows}];
+  }
+  for (const auto& file : patch_files_) {
+    if (file.from_patches_folder) {
+      [sections addObject:@{
+        @"rows" : @[ [self
+            newChild:XeniaGameRowChildKindInfo
+               title:NSLocalizedString(@"Patch file", @"game panel: Patches tab")
+              detail:[NSString stringWithFormat:NSLocalizedString(
+                                                    @"Uses %@ from the patches folder, not the "
+                                                    @"built-in file.",
+                                                    @"game panel: Patches tab; %@ is the file"),
+                                                ToNSString(file.filename)]] ]
+      }];
+    }
+  }
+  if (module_hash_) {
+    [sections addObject:@{@"rows" : [self versionChildren]}];
+  }
+  return sections;
+}
+
+- (XeniaGameRowChild*)panelChildAtIndexPath:(NSIndexPath*)path {
+  if (path.section >= NSInteger(panel_sections_.count)) {
+    return nil;
+  }
+  NSArray<XeniaGameRowChild*>* rows = panel_sections_[path.section][@"rows"];
+  return path.row < NSInteger(rows.count) ? rows[path.row] : nil;
+}
+
+// The groups again after a load or a switch: in place when they keep their shape, so a switch
+// isn't cut short.
+- (void)refreshPanelPatches {
+  NSArray<NSDictionary*>* sections = [self newPanelSections];
+  BOOL same = panel_sections_.count == sections.count;
+  for (NSUInteger i = 0; same && i < sections.count; ++i) {
+    same = [panel_sections_[i][@"rows"] count] == [sections[i][@"rows"] count];
+  }
+  // Held until the event ends: a switch's handler may be running this refresh.
+  [[panel_sections_ retain] autorelease];
+  [panel_sections_ release];
+  panel_sections_ = [sections retain];
+  if (!table_view_) {
+    return;
+  }
+  if (!same) {
+    [table_view_ reloadData];
+    return;
+  }
+  for (UITableViewCell* cell in table_view_.visibleCells) {
+    NSIndexPath* path = [table_view_ indexPathForCell:cell];
+    XeniaGameRowChild* child = path ? [self panelChildAtIndexPath:path] : nil;
+    if (child) {
+      [self configureChildCell:cell child:child];
+      [self applyMarginsToCell:cell];
+    }
+  }
+}
+
+- (UIView*)tableView:(UITableView*)tableView viewForHeaderInSection:(NSInteger)section {
+  if (page_part_ != XeniaGamePagePartPatches || section >= NSInteger(panel_sections_.count)) {
+    return nil;
+  }
+  NSString* title = panel_sections_[section][@"title"];
+  if (!title) {
+    return nil;
+  }
+  // A group's title, small and in capitals, in its chip's colour.
+  UIView* header = [[[UIView alloc] init] autorelease];
+  UILabel* label = [[[UILabel alloc] init] autorelease];
+  label.translatesAutoresizingMaskIntoConstraints = NO;
+  label.attributedText = [[[NSAttributedString alloc]
+      initWithString:[title uppercaseStringWithLocale:[NSLocale currentLocale]]
+          attributes:@{NSKernAttributeName : @0.3}] autorelease];
+  label.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
+  label.textColor = panel_sections_[section][@"color"] ?: [XeniaTheme textSecondary];
+  label.accessibilityTraits = UIAccessibilityTraitHeader;
+  [header addSubview:label];
+  [NSLayoutConstraint activateConstraints:@[
+    [label.leadingAnchor constraintEqualToAnchor:header.layoutMarginsGuide.leadingAnchor
+                                        constant:4.0],
+    [label.bottomAnchor constraintEqualToAnchor:header.bottomAnchor constant:-6.0],
+  ]];
+  return header;
+}
+
+- (CGFloat)tableView:(UITableView*)tableView heightForHeaderInSection:(NSInteger)section {
+  if (page_part_ == XeniaGamePagePartAll) {
+    return UITableViewAutomaticDimension;
+  }
+  const BOOL titled = page_part_ == XeniaGamePagePartPatches &&
+                      section < NSInteger(panel_sections_.count) &&
+                      panel_sections_[section][@"title"] != nil;
+  return titled ? 26.0 : (section == 0 ? 4.0 : 14.0);
+}
+
+- (CGFloat)tableView:(UITableView*)tableView heightForFooterInSection:(NSInteger)section {
+  return page_part_ == XeniaGamePagePartAll ? UITableViewAutomaticDimension : 4.0;
 }
 
 // The room choices from the System Link sheet: the public lobby or a private room.
@@ -1396,6 +1828,16 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
   if (child.opensPage) {
     cell.accessoryView = [self newChevron];
   }
+  if (child.opensInPlace) {
+    UIImageView* chevron = [self newChevron];
+    chevron.transform = child.on ? CGAffineTransformMakeRotation(M_PI_2) : CGAffineTransformIdentity;
+    cell.accessoryView = chevron;
+    cell.accessibilityValue =
+        child.on ? NSLocalizedString(@"Open", @"game page: accessibility value of a list shown")
+                 : NSLocalizedString(@"Closed", @"game page: accessibility value of a list hidden");
+  } else {
+    cell.accessibilityValue = nil;
+  }
   if (child.opensLink) {
     UIImageView* arrow = [[[UIImageView alloc]
         initWithImage:[UIImage systemImageNamed:@"arrow.up.right"]] autorelease];
@@ -1437,6 +1879,9 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
 // size. Self-sizing gave a heading with no value, Convert to ZAR, ~30 pt more than the rest;
 // the rows under a heading still size to what they hold.
 - (CGFloat)tableView:(UITableView*)tableView heightForRowAtIndexPath:(NSIndexPath*)indexPath {
+  if (page_part_ == XeniaGamePagePartPatches) {
+    return UITableViewAutomaticDimension;
+  }
   XeniaGameRowChild* child = nil;
   [self rowForTableRow:indexPath.row child:&child];
   // A Mac's rows are the form's (ios_mac_form.h): as tall as their text and padding.
@@ -1450,9 +1895,17 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
 - (UITableViewCell*)tableView:(UITableView*)tableView
         cellForRowAtIndexPath:(NSIndexPath*)indexPath {
   XeniaGameRowChild* child = nil;
-  [self rowForTableRow:indexPath.row child:&child];
+  if (page_part_ == XeniaGamePagePartPatches) {
+    child = [self panelChildAtIndexPath:indexPath];
+  } else {
+    [self rowForTableRow:indexPath.row child:&child];
+  }
   UITableViewCell* cell = child ? [self childCell:child tableView:tableView]
                                 : [self actionCellAtIndexPath:indexPath tableView:tableView];
+  if (page_part_ != XeniaGamePagePartAll) {
+    // A panel's rows sit in groups a little lighter than the glass under them.
+    cell.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
+  }
   [self applyMarginsToCell:cell];
   [self applySeparatorToCell:cell atRow:indexPath.row];
   return cell;
@@ -1460,6 +1913,10 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
 
 // Separators go between rows only, never under the last one.
 - (void)applySeparatorToCell:(UITableViewCell*)cell atRow:(NSInteger)row {
+  // A panel's groups end their own separators.
+  if (page_part_ != XeniaGamePagePartAll) {
+    return;
+  }
   const BOOL last = row == [table_view_ numberOfRowsInSection:0] - 1;
   cell.separatorInset =
       last ? UIEdgeInsetsMake(0.0, CGRectGetWidth(table_view_.bounds) + 1000.0, 0.0, 0.0)
@@ -1663,6 +2120,12 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
 
 // What's open under a heading changed: the rows follow, in place when there are as many.
 - (void)refreshChildrenForAction:(XeniaIOSGameAction)action {
+  if (page_part_ == XeniaGamePagePartPatches) {
+    if (action == XeniaIOSGameActionPatches) {
+      [self refreshPanelPatches];
+    }
+    return;
+  }
   // Held past the swap below: the old rows (and a handler that may be running this refresh)
   // stay alive until the event ends.
   NSArray<XeniaGameRowChild*>* shown = [[[self shownChildrenForAction:action] retain] autorelease];
@@ -1719,6 +2182,8 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
                        : ToNSString(status));
   } else {
     entry.second.is_enabled = enabled;
+    [[NSNotificationCenter defaultCenter] postNotificationName:XeniaGamePatchesDidChangeNotification
+                                                        object:@(title_id_)];
   }
   // A switch that didn't save goes back.
   [self refreshChildrenForAction:XeniaIOSGameActionPatches];
@@ -1736,7 +2201,15 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
   [tableView deselectRowAtIndexPath:indexPath animated:YES];
   XeniaGameRowChild* child = nil;
-  const XeniaIOSGameActionRow row = [self rowForTableRow:indexPath.row child:&child];
+  XeniaIOSGameActionRow row = {};
+  if (page_part_ == XeniaGamePagePartPatches) {
+    child = [self panelChildAtIndexPath:indexPath];
+    if (!child) {
+      return;
+    }
+  } else {
+    row = [self rowForTableRow:indexPath.row child:&child];
+  }
   if (child) {
     UITableViewCell* cell = [tableView cellForRowAtIndexPath:indexPath];
     switch (child.kind) {
@@ -1772,7 +2245,11 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
 - (UISwipeActionsConfiguration*)tableView:(UITableView*)tableView
     trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath*)indexPath {
   XeniaGameRowChild* child = nil;
-  [self rowForTableRow:indexPath.row child:&child];
+  if (page_part_ == XeniaGamePagePartPatches) {
+    child = [self panelChildAtIndexPath:indexPath];
+  } else {
+    [self rowForTableRow:indexPath.row child:&child];
+  }
   if (!child.deleteHandler) {
     return [UISwipeActionsConfiguration configurationWithActions:@[]];
   }
@@ -1793,6 +2270,13 @@ static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
 - (BOOL)respondsToSelector:(SEL)selector {
   if (selector == @selector(tableView:contextMenuConfigurationForRowAtIndexPath:point:) &&
       !xe_host_is_mac()) {
+    return NO;
+  }
+  // Group titles and spacing are a Mac panel's; the page keeps the table's own.
+  if ((selector == @selector(tableView:viewForHeaderInSection:) ||
+       selector == @selector(tableView:heightForHeaderInSection:) ||
+       selector == @selector(tableView:heightForFooterInSection:)) &&
+      page_part_ == XeniaGamePagePartAll) {
     return NO;
   }
   return [super respondsToSelector:selector];

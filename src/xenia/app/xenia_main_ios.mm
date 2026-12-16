@@ -372,6 +372,16 @@ ui::IOSPatchFileSummary BuildIOSPatchFileSummary(const patcher::PatchSourceFile&
     // A patch that turns on by itself (aspect_auto) shows as on until the user turns it off.
     patch.is_enabled =
         (*table)["is_enabled"].value_or(false) || (*table)["aspect_auto"].value_or(false);
+    patch.fills_screen = (*table)["aspect_auto"].is_boolean();
+    patch.lifts_refresh_cap = !(*table)["refresh_cap"].value_or(true);
+    patch.extended_edram = (*table)["edram"].value_or(std::string()) == "extended";
+    if (const toml::array* builds = (*table)["builds"].as_array()) {
+      for (const toml::node& build : *builds) {
+        if (auto name = build.value<std::string>()) {
+          patch.builds.push_back(*name);
+        }
+      }
+    }
     summary.patches.push_back(std::move(patch));
   }
   return summary;
@@ -389,6 +399,9 @@ void JoinIOSPatchesOfSameName(std::vector<ui::IOSPatchFileSummary>* files) {
           }
           patch.others.emplace_back((*files)[j].filename, other.patch_index);
           patch.is_enabled |= other.is_enabled;
+          patch.fills_screen |= other.fills_screen;
+          patch.lifts_refresh_cap |= other.lifts_refresh_cap;
+          patch.extended_edram |= other.extended_edram;
           return true;
         });
       }

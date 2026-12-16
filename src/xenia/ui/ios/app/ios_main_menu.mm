@@ -194,6 +194,29 @@ void XeniaBuildMainMenu(id<UIMenuBuilder> builder) {
           completion(sort_menu ? @[ sort_menu ] : @[]);
         }];
     [builder insertChildMenu:XeniaMenuSection(@[ sort ]) atEndOfMenuForIdentifier:UIMenuView];
+    // View ▸ the Library's game panel (⌥⌘I, as an inspector) and its tabs (⌘1 to ⌘4).
+    NSArray<NSString*>* tab_titles = @[
+      NSLocalizedString(@"Patches", @"Main menu: the game panel's Patches tab (Mac)"),
+      NSLocalizedString(@"Settings", @"Main menu: the game panel's Settings tab (Mac)"),
+      NSLocalizedString(@"Content", @"Main menu: the game panel's Content tab (Mac)"),
+      NSLocalizedString(@"Online", @"Main menu: the game panel's Online tab (Mac)"),
+    ];
+    NSMutableArray<UIMenuElement*>* panel = [NSMutableArray array];
+    [panel addObject:XeniaMenuKeyCommand(
+                         NSLocalizedString(@"Hide Game Panel",
+                                           @"Main menu: hides the Library's game panel (Mac)"),
+                         @selector(toggleGamePanelCommand:), @"i",
+                         UIKeyModifierCommand | UIKeyModifierAlternate)];
+    for (NSUInteger tab = 0; tab < tab_titles.count; ++tab) {
+      [panel addObject:[UIKeyCommand commandWithTitle:tab_titles[tab]
+                                                image:nil
+                                               action:@selector(gamePanelTabCommand:)
+                                                input:[NSString stringWithFormat:@"%lu",
+                                                                                 (unsigned long)(tab + 1)]
+                                        modifierFlags:UIKeyModifierCommand
+                                         propertyList:@(tab)]];
+    }
+    [builder insertChildMenu:XeniaMenuSection(panel) atEndOfMenuForIdentifier:UIMenuView];
   }
 
   UIMenu* game = [UIMenu
@@ -285,6 +308,13 @@ void XeniaInstallMainMenu() {
       action == @selector(systemSoftwareCommand:)) {
     return [self libraryCommandsAvailable];
   }
+  if (action == @selector(toggleGamePanelCommand:)) {
+    return xe_host_is_mac() && [self libraryCommandsAvailable];
+  }
+  if (action == @selector(gamePanelTabCommand:)) {
+    return xe_host_is_mac() && [self libraryCommandsAvailable] &&
+           self.launcherOverlayView.inspectorShown;
+  }
   if (action == @selector(searchLibraryCommand:)) {
     return [self libraryCommandsAvailable] && self.launcherOverlayView.searchAvailable &&
            !self.launcherOverlayView.showsGameDetail;
@@ -335,6 +365,19 @@ void XeniaInstallMainMenu() {
                         ? NSLocalizedString(@"Resume", @"Main menu: resumes the paused game")
                         : NSLocalizedString(@"Pause", @"Main menu: pauses the game");
   }
+  if (command.action == @selector(toggleGamePanelCommand:)) {
+    command.title =
+        self.launcherOverlayView.inspectorShown
+            ? NSLocalizedString(@"Hide Game Panel",
+                                @"Main menu: hides the Library's game panel (Mac)")
+            : NSLocalizedString(@"Show Game Panel",
+                                @"Main menu: shows the Library's game panel (Mac)");
+  }
+  if (command.action == @selector(gamePanelTabCommand:)) {
+    command.state = [command.propertyList integerValue] == self.launcherOverlayView.inspectorTab
+                        ? UIMenuElementStateOn
+                        : UIMenuElementStateOff;
+  }
 }
 
 - (void)settingsCommand:(id)__unused sender {
@@ -370,6 +413,15 @@ void XeniaInstallMainMenu() {
 
 - (void)systemSoftwareCommand:(id)__unused sender {
   [self openSystemSoftware];
+}
+
+- (void)toggleGamePanelCommand:(id)__unused sender {
+  XeniaIOSLauncherOverlayView* library = self.launcherOverlayView;
+  [library setInspectorShown:!library.inspectorShown animated:YES];
+}
+
+- (void)gamePanelTabCommand:(UICommand*)sender {
+  [self.launcherOverlayView selectInspectorTab:[sender.propertyList integerValue]];
 }
 
 - (void)searchLibraryCommand:(id)__unused sender {

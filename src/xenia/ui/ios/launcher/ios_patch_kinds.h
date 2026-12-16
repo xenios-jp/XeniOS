@@ -1,0 +1,69 @@
+/**
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Copyright 2026 Ben Vanik. All rights reserved.                             *
+ * Released under the BSD license - see LICENSE in the root for more details. *
+ ******************************************************************************
+ */
+
+#ifndef XENIA_UI_IOS_LAUNCHER_IOS_PATCH_KINDS_H_
+#define XENIA_UI_IOS_LAUNCHER_IOS_PATCH_KINDS_H_
+
+#ifdef __OBJC__
+
+#import <UIKit/UIKit.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace xe {
+namespace ui {
+struct IOSPatchEntrySummary;
+struct IOSPatchFileSummary;
+}  // namespace ui
+}  // namespace xe
+
+// What a patch does, for the Mac Library: the cover chips and the panel's patch groups. The patch
+// files have no field for it; it comes from the patch's own fields (aspect_auto, refresh_cap,
+// edram) and, for files without them, its name (the names the repository's README uses).
+typedef NS_ENUM(NSInteger, XeniaPatchKind) {
+  XeniaPatchKindScreen,      // Fills the screen's shape.
+  XeniaPatchKindFrameRate,   // Unlocks the frame rate.
+  XeniaPatchKindResolution,  // Draws a larger picture.
+  XeniaPatchKindGraphics,    // Blur, filtering, shadows and other picture choices.
+  XeniaPatchKindOther,
+};
+
+XeniaPatchKind XeniaPatchKindOf(const xe::ui::IOSPatchEntrySummary& patch);
+// The group's title in the panel, and its colour (the chip's), nil for the plain ones.
+NSString* XeniaPatchKindTitle(XeniaPatchKind kind);
+UIColor* XeniaPatchKindColor(XeniaPatchKind kind);
+
+// Whether a patch is for the game's version, decided as the patcher decides it when the game
+// loads (patcher.cc, CheckPatch): a patch that names builds is for those builds only, so it is not
+// for a version the file doesn't know, nor for one not known yet (|module_hash| 0: the game hasn't
+// run). A patch that names none is for every version, unless the patcher found it doesn't apply.
+enum class XeniaPatchVersionMatch { kApplies, kOtherVersion, kVersionUnknown };
+XeniaPatchVersionMatch XeniaPatchMatchVersion(const xe::ui::IOSPatchEntrySummary& patch,
+                                              uint64_t module_hash, const std::string& build);
+// The version the game's patches were last applied to (its module hash, and its name in the
+// file's [builds], empty if the file doesn't know it); 0 if the game hasn't run.
+uint64_t XeniaPatchFilesVersion(const std::vector<xe::ui::IOSPatchFileSummary>& files,
+                                std::string* build_out);
+
+// What a game's cover chips show: the patches that are on, by kind. |frameRate| is the highest
+// rate a frame-rate patch names ("120"), an empty string when one is on but names none, nil when
+// none is on.
+@interface XeniaPatchChips : NSObject
+@property(nonatomic, assign) BOOL fillsScreen;
+@property(nonatomic, copy) NSString* frameRate;
+@property(nonatomic, assign) BOOL highResolution;
+@property(nonatomic, readonly) BOOL empty;
++ (XeniaPatchChips*)chipsForFiles:(const std::vector<xe::ui::IOSPatchFileSummary>&)files;
+@end
+
+#endif  // __OBJC__
+
+#endif  // XENIA_UI_IOS_LAUNCHER_IOS_PATCH_KINDS_H_

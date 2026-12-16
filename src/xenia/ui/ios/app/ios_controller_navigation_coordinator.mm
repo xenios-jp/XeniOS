@@ -302,6 +302,8 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   IOSFocusNodeId _lastHeaderFocus;
   // On a game's page, the button the controller is on, or NSNotFound while it's in the rows.
   NSUInteger _detailButtonFocus;
+  // The controller is in the Mac Library's game panel, not the grid.
+  BOOL _inspectorFocused;
   uint16_t _keyboardButtons;
   BOOL _keyboardNavigationUsed;
   uint32_t _nativeControllerPacketNumber;
@@ -1020,6 +1022,27 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   [self handleControllerActionsForTableController:page actions:actions];
 }
 
+// Puts the controller in the Mac game panel's page, on its first row or where it was.
+- (void)enterInspectorPage:(UIViewController*)page {
+  UITableView* table_view = PrimaryTableViewForController(page);
+  if (!table_view) {
+    return;
+  }
+  _inspectorFocused = YES;
+  [_host controllerNavigationApplyLauncherFocusEnabled:NO
+                                           focusTarget:XeniaIOSLauncherFocusTargetLibrary];
+  NSIndexPath* cursor = [_tableCursors objectForKey:table_view];
+  if (!cursor && [table_view numberOfSections] > 0 && [table_view numberOfRowsInSection:0] > 0) {
+    cursor = [NSIndexPath indexPathForRow:0 inSection:0];
+    [_tableCursors setObject:cursor forKey:table_view];
+  }
+  if (cursor) {
+    ShowCursorRing(table_view, cursor);
+    [_ringTable removeAllObjects];
+    [_ringTable addObject:table_view];
+  }
+}
+
 - (BOOL)handleLauncherControllerActions:(const xe::ui::apple::ControllerActionSet&)actions {
   if (![_host controllerNavigationLauncherVisible]) {
     return NO;
@@ -1039,6 +1062,32 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
       [_host controllerNavigationEndLauncherSearch];
     }
     return YES;
+  }
+
+  // A Mac's game panel: LB and RB change its tab; in it, B goes back to the grid.
+  UIViewController* inspector = [_host controllerNavigationLibraryInspectorController];
+  if (!inspector) {
+    _inspectorFocused = NO;
+  } else {
+    if (actions.section_prev || actions.section_next) {
+      [_host controllerNavigationSwitchInspectorTab:actions.section_next ? 1 : -1];
+      if (_inspectorFocused) {
+        [self enterInspectorPage:[_host controllerNavigationLibraryInspectorController]];
+      }
+      return YES;
+    }
+    if (_inspectorFocused) {
+      if (actions.back) {
+        _inspectorFocused = NO;
+        [[PrimaryTableViewForController(inspector) viewWithTag:kControllerCursorRingTag]
+            setHidden:YES];
+        [_host controllerNavigationApplyLauncherFocusEnabled:YES
+                                                 focusTarget:XeniaIOSLauncherFocusTargetLibrary];
+        return YES;
+      }
+      [self handleControllerActionsForTableController:inspector actions:actions];
+      return YES;
+    }
   }
 
   [self rebuildLauncherFocusGraph];
@@ -1084,6 +1133,11 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
       handled = YES;
     }
     if (actions.navigate_right) {
+      if (inspector && (next_index % columns == columns - 1 || next_index + 1 >= game_count)) {
+        // Right off the row's end goes into the game panel.
+        [self enterInspectorPage:inspector];
+        return YES;
+      }
       if (next_index + 1 < game_count) {
         next_index++;
       }

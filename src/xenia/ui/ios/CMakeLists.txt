@@ -123,6 +123,10 @@ target_sources(xenia-ui-ios PRIVATE
   launcher/ios_launcher_overlay_view.mm
   launcher/ios_library_ambient_view.h
   launcher/ios_library_ambient_view.mm
+  launcher/ios_library_inspector_view.h
+  launcher/ios_library_inspector_view.mm
+  launcher/ios_patch_kinds.h
+  launcher/ios_patch_kinds.mm
   launcher/ios_storage.h
   launcher/ios_storage.mm
   launcher/ios_storage_view_controller.h

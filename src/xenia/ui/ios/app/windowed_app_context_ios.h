@@ -91,6 +91,14 @@ struct IOSPatchEntrySummary {
   // The same patch for the title's other modules or versions (file name and
   // index), which is switched along with it.
   std::vector<std::pair<std::string, size_t>> others;
+  // What the patch is, from its file, whatever its switch says: it fits the picture to the screen
+  // (it has aspect_auto), it lets the game run past the console's rate (refresh_cap = false), it
+  // draws frames larger than the console's EDRAM holds (edram = "extended").
+  bool fills_screen = false;
+  bool lifts_refresh_cap = false;
+  bool extended_edram = false;
+  // The file's builds ([builds]) the patch is for; empty: every build.
+  std::vector<std::string> builds;
 };
 
 struct IOSPatchFileSummary {
@@ -377,6 +385,8 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   void set_patch_files_list_callback(PatchFilesListCallback callback) {
     patch_files_list_callback_ = std::move(callback);
   }
+  // False until the app has set up patch reading (ListPatchFiles returns nothing before then).
+  bool CanListPatchFiles() const { return bool(patch_files_list_callback_); }
   std::vector<IOSPatchFileSummary> ListPatchFiles(uint32_t title_id) const {
     if (!patch_files_list_callback_) {
       return {};
