@@ -465,6 +465,9 @@
    Title of the grouped achievement toast */
 "Achievements" = "Achievements";
 
+/* Main menu: achievements */
+"Achievements…" = "Achievements…";
+
 /* acknowledgements view controller: title
    settings hub view controller: title */
 "Acknowledgements" = "Acknowledgements";
@@ -528,6 +531,7 @@
    Add menu: links a folder of games (Mac)
    document import coordinator: title (Mac)
    launcher overlay view: button title (Mac)
+   Main menu: links a folder of games (Mac)
    settings hub view controller: title (Mac) */
 "Add Game Folder…" = "Add Game Folder…";
 
@@ -2333,6 +2337,7 @@
 
 /* Game library: Friends button
    In-game menu button, opens friends, party and invites
+   Main menu: the Online panel (Mac)
    Online panel title
    Online panel, VoiceOver label
    Online panel: back to the list */
@@ -2359,11 +2364,15 @@
 /* Online panel: nobody to invite */
 "Friends show up here to invite when they come online." = "Friends show up here to invite when they come online.";
 
+/* Main menu: the Online panel */
+"Friends…" = "Friends…";
+
 /* compatibility report: who sent it */
 "From" = "From";
 
 /* compat report view controller: user-visible text
    game disc view controller: title
+   Main menu: the running game
    Section header in the pause menu
    storage: game page row
    zar conversion coordinator: user-visible text */
@@ -2557,6 +2566,9 @@
    settings hub view controller: title */
 "Graphics" = "Graphics";
 
+/* Main menu: the game's graphics settings */
+"Graphics…" = "Graphics…";
+
 /* compat formatting: user-visible text */
 "Great" = "Great";
 
@@ -2644,6 +2656,9 @@
 /* Action sheet button: copies a game into the app
    Add menu: copies a game into the app */
 "Import Copy" = "Import Copy";
+
+/* Main menu: copies a game into the app */
+"Import Copy…" = "Import Copy…";
 
 /* document import coordinator: title */
 "Import Failed" = "Import Failed";
@@ -3141,7 +3156,8 @@
 /* document import coordinator: title */
 "Link Folder..." = "Link Folder...";
 
-/* external folders view controller: button */
+/* external folders view controller: button
+   Main menu: links a folder of games */
 "Link Folder…" = "Link Folder…";
 
 /* game content view controller: title */
@@ -3213,7 +3229,8 @@
 /* Achievement state for VoiceOver */
 "Locked" = "Locked";
 
-/* In-game menu button, opens the live emulator log */
+/* In-game menu button, opens the live emulator log
+   Main menu: the live emulator log */
 "Log" = "Log";
 
 /* settings hub view controller: title */
@@ -3266,7 +3283,8 @@
    Add menu: manages linked folders */
 "Manage Folders" = "Manage Folders";
 
-/* Add menu: manages linked folders (Mac) */
+/* Add menu: manages linked folders (Mac)
+   Main menu: the linked folders */
 "Manage Folders…" = "Manage Folders…";
 
 /* settings hub view controller: title */
@@ -3311,7 +3329,8 @@
 /* In-game Microphone button */
 "Mic" = "Mic";
 
-/* Microphone settings page title
+/* Main menu: voice chat input
+   Microphone settings page title
    VoiceOver label for the in-game Microphone button */
 "Microphone" = "Microphone";
 
@@ -3848,7 +3867,8 @@
 /* game compatibility cells: title */
 "Open comment" = "Open comment";
 
-/* Library tile menu: starts the Dashboard */
+/* Library tile menu: starts the Dashboard
+   Main menu: starts the Xbox 360 Dashboard */
 "Open Dashboard" = "Open Dashboard";
 
 /* compatibility report */
@@ -4069,7 +4089,8 @@
 "Patches" = "Patches";
 
 /* Binding name of the pause button
-   In-game menu button, stops the game while the menu is open */
+   In-game menu button, stops the game while the menu is open
+   Main menu: pauses the game */
 "Pause" = "Pause";
 
 /* Menu item in the Add Control menu */
@@ -4313,7 +4334,11 @@
 /* settings hub view controller: account row */
 "Profiles and account" = "Profiles and account";
 
+/* Main menu: opens the signed-in profile */
+"Profile…" = "Profile…";
+
 /* Game library: globe button
+   Main menu: Public Games page (Mac)
    Public Games: page title */
 "Public Games" = "Public Games";
 
@@ -4338,7 +4363,8 @@
 "Quit and Join" = "Quit and Join";
 
 /* In-game menu button, leaves the game
-   In-game menu: exit choice title */
+   In-game menu: exit choice title
+   Main menu: stops the game */
 "Quit Game" = "Quit Game";
 
 /* Profile import: the profile is in a running game */
@@ -4409,7 +4435,8 @@
 /* log view controller: title */
 "Refresh" = "Refresh";
 
-/* settings hub view controller: title */
+/* Main menu: scans the library again
+   settings hub view controller: title */
 "Refresh Library" = "Refresh Library";
 
 /* system software view controller: action; downloads and installs again */
@@ -4603,7 +4630,8 @@
 /* Toast; %@ is the layout name */
 "Restored %@." = "Restored %@.";
 
-/* In-game menu button */
+/* In-game menu button
+   Main menu: resumes the paused game */
 "Resume" = "Resume";
 
 /* VoiceOver label for the paused Pause button */
@@ -4792,6 +4820,9 @@
 /* dashboard disc tray: search field placeholder */
 "Search Games" = "Search Games";
 
+/* Main menu: Search */
+"Search Library" = "Search Library";
+
 /* config view controller: placeholder
    settings hub view controller: placeholder */
 "Search Settings" = "Search Settings";
@@ -4895,6 +4926,9 @@
 
 /* config view controller: user-visible text */
 "Settings Reset" = "Settings Reset";
+
+/* Main menu: opens Settings */
+"Settings…" = "Settings…";
 
 /* Alert title: shader cache clear result */
 "Shader Cache Cleared" = "Shader Cache Cleared";
@@ -5004,6 +5038,9 @@
 
 /* log view controller: option */
 "Show Frame and Thread" = "Show Frame and Thread";
+
+/* Main menu: opens the in-game menu */
+"Show Game Menu" = "Show Game Menu";
 
 /* Navigation bar button that reveals hidden achievements
    Navigation bar button toggling hidden achievement details */
@@ -5392,7 +5429,8 @@
 /* system software view controller: title */
 "System Software Installed" = "System Software Installed";
 
-/* Library tile menu: the System Software page */
+/* Library tile menu: the System Software page
+   Main menu: the System Software page */
 "System Software…" = "System Software…";
 
 /* Gamer card: a player whose privacy setting refused your request */
@@ -6523,6 +6561,9 @@
 
 /* Title of a warning message box */
 "XeniOS Warning" = "XeniOS Warning";
+
+/* Main menu: opens xenios.jp */
+"XeniOS Website" = "XeniOS Website";
 
 /* zar conversion coordinator: message */
 "XeniOS won't delete:\n%@\n\nThey are or contain folders XeniOS or you rely on. You can still convert and keep the originals." = "XeniOS won't delete:\n%@\n\nThey are or contain folders XeniOS or you rely on. You can still convert and keep the originals.";

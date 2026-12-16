@@ -28,6 +28,7 @@
 #include "xenia/ui/windowed_app.h"
 
 #import "xenia/ui/ios/app/ios_lifecycle_observer.h"
+#import "xenia/ui/ios/app/ios_main_menu.h"
 #import "xenia/ui/ios/app/ios_main_view_controller.h"
 #import "xenia/ui/ios/app/ios_main_window.h"
 #import "xenia/ui/ios/app/windowed_app_context_ios.h"
@@ -181,6 +182,7 @@ void HandleMacQuitSignals() {
           self, @selector(handleQuitAppleEvent:withReplyEvent:), 0x61657674u, 0x71756974u);
     });
   }
+  XeniaInstallMainMenu();
   // Before launching ends, as iOS requires: a closed app may be woken for it.
   xe_ios_background_refresh_register();
   xe_ios_network_status_start();

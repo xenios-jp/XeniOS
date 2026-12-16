@@ -19,6 +19,8 @@ target_sources(xenia-ui-ios PRIVATE
   app/ios_lifecycle_observer.mm
   app/ios_main_keyboard.h
   app/ios_main_keyboard.mm
+  app/ios_main_menu.h
+  app/ios_main_menu.mm
   app/ios_main_view_controller.h
   app/ios_main_view_controller.mm
   app/ios_main_view_controller_private.h
