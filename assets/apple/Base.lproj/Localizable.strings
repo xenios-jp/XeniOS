@@ -158,6 +158,9 @@
 /* game page: Convert to ZAR; %@ is the game's size */
 "%@ now. Estimating its size as a ZAR archive…" = "%@ now. Estimating its size as a ZAR archive…";
 
+/* storage: alert message (Mac); %@ is a size */
+"%@ of copies Metal left while saving shaders and temporary files older than a day. Nothing uses them." = "%@ of copies Metal left while saving shaders and temporary files older than a day. Nothing uses them.";
+
 /* storage: alert message; %@ is a size */
 "%@ of copies Metal left while saving shaders, temporary files older than a day, and files you deleted in the Files app that are still in Recently Deleted. Nothing uses them, and the deleted files can no longer be recovered." = "%@ of copies Metal left while saving shaders, temporary files older than a day, and files you deleted in the Files app that are still in Recently Deleted. Nothing uses them, and the deleted files can no longer be recovered.";
 
@@ -396,6 +399,9 @@
 
 /* storage: footer */
 "A game in a linked folder shows its size there. Linked folders on this device count in the total above. Swipe a game to delete it." = "A game in a linked folder shows its size there. Linked folders on this device count in the total above. Swipe a game to delete it.";
+
+/* storage: footer (Mac) */
+"A game in a linked folder shows its size there. Linked folders on this Mac count in the total above. Control-click a game to delete it." = "A game in a linked folder shows its size there. Linked folders on this Mac count in the total above. Control-click a game to delete it.";
 
 /* config view controller: label text */
 "A game is running. Changes take effect after you relaunch XeniOS." = "A game is running. Changes take effect after you relaunch XeniOS.";
@@ -658,6 +664,9 @@
 
 /* Delete game: button */
 "Also Delete Updates, Add-ons & Saves" = "Also Delete Updates, Add-ons & Saves";
+
+/* storage: delete selected; button */
+"Also Move Files in Linked Folders to Trash" = "Also Move Files in Linked Folders to Trash";
 
 /* Alert title: offers to enable JIT through StikDebug automatically */
 "Always Auto-Enable JIT?" = "Always Auto-Enable JIT?";
@@ -1102,6 +1111,9 @@
 /* storage: alert title */
 "Clean Up Leftover Files?" = "Clean Up Leftover Files?";
 
+/* storage: button (Mac) */
+"Clean Up…" = "Clean Up…";
+
 /* zar conversion coordinator: user-visible text */
 "Cleaned originals" = "Cleaned originals";
 
@@ -1142,6 +1154,15 @@
 
 /* settings hub view controller: title */
 "Clear This Game's Shaders" = "Clear This Game's Shaders";
+
+/* storage: button (Mac) */
+"Clear…" = "Clear…";
+
+/* storage: game page footer (Mac) */
+"Click a disc to delete only that file. The game’s other discs, updates, add-ons and saves stay." = "Click a disc to delete only that file. The game’s other discs, updates, add-ons and saves stay.";
+
+/* storage: row while selecting (Mac) */
+"Click the items to delete, then Delete" = "Click the items to delete, then Delete";
 
 /* config view controller: accessibility hint (Mac) */
 "Click to edit. " = "Click to edit. ";
@@ -1238,6 +1259,9 @@
 
 /* Alert title: edit a control's label */
 "Control Label" = "Control Label";
+
+/* storage: footer (Mac) */
+"Control-click a game to delete it." = "Control-click a game to delete it.";
 
 /* game content view controller: footer (Mac) */
 "Control-click an item to delete it. Linked DLC stays in its folder." = "Control-click an item to delete it. Linked DLC stays in its folder.";
@@ -2235,6 +2259,9 @@
 
 /* storage: delete selected */
 "Files in linked folders stay there unless you choose to delete them." = "Files in linked folders stay there unless you choose to delete them.";
+
+/* storage: delete selected */
+"Files in linked folders stay there unless you choose to move them to the Trash." = "Files in linked folders stay there unless you choose to move them to the Trash.";
 
 /* Display page: Screen choice
    Screen mode option: crop to fill the screen */
@@ -4708,6 +4735,9 @@
 /* game disc view controller: user-visible text */
 "Saves, updates and add-ons are shared by every disc." = "Saves, updates and add-ons are shared by every disc.";
 
+/* storage: footer (Mac); %@ is a folder path */
+"Saves, updates, add-ons and system software are in %@, which Xenia Edge also uses. The library and shaders are in XeniOS's own folder." = "Saves, updates, add-ons and system software are in %@, which Xenia Edge also uses. The library and shaders are in XeniOS's own folder.";
+
 /* Copy profile sheet: button (Mac) */
 "Save…" = "Save…";
 
@@ -4805,6 +4835,9 @@
 
 /* settings hub view controller: detail text */
 "Selects this app icon." = "Selects this app icon.";
+
+/* storage: button (Mac) */
+"Select…" = "Select…";
 
 /* Report form: commit button */
 "Send" = "Send";
@@ -5513,6 +5546,9 @@
 /* storage: alert message; %@ is the device's kind */
 "The file is deleted from this %@." = "The file is deleted from this %@.";
 
+/* storage: alert message */
+"The file is moved to the Trash." = "The file is moved to the Trash.";
+
 /* system software view controller: install error */
 "The files couldn't be copied. Check that there is room on this device and try again. What was installed before is unchanged." = "The files couldn't be copied. Check that there is room on this device and try again. What was installed before is unchanged.";
 
@@ -5533,6 +5569,9 @@
 
 /* Delete account: message; %@ is the device's kind */
 "The gamertag is released for anyone to take, friends lose it, every other device is signed out, and the profile is deleted from this %@. This can’t be undone.\n\nXeniOS keeps a permanent record of the account’s gamertag and its device and network identifiers, so a deleted account can still be banned." = "The gamertag is released for anyone to take, friends lose it, every other device is signed out, and the profile is deleted from this %@. This can’t be undone.\n\nXeniOS keeps a permanent record of the account’s gamertag and its device and network identifiers, so a deleted account can still be banned.";
+
+/* storage: alert message */
+"The game’s other discs, updates, add-ons and saves stay." = "The game’s other discs, updates, add-ons and saves stay.";
 
 /* storage: alert message */
 "The game’s other discs, updates, add-ons and saves stay. This can’t be undone." = "The game’s other discs, updates, add-ons and saves stay. This can’t be undone.";

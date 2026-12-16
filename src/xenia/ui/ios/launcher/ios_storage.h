@@ -13,6 +13,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -83,11 +84,17 @@ struct IOSStorageReport {
   size_t system_versions = 0;
   // Largest first.
   std::vector<IOSStorageTitle> titles;
+  // False while the games in linked folders are still being sized: their linked_bytes, their
+  // discs' bytes and bytes[kLinked] are 0 until then.
+  bool linked_measured = true;
   uint64_t Total() const;
 };
 
-// Bytes taken on disk (allocated blocks, not file lengths).
-IOSStorageReport xe_ios_measure_storage();
+// Bytes taken on disk (allocated blocks, not file lengths). The games in linked folders are
+// sized last, as their drive may be slow to answer: when some are in the library,
+// |on_local_report| first gets the report without them (linked_measured false).
+IOSStorageReport xe_ios_measure_storage(
+    const std::function<void(const IOSStorageReport&)>& on_local_report = nullptr);
 
 // The shader storage root (cache_root/shaders lives under it).
 std::filesystem::path xe_ios_cache_root();

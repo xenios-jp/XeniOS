@@ -12,6 +12,7 @@
 #import <Foundation/Foundation.h>
 
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
@@ -23,9 +24,11 @@
 #include "xenia/app/game_title_db.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/platform.h"
 #include "xenia/gpu/shader_storage.h"
 #include "xenia/ui/ios/launcher/ios_game_library_store.h"
 #include "xenia/ui/ios/launcher/ios_system_versions.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #include "xenia/ui/ios/shared/ios_system_utils.h"
 
 DECLARE_path(cache_root);
@@ -61,12 +64,12 @@ constexpr double kModuleUnusedSeconds = 60.0 * 24.0 * 3600.0;
 constexpr char kSharedOwner[] = "0000000000000000";
 constexpr uint32_t kProfileTitleId = 0xFFFE07D1;
 constexpr char kSavedGameType[] = "00000001";
-// The emulated cache partitions (emulator.cc mounts them in Documents).
+// The emulated cache partitions (emulator.cc mounts them in the storage root).
 constexpr const char* kGameDataDrives[] = {"cache", "cache0", "cache1"};
 
 // Every path here comes from Foundation, so they share one spelling of the
 // container (/var or /private/var) and compare as prefixes of each other.
-fs::path HomePath() { return NSHomeDirectory().UTF8String; }
+fs::path HomePath() { return xe_get_ios_container_path(); }
 
 // The library saves canonical paths (/private/var/...) where Foundation says
 // /var/...: one spelling, so a path can be compared with the walk's.
@@ -79,10 +82,11 @@ fs::path Spelled(const fs::path& path) {
 
 fs::path DocumentsPath() { return xe_get_ios_documents_path(); }
 
-fs::path CachesPath() {
-  NSArray* paths = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
-  return paths.count ? fs::path([paths[0] UTF8String]) : HomePath() / "Library" / "Caches";
-}
+// The emulator's data (content and saves, the game data drives): Documents on iOS, the shared
+// Xenia folder on a Mac.
+fs::path StoragePath() { return xe_get_ios_storage_root(); }
+
+fs::path CachesPath() { return xe_get_ios_caches_path(); }
 
 std::string BundleId() {
   NSString* bundle = NSBundle.mainBundle.bundleIdentifier;
@@ -175,13 +179,23 @@ bool TitleIdOfName(std::string_view name, uint32_t* title_id_out) {
   return true;
 }
 
+// Where saving a Metal archive leaves its staging copies, as GpuArchiverStagingDirs in
+// metal_pipeline_archive.cc finds them: the caches on iOS, the per-user cache directory on a Mac.
 std::vector<fs::path> ArchiverStagingDirs() {
   std::vector<fs::path> dirs;
   const std::string bundle = BundleId();
+#if XE_PLATFORM_MACCATALYST
+  char buffer[1024];
+  const size_t length = confstr(_CS_DARWIN_USER_CACHE_DIR, buffer, sizeof(buffer));
+  if (length && length <= sizeof(buffer) && !bundle.empty()) {
+    dirs.push_back(fs::path(buffer) / bundle / "com.apple.gpuarchiver");
+  }
+#else
   if (!bundle.empty()) {
     dirs.push_back(CachesPath() / bundle / "com.apple.gpuarchiver");
   }
   dirs.push_back(CachesPath() / "com.apple.gpuarchiver");
+#endif  // XE_PLATFORM_MACCATALYST
   return dirs;
 }
 
@@ -207,6 +221,10 @@ uint64_t RemoveOldEntries(const fs::path& dir, double age_seconds) {
 // Recently Deleted is emptied. It still takes the app's space.
 fs::path FilesTrashPath() { return DocumentsPath() / ".Trash"; }
 
+// The Files app is iOS's. On a Mac a .Trash in the storage root (a --storage_root, even) is
+// nothing of the app's.
+bool HasFilesTrash() { return !xe_host_is_mac(); }
+
 // `files_trash` also empties the Files app's Recently Deleted for this app:
 // only when the user asked for the cleanup.
 uint64_t RemoveLeftovers(double archiver_age_seconds, bool files_trash) {
@@ -215,7 +233,7 @@ uint64_t RemoveLeftovers(double archiver_age_seconds, bool files_trash) {
     freed += RemoveOldEntries(dir, archiver_age_seconds);
   }
   freed += RemoveOldEntries(HomePath() / "tmp", kLeftoverAgeSeconds);
-  if (files_trash) {
+  if (files_trash && HasFilesTrash()) {
     freed += RemoveOldEntries(FilesTrashPath(), 0.0);
   }
   return freed;
@@ -231,6 +249,7 @@ class StorageWalk {
   StorageWalk()
       : home_(Spelled(HomePath())),
         documents_(Spelled(DocumentsPath())),
+        storage_(Spelled(StoragePath())),
         caches_(Spelled(CachesPath())),
         cache_root_(Spelled(xe_ios_cache_root())),
         shaders_(xe::gpu::GetShaderStorageRoot(cache_root_)),
@@ -238,7 +257,9 @@ class StorageWalk {
     for (const fs::path& dir : ArchiverStagingDirs()) {
       leftover_dirs_.push_back(Spelled(dir));
     }
-    leftover_dirs_.push_back(Spelled(FilesTrashPath()));
+    if (HasFilesTrash()) {
+      leftover_dirs_.push_back(Spelled(FilesTrashPath()));
+    }
     uint64_t untitled_key = kUntitledKeyBase;
     for (const xe::ui::IOSDiscoveredGame& game : xe::ui::LoadCachedIOSGameLibrary()) {
       // A game whose title ID couldn't be read is still in the library: list it
@@ -301,12 +322,37 @@ class StorageWalk {
     }
   }
 
-  IOSStorageReport Run() {
+  IOSStorageReport Run(const std::function<void(const IOSStorageReport&)>& on_local_report) {
     WalkTemporary();
     Walk(documents_);
     Walk(home_ / "Library");
-    MeasureLinked();
+#if XE_PLATFORM_MACCATALYST
+    // A Mac's archiver staging is in the per-user cache, outside the app's home.
+    for (const fs::path& dir : ArchiverStagingDirs()) {
+      if (!IsUnder(Spelled(dir), home_)) {
+        Add(IOSStorageKind::kLeftovers, ExistingTreeBytes(dir));
+      }
+    }
+#endif  // XE_PLATFORM_MACCATALYST
+    // A Mac's emulator data is outside the app's home.
+    if (!IsUnder(storage_, home_) && !IsUnder(storage_, documents_)) {
+      Walk(storage_);
+    }
     MeasureImportedDiscs();
+    // The linked folders last, and the rest reported first: a drive that is asleep, slow or
+    // waiting for access can take a long time to answer.
+    if (on_local_report && !linked_paths_.empty()) {
+      StorageWalk local = *this;
+      IOSStorageReport report = local.Finish();
+      report.linked_measured = false;
+      on_local_report(report);
+    }
+    MeasureLinked();
+    return Finish();
+  }
+
+ private:
+  IOSStorageReport Finish() {
     AdoptUntitledGames();
     IOSStorageReport report;
     report.bytes = bytes_;
@@ -339,7 +385,6 @@ class StorageWalk {
     return report;
   }
 
- private:
   // Titles are keyed by title ID; games without one by kUntitledKeyBase + n.
   static constexpr uint64_t kUntitledKeyBase = uint64_t(1) << 32;
   static constexpr size_t kNoDisc = ~size_t(0);
@@ -529,9 +574,13 @@ class StorageWalk {
   }
 
   IOSStorageKind Classify(const fs::path& path, uint32_t* title_id_out) {
-    if (IsUnder(path, documents_)) {
+    if (IsUnder(path, documents_) && path != documents_ &&
+        *path.lexically_relative(documents_).begin() == "games") {
+      return IOSStorageKind::kGames;
+    }
+    if (IsUnder(path, storage_)) {
       std::vector<std::string> parts;
-      for (const auto& part : path.lexically_relative(documents_)) {
+      for (const auto& part : path.lexically_relative(storage_)) {
         parts.push_back(part.string());
       }
       const std::string& top = parts[0];
@@ -595,7 +644,7 @@ class StorageWalk {
     return IOSStorageKind::kOther;
   }
 
-  fs::path home_, documents_, caches_, cache_root_, shaders_;
+  fs::path home_, documents_, storage_, caches_, cache_root_, shaders_;
   std::string bundle_;
   std::vector<fs::path> leftover_dirs_;
   std::unordered_map<std::string, uint64_t> game_paths_;
@@ -623,9 +672,10 @@ uint64_t IOSStorageReport::Total() const {
   return total;
 }
 
-IOSStorageReport xe_ios_measure_storage() {
+IOSStorageReport xe_ios_measure_storage(
+    const std::function<void(const IOSStorageReport&)>& on_local_report) {
   @autoreleasepool {
-    return StorageWalk().Run();
+    return StorageWalk().Run(on_local_report);
   }
 }
 
@@ -634,7 +684,7 @@ fs::path xe_ios_cache_root() {
   if (root.empty()) {
     root = xe_get_ios_default_cache_root();
   } else if (!root.is_absolute()) {
-    root = DocumentsPath() / root;
+    root = StoragePath() / root;
   }
   return fs::absolute(root);
 }
@@ -648,7 +698,7 @@ uint64_t xe_ios_remove_storage_leftovers() {
 bool xe_ios_clear_game_data_drives(std::string* error_message_out) {
   for (const char* drive : kGameDataDrives) {
     std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(DocumentsPath() / drive, ec)) {
+    for (const auto& entry : fs::directory_iterator(StoragePath() / drive, ec)) {
       fs::remove_all(entry.path(), ec);
       if (ec) {
         if (error_message_out) {
@@ -746,7 +796,7 @@ bool xe_ios_remove_title_data(uint32_t title_id, std::string* error_message_out)
   char title[9];
   std::snprintf(title, sizeof(title), "%08X", title_id);
   std::error_code ec;
-  for (const auto& owner : fs::directory_iterator(DocumentsPath() / "content", ec)) {
+  for (const auto& owner : fs::directory_iterator(StoragePath() / "content", ec)) {
     std::error_code remove_ec;
     fs::remove_all(owner.path() / title, remove_ec);
     if (remove_ec) {
@@ -773,7 +823,7 @@ void xe_ios_storage_launch_maintenance() {
       // What games install to the cache drives comes back by itself, and can
       // be gigabytes: not worth a backup.
       for (const char* drive : kGameDataDrives) {
-        NSURL* url = [NSURL fileURLWithPath:@((DocumentsPath() / drive).c_str()) isDirectory:YES];
+        NSURL* url = [NSURL fileURLWithPath:@((StoragePath() / drive).c_str()) isDirectory:YES];
         if ([url checkResourceIsReachableAndReturnError:nil]) {
           [url setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
         }

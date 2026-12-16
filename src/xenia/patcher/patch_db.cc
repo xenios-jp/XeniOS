@@ -1302,10 +1302,30 @@ void ApplySwitches(const std::filesystem::path& patches_dir,
 }
 }  // namespace
 
-std::optional<std::string> MergePatchFiles(
-    std::string_view base, std::string_view extra, bool keep_extra_enabled,
-    const std::filesystem::path& patches_dir) {
-  const PatchDB scratch{patches_dir};
+bool SaveSwitch(const std::filesystem::path& patches_dir, std::string_view file,
+                std::string_view patch, bool on) {
+  toml::table switches = ReadSwitches(patches_dir);
+  if (!switches[file].is_table()) {
+    switches.insert_or_assign(file, toml::table());
+  }
+  switches[file].as_table()->insert_or_assign(patch, on);
+  const std::filesystem::path path = patches_dir / kSwitchesFile;
+  std::filesystem::path temp = path;
+  temp += ".tmp";
+  std::error_code ec;
+  std::filesystem::create_directories(patches_dir, ec);
+  std::ofstream(temp, std::ios::binary | std::ios::trunc) << switches << '\n';
+  std::filesystem::rename(temp, path, ec);
+  if (ec) {
+    XELOGE("PatchDB: {} can't be written: {}", kSwitchesFile, ec.message());
+  }
+  return !ec;
+}
+
+std::optional<std::string> MergePatchFiles(std::string_view base,
+                                           std::string_view extra,
+                                           bool keep_extra_enabled) {
+  PatchDB scratch{std::filesystem::path()};
   const PatchFileEntry base_entry =
       scratch.ReadPatchFromString(std::string(), base);
   const PatchFileEntry extra_entry =

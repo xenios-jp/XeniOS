@@ -303,20 +303,13 @@ std::vector<patcher::PatchApplyState> LoadPatchStates(const std::filesystem::pat
 // any other *.patch.toml of the same game, is merged over it as the files are read
 // (patcher::EnumeratePatchesForTitle): the code is always this build's, the switches the user's.
 // The patch files of builds before 2.4 are all different, so a folder from then is set aside once,
-// untouched, and a new one started.
+// untouched, and a new one started. The Mac app had no build before 2.4, and its storage is shared
+// with Xenia Edge, whose patches folder this is, so there it is never moved.
 void PrepareIOSPatchesDirectory(const std::filesystem::path& storage_root) {
   std::error_code ec;
-  if (std::filesystem::exists(patches_dir, ec) && !std::filesystem::exists(marker, ec)) {
-    const std::filesystem::path old_dir = patches_dir.parent_path() / "patches (before 2.4)";
-    std::filesystem::rename(patches_dir, old_dir, ec);
-    XELOGI("iOS patches: set aside the patches folder of an earlier build{}",
-           ec ? fmt::format(" failed: {}", ec.message()) : "");
-  }
-  ec.clear();
-  std::filesystem::create_directories(patches_dir, ec);
+  std::filesystem::create_directories(IOSPatchesDirectory(storage_root), ec);
   if (ec) {
     XELOGW("iOS patches: failed creating the Documents patches folder: {}", ec.message());
-    return;
   }
 }
 

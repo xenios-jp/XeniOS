@@ -20,8 +20,12 @@
 
 #import "xenia/ui/ios/launcher/ios_content_management.h"
 #import "xenia/ui/ios/launcher/ios_storage.h"
+#import "xenia/ui/ios/launcher/ios_zar_conversion_coordinator.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
+#import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
+#import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 namespace {
 
@@ -84,15 +88,22 @@ uint64_t KindBytes(const IOSStorageBytes& bytes, IOSStorageKind kind) {
   return bytes[size_t(kind)];
 }
 
-NSString* ByteText(uint64_t bytes) {
-  // Not the class method: it writes "Zero KB".
-  static NSByteCountFormatter* formatter = [] {
-    NSByteCountFormatter* f = [[NSByteCountFormatter alloc] init];
-    f.countStyle = NSByteCountFormatterCountStyleFile;
-    f.allowsNonnumericFormatting = NO;
-    return f;
-  }();
-  return [formatter stringFromByteCount:static_cast<long long>(bytes)];
+NSString* ByteText(uint64_t bytes) { return XEFormatByteCount(bytes); }
+
+// On a Mac a command row runs from its push button only: a click elsewhere on the row does
+// nothing. Set while a button sends its row's selection.
+bool g_mac_button_press = false;
+
+void PressRow(UITableViewController* page, UITableViewCell* cell, NSInteger row) {
+  NSIndexPath* path = [page.tableView indexPathForCell:cell];
+  if (!path) {
+    return;
+  }
+  g_mac_button_press = true;
+  [page tableView:page.tableView
+      didSelectRowAtIndexPath:row < 0 ? path : [NSIndexPath indexPathForRow:row
+                                                                  inSection:path.section]];
+  g_mac_button_press = false;
 }
 
 // A row's value at its trailing edge, with the chevron of a row that opens a page. A label of
@@ -100,7 +111,7 @@ NSString* ByteText(uint64_t bytes) {
 // where this keeps its width and the name wraps.
 UIView* ValueAccessory(NSString* text, BOOL chevron) {
   UILabel* label = [[[UILabel alloc] init] autorelease];
-  xe_apply_label_font(label, UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+  xe_apply_form_label_font(label, UIFontTextStyleBody, 17.0, UIFontWeightRegular);
   label.textColor = [XeniaTheme textSecondary];
   label.text = text;
   [label sizeToFit];
@@ -457,7 +468,8 @@ enum class TitleAction {
     case TitleSection::kDiscs:
       return NSInteger(title_.discs.size());
     case TitleSection::kActions:
-      return NSInteger(actions_.size());
+      // A Mac's are push buttons in one row.
+      return xe_host_is_mac() ? (actions_.empty() ? 0 : 1) : NSInteger(actions_.size());
   }
   return 0;
 }
@@ -473,9 +485,13 @@ enum class TitleAction {
     case TitleSection::kKinds:
       return nil;
     case TitleSection::kDiscs:
-      return NSLocalizedString(@"Tap or swipe a disc to delete only that file. The game’s "
-                               @"other discs, updates, add-ons and saves stay.",
-                               @"storage: game page footer");
+      return xe_host_is_mac()
+                 ? NSLocalizedString(@"Click a disc to delete only that file. The game’s other "
+                                     @"discs, updates, add-ons and saves stay.",
+                                     @"storage: game page footer (Mac)")
+                 : NSLocalizedString(@"Tap or swipe a disc to delete only that file. The game’s "
+                                     @"other discs, updates, add-ons and saves stay.",
+                                     @"storage: game page footer");
     case TitleSection::kActions:
       break;
   }
@@ -507,12 +523,14 @@ enum class TitleAction {
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kDiscCellId] autorelease];
+    xe_style_table_cell(cell);
     cell.textLabel.numberOfLines = 0;
     cell.detailTextLabel.numberOfLines = 0;
   }
   const IOSStorageDisc& disc = title_.discs[size_t(row)];
-  xe_apply_label_font(cell.textLabel, UIFontTextStyleBody, 17.0, UIFontWeightRegular);
-  xe_apply_label_font(cell.detailTextLabel, UIFontTextStyleFootnote, 13.0, UIFontWeightRegular);
+  xe_apply_form_label_font(cell.textLabel, UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+  xe_apply_form_label_font(cell.detailTextLabel, UIFontTextStyleFootnote, 13.0,
+                           UIFontWeightRegular);
   cell.textLabel.textColor = [XeniaTheme textPrimary];
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
   NSString* label = [NSString stringWithUTF8String:disc.label.c_str()];
@@ -568,19 +586,24 @@ enum class TitleAction {
   if (disc->bytes) {
     what = [NSString stringWithFormat:@"%@, %@", what, ByteText(disc->bytes)];
   }
+  const bool to_trash = XeniaGameFilesGoToTrash(std::filesystem::path(disc->path));
   NSString* where =
-      disc->linked
+      to_trash ? NSLocalizedString(@"The file is moved to the Trash.", @"storage: alert message")
+      : disc->linked
           ? NSLocalizedString(@"The file is deleted from its linked folder.",
                               @"storage: alert message")
           : [NSString stringWithFormat:NSLocalizedString(@"The file is deleted from this %@.",
                                                          @"storage: alert message; %@ is the "
                                                          @"device's kind"),
-                                       UIDevice.currentDevice.model];
-  NSString* message =
-      [NSString stringWithFormat:@"%@. %@ %@", what, where,
-                                 NSLocalizedString(@"The game’s other discs, updates, add-ons "
-                                                   @"and saves stay. This can’t be undone.",
-                                                   @"storage: alert message")];
+                                       xe_host_device_noun()];
+  NSString* message = [NSString
+      stringWithFormat:@"%@. %@ %@", what, where,
+                       to_trash ? NSLocalizedString(@"The game’s other discs, updates, add-ons "
+                                                    @"and saves stay.",
+                                                    @"storage: alert message")
+                                : NSLocalizedString(@"The game’s other discs, updates, add-ons "
+                                                    @"and saves stay. This can’t be undone.",
+                                                    @"storage: alert message")];
   UIAlertController* alert = [UIAlertController
       alertControllerWithTitle:[NSString
                                    stringWithFormat:NSLocalizedString(@"Delete “%@”?",
@@ -637,14 +660,18 @@ enum class TitleAction {
   if (sections_[size_t(indexPath.section)] == TitleSection::kDiscs) {
     return [self tableView:tableView discCellForRow:indexPath.row];
   }
+  if (sections_[size_t(indexPath.section)] == TitleSection::kActions && xe_host_is_mac()) {
+    return [self macActionButtonsCell];
+  }
   static NSString* const kCellId = @"XeniaStorageTitleCell";
   UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:kCellId];
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
                                    reuseIdentifier:kCellId] autorelease];
+    xe_style_table_cell(cell);
   }
-  xe_apply_label_font(cell.textLabel, UIFontTextStyleBody, 17.0, UIFontWeightRegular);
-  xe_apply_label_font(cell.detailTextLabel, UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+  xe_apply_form_label_font(cell.textLabel, UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+  xe_apply_form_label_font(cell.detailTextLabel, UIFontTextStyleBody, 17.0, UIFontWeightRegular);
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
   if (sections_[size_t(indexPath.section)] == TitleSection::kKinds) {
     const IOSStorageKind kind = kinds_[size_t(indexPath.row)];
@@ -667,6 +694,24 @@ enum class TitleAction {
     return cell;
   }
   const TitleAction action = actions_[size_t(indexPath.row)];
+  NSString* symbol = nil;
+  BOOL destructive = YES;
+  NSString* text = [self textForAction:action symbol:&symbol destructive:&destructive];
+  UIColor* color = destructive ? [XeniaTheme statusError] : [XeniaTheme accent];
+  cell.textLabel.text = text;
+  cell.textLabel.textColor = color;
+  cell.detailTextLabel.text = nil;
+  cell.accessoryView = nil;
+  cell.imageView.image = XERowSymbolImage(symbol, color);
+  cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+  cell.accessibilityTraits = UIAccessibilityTraitButton;
+  return cell;
+}
+
+// An action's words and symbol, and whether it deletes something.
+- (NSString*)textForAction:(TitleAction)action
+                    symbol:(NSString**)symbol_out
+               destructive:(BOOL*)destructive_out {
   NSString* text = nil;
   NSString* symbol = nil;
   BOOL destructive = YES;
@@ -695,15 +740,34 @@ enum class TitleAction {
       symbol = @"trash";
       break;
   }
-  UIColor* color = destructive ? [XeniaTheme statusError] : [XeniaTheme accent];
-  cell.textLabel.text = text;
-  cell.textLabel.textColor = color;
-  cell.detailTextLabel.text = nil;
-  cell.accessoryView = nil;
-  cell.imageView.image = XERowSymbolImage(symbol, color);
-  cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-  cell.accessibilityTraits = UIAccessibilityTraitButton;
-  return cell;
+  *symbol_out = symbol;
+  *destructive_out = destructive;
+  return text;
+}
+
+// A Mac's actions: one row of push buttons, the destructive ones marked so.
+- (UITableViewCell*)macActionButtonsCell {
+  NSMutableArray<UIButton*>* buttons = [NSMutableArray array];
+  __unsafe_unretained XeniaStorageTitleViewController* unsafe_self = self;
+  for (size_t i = 0; i < actions_.size(); ++i) {
+    NSString* symbol = nil;
+    BOOL destructive = YES;
+    NSString* text = [self textForAction:actions_[i] symbol:&symbol destructive:&destructive];
+    UIButton* button = xe_mac_push_button(
+        text, destructive ? XEMacButtonRoleDestructive : XEMacButtonRoleNormal,
+        [UIAction actionWithHandler:^(UIAction* a) {
+          // The row the button is in, for its section.
+          UIView* view = [a.sender isKindOfClass:[UIView class]] ? (UIView*)a.sender : nil;
+          while (view && ![view isKindOfClass:[UITableViewCell class]]) {
+            view = view.superview;
+          }
+          PressRow(unsafe_self, (UITableViewCell*)view, NSInteger(i));
+        }]);
+    [buttons addObject:button];
+    (void)symbol;
+  }
+  UITableViewCell* row = XEMacButtonRowCell(buttons);
+  return row;
 }
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -718,6 +782,9 @@ enum class TitleAction {
       return;
     }
     case TitleSection::kActions:
+      if (xe_host_is_mac() && !g_mac_button_press) {
+        return;  // The push buttons in the row run these.
+      }
       break;
   }
   const uint32_t title_id = title_.title_id;
@@ -818,6 +885,8 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
   BOOL loaded_;
   BOOL measuring_;
   BOOL measure_again_;
+  // Of the latest measure: an earlier one's late linked-folder sizes are dropped.
+  NSUInteger measure_generation_;
   Measurement measurement_;
   XEStatusHeaderView* header_;
   std::vector<Section> sections_;
@@ -891,45 +960,77 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
   [self measure];
 }
 
+// The free space left where the app keeps its data.
+static uint64_t XeniaStorageFreeBytes() {
+  NSNumber* free_bytes = nil;
+  [[NSURL fileURLWithPath:@(xe_get_ios_container_path().c_str())]
+      getResourceValue:&free_bytes
+                forKey:NSURLVolumeAvailableCapacityForImportantUsageKey
+                 error:nil];
+  return free_bytes.unsignedLongLongValue;
+}
+
 // Walks the container off the main thread. A request while one runs measures
-// again after it, so the last change is always shown.
+// again after it, so the last change is always shown. What the app's own
+// storage holds shows first; the games in linked folders fill in once their
+// drives answer, and a change meanwhile measures again at once.
 - (void)measure {
   if (measuring_) {
     measure_again_ = YES;
     return;
   }
   measuring_ = YES;
+  const NSUInteger generation = ++measure_generation_;
   [self retain];
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     auto measurement = std::make_shared<Measurement>();
-    measurement->report = xe_ios_measure_storage();
-    NSNumber* free_bytes = nil;
-    [[NSURL fileURLWithPath:NSHomeDirectory()]
-        getResourceValue:&free_bytes
-                  forKey:NSURLVolumeAvailableCapacityForImportantUsageKey
-                   error:nil];
-    measurement->free_bytes = free_bytes.unsignedLongLongValue;
+    measurement->report =
+        xe_ios_measure_storage([self, generation](const IOSStorageReport& local_report) {
+          auto local = std::make_shared<Measurement>();
+          local->report = local_report;
+          local->free_bytes = XeniaStorageFreeBytes();
+          [self retain];
+          dispatch_async(dispatch_get_main_queue(), ^{
+            [self applyMeasurement:local generation:generation];
+            [self release];
+          });
+        });
+    measurement->free_bytes = XeniaStorageFreeBytes();
     dispatch_async(dispatch_get_main_queue(), ^{
-      measurement_ = std::move(*measurement);
-      loaded_ = YES;
-      measuring_ = NO;
-      [self rebuild];
-      [self refreshHeader];
-      if (self.isViewLoaded) {
-        [self.tableView reloadData];
-      }
-      for (UIViewController* page in self.navigationController.viewControllers) {
-        if ([page isKindOfClass:[XeniaStorageTitleViewController class]]) {
-          [(XeniaStorageTitleViewController*)page applyReport:measurement_.report];
-        }
-      }
-      if (measure_again_) {
-        measure_again_ = NO;
-        [self measure];
-      }
+      [self applyMeasurement:measurement generation:generation];
       [self release];
     });
   });
+}
+
+- (void)applyMeasurement:(std::shared_ptr<Measurement>)measurement
+              generation:(NSUInteger)generation {
+  if (generation != measure_generation_) {
+    return;  // A later measure replaced it.
+  }
+  measurement_ = std::move(*measurement);
+  loaded_ = YES;
+  measuring_ = NO;
+  [self rebuild];
+  [self refreshHeader];
+  if (self.isViewLoaded) {
+    [self.tableView reloadData];
+  }
+  for (UIViewController* page in self.navigationController.viewControllers) {
+    if ([page isKindOfClass:[XeniaStorageTitleViewController class]]) {
+      [(XeniaStorageTitleViewController*)page applyReport:measurement_.report];
+    }
+  }
+  if (measure_again_) {
+    measure_again_ = NO;
+    [self measure];
+  }
+}
+
+// The row of what the library's games take on other drives, or "Measuring…" until they are
+// sized.
+- (BOOL)showsLinkedRow {
+  return linked_bytes_ || (!measurement_.report.linked_measured && has_linked_games_);
 }
 
 - (void)rebuild {
@@ -1125,6 +1226,8 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
   unsigned long imported = 0, linked_only = 0, others = 0;
   uint64_t imported_bytes = 0, other_bytes = 0;
   BOOL any_linked = NO, any_content = NO, any_saves = NO;
+  // Every linked copy's files would go to the Trash (on a Mac), so the text can say so.
+  bool linked_to_trash = true;
   for (const IOSStorageTitle& title : report.titles) {
     if (!selected_.count(SelectionKey(title)) || (!title.in_library && !title.title_id)) {
       continue;
@@ -1147,6 +1250,10 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
       ++linked_only;
     }
     any_linked |= title.has_linked_copy;
+    if (title.has_linked_copy) {
+      linked_to_trash =
+          linked_to_trash && XeniaGameFilesGoToTrash(std::filesystem::path(title.game_path));
+    }
     if (title.title_id) {
       any_content |= KindBytes(title.bytes, IOSStorageKind::kContent) != 0;
       any_saves |= KindBytes(title.bytes, IOSStorageKind::kSaves) != 0;
@@ -1155,7 +1262,7 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
   if (!entries.count) {
     return;
   }
-  NSString* device = UIDevice.currentDevice.model;
+  NSString* device = xe_host_device_noun();
   NSMutableArray<NSString*>* lines = [NSMutableArray array];
   if (imported && others) {
     [lines addObject:[NSString stringWithFormat:NSLocalizedString(@"This frees %@.",
@@ -1190,9 +1297,13 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
                                           linked_only]];
   }
   if (any_linked) {
-    [lines addObject:NSLocalizedString(@"Files in linked folders stay there unless you choose "
-                                       @"to delete them.",
-                                       @"storage: delete selected")];
+    [lines addObject:linked_to_trash
+                         ? NSLocalizedString(@"Files in linked folders stay there unless you "
+                                             @"choose to move them to the Trash.",
+                                             @"storage: delete selected")
+                         : NSLocalizedString(@"Files in linked folders stay there unless you "
+                                             @"choose to delete them.",
+                                             @"storage: delete selected")];
   }
   if (others == 1) {
     [lines addObject:[NSString
@@ -1219,10 +1330,12 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
                                        @"storage: delete selected")];
   }
   const BOOL deletes = imported || others;
-  [lines addObject:deletes ? NSLocalizedString(@"This can’t be undone.",
-                                               @"storage: delete selected")
-                           : NSLocalizedString(@"Deleting files from a folder can’t be undone.",
-                                               @"storage: delete selected")];
+  if (deletes) {
+    [lines addObject:NSLocalizedString(@"This can’t be undone.", @"storage: delete selected")];
+  } else if (!linked_to_trash) {
+    [lines addObject:NSLocalizedString(@"Deleting files from a folder can’t be undone.",
+                                       @"storage: delete selected")];
+  }
   NSString* title =
       entries.count == 1
           ? NSLocalizedString(@"Delete 1 Item?", @"storage: delete selected; title")
@@ -1232,7 +1345,7 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
   UIAlertController* confirm =
       [UIAlertController alertControllerWithTitle:title
                                           message:[lines componentsJoinedByString:@" "]
-                                   preferredStyle:UIAlertControllerStyleActionSheet];
+                                   preferredStyle:XEActionSheetStyle()];
   // Reached from the button at the bottom: on iPad the sheet sits mid-screen.
   confirm.popoverPresentationController.sourceView = self.view;
   confirm.popoverPresentationController.sourceRect =
@@ -1263,8 +1376,10 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
               : NSLocalizedString(@"Remove from Library", @"Delete game: button"),
       NO, NO, NO);
   if (any_linked) {
-    add(NSLocalizedString(@"Also Delete Files from Linked Folders",
-                          @"storage: delete selected; button"),
+    add(linked_to_trash ? NSLocalizedString(@"Also Move Files in Linked Folders to Trash",
+                                            @"storage: delete selected; button")
+                        : NSLocalizedString(@"Also Delete Files from Linked Folders",
+                                            @"storage: delete selected; button"),
         NO, NO, YES);
   }
   if (any_content) {
@@ -1304,7 +1419,7 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
                                                      @"storage: header detail; used, free bytes, "
                                                      @"device kind"),
                                    used, ByteText(measurement_.free_bytes),
-                                   UIDevice.currentDevice.model]
+                                   xe_host_device_noun()]
             : used;
   }
   [self.view setNeedsLayout];
@@ -1372,7 +1487,7 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
   switch (sections_[size_t(section)]) {
     case Section::kKinds:
       // The bar, each kind that takes space, then the games in linked folders.
-      return 1 + [self listedKindCount] + (linked_bytes_ ? 1 : 0);
+      return 1 + [self listedKindCount] + ([self showsLinkedRow] ? 1 : 0);
     case Section::kFree:
       return NSInteger(free_actions_.size());
     case Section::kOptions:
@@ -1406,6 +1521,20 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
 
 - (NSString*)tableView:(__unused UITableView*)tableView titleForFooterInSection:(NSInteger)section {
   switch (sections_[size_t(section)]) {
+    case Section::kKinds:
+      // A Mac keeps the emulator's data where the desktop app does, apart from the app's own.
+      if (xe_host_is_mac()) {
+        NSString* folder =
+            [@(xe_get_ios_storage_root().c_str()) stringByAbbreviatingWithTildeInPath];
+        return [NSString
+            stringWithFormat:NSLocalizedString(
+                                 @"Saves, updates, add-ons and system software are in %@, "
+                                 @"which Xenia Edge also uses. The library and shaders are in "
+                                 @"XeniOS's own folder.",
+                                 @"storage: footer (Mac); %@ is a folder path"),
+                             folder];
+      }
+      return nil;
     case Section::kFree:
       return NSLocalizedString(@"Game data is what games install to the console’s cache "
                                @"drive; they install it again when they need it. Shaders "
@@ -1418,6 +1547,16 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
       }
       [[fallthrough]];
     case Section::kXbox:
+      // A Mac deletes from the row's Control-click menu (XESheetTableViewController).
+      if (xe_host_is_mac()) {
+        return has_linked_games_
+                   ? NSLocalizedString(@"A game in a linked folder shows its size there. "
+                                       @"Linked folders on this Mac count in the total above. "
+                                       @"Control-click a game to delete it.",
+                                       @"storage: footer (Mac)")
+                   : NSLocalizedString(@"Control-click a game to delete it.",
+                                       @"storage: footer (Mac)");
+      }
       return has_linked_games_
                  ? NSLocalizedString(@"A game in a linked folder shows its size there. "
                                      @"Linked folders on this device count in the total "
@@ -1457,6 +1596,7 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                    reuseIdentifier:kBarCellId] autorelease];
+    xe_style_table_cell(cell);
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     XeniaStorageBarView* bar = [[[XeniaStorageBarView alloc] init] autorelease];
     bar.tag = kBarTag;
@@ -1486,10 +1626,11 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
                                    reuseIdentifier:kCellId] autorelease];
+    xe_style_table_cell(cell);
     cell.textLabel.numberOfLines = 0;
   }
-  xe_apply_label_font(cell.textLabel, UIFontTextStyleBody, 17.0, UIFontWeightRegular);
-  xe_apply_label_font(cell.detailTextLabel, UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+  xe_apply_form_label_font(cell.textLabel, UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+  xe_apply_form_label_font(cell.detailTextLabel, UIFontTextStyleBody, 17.0, UIFontWeightRegular);
   cell.textLabel.textColor = [XeniaTheme textPrimary];
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
   cell.accessoryType = UITableViewCellAccessoryNone;
@@ -1504,20 +1645,59 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
         // Says what selecting is for; while selecting, what to do next.
         UIColor* color = selecting_ ? [XeniaTheme textSecondary] : [XeniaTheme accent];
         cell.textLabel.text =
-            selecting_ ? NSLocalizedString(@"Tap the items to delete, then Delete",
-                                           @"storage: row while selecting")
+            selecting_ ? (xe_host_is_mac()
+                              ? NSLocalizedString(@"Click the items to delete, then Delete",
+                                                  @"storage: row while selecting (Mac)")
+                              : NSLocalizedString(@"Tap the items to delete, then Delete",
+                                                  @"storage: row while selecting"))
                        : NSLocalizedString(@"Select Items to Delete", @"storage: action");
         cell.textLabel.textColor = color;
         cell.imageView.image = XERowSymbolImage(@"checkmark.circle", color);
         if (selecting_) {
           cell.selectionStyle = UITableViewCellSelectionStyleNone;
           cell.accessibilityTraits = UIAccessibilityTraitStaticText;
+        } else if (xe_host_is_mac()) {
+          // A Mac's command is a push button, not a row of accent text.
+          cell.textLabel.textColor = [XeniaTheme textPrimary];
+          cell.imageView.image = XERowSymbolImage(@"checkmark.circle", nil);
+          cell.selectionStyle = UITableViewCellSelectionStyleNone;
+          cell.accessibilityTraits = UIAccessibilityTraitStaticText;
+          __unsafe_unretained XeniaStorageViewController* unsafe_self = self;
+          cell.accessoryView = XEMacRowButtonAccessory(
+              nil, xe_mac_push_button(NSLocalizedString(@"Select…", @"storage: button (Mac)"),
+                                      XEMacButtonRoleNormal,
+                                      [UIAction actionWithHandler:^(__unused UIAction* a) {
+                                        [unsafe_self setSelecting:YES];
+                                      }]));
+          return cell;
         }
         break;
       }
       cell.textLabel.text = NSLocalizedString(@"Sort By", @"storage: row");
       cell.imageView.image = XERowSymbolImage(@"arrow.up.arrow.down", nil);
       cell.selectionStyle = UITableViewCellSelectionStyleNone;
+      if (xe_host_is_mac()) {
+        // A Mac's choice in a row is a pop-up button, not a segmented control.
+        const BOOL by_name =
+            [[NSUserDefaults standardUserDefaults] boolForKey:kSortByNameDefaultsKey];
+        __unsafe_unretained XeniaStorageViewController* unsafe_self = self;
+        NSMutableArray<UIAction*>* choices = [NSMutableArray array];
+        for (NSInteger i = 0; i < 2; ++i) {
+          UIAction* choice = [UIAction
+              actionWithTitle:i ? NSLocalizedString(@"Name", @"storage: sort order")
+                                : NSLocalizedString(@"Size", @"storage: sort order")
+                        image:nil
+                   identifier:nil
+                      handler:^(__unused UIAction* a) {
+                        [unsafe_self setSortByName:i == 1];
+                      }];
+          choice.state = (i == 1) == by_name ? UIMenuElementStateOn : UIMenuElementStateOff;
+          [choices addObject:choice];
+        }
+        UIButton* pop_up = xe_mac_pop_up([UIMenu menuWithChildren:choices]);
+        cell.accessoryView = XEMacRowButtonAccessory(nil, pop_up);
+        return cell;
+      }
       UISegmentedControl* order = [[[UISegmentedControl alloc] initWithItems:@[
         NSLocalizedString(@"Size", @"storage: sort order"),
         NSLocalizedString(@"Name", @"storage: sort order"),
@@ -1533,9 +1713,15 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
     }
     case Section::kKinds: {
       if (indexPath.row > [self listedKindCount]) {
+        // Until they are sized, where the linked games are isn't known either.
+        const bool measured = measurement_.report.linked_measured;
         cell.textLabel.text =
-            NSLocalizedString(@"Linked on Other Drives", @"storage: row; not in the total");
-        cell.detailTextLabel.text = ByteText(linked_bytes_);
+            measured
+                ? NSLocalizedString(@"Linked on Other Drives", @"storage: row; not in the total")
+                : KindName(IOSStorageKind::kLinked);
+        cell.detailTextLabel.text = measured
+                                        ? ByteText(linked_bytes_)
+                                        : NSLocalizedString(@"Measuring…", @"storage: status");
         cell.imageView.image = XERowSymbolImage(@"link", nil);
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.accessibilityTraits = UIAccessibilityTraitStaticText;
@@ -1576,6 +1762,27 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
           cell.textLabel.text = NSLocalizedString(@"Clear All Shaders", @"storage: action");
           break;
       }
+      if (xe_host_is_mac()) {
+        // What takes the space, its size and a push button that frees it.
+        cell.textLabel.text = KindName(kind);
+        cell.textLabel.textColor = [XeniaTheme textPrimary];
+        cell.imageView.image = XERowSymbolImage(symbol, nil);
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.accessibilityTraits = UIAccessibilityTraitStaticText;
+        __unsafe_unretained XeniaStorageViewController* unsafe_self = self;
+        __unsafe_unretained UITableViewCell* unsafe_cell = cell;
+        UIButton* button = xe_mac_push_button(
+            action == FreeAction::kLeftovers
+                ? NSLocalizedString(@"Clean Up…", @"storage: button (Mac)")
+                : NSLocalizedString(@"Clear…", @"storage: button (Mac)"),
+            XEMacButtonRoleNormal, [UIAction actionWithHandler:^(__unused UIAction* a) {
+              PressRow(unsafe_self, unsafe_cell, -1);
+            }]);
+        button.enabled = !selecting_;
+        cell.accessoryView =
+            XEMacRowButtonAccessory(ByteText(KindBytes(report.bytes, kind)), button);
+        return cell;
+      }
       // Select mode is for the games below: these wait.
       UIColor* color = selecting_ ? [XeniaTheme textMuted] : [XeniaTheme accent];
       cell.textLabel.textColor = color;
@@ -1594,8 +1801,10 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
       const IOSStorageTitle& title = report.titles[rows[size_t(indexPath.row)]];
       cell.textLabel.text = TitleName(title);
       cell.detailTextLabel.text =
-          ByteText(title.Total() + title.linked_bytes -
-                   KindBytes(title.bytes, IOSStorageKind::kLinked));
+          !report.linked_measured && title.has_linked_copy
+              ? NSLocalizedString(@"Measuring…", @"storage: status")
+              : ByteText(title.Total() + title.linked_bytes -
+                         KindBytes(title.bytes, IOSStorageKind::kLinked));
       if (selecting_) {
         // A mark to tick in place of the row's symbol and chevron.
         [self applySelected:selected_.count(SelectionKey(title)) != 0 toCell:cell];
@@ -1615,8 +1824,11 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
 }
 
 - (void)onSortOrderChanged:(UISegmentedControl*)sender {
-  [[NSUserDefaults standardUserDefaults] setBool:sender.selectedSegmentIndex == 1
-                                          forKey:kSortByNameDefaultsKey];
+  [self setSortByName:sender.selectedSegmentIndex == 1];
+}
+
+- (void)setSortByName:(BOOL)by_name {
+  [[NSUserDefaults standardUserDefaults] setBool:by_name forKey:kSortByNameDefaultsKey];
   [self rebuild];
   [self.tableView reloadData];
 }
@@ -1681,6 +1893,9 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
     [self.navigationController pushViewController:page animated:YES];
     return;
   }
+  if (xe_host_is_mac() && !g_mac_button_press) {
+    return;  // Commands here are push buttons on a Mac.
+  }
   if (section == Section::kOptions && options_[size_t(indexPath.row)] == Option::kSelect) {
     [self setSelecting:YES];
     return;
@@ -1693,13 +1908,20 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
       [self
           confirmTitle:NSLocalizedString(@"Clean Up Leftover Files?", @"storage: alert title")
                message:[NSString stringWithFormat:
-                                     NSLocalizedString(
-                                         @"%@ of copies Metal left while saving shaders, "
-                                         @"temporary files older than a day, and files you "
-                                         @"deleted in the Files app that are still in Recently "
-                                         @"Deleted. Nothing uses them, and the deleted files "
-                                         @"can no longer be recovered.",
-                                         @"storage: alert message; %@ is a size"),
+                                     xe_host_is_mac()
+                                         // A Mac has no Files app and its Recently Deleted.
+                                         ? NSLocalizedString(
+                                               @"%@ of copies Metal left while saving shaders and "
+                                               @"temporary files older than a day. Nothing uses "
+                                               @"them.",
+                                               @"storage: alert message (Mac); %@ is a size")
+                                         : NSLocalizedString(
+                                               @"%@ of copies Metal left while saving shaders, "
+                                               @"temporary files older than a day, and files you "
+                                               @"deleted in the Files app that are still in "
+                                               @"Recently Deleted. Nothing uses them, and the "
+                                               @"deleted files can no longer be recovered.",
+                                               @"storage: alert message; %@ is a size"),
                                      ByteText(KindBytes(report.bytes, IOSStorageKind::kLeftovers))]
                 button:NSLocalizedString(@"Clean Up", @"storage: alert button")
                   from:self
