@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 
+#include "xenia/ui/ios/launcher/ios_patch_layout.h"
+
 namespace xe {
 namespace ui {
 struct IOSPatchEntrySummary;
@@ -48,8 +50,16 @@ UIColor* XeniaPatchKindColor(XeniaPatchKind kind);
 enum class XeniaPatchVersionMatch { kApplies, kOtherVersion, kVersionUnknown };
 XeniaPatchVersionMatch XeniaPatchMatchVersion(const xe::ui::IOSPatchEntrySummary& patch,
                                               uint64_t module_hash, const std::string& build);
+// What applies to this copy, for the Patches tab and the cover chips alike: the files' patches in
+// the files' order (|entries_out|, the layout's indices), sorted as ios_patch_layout.h says. The
+// copy's version is XeniaPatchFilesVersion's; before the game's first run, the versions it can be
+// come from its title update being installed or not.
+xe::ui::patch_layout::Layout XeniaPatchLayoutForFiles(
+    const std::vector<xe::ui::IOSPatchFileSummary>& files, BOOL titleUpdateInstalled,
+    std::vector<const xe::ui::IOSPatchEntrySummary*>* entries_out);
 // The version the game's patches were last applied to (its module hash, and its name in the
-// file's [builds], empty if the file doesn't know it); 0 if the game hasn't run.
+// file's [builds], empty if the file doesn't know it); 0 if the game hasn't run. The one place
+// the copy's version comes from (patch_states, written when the game runs).
 uint64_t XeniaPatchFilesVersion(const std::vector<xe::ui::IOSPatchFileSummary>& files,
                                 std::string* build_out);
 
@@ -61,7 +71,10 @@ uint64_t XeniaPatchFilesVersion(const std::vector<xe::ui::IOSPatchFileSummary>& 
 @property(nonatomic, copy) NSString* frameRate;
 @property(nonatomic, assign) BOOL highResolution;
 @property(nonatomic, readonly) BOOL empty;
-+ (XeniaPatchChips*)chipsForFiles:(const std::vector<xe::ui::IOSPatchFileSummary>&)files;
+// |titleUpdateInstalled|: whether the game has a title update in storage. Without one, a game
+// that hasn't run yet is its disc's version, so the disc builds' patches count.
++ (XeniaPatchChips*)chipsForFiles:(const std::vector<xe::ui::IOSPatchFileSummary>&)files
+             titleUpdateInstalled:(BOOL)titleUpdateInstalled;
 @end
 
 #endif  // __OBJC__

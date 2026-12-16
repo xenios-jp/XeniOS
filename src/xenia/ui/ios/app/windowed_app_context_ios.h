@@ -112,6 +112,8 @@ struct IOSPatchFileSummary {
   // name in the file's [builds] if the file knows it. 0 before a run.
   uint64_t module_hash = 0;
   std::string build;
+  // The names of the file's [builds] that are the game's executable, not a DLL it loads.
+  std::vector<std::string> executable_builds;
 };
 
 struct IOSPatchDiscoverySummary {

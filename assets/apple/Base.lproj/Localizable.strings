@@ -302,9 +302,6 @@
 /* zar conversion coordinator: user-visible text */
 "%zu items" = "%zu items";
 
-/* game panel: Patches tab (Mac) */
-"%zu patches are for other versions." = "%zu patches are for other versions.";
-
 /* game page: under Ask for Support */
 "%zu patches are not for this version. Opens a GitHub issue with the game, its title ID and version, and those patches' names; nothing else." = "%zu patches are not for this version. Opens a GitHub issue with the game, its title ID and version, and those patches' names; nothing else.";
 
@@ -347,9 +344,6 @@
 
 /* In-game menu: System Link card */
 "1 other player, not connected yet" = "1 other player, not connected yet";
-
-/* game panel: Patches tab (Mac) */
-"1 patch is for another version." = "1 patch is for another version.";
 
 /* game page: under Ask for Support */
 "1 patch is not for this version. Opens a GitHub issue with the game, its title ID and version, and that patch's name; nothing else." = "1 patch is not for this version. Opens a GitHub issue with the game, its title ID and version, and that patch's name; nothing else.";
@@ -2332,10 +2326,10 @@
 /* external folders view controller: title */
 "Folder Unavailable" = "Folder Unavailable";
 
-/* game panel: Patches tab (Mac); %@ lists the versions a patch is for */
+/* game panel: Patches tab; %@ lists the versions a patch is for */
 "For %@" = "For %@";
 
-/* game panel: Patches tab (Mac) */
+/* game panel: Patches tab */
 "For another version" = "For another version";
 
 /* Display page row */
@@ -3650,8 +3644,11 @@
 /* game patches view controller: empty detail */
 "None of the patch files is for title ID %08X." = "None of the patch files is for title ID %08X.";
 
-/* game panel: Patches tab (Mac); %@ is the game's build or version hash */
-"None of this game's patches are for your version (%@)." = "None of this game's patches are for your version (%@).";
+/* game panel: Patches tab */
+"None of this game's patches are for your version of the game." = "None of this game's patches are for your version of the game.";
+
+/* game panel: Patches tab; before the game's first run */
+"None of this game's patches are known to be for your copy yet." = "None of this game's patches are known to be for your copy yet.";
 
 /* Public Games: filtered state */
 "None of your games right now" = "None of your games right now";
@@ -4057,7 +4054,7 @@
 /* NAT type explanation: open */
 "Other players can connect to you directly." = "Other players can connect to you directly.";
 
-/* game panel: Patches tab (Mac); the patches for other versions of the game; %zu is how many */
+/* game panel: Patches tab; the patches for other versions of the game; %zu is how many */
 "Other versions (%zu)" = "Other versions (%zu)";
 
 /* JIT sheet: tertiary button */
@@ -5678,6 +5675,9 @@
 /* Alert message: the game is not stopping */
 "The game is taking too long to stop. You can wait a little longer, or force-quit XeniOS from the app switcher and open it again." = "The game is taking too long to stop. You can wait a little longer, or force-quit XeniOS from the app switcher and open it again.";
 
+/* game panel: Patches tab; a version of the game */
+"the game without an update" = "the game without an update";
+
 /* Gamer picture chooser: empty message */
 "The gamer pictures come with the Xbox 360 system software. Install it in Settings to choose one." = "The gamer pictures come with the Xbox 360 system software. Install it in Settings to choose one.";
 
@@ -6047,6 +6047,9 @@
 
 /* content management: title */
 "Title Update" = "Title Update";
+
+/* game panel: Patches tab; a version of the game */
+"Title Update %d" = "Title Update %d";
 
 /* document import coordinator: message
    game content view controller: message */

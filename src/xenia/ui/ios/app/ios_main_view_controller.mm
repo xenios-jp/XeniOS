@@ -2052,14 +2052,19 @@ static bool XeJITUsable() {
     };
   }
   // The patch chips on the covers, on every device. Called off the main thread: reads only the
-  // app context's patch files, which take locks.
+  // app context's patch files, which take locks, and lists the game's installed title updates.
   self.launcherOverlayView.patchChipsLoader = ^XeniaPatchChips*(uint32_t titleId) {
     xe::ui::IOSWindowedAppContext* app_context = unsafe_self.appContext;
     // Nil, not "no chips", while the app is still starting: the Library asks again.
     if (!app_context || !titleId || !app_context->CanListPatchFiles()) {
       return nil;
     }
-    return [XeniaPatchChips chipsForFiles:app_context->ListPatchFiles(titleId)];
+    BOOL title_update = NO;
+    for (const IOSInstalledContentEntry& entry : xe_list_installed_content(titleId)) {
+      title_update |= entry.kind == IOSInstalledContentKind::kTitleUpdate;
+    }
+    return [XeniaPatchChips chipsForFiles:app_context->ListPatchFiles(titleId)
+                     titleUpdateInstalled:title_update];
   };
   self.launcherOverlayView.tilePickedHandler = ^(NSInteger item) {
     [unsafe_self.controllerNavigationCoordinator focusLibraryGameAtIndex:item];

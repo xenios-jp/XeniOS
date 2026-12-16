@@ -14,15 +14,12 @@
 #include <set>
 
 #import "xenia/ui/ios/app/windowed_app_context_ios.h"
+#include "xenia/ui/ios/launcher/ios_patch_layout.h"
 
 namespace {
 
 NSString* LowerName(const std::string& text) {
   return [[NSString stringWithUTF8String:text.c_str()] ?: @"" lowercaseString];
-}
-
-BOOL Contains(NSString* text, NSString* part) {
-  return [text rangeOfString:part].location != NSNotFound;
 }
 
 // The first number |pattern|'s first group matches in |text|, or 0.
@@ -50,39 +47,12 @@ NSInteger FrameRateOf(const xe::ui::IOSPatchEntrySummary& patch) {
   return rate;
 }
 
-// The height a resolution patch names ("1920x1080 resolution"), or 0.
-NSInteger HeightOf(const xe::ui::IOSPatchEntrySummary& patch) {
-  return FirstNumber(LowerName(patch.name), @"\\d{3,4}\\s*[x×]\\s*(\\d{3,4})");
-}
-
 }  // namespace
 
 XeniaPatchKind XeniaPatchKindOf(const xe::ui::IOSPatchEntrySummary& patch) {
-  NSString* name = LowerName(patch.name);
-  if (patch.fills_screen || Contains(name, @"fill screen") || Contains(name, @"aspect ratio") ||
-      Contains(name, @"widescreen") || Contains(name, @"ultrawide")) {
-    return XeniaPatchKindScreen;
-  }
-  // "Show FPS" and "Show Frametime" are counters, not unlocks.
-  if (patch.lifts_refresh_cap ||
-      (!Contains(name, @"show") && (Contains(name, @"fps") || Contains(name, @"frame rate") ||
-                                    Contains(name, @"framerate")))) {
-    return XeniaPatchKindFrameRate;
-  }
-  if (patch.extended_edram || HeightOf(patch) || Contains(name, @"resolution")) {
-    return XeniaPatchKindResolution;
-  }
-  for (NSString* word in @[
-         @"blur", @"depth of field", @"bloom", @"msaa", @"fxaa", @"anisotropic", @"lens flare",
-         @"shadow", @"light", @"hdr", @"detail", @"reflection", @"shading", @"post-processing",
-         @"ambient occlusion", @"edge smoothing", @"grass", @"sharp", @"sun shafts", @"fog",
-         @"draw distance", @"view distance", @"lod"
-       ]) {
-    if (Contains(name, word)) {
-      return XeniaPatchKindGraphics;
-    }
-  }
-  return XeniaPatchKindOther;
+  return XeniaPatchKind(xe::ui::patch_layout::KindOf(patch.name, patch.fills_screen,
+                                                     patch.lifts_refresh_cap,
+                                                     patch.extended_edram));
 }
 
 NSString* XeniaPatchKindTitle(XeniaPatchKind kind) {
@@ -147,6 +117,35 @@ uint64_t XeniaPatchFilesVersion(const std::vector<xe::ui::IOSPatchFileSummary>& 
   return 0;
 }
 
+xe::ui::patch_layout::Layout XeniaPatchLayoutForFiles(
+    const std::vector<xe::ui::IOSPatchFileSummary>& files, BOOL titleUpdateInstalled,
+    std::vector<const xe::ui::IOSPatchEntrySummary*>* entries_out) {
+  std::vector<xe::ui::patch_layout::Entry> entries;
+  std::vector<std::vector<std::string>> executable_builds;
+  if (entries_out) {
+    entries_out->clear();
+  }
+  for (size_t f = 0; f < files.size(); ++f) {
+    executable_builds.push_back(files[f].executable_builds);
+    for (const auto& patch : files[f].patches) {
+      xe::ui::patch_layout::Entry& entry = entries.emplace_back();
+      entry.name = patch.name;
+      entry.kind = xe::ui::patch_layout::Kind(XeniaPatchKindOf(patch));
+      entry.builds = patch.builds;
+      entry.needs_update = patch.apply_status == "needs_update";
+      entry.ours = patch.author == "xenios-jp";
+      entry.file = f;
+      if (entries_out) {
+        entries_out->push_back(&patch);
+      }
+    }
+  }
+  std::string build;
+  const uint64_t module_hash = XeniaPatchFilesVersion(files, &build);
+  return xe::ui::patch_layout::Arrange(entries, executable_builds, module_hash, build,
+                                       titleUpdateInstalled);
+}
+
 namespace {
 
 // What chips patches give. An uncapped frame rate is NSIntegerMax.
@@ -158,7 +157,7 @@ struct ChipGives {
 
   void Add(const xe::ui::IOSPatchEntrySummary& patch) {
     // A picture larger than the console's, from any patch that is on.
-    if (patch.extended_edram || HeightOf(patch) > 720) {
+    if (patch.extended_edram || xe::ui::patch_layout::HeightOf(patch.name) > 720) {
       high_resolution = true;
     }
     switch (XeniaPatchKindOf(patch)) {
@@ -209,41 +208,41 @@ struct ChipGives {
   return !_fillsScreen && !_frameRate && !_highResolution;
 }
 
-+ (XeniaPatchChips*)chipsForFiles:(const std::vector<xe::ui::IOSPatchFileSummary>&)files {
++ (XeniaPatchChips*)chipsForFiles:(const std::vector<xe::ui::IOSPatchFileSummary>&)files
+             titleUpdateInstalled:(BOOL)titleUpdateInstalled {
   XeniaPatchChips* chips = [[[XeniaPatchChips alloc] init] autorelease];
-  // Only the patches for this copy's version count, as in the panel. Before the game's first
-  // run its version isn't known: a patch for named versions then counts only if every version
-  // the file names has an enabled patch that gives the same.
-  std::string build;
-  const uint64_t module_hash = XeniaPatchFilesVersion(files, &build);
+  // Only the patches for this copy count, as in the Patches tab (XeniaPatchLayoutForFiles).
+  // When the copy may be one of several title updates, a patch counts only if every one of them
+  // has an enabled patch that gives the same.
+  std::vector<const xe::ui::IOSPatchEntrySummary*> entries;
+  const xe::ui::patch_layout::Layout layout =
+      XeniaPatchLayoutForFiles(files, titleUpdateInstalled, &entries);
   ChipGives gives;
-  for (const auto& file : files) {
-    std::set<std::string> file_builds;
-    std::map<std::string, ChipGives> by_build;
-    for (const auto& patch : file.patches) {
-      file_builds.insert(patch.builds.begin(), patch.builds.end());
-      if (!patch.is_enabled) {
-        continue;
-      }
-      switch (XeniaPatchMatchVersion(patch, module_hash, build)) {
-        case XeniaPatchVersionMatch::kApplies:
-          gives.Add(patch);
-          break;
-        case XeniaPatchVersionMatch::kVersionUnknown:
-          for (const std::string& name : patch.builds) {
-            by_build[name].Add(patch);
-          }
-          break;
-        case XeniaPatchVersionMatch::kOtherVersion:
-          break;
+  for (const auto& section : layout.sections) {
+    for (const auto& row : section) {
+      for (size_t i : row) {
+        if (entries[i]->is_enabled) {
+          gives.Add(*entries[i]);
+        }
       }
     }
-    if (by_build.empty()) {
-      continue;
+  }
+  if (!layout.ambiguous_builds.empty()) {
+    std::map<std::string, ChipGives> by_build;
+    for (const auto& [key, rows] : layout.by_version) {
+      for (const auto& row : rows) {
+        for (size_t i : row) {
+          if (entries[i]->is_enabled) {
+            for (const std::string& name : entries[i]->builds) {
+              by_build[name].Add(*entries[i]);
+            }
+          }
+        }
+      }
     }
     // What every version gives; a version with nothing on gives nothing.
-    ChipGives agreed = by_build[*file_builds.begin()];
-    for (const std::string& name : file_builds) {
+    ChipGives agreed = by_build[*layout.ambiguous_builds.begin()];
+    for (const std::string& name : layout.ambiguous_builds) {
       agreed.Keep(by_build[name]);
     }
     gives.Join(agreed);

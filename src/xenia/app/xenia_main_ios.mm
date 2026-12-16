@@ -335,6 +335,12 @@ ui::IOSPatchFileSummary BuildIOSPatchFileSummary(const patcher::PatchSourceFile&
   summary.filename = bundled.filename;
   summary.display_name = DisplayNameForPatchFile(bundled);
   summary.title_name = bundled.entry.title_name;
+  summary.from_patches_folder = bundled.in_folder;
+  for (const auto& [name, hashes] : bundled.entry.builds) {
+    if (!bundled.entry.build_modules.contains(name)) {
+      summary.executable_builds.push_back(name);
+    }
+  }
 
   // With the user's switches (EnumerateIOSPatchFilesForTitle).
   toml::table root;
