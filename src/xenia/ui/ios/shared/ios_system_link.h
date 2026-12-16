@@ -158,6 +158,10 @@ CGRect xe_ios_system_link_online_button_rect(void);
 // green badge, which calls what xe_ios_system_link_set_globe_action set. Autoreleased.
 UIButton* xe_ios_new_system_link_globe_button(void);
 void xe_ios_system_link_set_globe_action(void (^open)(void));
+// The same two as toolbar items, for a Mac's Library window: Friends (person.2) and Public Games
+// (globe), each with its count as the item's badge. Autoreleased.
+UIBarButtonItem* xe_ios_new_system_link_friends_bar_item(void);
+UIBarButtonItem* xe_ios_new_system_link_globe_bar_item(void);
 // The players on XeniOS other than this device, or 0 while signed out of Live or offline.
 NSInteger xe_ios_system_link_players_elsewhere(void);
 // "23", "1.2k", "12k".

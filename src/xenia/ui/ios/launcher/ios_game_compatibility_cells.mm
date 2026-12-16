@@ -12,6 +12,8 @@
 #import "xenia/ui/ios/launcher/ios_compat_data.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 namespace {
 
@@ -95,7 +97,7 @@ UIView* XeniaCompatDetailsMetricTile(NSString* label, NSString* value, UIColor* 
   UILabel* title = [[[UILabel alloc] init] autorelease];
   title.translatesAutoresizingMaskIntoConstraints = NO;
   title.text = label;
-  title.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+  title.font = xe_system_font(11, UIFontWeightSemibold);
   title.textColor = [XeniaTheme textMuted];
   [tile addSubview:title];
 
@@ -109,7 +111,7 @@ UIView* XeniaCompatDetailsMetricTile(NSString* label, NSString* value, UIColor* 
     value_label.translatesAutoresizingMaskIntoConstraints = NO;
     value_label.text =
         value ?: NSLocalizedString(@"Unknown", @"game compatibility cells: label text");
-    value_label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    value_label.font = xe_system_font(15, UIFontWeightSemibold);
     value_label.textColor = value_color ?: [XeniaTheme textPrimary];
     value_label.numberOfLines = 1;
     value_view = value_label;
@@ -180,14 +182,14 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
   UILabel* author_label = [[[UILabel alloc] init] autorelease];
   author_label.translatesAutoresizingMaskIntoConstraints = NO;
   author_label.text = author.length > 0 ? author : @"anonymous";
-  author_label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+  author_label.font = xe_system_font(15, UIFontWeightSemibold);
   author_label.textColor = [XeniaTheme textPrimary];
   [card addSubview:author_label];
 
   UILabel* date_label = [[[UILabel alloc] init] autorelease];
   date_label.translatesAutoresizingMaskIntoConstraints = NO;
   date_label.text = formatted_date;
-  date_label.font = [UIFont systemFontOfSize:13];
+  date_label.font = xe_system_font(13, UIFontWeightRegular);
   date_label.textColor = [XeniaTheme textMuted];
   date_label.textAlignment = NSTextAlignmentRight;
   [date_label setContentHuggingPriority:UILayoutPriorityRequired
@@ -204,7 +206,7 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
   UILabel* info_label = [[[UILabel alloc] init] autorelease];
   info_label.translatesAutoresizingMaskIntoConstraints = NO;
   info_label.text = info_text;
-  info_label.font = [UIFont systemFontOfSize:13];
+  info_label.font = xe_system_font(13, UIFontWeightRegular);
   info_label.textColor = [XeniaTheme textMuted];
   info_label.numberOfLines = 2;
   info_label.hidden = info_label.text.length == 0;
@@ -213,7 +215,7 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
   UILabel* notes_label = [[[UILabel alloc] init] autorelease];
   notes_label.translatesAutoresizingMaskIntoConstraints = NO;
   notes_label.text = notes;
-  notes_label.font = [UIFont systemFontOfSize:15];
+  notes_label.font = xe_system_font(15, UIFontWeightRegular);
   notes_label.textColor = [XeniaTheme textSecondary];
   BOOL report_expanded =
       [expanded_report_indexes containsObject:[NSNumber numberWithInteger:report_index]];
@@ -223,7 +225,7 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
   [card addSubview:notes_label];
 
   BOOL can_expand_notes = notes.length > 170 || [notes rangeOfString:@"\n"].location != NSNotFound;
-  UIButton* expand_notes_button = [UIButton buttonWithType:UIButtonTypeSystem];
+  UIButton* expand_notes_button = xe_make_button_of_type(UIButtonTypeSystem);
   expand_notes_button.translatesAutoresizingMaskIntoConstraints = NO;
   [expand_notes_button
       setTitle:(report_expanded
@@ -231,7 +233,7 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
                     : NSLocalizedString(@"Show more", @"game compatibility cells: title"))
       forState:UIControlStateNormal];
   [expand_notes_button setTitleColor:[XeniaTheme accent] forState:UIControlStateNormal];
-  expand_notes_button.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+  expand_notes_button.titleLabel.font = xe_system_font(12, UIFontWeightSemibold);
   expand_notes_button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
   expand_notes_button.tag = report_index;
   expand_notes_button.hidden = !can_expand_notes;
@@ -240,13 +242,13 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
                 forControlEvents:UIControlEventTouchUpInside];
   [card addSubview:expand_notes_button];
 
-  UIButton* open_comment_button = [UIButton buttonWithType:UIButtonTypeSystem];
+  UIButton* open_comment_button = xe_make_button_of_type(UIButtonTypeSystem);
   open_comment_button.translatesAutoresizingMaskIntoConstraints = NO;
   [open_comment_button
       setTitle:NSLocalizedString(@"Open comment", @"game compatibility cells: title")
       forState:UIControlStateNormal];
   [open_comment_button setTitleColor:[XeniaTheme accent] forState:UIControlStateNormal];
-  open_comment_button.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+  open_comment_button.titleLabel.font = xe_system_font(13, UIFontWeightSemibold);
   open_comment_button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
   open_comment_button.hidden = (issue_url == nil);
   [open_comment_button addTarget:target
@@ -368,7 +370,7 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
   UILabel* heading = [[[UILabel alloc] init] autorelease];
   heading.translatesAutoresizingMaskIntoConstraints = NO;
   heading.text = NSLocalizedString(@"Details", @"game compatibility cells: label text");
-  heading.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+  heading.font = xe_system_font(17, UIFontWeightSemibold);
   heading.textColor = [XeniaTheme textPrimary];
   [card addSubview:heading];
 
@@ -429,7 +431,7 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
   UILabel* footer = [[[UILabel alloc] init] autorelease];
   footer.translatesAutoresizingMaskIntoConstraints = NO;
   footer.text = footnote;
-  footer.font = [UIFont systemFontOfSize:12];
+  footer.font = xe_system_font(12, UIFontWeightRegular);
   footer.textColor = [XeniaTheme textSecondary];
   footer.numberOfLines = 0;
   [card addSubview:footer];
@@ -474,9 +476,11 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
 
   UIView* card = [[[UIView alloc] init] autorelease];
   card.translatesAutoresizingMaskIntoConstraints = NO;
-  card.backgroundColor = [[XeniaTheme accent] colorWithAlphaComponent:0.04];
-  card.layer.cornerRadius = XeniaRadiusXl;
-  card.layer.borderWidth = 1.0;
+  // A Mac's group is the plain form surface, not a tinted card.
+  card.backgroundColor = xe_host_is_mac() ? [UIColor secondarySystemGroupedBackgroundColor]
+                                          : [[XeniaTheme accent] colorWithAlphaComponent:0.04];
+  card.layer.cornerRadius = xe_host_is_mac() ? XeniaRadiusMd : XeniaRadiusXl;
+  card.layer.borderWidth = xe_host_is_mac() ? 0.0 : 1.0;
   card.layer.borderColor = [[XeniaTheme accent] colorWithAlphaComponent:0.20].CGColor;
   card.clipsToBounds = YES;
   [cell.contentView addSubview:card];
@@ -484,7 +488,7 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
   UILabel* heading = [[[UILabel alloc] init] autorelease];
   heading.translatesAutoresizingMaskIntoConstraints = NO;
   heading.text = NSLocalizedString(@"Tested this game?", @"game compatibility cells: label text");
-  heading.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+  heading.font = xe_system_font(17, UIFontWeightSemibold);
   heading.textColor = [XeniaTheme textPrimary];
   heading.textAlignment = NSTextAlignmentCenter;
   [card addSubview:heading];
@@ -494,17 +498,17 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
   subtext.text =
       NSLocalizedString(@"Help the community by sharing how well this title runs on your device.",
                         @"game compatibility cells: label text");
-  subtext.font = [UIFont systemFontOfSize:14];
+  subtext.font = xe_system_font(14, UIFontWeightRegular);
   subtext.textColor = [XeniaTheme textSecondary];
   subtext.numberOfLines = 0;
   subtext.textAlignment = NSTextAlignmentCenter;
   [card addSubview:subtext];
 
-  UIButton* submit_button = [UIButton buttonWithType:UIButtonTypeSystem];
+  UIButton* submit_button = xe_make_button_of_type(UIButtonTypeSystem);
   submit_button.translatesAutoresizingMaskIntoConstraints = NO;
   [submit_button setTitle:NSLocalizedString(@"Submit Report", @"game compatibility cells: title")
                  forState:UIControlStateNormal];
-  submit_button.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+  submit_button.titleLabel.font = xe_system_font(15, UIFontWeightSemibold);
   [submit_button setTitleColor:[XeniaTheme accentFg] forState:UIControlStateNormal];
   submit_button.backgroundColor = [XeniaTheme accent];
   submit_button.layer.cornerRadius = XeniaRadiusMd;
@@ -572,11 +576,11 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
   UILabel* heading_label = [[[UILabel alloc] init] autorelease];
   heading_label.translatesAutoresizingMaskIntoConstraints = NO;
   heading_label.text = NSLocalizedString(@"Discussion", @"game compatibility cells: label text");
-  heading_label.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+  heading_label.font = xe_system_font(17, UIFontWeightSemibold);
   heading_label.textColor = [XeniaTheme textPrimary];
   [heading_row addSubview:heading_label];
 
-  UIButton* heading_button = [UIButton buttonWithType:UIButtonTypeSystem];
+  UIButton* heading_button = xe_make_button_of_type(UIButtonTypeSystem);
   heading_button.translatesAutoresizingMaskIntoConstraints = NO;
   NSString* button_title =
       issue_number > 0
@@ -586,7 +590,7 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
           : NSLocalizedString(@"View on GitHub", @"game compatibility cells: user-visible text");
   [heading_button setTitle:button_title forState:UIControlStateNormal];
   [heading_button setTitleColor:[XeniaTheme accent] forState:UIControlStateNormal];
-  heading_button.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+  heading_button.titleLabel.font = xe_system_font(14, UIFontWeightMedium);
   heading_button.hidden = (issue_url == nil);
   [heading_button addTarget:target
                      action:view_issue_action
@@ -608,7 +612,7 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
     UILabel* loading_label = [[[UILabel alloc] init] autorelease];
     loading_label.text =
         NSLocalizedString(@"Loading discussion...", @"game compatibility cells: label text");
-    loading_label.font = [UIFont systemFontOfSize:15];
+    loading_label.font = xe_system_font(15, UIFontWeightRegular);
     loading_label.textColor = [XeniaTheme textMuted];
     loading_label.numberOfLines = 1;
     [stack addArrangedSubview:loading_label];
@@ -619,7 +623,7 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
     UILabel* empty_label = [[[UILabel alloc] init] autorelease];
     empty_label.text = NSLocalizedString(@"No reports yet. Be the first to submit one.",
                                          @"game compatibility cells: label text");
-    empty_label.font = [UIFont systemFontOfSize:15];
+    empty_label.font = xe_system_font(15, UIFontWeightRegular);
     empty_label.textColor = [XeniaTheme textMuted];
     empty_label.numberOfLines = 0;
     [stack addArrangedSubview:empty_label];
@@ -649,12 +653,12 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
                                              @"Showing latest %1$ld of %2$ld reports.",
                                              @"game compatibility cells: user-visible text"),
                                          (long)visible_count, (long)report_count];
-    summary_label.font = [UIFont systemFontOfSize:12];
+    summary_label.font = xe_system_font(12, UIFontWeightRegular);
     summary_label.textColor = [XeniaTheme textMuted];
     summary_label.numberOfLines = 1;
     [stack addArrangedSubview:summary_label];
 
-    UIButton* toggle_button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButton* toggle_button = xe_make_button_of_type(UIButtonTypeSystem);
     toggle_button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
     NSString* toggle_title =
         show_all ? NSLocalizedString(@"Show fewer reports", @"game compatibility cells: title")
@@ -664,7 +668,7 @@ UIView* XeniaCompatDiscussionPreviewCardForReport(NSDictionary* report, NSIntege
                                               (long)report_count];
     [toggle_button setTitle:toggle_title forState:UIControlStateNormal];
     [toggle_button setTitleColor:[XeniaTheme accent] forState:UIControlStateNormal];
-    toggle_button.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    toggle_button.titleLabel.font = xe_system_font(13, UIFontWeightSemibold);
     [toggle_button addTarget:target
                       action:toggle_expansion_action
             forControlEvents:UIControlEventTouchUpInside];

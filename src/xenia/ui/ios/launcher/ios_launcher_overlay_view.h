@@ -39,6 +39,10 @@ typedef NS_ENUM(NSInteger, XeniaIOSLauncherFocusTarget) {
 // The build in the version, which picks the art's colours. 0 when it can't be read.
 @property(nonatomic, assign) uint32_t build;
 @end
+// The game menu's Play and Game Page items (gameMenuProvider), which a Mac's banner has as
+// buttons of their own.
+extern UIActionIdentifier const XeniaLibraryTileMenuPlayIdentifier;
+extern UIActionIdentifier const XeniaLibraryTileMenuGamePageIdentifier;
 
 @interface XeniaIOSLauncherGameSnapshot : NSObject
 @property(nonatomic, copy) NSString* title;
@@ -106,6 +110,11 @@ NSDate* XeniaIOSLastPlayedDate(uint32_t title_id);
 @property(nonatomic, copy) void (^zarSuggestionDismissHandler)(void);
 // The ⋯ beside Play on Continue Playing: the game's actions.
 @property(nonatomic, copy) void (^gameActionsHandler)(NSUInteger gameIndex);
+// What a right-click or Control-click on a game's tile offers (Play, the game's page, Show in
+// Finder, Remove from Library…). Touch keeps holding a tile for its page.
+@property(nonatomic, copy) UIMenu* (^gameMenuProvider)(NSUInteger gameIndex);
+// A tile (grid item, the Dashboard's included) clicked or right-clicked: focus moves to it.
+@property(nonatomic, copy) void (^tilePickedHandler)(NSInteger item);
 
 #pragma mark - Data ingestion
 
@@ -152,6 +161,10 @@ NSDate* XeniaIOSLastPlayedDate(uint32_t title_id);
 @property(nonatomic, readonly) BOOL controllerShowsHero;
 @property(nonatomic, readonly) BOOL controllerShowsSearch;
 @property(nonatomic, readonly) BOOL controllerSideLayout;
+// Search can be used now: on a Mac, where it is a toolbar item, while the library has games.
+@property(nonatomic, readonly) BOOL searchAvailable;
+// The Sort By menu (the toolbar's), current choice checked; a Mac's View menu shows it.
+@property(nonatomic, readonly) UIMenu* sortMenu;
 // Typing in Search: B or A ends it.
 @property(nonatomic, readonly) BOOL controllerSearchEditing;
 - (void)endControllerSearch;
@@ -169,6 +182,13 @@ NSDate* XeniaIOSLastPlayedDate(uint32_t title_id);
 - (NSInteger)columnCount;
 - (NSInteger)pageStep;
 - (void)refreshChromeForCurrentTraits;
+
+// A Mac: the Library's title, search and buttons (Sort, Friends, Add, Settings, Profile, and
+// Public Games) as |item|'s, which the window shows as its toolbar, in place of the header drawn
+// over the art. Call once, with the root controller's navigation item. Nothing elsewhere.
+- (void)installMacToolbarInNavigationItem:(UINavigationItem*)item;
+// The signed-in profile's gamertag (nil: none), for the Mac toolbar's profile button.
+- (void)setProfileGamertag:(NSString*)gamertag;
 
 #pragma mark - Visibility
 

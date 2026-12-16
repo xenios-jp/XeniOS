@@ -28,6 +28,7 @@
 #import "xenia/ui/ios/shared/ios_live_social_bridge.h"
 #import "xenia/ui/ios/shared/ios_online_features.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 DECLARE_string(systemlink_debug_nat);
@@ -567,6 +568,7 @@ UIConfigurationTextAttributesTransformer CardText(UIFont* font, UIColor* color) 
 
 - (instancetype)initWithFrame:(CGRect)frame {
   if ((self = [super initWithFrame:frame])) {
+    xe_keep_custom_button_design(self);
     // A small glass capsule beside the game's title: a dot and one short line. The full story
     // is in the sheet it opens and in VoiceOver.
     UIButtonConfiguration* configuration = [UIButtonConfiguration glassButtonConfiguration];
@@ -1957,6 +1959,7 @@ UIButton* xe_ios_new_system_link_online_button(void) {
   };
   XeniaIOSSystemLinkOnlineButton* button =
       [[[XeniaIOSSystemLinkOnlineButton alloc] initWithFrame:CGRectZero] autorelease];
+  xe_keep_custom_button_design(button);
   button.configuration = configuration;
   button.translatesAutoresizingMaskIntoConstraints = NO;
   button.accessibilityLabel = NSLocalizedString(@"Friends", @"Game library: Friends button");
@@ -2012,6 +2015,7 @@ NSString* xe_ios_system_link_players_text(NSInteger count) {
 - (instancetype)initWithFrame:(CGRect)frame {
   self = [super initWithFrame:frame];
   if (self) {
+    xe_keep_custom_button_design(self);
     for (NSNotificationName name : @[ XeniaIOSSystemLinkOnlineDidChangeNotification,
                                       XeniaLiveSocialDidChangeNotification ]) {
       [[NSNotificationCenter defaultCenter] addObserver:self
@@ -2087,6 +2091,99 @@ UIButton* xe_ios_new_system_link_globe_button(void) {
   [button setContentCompressionResistancePriority:UILayoutPriorityRequired
                                           forAxis:UILayoutConstraintAxisHorizontal];
   return button;
+}
+
+// A Mac toolbar's Friends or Public Games item: the button's action and its badge, kept current.
+@interface XeniaIOSSystemLinkBarItem : UIBarButtonItem
+@property(nonatomic, assign) BOOL globe;
+@end
+
+@implementation XeniaIOSSystemLinkBarItem
+
+- (void)observeCounts {
+  for (NSNotificationName name : @[ XeniaIOSSystemLinkOnlineDidChangeNotification,
+                                    XeniaLiveSocialDidChangeNotification ]) {
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(countsChanged:)
+                                                 name:name
+                                               object:nil];
+  }
+  [self countsChanged:nil];
+}
+
+- (void)dealloc {
+  [[NSNotificationCenter defaultCenter] removeObserver:self];
+  [super dealloc];
+}
+
+- (void)pressed:(id)__unused sender {
+  void (^open)(void) = _globe ? g_globe_action : g_online_menu;
+  if (open) {
+    open();
+  }
+}
+
+- (void)countsChanged:(NSNotification* __unused)note {
+  UIBarButtonItemBadge* badge = nil;
+  if (_globe) {
+    const NSInteger count = xe_ios_system_link_players_elsewhere();
+    if (count > 0) {
+      badge = [UIBarButtonItemBadge badgeWithString:xe_ios_system_link_players_text(count)];
+    }
+    self.accessibilityValue =
+        count > 0 ? [NSString localizedStringWithFormat:NSLocalizedString(
+                                                            @"%ld players on XeniOS",
+                                                            @"Game library, VoiceOver: Public "
+                                                            @"Games button value; %ld is how many "
+                                                            @"other players are online"),
+                                                        long(count)]
+                  : nil;
+  } else {
+    // Invites waiting (blue), or friends online (mint), as the iPad's capsule shows them.
+    const BOOL attention = g_social_attention > 0;
+    const NSInteger count = attention ? g_social_attention : g_friends_online;
+    if (count > 0) {
+      badge = [UIBarButtonItemBadge badgeWithCount:(NSUInteger)std::min<NSInteger>(count, 99)];
+      badge.backgroundColor =
+          attention ? [UIColor colorWithRed:10.0 / 255.0 green:132.0 / 255.0 blue:1.0 alpha:1.0]
+                    : [XeniaTheme accent];
+      badge.foregroundColor = attention ? UIColor.whiteColor : [XeniaTheme accentFg];
+    }
+  }
+  self.badge = badge;
+}
+
+@end
+
+namespace {
+UIBarButtonItem* XENewSystemLinkBarItem(BOOL globe) {
+  NSString* title = globe ? NSLocalizedString(@"Public Games", @"Game library: globe button")
+                          : NSLocalizedString(@"Friends", @"Game library: Friends button");
+  XeniaIOSSystemLinkBarItem* item = [[[XeniaIOSSystemLinkBarItem alloc]
+      initWithImage:[UIImage systemImageNamed:globe ? @"globe" : @"person.2"]
+              style:UIBarButtonItemStylePlain
+             target:nil
+             action:@selector(pressed:)] autorelease];
+  item.target = item;
+  item.globe = globe;
+  item.title = title;
+  item.accessibilityLabel = title;
+  item.accessibilityHint =
+      globe ? NSLocalizedString(@"Shows the games people are playing on XeniOS.",
+                                @"Game library, VoiceOver: globe button hint")
+            : NSLocalizedString(@"Shows your friends, invites and your party.",
+                                @"Game library, VoiceOver: Friends button hint");
+  [item observeCounts];
+  return item;
+}
+}  // namespace
+
+UIBarButtonItem* xe_ios_new_system_link_friends_bar_item(void) {
+  return XENewSystemLinkBarItem(NO);
+}
+
+UIBarButtonItem* xe_ios_new_system_link_globe_bar_item(void) {
+  return XENewSystemLinkBarItem(YES);
 }
 
 NSString* const XeniaIOSSystemLinkLiveGameDidChangeNotification =

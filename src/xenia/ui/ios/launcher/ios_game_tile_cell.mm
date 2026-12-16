@@ -9,6 +9,8 @@
 
 #import "xenia/ui/ios/launcher/ios_game_tile_cell.h"
 
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
+
 @interface XeniaGameTileCell ()
 @property(nonatomic, strong) UIView* footerView;
 @property(nonatomic, strong) UIStackView* metadataStackView;
@@ -51,9 +53,10 @@ constexpr CGFloat kCoverRadius = 8.0;
   self.contentView.backgroundColor = [UIColor clearColor];
   self.isAccessibilityElement = YES;
   self.accessibilityTraits = UIAccessibilityTraitButton;
-  // Pointer: lift the tile under a trackpad or mouse pointer on iPad.
+  // Pointer: lift the tile under a trackpad or mouse pointer on iPad (and, below, a Mac).
   self.hoverStyle = [UIHoverStyle styleWithEffect:[UIHoverLiftEffect effect]
                                             shape:[UIShape rectShapeWithCornerRadius:kCoverRadius]];
+  xe_add_hover_lift(self.contentView);
 
   // `cardView` is the cover: what a press dims and a long press lifts.
   self.cardView = [[UIView alloc] init];
@@ -68,6 +71,10 @@ constexpr CGFloat kCoverRadius = 8.0;
   self.iconView.translatesAutoresizingMaskIntoConstraints = NO;
   self.iconView.contentMode = UIViewContentModeScaleAspectFill;
   self.iconView.clipsToBounds = YES;
+  if (xe_host_is_mac()) {
+    // Mipmapped when a cover is drawn smaller than it was decoded (a window that shrank).
+    self.iconView.layer.minificationFilter = kCAFilterTrilinear;
+  }
   [self.cardView addSubview:self.iconView];
 
   // A hairline inside the cover's edge, so dark art keeps its shape on black.

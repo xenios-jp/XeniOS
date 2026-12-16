@@ -250,7 +250,8 @@
 /* Share saves: row detail; a count */
 "%lu Games" = "%lu Games";
 
-/* Public Games: subtitle */
+/* launcher overlay view: grid count (Mac); %lu is a number
+   Public Games: subtitle */
 "%lu games" = "%lu games";
 
 /* storage: delete selected; how many */
@@ -307,7 +308,8 @@
 /* Share saves: row detail */
 "1 Game" = "1 Game";
 
-/* Public Games: subtitle */
+/* launcher overlay view: grid count (Mac)
+   Public Games: subtitle */
 "1 game" = "1 game";
 
 /* storage: delete selected */
@@ -480,6 +482,9 @@
 /* Profile page: row */
 "Add a Device…" = "Add a Device…";
 
+/* launcher overlay view: empty library message (Mac) */
+"Add a folder of games to play them where they are." = "Add a folder of games to play them where they are.";
+
 /* Online panel: empty state hint */
 "Add a friend with their code." = "Add a friend with their code.";
 
@@ -511,6 +516,7 @@
 "Add from Files…" = "Add from Files…";
 
 /* Action sheet button: links a folder of games (Mac)
+   launcher overlay view: button title (Mac)
    settings hub view controller: title (Mac) */
 "Add Game Folder…" = "Add Game Folder…";
 
@@ -522,6 +528,9 @@
 
 /* launcher overlay view: empty library message */
 "Add games with Files or Finder." = "Add games with Files or Finder.";
+
+/* game page: under Patches (Mac); %@ is a folder path */
+"Add its .patch.toml files to %@." = "Add its .patch.toml files to %@.";
 
 /* game page: under Patches */
 "Add its .patch.toml files to the patches folder in Files." = "Add its .patch.toml files to the patches folder in Files.";
@@ -546,11 +555,21 @@
 /* game content view controller: empty detail */
 "Add title updates and DLC for %@ from Files." = "Add title updates and DLC for %@ from Files.";
 
+/* game content view controller: empty detail (Mac) */
+"Add title updates and DLC for %@." = "Add title updates and DLC for %@.";
+
 /* game content view controller: empty detail */
 "Add title updates and DLC for this game from Files." = "Add title updates and DLC for this game from Files.";
 
+/* game content view controller: empty detail (Mac) */
+"Add title updates and DLC for this game." = "Add title updates and DLC for this game.";
+
 /* Action sheet title: add games to the library */
 "Add to Library" = "Add to Library";
+
+/* game content view controller: add button (Mac)
+   game page: under Updates & Add-ons (Mac) */
+"Add Updates or DLC…" = "Add Updates or DLC…";
 
 /* game content view controller: title */
 "Adding Content" = "Adding Content";
@@ -584,7 +603,8 @@
 /* compatibility: last row, opens GitHub */
 "All %lu Reports" = "All %lu Reports";
 
-/* Public Games: filter
+/* launcher overlay view: grid title (Mac)
+   Public Games: filter
    Swipe action in the layout library: use for all games */
 "All Games" = "All Games";
 
@@ -1211,6 +1231,9 @@
 /* Alert title: edit a control's label */
 "Control Label" = "Control Label";
 
+/* game content view controller: footer (Mac) */
+"Control-click an item to delete it. Linked DLC stays in its folder." = "Control-click an item to delete it. Linked DLC stays in its folder.";
+
 /* settings hub view controller: footer */
 "Controllers work as soon as they connect. The touch controls show when none is connected." = "Controllers work as soon as they connect. The touch controls show when none is connected.";
 
@@ -1312,6 +1335,9 @@
 
 /* zar conversion coordinator: item status */
 "Converting..." = "Converting...";
+
+/* launcher overlay view: ZAR suggestion button (Mac) */
+"Convert…" = "Convert…";
 
 /* Shader compile indicator title while the device is too hot to keep building at full speed */
 "Cooling down" = "Cooling down";
@@ -1671,7 +1697,8 @@
    game page: more menu */
 "Delete Game" = "Delete Game";
 
-/* storage: game page action */
+/* Library tile menu
+   storage: game page action */
 "Delete Game…" = "Delete Game…";
 
 /* storage: game page action */
@@ -2347,6 +2374,9 @@
 /* Alert title: an invite's game isn't in the library */
 "Game Not in Library" = "Game Not in Library";
 
+/* Library tile menu */
+"Game Page" = "Game Page";
+
 /* Alert title: no game running */
 "Game Required" = "Game Required";
 
@@ -2364,6 +2394,9 @@
 /* Alert title: result of resetting game settings
    config view controller: title */
 "Game Settings Reset" = "Game Settings Reset";
+
+/* game page: button (Mac) */
+"Game Settings…" = "Game Settings…";
 
 /* Title of the per-game touch layout picker */
 "Game Touch Layout" = "Game Touch Layout";
@@ -2957,6 +2990,9 @@
 
 /* game compatibility cells: label text */
 "Latest Report" = "Latest Report";
+
+/* compatibility: section (Mac) */
+"Latest Reports" = "Latest Reports";
 
 /* compatibility: section */
 "Latest reports" = "Latest reports";
@@ -3759,6 +3795,9 @@
 /* game compatibility cells: title */
 "Open comment" = "Open comment";
 
+/* Library tile menu: starts the Dashboard */
+"Open Dashboard" = "Open Dashboard";
+
 /* compatibility report */
 "Open on GitHub" = "Open on GitHub";
 
@@ -3818,6 +3857,9 @@
 
 /* VoiceOver hint for the Display button */
 "Opens the display options: screen, picture, frame rate and position." = "Opens the display options: screen, picture, frame rate and position.";
+
+/* launcher overlay view: accessibility hint (Mac) */
+"Opens the game. Control-click for more actions." = "Opens the game. Control-click for more actions.";
 
 /* launcher overlay view: accessibility hint */
 "Opens the game. Long press for more actions." = "Opens the game. Long press for more actions.";
@@ -4041,6 +4083,7 @@
 
 /* game page: play button
    launcher overlay view: Continue Playing button
+   Library tile menu
    settings hub view controller: title
    system link view controller: button */
 "Play" = "Play";
@@ -4338,6 +4381,9 @@
 
 /* Delete game: button */
 "Remove from Library" = "Remove from Library";
+
+/* Library tile menu */
+"Remove from Library…" = "Remove from Library…";
 
 /* game page: more menu */
 "Remove or Delete" = "Remove or Delete";
@@ -4898,6 +4944,9 @@
    Navigation bar button toggling hidden achievement details */
 "Show Hidden" = "Show Hidden";
 
+/* Library tile menu */
+"Show in Finder" = "Show in Finder";
+
 /* Menu item in the touch control label menu */
 "Show Label" = "Show Label";
 
@@ -5023,6 +5072,9 @@
 /* launcher overlay view: sort menu
    storage: row */
 "Sort By" = "Sort By";
+
+/* launcher overlay view: toolbar sort menu (Mac); %@ is Name or Recently Played */
+"Sort: %@" = "Sort: %@";
 
 /* zar conversion coordinator: user-visible text */
 "Source" = "Source";
@@ -5162,6 +5214,9 @@
 /* compatibility: the one white button */
 "Submit a Report" = "Submit a Report";
 
+/* compatibility: button (Mac); opens the report form */
+"Submit a Report…" = "Submit a Report…";
+
 /* compat report cells: label text
    compat report view controller: title
    game compatibility cells: title */
@@ -5271,6 +5326,9 @@
 
 /* system software view controller: title */
 "System Software Installed" = "System Software Installed";
+
+/* Library tile menu: the System Software page */
+"System Software…" = "System Software…";
 
 /* Gamer card: a player whose privacy setting refused your request */
 "Takes friend requests by friend code only" = "Takes friend requests by friend code only";
@@ -5495,6 +5553,9 @@
 /* system software view controller: install error */
 "The previous system software couldn't be put back. Its folders are in the \"unrestored\" folder in XeniOS's system folder in Files. Move them back or delete them to install again." = "The previous system software couldn't be put back. Its folders are in the \"unrestored\" folder in XeniOS's system folder in Files. Move them back or delete them to install again.";
 
+/* system software view controller: install error (Mac) */
+"The previous system software couldn't be put back. Its folders are in the \"unrestored\" folder in XeniOS's system folder. Show it in Finder from System Software, then move them back or delete them to install again." = "The previous system software couldn't be put back. Its folders are in the \"unrestored\" folder in XeniOS's system folder. Show it in Finder from System Software, then move them back or delete them to install again.";
+
 /* profile view controller: alert message */
 "The profile couldn’t be signed in to delete its online account." = "The profile couldn’t be signed in to delete its online account.";
 
@@ -5695,6 +5756,9 @@
 
 /* system software view controller: install error */
 "This isn't a USB system update or a Dashboard. Pick the system update zip from Microsoft or the folder Files expands it to, or a folder with a Dashboard's dash.xex." = "This isn't a USB system update or a Dashboard. Pick the system update zip from Microsoft or the folder Files expands it to, or a folder with a Dashboard's dash.xex.";
+
+/* system software view controller: install error (Mac) */
+"This isn't a USB system update or a Dashboard. Pick the system update zip from Microsoft or the folder Finder expands it to, or a folder with a Dashboard's dash.xex." = "This isn't a USB system update or a Dashboard. Pick the system update zip from Microsoft or the folder Finder expands it to, or a folder with a Dashboard's dash.xex.";
 
 /* system software view controller: install error */
 "This isn't the Xbox emulator. Pick the Compatibility folder from an Xbox 360's hard drive, or the folder it is in, or its files: xbox.xex and the xefu*.xex builds." = "This isn't the Xbox emulator. Pick the Compatibility folder from an Xbox 360's hard drive, or the folder it is in, or its files: xbox.xex and the xefu*.xex builds.";

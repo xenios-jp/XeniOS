@@ -32,11 +32,10 @@
 #import "xenia/ui/ios/launcher/ios_game_art.h"
 #include "xenia/ui/ios/launcher/ios_game_library_store.h"
 #import "xenia/ui/ios/shared/ios_alert_actions.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #include "xenia/ui/ios/shared/ios_system_utils.h"
 #include "xenia/ui/ios/shared/ios_view_helpers.h"
 #include "xenia/vfs/devices/stfs_xbox.h"
-
-DECLARE_path(storage_root);
 
 // Edge's setting (emulator_window.cc), for the iOS app.
 DEFINE_bool(boot_to_dashboard, false,
@@ -81,12 +80,7 @@ dispatch_queue_t LibraryQueue() {
 }
 
 std::filesystem::path LibraryIconsPath() {
-  NSString* caches =
-      NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-  if (!caches) {
-    return {};
-  }
-  return std::filesystem::path([caches fileSystemRepresentation]) / "xenia" / "library-icons";
+  return xe_get_ios_caches_path() / "xenia" / "library-icons";
 }
 
 // A release's thumbnail keeps its path, so the dashboard reads the cover that
@@ -280,11 +274,7 @@ void FetchCovers(std::vector<uint32_t> title_ids) {
 
 std::filesystem::path IOSSystemFilesPath() {
   // The emulator's storage root, as the app sets it up.
-  std::filesystem::path storage_root = cvars::storage_root;
-  if (storage_root.empty()) {
-    storage_root = xe_get_ios_documents_path();
-  }
-  return std::filesystem::absolute(storage_root) / "system";
+  return std::filesystem::absolute(xe_get_ios_storage_root()) / "system";
 }
 
 std::filesystem::path IOSInstalledDashboardPath() {
@@ -457,11 +447,17 @@ NSString* IOSSystemSoftwareInstallFailureMessage(SystemFilesResult result) {
     case SystemFilesResult::kCancelled:
       return nil;
     case SystemFilesResult::kNotSystemUpdate:
-      return NSLocalizedString(
-          @"This isn't a USB system update or a Dashboard. Pick the system update zip from "
-          @"Microsoft or the folder Files expands it to, or a folder with a Dashboard's "
-          @"dash.xex.",
-          @"system software view controller: install error");
+      return xe_host_is_mac()
+                 ? NSLocalizedString(
+                       @"This isn't a USB system update or a Dashboard. Pick the system update "
+                       @"zip from Microsoft or the folder Finder expands it to, or a folder with a "
+                       @"Dashboard's dash.xex.",
+                       @"system software view controller: install error (Mac)")
+                 : NSLocalizedString(
+                       @"This isn't a USB system update or a Dashboard. Pick the system update "
+                       @"zip from Microsoft or the folder Files expands it to, or a folder with a "
+                       @"Dashboard's dash.xex.",
+                       @"system software view controller: install error");
     case SystemFilesResult::kReadFailed:
       return NSLocalizedString(@"The system update couldn't be read.",
                                @"system software view controller: install error");
@@ -470,11 +466,17 @@ NSString* IOSSystemSoftwareInstallFailureMessage(SystemFilesResult result) {
           @"The system software couldn't be written. Check that there is enough free space.",
           @"system software view controller: install error");
     case SystemFilesResult::kRestoreFailed:
-      return NSLocalizedString(
-          @"The previous system software couldn't be put back. Its folders are in the "
-          @"\"unrestored\" folder in XeniOS's system folder in Files. Move them back or delete "
-          @"them to install again.",
-          @"system software view controller: install error");
+      return xe_host_is_mac()
+                 ? NSLocalizedString(@"The previous system software couldn't be put back. Its "
+                                     @"folders are in the \"unrestored\" folder in XeniOS's system "
+                                     @"folder. Show it in Finder from System Software, then move "
+                                     @"them back or delete them to install again.",
+                                     @"system software view controller: install error (Mac)")
+                 : NSLocalizedString(@"The previous system software couldn't be put back. Its "
+                                     @"folders are in the \"unrestored\" folder in XeniOS's system "
+                                     @"folder in Files. Move them back or delete them to install "
+                                     @"again.",
+                                     @"system software view controller: install error");
   }
   return nil;
 }

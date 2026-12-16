@@ -41,9 +41,10 @@ BOOL xe_has_cached_game_background_art(uint32_t title_id);
 // In-memory cache of pre-decoded, downsampled covers keyed by title id.
 // `xe_cached_game_art_thumbnail` is a memory-only lookup and is safe on the
 // main thread. `xe_load_game_art_thumbnail` reads and decodes the cached cover
-// file on a background queue (longest side `max_pixels`), stores it in the
-// memory cache, and calls `completion` on the main thread with the image, or
-// nil when there is no cover file. The cache is purged on memory warnings.
+// file on a background queue (longest side `max_pixels`; on a Mac also scaled
+// up to it, with high-quality resampling), stores it in the memory cache, and
+// calls `completion` on the main thread with the image, or nil when there is
+// no cover file. The cache is purged on memory warnings.
 UIImage* _Nullable xe_cached_game_art_thumbnail(uint32_t title_id);
 void xe_load_game_art_thumbnail(uint32_t title_id, CGFloat max_pixels,
                                 void (^completion)(UIImage* _Nullable image));

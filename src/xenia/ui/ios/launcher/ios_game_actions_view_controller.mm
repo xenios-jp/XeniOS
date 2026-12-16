@@ -23,8 +23,12 @@
 #import "xenia/ui/ios/launcher/ios_game_patches_view_controller.h"
 #import "xenia/ui/ios/launcher/ios_system_link_view_controller.h"
 #import "xenia/ui/ios/launcher/ios_zar_conversion_coordinator.h"
+#import "xenia/ui/ios/shared/ios_art_wash.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
+#import "xenia/ui/ios/shared/ios_mac_form.h"
 #import "xenia/ui/ios/shared/ios_online_features.h"
 #import "xenia/ui/ios/shared/ios_system_link.h"
+#include "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
 
@@ -56,7 +60,7 @@ UIButton* NewGlassCircle(NSString* symbol, CGFloat side, NSString* label) {
                                                                              UIImageSymbolScaleLarge]];
   config.baseForegroundColor = UIColor.whiteColor;
   config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-  UIButton* button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+  UIButton* button = xe_make_button(config, nil);
   button.translatesAutoresizingMaskIntoConstraints = NO;
   button.accessibilityLabel = label;
   // A symbol alone: its name shows on hover with a pointer, and on a press and hold at the
@@ -137,6 +141,9 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   CAGradientLayer* art_fade_;
   CAGradientLayer* art_top_;
   UIImageView* cover_view_;
+  // fallbackIcon in the middle of the cover's card, and whether the art behind is its blur.
+  UIImageView* icon_view_;
+  BOOL art_is_icon_;
   UIStackView* title_stack_;
   UIStackView* button_row_;
   UIButton* close_button_;
@@ -191,6 +198,7 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
 @synthesize compatibilityNotes = compatibility_notes_;
 @synthesize conversionChoicesLoader = conversion_choices_loader_;
 @synthesize deleteTitle = delete_title_;
+@synthesize fallbackIcon = fallback_icon_;
 
 - (instancetype)initWithGameTitle:(NSString*)gameTitle
                           titleID:(uint32_t)titleID
@@ -228,6 +236,7 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   [conversion_choices_ release];
   [game_title_ release];
   [delete_title_ release];
+  [fallback_icon_ release];
   [rows_ release];
   [action_handler_ release];
   [status_text_ release];
@@ -238,6 +247,7 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   [art_fade_ release];
   [art_top_ release];
   [cover_view_ release];
+  [icon_view_ release];
   [title_stack_ release];
   [button_row_ release];
   [close_button_ release];
@@ -340,12 +350,19 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   top_title_.text = game_title_;
   top_title_.textColor = [XeniaTheme textPrimary];
   top_title_.textAlignment = NSTextAlignmentCenter;
-  xe_apply_label_font(top_title_, UIFontTextStyleHeadline, 17.0, UIFontWeightSemibold);
+  xe_apply_form_label_font(top_title_, UIFontTextStyleHeadline, 17.0, UIFontWeightSemibold);
   top_title_.accessibilityTraits = UIAccessibilityTraitHeader;
   [top_bar_.contentView addSubview:top_title_];
   [self.view addSubview:top_bar_];
 
-  // ✕ and ⋯ float over the art and stay put as the page scrolls.
+  // ✕ and ⋯ float over the art and stay put as the page scrolls. A Mac sheet closes with Done at
+  // its bottom right instead, and ⋯ is a pull-down beside Play.
+  if (xe_host_is_mac()) {
+    XESetFormCancel(self, NSLocalizedString(@"Done", @"Mac sheet: button that closes it"), self,
+                    @selector(cancelTapped:));
+    [self loadArt];
+    return;
+  }
   close_button_ = [NewGlassCircle(@"xmark", 44.0,
                                   NSLocalizedString(@"Close", @"sheet close button")) retain];
   [close_button_ addTarget:self
@@ -448,11 +465,21 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   cover_view_.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
   cover_view_.isAccessibilityElement = NO;
   [header_ addSubview:cover_view_];
+  icon_view_ = [[UIImageView alloc] init];
+  icon_view_.translatesAutoresizingMaskIntoConstraints = NO;
+  icon_view_.contentMode = UIViewContentModeScaleAspectFit;
+  icon_view_.clipsToBounds = YES;
+  icon_view_.layer.cornerRadius = 6.0;
+  icon_view_.layer.cornerCurve = kCACornerCurveContinuous;
+  icon_view_.hidden = YES;
+  [cover_view_ addSubview:icon_view_];
 
   UILabel* title = [[[UILabel alloc] init] autorelease];
   title.text = game_title_;
   title.textColor = [XeniaTheme textPrimary];
-  title.font = xe_scaled_system_font(UIFontTextStyleLargeTitle, 32.0, UIFontWeightHeavy);
+  // A Mac's page title: Title1 bold (22 pt), as Music and TV title a page.
+  title.font = xe_host_is_mac() ? xe_scaled_system_font(UIFontTextStyleTitle1, 28.0, UIFontWeightBold)
+                                : xe_form_font(UIFontTextStyleLargeTitle, 32.0, UIFontWeightHeavy);
   title.adjustsFontForContentSizeCategory = YES;
   title.numberOfLines = 3;
   title.adjustsFontSizeToFitWidth = YES;
@@ -462,7 +489,7 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   // With compatibility data, the status line below says it instead, a tap from the reports.
   if (status_text_.length && !supports_compatibility_) {
     UILabel* status = [[[UILabel alloc] init] autorelease];
-    UIFont* font = xe_scaled_system_font(UIFontTextStyleSubheadline, 15.0, UIFontWeightRegular);
+    UIFont* font = xe_form_font(UIFontTextStyleSubheadline, 15.0, UIFontWeightRegular);
     NSMutableAttributedString* text = [[[NSMutableAttributedString alloc]
         initWithString:@"● "
             attributes:@{
@@ -484,9 +511,10 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   title_stack_.translatesAutoresizingMaskIntoConstraints = NO;
   title_stack_.axis = UILayoutConstraintAxisVertical;
   title_stack_.spacing = 4.0;
-  // Keeps the title and status legible where they sit over bright art.
+  // Keeps the title and status legible where they sit over bright art. On a Mac the art has
+  // faded into the page under them.
   title_stack_.layer.shadowColor = UIColor.blackColor.CGColor;
-  title_stack_.layer.shadowOpacity = 0.6;
+  title_stack_.layer.shadowOpacity = xe_host_is_mac() ? 0.0 : 0.6;
   title_stack_.layer.shadowRadius = 10.0;
   title_stack_.layer.shadowOffset = CGSizeZero;
   [header_ addSubview:title_stack_];
@@ -507,28 +535,54 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
       NSDictionary<NSAttributedStringKey, id>* attributes) {
     NSMutableDictionary* updated = [[attributes mutableCopy] autorelease];
     updated[NSFontAttributeName] =
-        xe_scaled_system_font(UIFontTextStyleHeadline, 17.0, UIFontWeightSemibold);
+        xe_form_font(UIFontTextStyleHeadline, 17.0, UIFontWeightSemibold);
     return updated;
   };
-  UIButton* play_button = [UIButton buttonWithConfiguration:play primaryAction:nil];
+  UIButton* play_button = xe_make_button(play, nil);
   play_button.translatesAutoresizingMaskIntoConstraints = NO;
+  if (xe_host_is_mac()) {
+    // The page's main action, in the accent colour; Return stays the sheet's Done.
+    UIButtonConfiguration* mac_play = [UIButtonConfiguration borderedProminentButtonConfiguration];
+    mac_play.title = play.title;
+    mac_play.image = [UIImage systemImageNamed:@"play.fill"];
+    mac_play.imagePadding = 6.0;
+    mac_play.preferredSymbolConfigurationForImage =
+        [UIImageSymbolConfiguration configurationWithScale:UIImageSymbolScaleSmall];
+    play_button.configuration = mac_play;
+  }
   [play_button addTarget:self
                   action:@selector(playTapped:)
         forControlEvents:UIControlEventTouchUpInside];
   NSMutableArray<UIView*>* buttons = [NSMutableArray arrayWithObject:play_button];
   if (title_id_) {
-    UIButton* touch = NewGlassCircle(
-        @"hand.raised", 54.0, NSLocalizedString(@"Touch Layout", @"game page: button"));
-    [touch addTarget:self
-                  action:@selector(touchLayoutTapped:)
-        forControlEvents:UIControlEventTouchUpInside];
-    UIButton* settings = NewGlassCircle(
-        @"slider.horizontal.3", 54.0, NSLocalizedString(@"Game Settings", @"game page: button"));
+    // The touch layout is only for a screen that takes touches.
+    if (xe_host_has_touch_screen()) {
+      UIButton* touch = NewGlassCircle(
+          @"hand.raised", 54.0, NSLocalizedString(@"Touch Layout", @"game page: button"));
+      [touch addTarget:self
+                    action:@selector(touchLayoutTapped:)
+          forControlEvents:UIControlEventTouchUpInside];
+      [buttons addObject:touch];
+    }
+    UIButton* settings =
+        xe_host_is_mac()
+            ? xe_mac_push_button(NSLocalizedString(@"Game Settings…", @"game page: button (Mac)"),
+                                 XEMacButtonRoleNormal, nil)
+            : NewGlassCircle(@"slider.horizontal.3", 54.0,
+                             NSLocalizedString(@"Game Settings", @"game page: button"));
     [settings addTarget:self
                   action:@selector(settingsTapped:)
         forControlEvents:UIControlEventTouchUpInside];
-    [buttons addObject:touch];
     [buttons addObject:settings];
+  }
+  if (xe_host_is_mac()) {
+    UIMenu* more = [self moreMenu];
+    if (more.children.count) {
+      UIButton* more_button = xe_mac_pull_down(nil, [UIImage systemImageNamed:@"ellipsis"], more);
+      more_button.accessibilityLabel = NSLocalizedString(@"More", @"game page: more button");
+      more_button.toolTip = more_button.accessibilityLabel;
+      [buttons addObject:more_button];
+    }
   }
   if (supports_compatibility_) {
     UIButton* capsule = xe_new_compat_capsule();  // the status line, under the title
@@ -567,33 +621,64 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
         constraintLessThanOrEqualToAnchor:header_.layoutMarginsGuide.trailingAnchor],
     [button_row_.widthAnchor constraintLessThanOrEqualToConstant:460.0],
     [button_row_.bottomAnchor constraintEqualToAnchor:header_.bottomAnchor constant:-18.0],
-    [play_button.heightAnchor constraintEqualToConstant:54.0],
-    ({
-      NSLayoutConstraint* fill = [button_row_.trailingAnchor
-          constraintEqualToAnchor:header_.layoutMarginsGuide.trailingAnchor];
-      fill.priority = UILayoutPriorityDefaultHigh;
-      fill;
-    }),
   ]];
+  if (!xe_host_is_mac()) {
+    // A Mac's push buttons keep their own size, from the leading edge.
+    NSLayoutConstraint* fill = [button_row_.trailingAnchor
+        constraintEqualToAnchor:header_.layoutMarginsGuide.trailingAnchor];
+    fill.priority = UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[
+      [play_button.heightAnchor constraintEqualToConstant:54.0],
+      fill,
+    ]];
+  }
   table_view_.tableHeaderView = header_;
 }
 
-// Background art, or the cover blown up behind it when there is none.
+// Background art, or the cover blown up behind it when there is none. The cover is 219x300
+// pixels: across a Mac's page that is only a blur, so there it is drawn as one, as the Library's
+// hero draws it.
+static UIImage* XEGamePageCoverBackdrop(UIImage* cover) {
+  return cover && xe_host_is_mac() ? XEBlurredBackdropImage(cover) : cover;
+}
+
 - (void)loadArt {
   if (!title_id_) {
     return;
   }
   UIImage* cover = xe_cached_game_art(title_id_);
   cover_view_.image = cover;
-  art_view_.image = xe_cached_game_background_art(title_id_) ?: cover;
+  art_view_.image = xe_cached_game_background_art(title_id_) ?: XEGamePageCoverBackdrop(cover);
+  if (!cover && fallback_icon_) {
+    // No art yet: the game's icon, drawn at most at twice its pixels, on a blur of itself.
+    UIImage* blurred = XEBlurredBackdropImage(fallback_icon_);
+    cover_view_.image = blurred;
+    icon_view_.image = fallback_icon_;
+    icon_view_.hidden = NO;
+    const CGFloat side =
+        MIN(kCoverWidth - 16.0, floor(2.0 * fallback_icon_.size.width * fallback_icon_.scale /
+                                      MAX(self.traitCollection.displayScale, 1.0)));
+    [NSLayoutConstraint activateConstraints:@[
+      [icon_view_.centerXAnchor constraintEqualToAnchor:cover_view_.centerXAnchor],
+      [icon_view_.centerYAnchor constraintEqualToAnchor:cover_view_.centerYAnchor],
+      [icon_view_.widthAnchor constraintEqualToConstant:side],
+      [icon_view_.heightAnchor constraintEqualToConstant:side],
+    ]];
+    if (!art_view_.image) {
+      art_view_.image = blurred;
+      art_is_icon_ = YES;
+    }
+  }
   const uint32_t title_id = title_id_;
   [self retain];
   if (!cover) {
     xe_fetch_game_art(title_id, ^(UIImage* image) {
       if (image) {
         cover_view_.image = image;
-        if (!art_view_.image) {
-          art_view_.image = image;
+        icon_view_.hidden = YES;
+        if (!art_view_.image || art_is_icon_) {
+          art_view_.image = XEGamePageCoverBackdrop(image);
+          art_is_icon_ = NO;
         }
       }
     });
@@ -601,6 +686,7 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   xe_fetch_game_background_art(title_id, ^(UIImage* image) {
     if (image) {
       art_view_.image = image;
+      art_is_icon_ = NO;
     }
     [self release];
   });
@@ -639,7 +725,10 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   const CGFloat column =
       side ? floor(MIN(size.width * 0.52, MAX(size.width * 0.4, safe.left + kMargin + 300.0)))
            : size.width;
-  const CGFloat art_height = side ? size.height : (size.height < 500.0 ? kArtHeightShort : kArtHeight);
+  // A Mac sheet's art is a band above the title, not most of a phone's screen.
+  const CGFloat art_height =
+      side ? size.height
+           : (xe_host_is_mac() || size.height < 500.0 ? kArtHeightShort : kArtHeight);
   const CGFloat leading = safe.left + kMargin;
   const CGFloat trailing = side ? size.width - column + 8.0 : safe.right + kMargin;
   header_.layoutMargins = UIEdgeInsetsMake(0.0, leading, 0.0, trailing);
@@ -695,7 +784,8 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   art_view_.frame = CGRectMake(0.0, 0.0, side ? column + 120.0 : size.width, art_height);
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  art_top_.frame = CGRectMake(0.0, 0.0, art_view_.bounds.size.width, 120.0);
+  // The shade under ✕ and ⋯; a Mac has neither over the art.
+  art_top_.frame = CGRectMake(0.0, 0.0, art_view_.bounds.size.width, xe_host_is_mac() ? 0.0 : 120.0);
   art_fade_.frame = art_view_.bounds;
   UIColor* page = [[XeniaTheme bgPrimary] resolvedColorWithTraitCollection:self.traitCollection];
   art_fade_.colors = @[
@@ -873,6 +963,10 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   // The table's safe area follows the frame set above only once the view has laid out, so the
   // rows take their margins again; otherwise they keep the full-width sensor-housing inset.
   [self applyTableInsets];
+  // A Mac sheet is as tall as the page: the art, the header and the rows.
+  if (!shows_rows_only_) {
+    XEFitMacSheetToHeight(self, table_view_.contentSize.height + 16.0, 0.0);
+  }
 
 }
 
@@ -901,9 +995,10 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
     // These margins start from the safe area already. Rows under a heading start where its
     // title does.
     const BOOL child = [cell.reuseIdentifier isEqualToString:kChildCellIdentifier];
+    // A Mac's headings size to their text, with the form's row padding (ios_mac_form.h).
+    const CGFloat vertical = child ? 10.0 : (xe_host_is_mac() ? kXEMacFormRowPadding : 0.0);
     content.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(
-        child ? 10.0 : 0.0, kMargin - 4.0 + (child ? kSymbolWidth + kSymbolPadding : 0.0),
-        child ? 10.0 : 0.0, 0.0);
+        vertical, kMargin - 4.0 + (child ? kSymbolWidth + kSymbolPadding : 0.0), vertical, 0.0);
     cell.contentConfiguration = content;
   }
 }
@@ -1036,13 +1131,24 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
         [self loadPatches];
       }
       if (patches_.empty()) {
-        [children addObject:[self newChild:XeniaGameRowChildKindInfo
-                                     title:NSLocalizedString(@"No patches for this game.",
-                                                             @"game page: under Patches")
-                                    detail:NSLocalizedString(
-                                               @"Add its .patch.toml files to the patches "
-                                               @"folder in Files.",
-                                               @"game page: under Patches")]];
+        [children
+            addObject:[self
+                          newChild:XeniaGameRowChildKindInfo
+                             title:NSLocalizedString(@"No patches for this game.",
+                                                     @"game page: under Patches")
+                            detail:xe_host_is_mac()
+                                       ? [NSString
+                                             stringWithFormat:
+                                                 NSLocalizedString(
+                                                     @"Add its .patch.toml files to %@.",
+                                                     @"game page: under Patches (Mac); "
+                                                     @"%@ is a folder path"),
+                                                 [@((xe_get_ios_storage_root() / "patches").c_str())
+                                                     stringByAbbreviatingWithTildeInPath]]
+                                       : NSLocalizedString(
+                                             @"Add its .patch.toml files to the patches "
+                                             @"folder in Files.",
+                                             @"game page: under Patches")]];
         break;
       }
       if (module_hash_) {
@@ -1093,14 +1199,16 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
         };
         [children addObject:child];
       }
-      XeniaGameRowChild* add =
-          [self newChild:XeniaGameRowChildKindButton
-                   title:NSLocalizedString(@"Add from Files…", @"game page: under Updates & "
+      XeniaGameRowChild* add = [self
+          newChild:XeniaGameRowChildKindButton
+             title:xe_host_is_mac()
+                       ? NSLocalizedString(@"Add Updates or DLC…",
+                                           @"game page: under Updates & Add-ons (Mac)")
+                       : NSLocalizedString(@"Add from Files…", @"game page: under Updates & "
                                                                @"Add-ons")
-                  detail:content_.empty()
-                             ? NSLocalizedString(@"Title updates and DLC for this game.",
-                                                 @"game page: under Updates & Add-ons")
-                             : nil];
+            detail:content_.empty() ? NSLocalizedString(@"Title updates and DLC for this game.",
+                                                        @"game page: under Updates & Add-ons")
+                                    : nil];
       add.handler = ^(XeniaGameRowChild* __unused tapped, UIView* __unused source) {
         [unsafe_self addContent];
       };
@@ -1243,7 +1351,8 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
 // A row under a heading: its title, a line or two under it, and a switch or a checkmark when it
 // has one. Rows that do something read in the accent colour; information reads quieter.
 - (void)configureChildCell:(UITableViewCell*)cell child:(XeniaGameRowChild*)child {
-  UIListContentConfiguration* content = [UIListContentConfiguration subtitleCellConfiguration];
+  UIListContentConfiguration* content =
+      xe_style_list_content([UIListContentConfiguration subtitleCellConfiguration]);
   content.text = child.title;
   const BOOL button = child.kind == XeniaGameRowChildKindButton;
   content.textProperties.color = child.destructive ? [UIColor systemRedColor]
@@ -1251,8 +1360,7 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
                                  : child.kind == XeniaGameRowChildKindInfo
                                      ? [XeniaTheme textSecondary]
                                      : [XeniaTheme textPrimary];
-  content.textProperties.font =
-      xe_scaled_system_font(UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+  content.textProperties.font = xe_form_font(UIFontTextStyleBody, 17.0, UIFontWeightRegular);
   if (child.detail.length) {
     content.secondaryText = child.detail;
     content.secondaryTextProperties.color = [XeniaTheme textSecondary];
@@ -1268,7 +1376,7 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   cell.accessibilityHint = nil;
   switch (child.kind) {
     case XeniaGameRowChildKindSwitch: {
-      UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
+      UISwitch* toggle = xe_make_switch();
       toggle.on = child.on;
       toggle.accessibilityLabel = child.title;
       __unsafe_unretained XeniaIOSGameActionsViewController* unsafe_self = self;
@@ -1331,7 +1439,8 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
 - (CGFloat)tableView:(UITableView*)tableView heightForRowAtIndexPath:(NSIndexPath*)indexPath {
   XeniaGameRowChild* child = nil;
   [self rowForTableRow:indexPath.row child:&child];
-  if (child) {
+  // A Mac's rows are the form's (ios_mac_form.h): as tall as their text and padding.
+  if (child || xe_host_is_mac()) {
     return UITableViewAutomaticDimension;
   }
   return ceil([[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody]
@@ -1385,11 +1494,11 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   const XeniaIOSGameActionRow row = [self rowForTableRow:indexPath.row child:&child];
   NSString* summary = [self summaryForAction:row.action];
   // Every heading takes the value layout, with or without a value, so rows share one height.
-  UIListContentConfiguration* content = [UIListContentConfiguration valueCellConfiguration];
+  UIListContentConfiguration* content =
+      xe_style_list_content([UIListContentConfiguration valueCellConfiguration]);
   content.text = row.title;
   content.textProperties.color = [XeniaTheme textPrimary];
-  content.textProperties.font =
-      xe_scaled_system_font(UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+  content.textProperties.font = xe_form_font(UIFontTextStyleBody, 17.0, UIFontWeightRegular);
   content.image = [UIImage systemImageNamed:row.symbol];
   content.imageProperties.tintColor = [XeniaTheme textSecondary];
   content.imageToTextPadding = kSymbolPadding;
@@ -1398,7 +1507,7 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
     content.secondaryText = summary;
     content.secondaryTextProperties.color = [XeniaTheme textSecondary];
     content.secondaryTextProperties.font =
-        xe_scaled_system_font(UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+        xe_form_font(UIFontTextStyleBody, 17.0, UIFontWeightRegular);
     // Status is a dot and words (rule 5).
     if (row.action == XeniaIOSGameActionCompatibility && status_color_) {
       NSMutableAttributedString* value = [[[NSMutableAttributedString alloc]
@@ -1659,6 +1768,24 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
                           completion(YES);
                         }];
   return [UISwipeActionsConfiguration configurationWithActions:@[ action ]];
+}
+
+// A Mac deletes an update, add-on or disc from its row's Control-click menu; iPhone and iPad
+// keep long presses as they were.
+- (BOOL)respondsToSelector:(SEL)selector {
+  if (selector == @selector(tableView:contextMenuConfigurationForRowAtIndexPath:point:) &&
+      !xe_host_is_mac()) {
+    return NO;
+  }
+  return [super respondsToSelector:selector];
+}
+
+- (UIContextMenuConfiguration*)tableView:(UITableView*)tableView
+    contextMenuConfigurationForRowAtIndexPath:(NSIndexPath*)indexPath
+                                        point:(CGPoint __unused)point {
+  return XEContextMenuForSwipeActions(
+      tableView, indexPath,
+      [self tableView:tableView trailingSwipeActionsConfigurationForRowAtIndexPath:indexPath]);
 }
 
 @end

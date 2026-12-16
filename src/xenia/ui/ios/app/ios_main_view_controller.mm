@@ -593,6 +593,16 @@ static bool XeJITUsable();
   // Create the launcher overlay UI immediately. When JIT is missing, keep
   // settings/navigation available but gate game launch with status.
   [self setupLauncherOverlay];
+  // A Mac's Library window: the title, search and buttons in the toolbar.
+  [self.launcherOverlayView installMacToolbarInNavigationItem:self.navigationItem];
+  if (xe_host_is_mac()) {
+    // Games and folders dragged in from Finder are added where they are, as Add Game adds them.
+    [self.view addInteraction:[[[UIDropInteraction alloc] initWithDelegate:self] autorelease]];
+    // Over a running game the pointer hides after two still seconds, as in a video player.
+    [self.view addGestureRecognizer:[[[UIHoverGestureRecognizer alloc]
+                                        initWithTarget:self
+                                                action:@selector(pointerMoved:)] autorelease]];
+  }
   [self setupInGameMenuOverlay];
   UITapGestureRecognizer* tap =
       [[UITapGestureRecognizer alloc] initWithTarget:self
@@ -1934,6 +1944,12 @@ static bool XeJITUsable() {
       [unsafe_self presentGameActionsSheetForIndex:gameIndex];
     }
   };
+  self.launcherOverlayView.gameMenuProvider = ^UIMenu*(NSUInteger gameIndex) {
+    return [unsafe_self libraryTileMenuForIndex:gameIndex];
+  };
+  self.launcherOverlayView.tilePickedHandler = ^(NSInteger item) {
+    [unsafe_self.controllerNavigationCoordinator focusLibraryGameAtIndex:item];
+  };
   self.launcherOverlayView.compatibilityHandler = ^(NSUInteger gameIndex) {
     [unsafe_self presentCompatibilitySheetForIndex:gameIndex];
   };
@@ -1950,6 +1966,112 @@ static bool XeJITUsable() {
   UILabel* signed_in_profile_label = [[UILabel alloc] init];
   self.signedInProfileLabel = signed_in_profile_label;
   [signed_in_profile_label release];
+}
+
+#pragma mark - Mac pointer
+
+- (void)pointerMoved:(UIHoverGestureRecognizer*)hover {
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                           selector:@selector(hidePointerOverGame)
+                                             object:nil];
+  if (hover.state == UIGestureRecognizerStateBegan ||
+      hover.state == UIGestureRecognizerStateChanged) {
+    [self performSelector:@selector(hidePointerOverGame) withObject:nil afterDelay:2.0];
+  }
+}
+
+- (void)hidePointerOverGame {
+  if (self.gameRunning && self.inGameMenuOverlay.hidden && self.launcherOverlayView.hidden &&
+      !self.presentedViewController) {
+    xe_host_hide_pointer_until_moved(YES);
+  }
+}
+
+#pragma mark - Drop from Finder
+
+- (BOOL)dropInteraction:(UIDropInteraction*)__unused interaction
+       canHandleSession:(id<UIDropSession>)session {
+  // A Mac adds games by linking their folder: a dropped folder is linked, and a single file is
+  // refused (no drop cursor), as Add Game Folder… is the way to add one.
+  NSString* type = xe_host_is_mac() ? UTTypeFolder.identifier : UTTypeItem.identifier;
+  return !self.gameRunning && !self.presentedViewController &&
+         [session hasItemsConformingToTypeIdentifiers:@[ type ]];
+}
+
+- (UIDropProposal*)dropInteraction:(UIDropInteraction*)__unused interaction
+                  sessionDidUpdate:(id<UIDropSession>)__unused session {
+  return [[[UIDropProposal alloc] initWithDropOperation:UIDropOperationCopy] autorelease];
+}
+
+- (void)dropInteraction:(UIDropInteraction*)__unused interaction
+            performDrop:(id<UIDropSession>)session {
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  for (UIDragItem* item in session.items) {
+    // In place: the file Finder dragged, not a copy, so the game is played where it is.
+    [item.itemProvider
+        loadInPlaceFileRepresentationForTypeIdentifier:UTTypeItem.identifier
+                                     completionHandler:^(NSURL* url, BOOL __unused in_place,
+                                                         NSError* __unused error) {
+                                       if (!url) {
+                                         return;
+                                       }
+                                       [url retain];
+                                       dispatch_async(dispatch_get_main_queue(), ^{
+                                         [unsafe_self handleOpenedFileURL:url];
+                                         [url release];
+                                       });
+                                     }];
+  }
+}
+
+// A tile's right-click menu: the tile's own actions, through the paths its page uses.
+- (UIMenu*)libraryTileMenuForIndex:(NSUInteger)game_index {
+  if (game_index >= discovered_games_.size()) {
+    return nil;
+  }
+  const IOSDiscoveredGame& game = discovered_games_[game_index];
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  NSMutableArray<UIMenuElement*>* items = [NSMutableArray array];
+  // Named so a menu beside its own Play and Game Page buttons (a Mac's banner) can leave them out.
+  [items addObject:[UIAction actionWithTitle:NSLocalizedString(@"Play", @"Library tile menu")
+                                       image:[UIImage systemImageNamed:@"play.fill"]
+                                  identifier:XeniaLibraryTileMenuPlayIdentifier
+                                     handler:^(__kindof UIAction* __unused action) {
+                                       unsafe_self.launcherOverlayView.gameLaunchedHandler(
+                                           game_index);
+                                     }]];
+  [items addObject:[UIAction actionWithTitle:NSLocalizedString(@"Game Page", @"Library tile menu")
+                                       image:[UIImage systemImageNamed:@"info.circle"]
+                                  identifier:XeniaLibraryTileMenuGamePageIdentifier
+                                     handler:^(__kindof UIAction* __unused action) {
+                                       [unsafe_self presentGameActionsSheetForIndex:game_index];
+                                     }]];
+  if (xe_host_is_mac()) {
+    NSURL* url = [NSURL fileURLWithPath:ToNSString(game.path.string())];
+    [items addObject:[UIAction actionWithTitle:NSLocalizedString(@"Show in Finder",
+                                                                 @"Library tile menu")
+                                         image:[UIImage systemImageNamed:@"folder"]
+                                    identifier:nil
+                                       handler:^(__kindof UIAction* __unused action) {
+                                         xe_host_reveal_in_finder(url);
+                                       }]];
+  }
+  UIAction* remove = [UIAction
+      actionWithTitle:XeniaGameHasImportedDisc(game)
+                          ? NSLocalizedString(@"Delete Game…", @"Library tile menu")
+                          : NSLocalizedString(@"Remove from Library…", @"Library tile menu")
+                image:[UIImage systemImageNamed:@"trash"]
+           identifier:nil
+              handler:^(__kindof UIAction* __unused action) {
+                [unsafe_self confirmDeleteGameAtIndex:game_index];
+              }];
+  remove.attributes = UIMenuElementAttributesDestructive;
+  return [UIMenu menuWithChildren:@[
+    [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
+                 children:items],
+    [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
+                 children:@[ remove ]],
+  ]];
 }
 
 - (void)refreshLauncherGameSnapshots {
@@ -2684,6 +2806,8 @@ static bool XeJITUsable() {
     }
   }
 
+  [self.launcherOverlayView
+      setProfileGamertag:signed_in_profile ? ToNSString(signed_in_profile->gamertag) : nil];
   if (signed_in_profile) {
     self.signedInProfileLabel.text = [NSString
         stringWithFormat:NSLocalizedString(@"Signed in: %@",
@@ -4992,6 +5116,10 @@ static bool XeJITUsable() {
             supportsPatches:self.appContext && game.title_id != 0
       supportsZarConversion:xe_game_supports_zar_conversion(game)];
   actions_controller.discCount = xe::ui::IOSDiscCount(game);
+  if (!game.icon_data.empty()) {
+    actions_controller.fallbackIcon = [UIImage
+        imageWithData:[NSData dataWithBytes:game.icon_data.data() length:game.icon_data.size()]];
+  }
   if (game.has_compat_info) {
     NSString* status = ToNSString(game.compat_status);
     actions_controller.statusText = xe_compat_status_label(status);

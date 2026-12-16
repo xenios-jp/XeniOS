@@ -13,7 +13,9 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include "xenia/app/game_title_db.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_online_features.h"
+#import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 namespace {
@@ -28,8 +30,7 @@ constexpr NSTimeInterval kArtPruneAge = 30.0 * 24.0 * 3600.0;
 constexpr NSTimeInterval kArtMissingRetryAge = 7.0 * 24.0 * 3600.0;
 
 NSString* xe_art_cache_dir_named(NSString* name) {
-  NSString* caches =
-      NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+  NSString* caches = @(xe_get_ios_caches_path().c_str());
   NSString* dir = [caches stringByAppendingPathComponent:name];
   [[NSFileManager defaultManager] createDirectoryAtPath:dir
                             withIntermediateDirectories:YES
@@ -123,6 +124,44 @@ UIImage* xe_art_decode_thumbnail(CGImageSourceRef source, CGFloat max_pixels) {
   UIImage* image = [UIImage imageWithCGImage:cg scale:1.0 orientation:UIImageOrientationUp];
   CGImageRelease(cg);
   return image;
+}
+
+// |image| scaled up to |max_pixels| on its longest side, with Core Graphics' high-quality
+// resampling, when it is smaller. Box art is 219x300 pixels and a Mac's library tile draws it at
+// about 400x550: scaled once here it keeps its edges, where the GPU's bilinear scaling at draw
+// time left it soft. Returns |image| when it is large enough or can't be scaled.
+UIImage* xe_art_scale_up(UIImage* image, CGFloat max_pixels) {
+  CGImageRef cg = image.CGImage;
+  if (!cg) {
+    return image;
+  }
+  const CGFloat width = CGImageGetWidth(cg);
+  const CGFloat height = CGImageGetHeight(cg);
+  const CGFloat longest = MAX(width, height);
+  if (longest <= 0.0 || longest >= max_pixels) {
+    return image;
+  }
+  const CGFloat factor = max_pixels / longest;
+  const size_t out_width = static_cast<size_t>(lround(width * factor));
+  const size_t out_height = static_cast<size_t>(lround(height * factor));
+  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = CGBitmapContextCreate(nullptr, out_width, out_height, 8, 0, space,
+                                               static_cast<uint32_t>(kCGImageAlphaNoneSkipLast) |
+                                                   static_cast<uint32_t>(kCGBitmapByteOrder32Big));
+  CGColorSpaceRelease(space);
+  if (!context) {
+    return image;
+  }
+  CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+  CGContextDrawImage(context, CGRectMake(0.0, 0.0, out_width, out_height), cg);
+  CGImageRef scaled = CGBitmapContextCreateImage(context);
+  CGContextRelease(context);
+  if (!scaled) {
+    return image;
+  }
+  UIImage* result = [UIImage imageWithCGImage:scaled scale:1.0 orientation:UIImageOrientationUp];
+  CGImageRelease(scaled);
+  return result;
 }
 
 // Reads the pixel size from the header only.
@@ -375,6 +414,10 @@ void xe_load_game_art_thumbnail(uint32_t title_id, CGFloat max_pixels,
     if (source) {
       image = xe_art_decode_thumbnail(source, MAX(max_pixels, 64.0));
       CFRelease(source);
+    }
+    // ImageIO only scales down. A Mac's tiles are larger than the art (see xe_art_scale_up).
+    if (image && xe_host_is_mac()) {
+      image = xe_art_scale_up(image, max_pixels);
     }
     if (image) {
       [xe_art_thumbnail_cache() setObject:image forKey:@(title_id)];

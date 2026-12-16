@@ -16,8 +16,10 @@
 #import "xenia/ui/ios/launcher/ios_compat_report_view_controller.h"
 #import "xenia/ui/ios/launcher/ios_game_compatibility_discussion_controller.h"
 #import "xenia/ui/ios/app/ios_landscape_navigation_controller.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 namespace {
 
@@ -163,6 +165,7 @@ NSString* ReportDetail(NSDictionary* report) {
   if (index_path.section == 0) {
     UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                     reuseIdentifier:nil] autorelease];
+    xe_style_table_cell(cell);
     NSString* notes = StringIn(report_, @"notes");
     cell.textLabel.text = notes ?: NSLocalizedString(@"No details given",
                                                      @"compatibility: report without notes");
@@ -174,6 +177,7 @@ NSString* ReportDetail(NSDictionary* report) {
   if (index_path.section == 1) {
     UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
                                                     reuseIdentifier:nil] autorelease];
+    xe_style_table_cell(cell);
     cell.textLabel.text = facts_[index_path.row][0];
     cell.detailTextLabel.text = facts_[index_path.row][1];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -181,6 +185,7 @@ NSString* ReportDetail(NSDictionary* report) {
   }
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                   reuseIdentifier:nil] autorelease];
+  xe_style_table_cell(cell);
   cell.textLabel.text = NSLocalizedString(@"Open on GitHub", @"compatibility report");
   cell.accessoryView = [[[UIImageView alloc]
       initWithImage:[UIImage systemImageNamed:@"arrow.up.forward.square"]] autorelease];
@@ -246,10 +251,19 @@ NSString* ReportDetail(NSDictionary* report) {
   self.tableView.rowHeight = UITableViewAutomaticDimension;
   self.tableView.estimatedRowHeight = 60.0;
   XESetSheetClose(self, self, @selector(doneTapped:));
-  XESetFormCommit(self,
-                  NSLocalizedString(@"Submit a Report", @"compatibility: the one white button"),
-                  self, @selector(submitReportTapped:))
-      .enabled = YES;
+  if (xe_host_is_mac()) {
+    // A Mac sheet of information closes with Done; reporting is its other action, at the bottom
+    // left.
+    XESetFormExtra(self,
+                   NSLocalizedString(@"Submit a Report…", @"compatibility: button (Mac); opens "
+                                                         @"the report form"),
+                   self, @selector(submitReportTapped:));
+  } else {
+    XESetFormCommit(self,
+                    NSLocalizedString(@"Submit a Report", @"compatibility: the one white button"),
+                    self, @selector(submitReportTapped:))
+        .enabled = YES;
+  }
 
   header_ = [[XEStatusHeaderView alloc] init];
   [self refreshHeader];
@@ -377,7 +391,9 @@ NSString* ReportDetail(NSDictionary* report) {
 
 - (NSString*)tableView:(UITableView* __unused)table_view
     titleForHeaderInSection:(NSInteger __unused)section {
-  return NSLocalizedString(@"Latest reports", @"compatibility: section");
+  // A Mac's group titles are title case, as macOS's are.
+  return xe_host_is_mac() ? NSLocalizedString(@"Latest Reports", @"compatibility: section (Mac)")
+                          : NSLocalizedString(@"Latest reports", @"compatibility: section");
 }
 
 - (NSInteger)tableView:(UITableView* __unused)table_view
@@ -393,32 +409,48 @@ NSString* ReportDetail(NSDictionary* report) {
     // The one state row: loading, offline, or none yet.
     UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                                     reuseIdentifier:nil] autorelease];
+    xe_style_table_cell(cell);
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    cell.textLabel.numberOfLines = 0;
-    cell.detailTextLabel.numberOfLines = 0;
-    cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
+    NSString* title = nil;
+    NSString* detail = nil;
     if (discussion_controller_.loading) {
-      cell.textLabel.text = NSLocalizedString(@"Loading reports…", @"compatibility: state");
+      title = NSLocalizedString(@"Loading reports…", @"compatibility: state");
       UIActivityIndicatorView* spinner = [[[UIActivityIndicatorView alloc]
           initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium] autorelease];
       [spinner startAnimating];
       cell.accessoryView = spinner;
     } else if (discussion_controller_.onlineFeaturesOff) {
-      cell.textLabel.text = NSLocalizedString(@"Reports need Online Features",
-                                              @"compatibility: state");
-      cell.detailTextLabel.text = NSLocalizedString(@"Turn them on in Settings to see what "
-                                                    @"other players report.",
-                                                    @"compatibility: state");
+      title = NSLocalizedString(@"Reports need Online Features", @"compatibility: state");
+      detail = NSLocalizedString(@"Turn them on in Settings to see what "
+                                 @"other players report.",
+                                 @"compatibility: state");
     } else {
-      cell.textLabel.text = NSLocalizedString(@"No reports yet", @"compatibility: state");
-      cell.detailTextLabel.text = NSLocalizedString(@"Played it? Yours would be the first.",
-                                                    @"compatibility: state");
+      title = NSLocalizedString(@"No reports yet", @"compatibility: state");
+      detail = NSLocalizedString(@"Played it? Yours would be the first.", @"compatibility: state");
+    }
+    if (xe_host_is_mac()) {
+      // The legacy subtitle cell's text sits 4 pt in on a Mac, short of the section's header:
+      // a content configuration at the Mac's 20-pt inset lines them up.
+      UIListContentConfiguration* content = [UIListContentConfiguration subtitleCellConfiguration];
+      content.text = title;
+      content.secondaryText = detail;
+      content.secondaryTextProperties.color = [XeniaTheme textSecondary];
+      content.directionalLayoutMargins =
+          NSDirectionalEdgeInsetsMake(8.0, kXEMacContentInset, 8.0, kXEMacContentInset);
+      cell.contentConfiguration = content;
+    } else {
+      cell.textLabel.numberOfLines = 0;
+      cell.detailTextLabel.numberOfLines = 0;
+      cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
+      cell.textLabel.text = title;
+      cell.detailTextLabel.text = detail;
     }
     return cell;
   }
   if ((NSUInteger)index_path.row >= reports.count) {
     UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                     reuseIdentifier:nil] autorelease];
+    xe_style_table_cell(cell);
     const NSUInteger total = discussion_controller_.reports.count;
     cell.textLabel.text =
         total == 1 ? NSLocalizedString(@"All Reports", @"compatibility: last row")
@@ -437,6 +469,7 @@ NSString* ReportDetail(NSDictionary* report) {
   NSDictionary* report = reports[index_path.row];
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                                   reuseIdentifier:nil] autorelease];
+  xe_style_table_cell(cell);
   cell.textLabel.text = ReportHeadline(report);
   cell.textLabel.numberOfLines = 2;
   cell.detailTextLabel.text = ReportDetail(report);

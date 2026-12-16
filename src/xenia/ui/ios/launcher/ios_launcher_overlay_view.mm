@@ -20,14 +20,51 @@
 #import "xenia/ui/ios/shared/ios_system_link.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_art_wash.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
+#import "xenia/ui/ios/shared/ios_online_features.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 // Fetches the wide background art of |title_ids| one at a time, so a game's page has it the first
-// time it opens. Each title is asked for once per run; titles the art repository has no image for
-// are remembered by the art cache and not asked for again for a while.
+// time it opens. Each title is asked for once per run while Online Features is on; titles the art
+// repository has no image for are remembered by the art cache and not asked for again for a while.
+UIActionIdentifier const XeniaLibraryTileMenuPlayIdentifier = @"xenia.library.tile.play";
+UIActionIdentifier const XeniaLibraryTileMenuGamePageIdentifier = @"xenia.library.tile.game-page";
+
+namespace {
+
+// |elements| without the actions a Mac's banner has as buttons (Play, Game Page); inline groups
+// that end up empty go too.
+NSArray<UIMenuElement*>* XEWithoutBannerActions(NSArray<UIMenuElement*>* elements) {
+  NSMutableArray<UIMenuElement*>* kept = [NSMutableArray arrayWithCapacity:elements.count];
+  for (UIMenuElement* element in elements) {
+    if ([element isKindOfClass:[UIAction class]]) {
+      UIActionIdentifier identifier = ((UIAction*)element).identifier;
+      if ([identifier isEqualToString:XeniaLibraryTileMenuPlayIdentifier] ||
+          [identifier isEqualToString:XeniaLibraryTileMenuGamePageIdentifier]) {
+        continue;
+      }
+    } else if ([element isKindOfClass:[UIMenu class]]) {
+      UIMenu* menu = (UIMenu*)element;
+      NSArray<UIMenuElement*>* children = XEWithoutBannerActions(menu.children);
+      if (!children.count) {
+        continue;
+      }
+      element = [menu menuByReplacingChildren:children];
+    }
+    [kept addObject:element];
+  }
+  return kept;
+}
+
+}  // namespace
+
 static void XEPrefetchBackgroundArt(NSArray<NSNumber*>* title_ids, NSUInteger index) {
   static NSMutableSet<NSNumber*>* requested = [[NSMutableSet alloc] init];
+  if (!xe_ios_online_features_enabled()) {
+    return;
+  }
   while (index < title_ids.count &&
          ([requested containsObject:title_ids[index]] ||
           xe_has_cached_game_background_art(title_ids[index].unsignedIntValue))) {
@@ -101,6 +138,59 @@ NSDate* XeniaIOSLastPlayedDate(uint32_t title_id) {
 // The header's row. On a game page only its ✕ and ⋯ show, and the page's rows can reach up beside
 // them (the first row sits level with ✕ on a phone on its side), so the rest of the row lets
 // touches through.
+// A Mac's grid starts each row at the left margin: a flow layout spreads a row that isn't full
+// (a library of three games) across the whole width.
+@interface XeniaLeftAlignedGridLayout : UICollectionViewFlowLayout
+@end
+
+@implementation XeniaLeftAlignedGridLayout
+
+- (UICollectionViewLayoutAttributes*)alignedCopyOf:(UICollectionViewLayoutAttributes*)attributes {
+  if (!attributes || attributes.representedElementCategory != UICollectionElementCategoryCell) {
+    return attributes;
+  }
+  UICollectionView* view = self.collectionView;
+  id<UICollectionViewDelegateFlowLayout> delegate =
+      (id<UICollectionViewDelegateFlowLayout>)view.delegate;
+  const NSInteger section = attributes.indexPath.section;
+  const UIEdgeInsets inset =
+      [delegate respondsToSelector:@selector(collectionView:layout:insetForSectionAtIndex:)]
+          ? [delegate collectionView:view layout:self insetForSectionAtIndex:section]
+          : self.sectionInset;
+  const CGFloat spacing =
+      [delegate respondsToSelector:@selector(collectionView:
+                                                     layout:minimumInteritemSpacingForSectionAtIndex:)]
+          ? [delegate collectionView:view
+                                           layout:self
+              minimumInteritemSpacingForSectionAtIndex:section]
+          : self.minimumInteritemSpacing;
+  const CGFloat width = CGRectGetWidth(attributes.frame);
+  const CGFloat room = CGRectGetWidth(view.bounds) - inset.left - inset.right;
+  const NSInteger columns =
+      MAX(static_cast<NSInteger>(std::floor((room + spacing + 0.5) / (width + spacing))), 1);
+  UICollectionViewLayoutAttributes* aligned = [[attributes copy] autorelease];
+  CGRect frame = aligned.frame;
+  frame.origin.x = inset.left + (attributes.indexPath.item % columns) * (width + spacing);
+  aligned.frame = frame;
+  return aligned;
+}
+
+- (NSArray<UICollectionViewLayoutAttributes*>*)layoutAttributesForElementsInRect:(CGRect)rect {
+  NSArray<UICollectionViewLayoutAttributes*>* attributes =
+      [super layoutAttributesForElementsInRect:rect];
+  NSMutableArray* aligned = [NSMutableArray arrayWithCapacity:attributes.count];
+  for (UICollectionViewLayoutAttributes* item in attributes) {
+    [aligned addObject:[self alignedCopyOf:item]];
+  }
+  return aligned;
+}
+
+- (UICollectionViewLayoutAttributes*)layoutAttributesForItemAtIndexPath:(NSIndexPath*)indexPath {
+  return [self alignedCopyOf:[super layoutAttributesForItemAtIndexPath:indexPath]];
+}
+
+@end
+
 @interface XeniaLauncherHeaderView : UIView
 @property(nonatomic, assign) BOOL passesTouchesThrough;
 @end
@@ -124,6 +214,9 @@ NSDate* XeniaIOSLastPlayedDate(uint32_t title_id) {
 @interface XeniaIOSLauncherOverlayView () <UICollectionViewDataSource,
                                            UICollectionViewDataSourcePrefetching,
                                            UICollectionViewDelegateFlowLayout,
+                                           UIEditMenuInteractionDelegate,
+                                           UIGestureRecognizerDelegate,
+                                           UISearchResultsUpdating,
                                            UITextFieldDelegate>
 @property(nonatomic, strong) NSArray<XeniaIOSLauncherGameSnapshot*>* games;
 @property(nonatomic, assign) BOOL jitAcquired;
@@ -160,11 +253,17 @@ void XEPlaceSlidingView(UIView* view, CGRect frame) {
   view.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
 }
 // Side margin of the library: the title, the notices and the tiles' edges all line up on it.
-constexpr CGFloat kLibraryMargin = 16.0;
+CGFloat XELibraryMargin() {
+  // A Mac's Library runs its banner and grid edge to edge with 32-pt side margins.
+  return xe_host_is_mac() ? 32.0 : 16.0;
+}
 // The search field in the header beside the actions (landscape): the width it likes, the least it
 // is squeezed to.
 constexpr CGFloat kSearchPreferredWidth = 210.0;
 constexpr CGFloat kSearchMinWidth = 120.0;
+// A Mac's banner over the grid, and the slim bar it becomes once scrolled away.
+constexpr CGFloat kMacHeroHeight = 300.0;
+constexpr CGFloat kMacMiniBarHeight = 56.0;
 // Height over width of a tile's art: a box cover (300 x 219).
 constexpr CGFloat kCoverAspect = 300.0 / 219.0;
 // Space above the notices and between the Library row and the first games.
@@ -592,8 +691,11 @@ UIStackView* xe_new_notice_group(NSArray<UIView*>* rows, NSArray<UIView*>** sepa
   }
   UIStackView* group = [[UIStackView alloc] initWithArrangedSubviews:items];
   group.axis = UILayoutConstraintAxisVertical;
-  group.backgroundColor = [[XeniaTheme textPrimary] colorWithAlphaComponent:0.08];
-  group.layer.cornerRadius = 22.0;
+  // A Mac's inline banner: the window's secondary background with push buttons in it.
+  group.backgroundColor =
+      xe_host_is_mac() ? [UIColor.secondarySystemBackgroundColor colorWithAlphaComponent:0.9]
+                       : [[XeniaTheme textPrimary] colorWithAlphaComponent:0.08];
+  group.layer.cornerRadius = xe_host_is_mac() ? 10.0 : 22.0;
   group.layer.cornerCurve = kCACornerCurveContinuous;
   group.clipsToBounds = YES;
   if (separators_out) {
@@ -622,6 +724,9 @@ NSAttributedString* xe_status_text(NSString* text, UIColor* color) {
 }
 
 UIButton* xe_new_notice_action(NSString* title) {
+  if (xe_host_is_mac()) {
+    return xe_mac_push_button(title, XEMacButtonRoleNormal, nil);
+  }
   // The action as plain accent text, like a table row's action: a capsule inside the row's own
   // grey made a second box at the row's edge and took the detail's room. The insets keep a
   // 44-point target and end the text as far from the row's edge as the symbol starts.
@@ -636,7 +741,7 @@ UIButton* xe_new_notice_action(NSString* title) {
         xe_scaled_system_font(UIFontTextStyleFootnote, 14.0, UIFontWeightSemibold);
     return updated;
   };
-  UIButton* button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+  UIButton* button = xe_make_custom_button(config, nil);
   button.translatesAutoresizingMaskIntoConstraints = NO;
   return button;
 }
@@ -735,6 +840,9 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   // Only the box art: the art behind is a blur of it, and the cover itself sits on top as a card
   // at its own size (beside the art), rather than stretched across the page.
   BOOL _heroArtIsCover;
+  // The card is the game's own icon (no art for it, as offline): square, and drawn at most at
+  // twice its pixels.
+  BOOL _heroArtIsIcon;
   UIImageView* _heroCover;
   // The game page beside the art: a dimmed blur of the art behind the rows, which the art fades
   // into instead of ending at an edge.
@@ -758,6 +866,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   UIStackView* _heroButtons;  // not retained; _heroText holds it
   // Art on the left and the grid on the right, for windows wider than tall.
   BOOL _sideLayout;
+  UIEditMenuInteraction* _tileMenu;
   UIButton* _onlineButton;
   // How far the keyboard covers the bottom of the library.
   CGFloat _keyboardOverlap;
@@ -768,12 +877,48 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   UICollectionView* _gamesCollectionView;
   XeniaLauncherEmptyStateActionProxy* _emptyStateProxy;
   NSMutableSet<NSNumber*>* _pendingArtLoads;
+  CGFloat _coverPixels;  // The size covers were last asked for, on a Mac.
   NSMutableSet<NSNumber*>* _pendingIconDecodes;
+  // The games' own icons as decoded, by title ID: the hero's art when a game has no other.
+  NSMutableDictionary<NSNumber*, UIImage*>* _heroIcons;
   BOOL _gamesLoaded;
   NSInteger _focusedGameIndex;
   BOOL _actionsEnabled;
   BOOL _controllerNavigationEnabled;
   BOOL _libraryFocusActive;
+  // A Mac: the window's toolbar carries the title, search and the header's buttons
+  // (-installMacToolbarInNavigationItem:), so the header over the art isn't drawn.
+  BOOL _macChrome;
+  UISearchController* _macSearch;
+  UIBarButtonItem* _sortBarItem;
+  UIBarButtonItem* _addBarItem;
+  UIBarButtonItem* _settingsBarItem;
+  UIBarButtonItem* _profileBarItem;
+  // A Mac's hero follows the game under the pointer, else the selected one, else the last one
+  // played (_heroGame): the game it shows now, the tile the pointer is over (-1 for none), and
+  // whether the pointer is over the hero itself (it keeps its game while the pointer goes to Play).
+  XeniaIOSLauncherGameSnapshot* _shownHeroGame;
+  NSInteger _hoverItem;
+  BOOL _pointerInHero;
+  // Decoded art and its blur by title ID, made off the main thread for the tiles around the
+  // pointer, so the hero turns without a pause: @[ image, blurred, @(is_cover) ].
+  NSCache<NSNumber*, NSArray*>* _heroArtCache;
+  NSMutableSet<NSNumber*>* _heroArtLoading;
+  UIButton* _heroMacSettingsButton;
+  UIButton* _heroMacPageButton;
+  // The banner's ⋯ menu was opened: the banner keeps its game while the pointer is in the menu
+  // (outside the banner), so it doesn't turn to another game under the open menu.
+  BOOL _heroMenuHold;
+  // A Mac's slim bar for the banner's game once the banner scrolls away, and the grid's
+  // "All Games" title with the count.
+  UIView* _macMiniBar;
+  UIImageView* _macMiniCover;
+  UILabel* _macMiniTitle;
+  UILabel* _macMiniDetail;
+  UIStackView* _macShelfHeader;
+  UILabel* _macShelfCount;
+  CGFloat _macHeroHeight;
+  NSString* _macProfileGamertag;
 }
 
 // A 44 pt glass circle with a white symbol, autoreleased.
@@ -782,7 +927,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   config.image = [UIImage systemImageNamed:symbol];
   config.baseForegroundColor = UIColor.whiteColor;
   config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-  UIButton* button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+  UIButton* button = xe_make_custom_button(config, nil);
   button.translatesAutoresizingMaskIntoConstraints = NO;
   button.accessibilityLabel = label;
   // A symbol alone: its name shows on hover with a pointer, and on a press and hold at the
@@ -831,8 +976,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 }
 
 - (UIButton*)newHeaderIconButton:(NSString*)symbol action:(SEL)action {
-  UIButton* button = [[UIButton buttonWithConfiguration:[self headerIconConfiguration:symbol]
-                                          primaryAction:nil] retain];
+  UIButton* button = [xe_make_custom_button([self headerIconConfiguration:symbol], nil) retain];
   button.translatesAutoresizingMaskIntoConstraints = NO;
   if (action) {
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
@@ -857,10 +1001,12 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _shownGames = [@[] retain];
   _query = [@"" copy];
   _sortMode = [[NSUserDefaults standardUserDefaults] integerForKey:kLibrarySortDefaultsKey];
+  _macChrome = xe_host_is_mac();
+  _hoverItem = -1;
 
   self.backgroundColor = [XeniaTheme bgPrimary];
   self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-  const CGFloat hPad = kLibraryMargin;
+  const CGFloat hPad = XELibraryMargin();
 
   // ── Continue Playing ───────────────────────────────────────────────────
   // Laid out by hand in -layoutSubviews: across the top of the page, scrolling
@@ -910,6 +1056,13 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _heroCaption.text =
       NSLocalizedString(@"Continue Playing", @"launcher overlay view: label above the last game");
   _heroCaption.textColor = [UIColor colorWithWhite:1.0 alpha:0.75];
+  if (_macChrome) {
+    _heroCaption.attributedText = [[[NSAttributedString alloc]
+        initWithString:[_heroCaption.text
+                           uppercaseStringWithLocale:[NSLocale currentLocale]]
+            attributes:@{NSKernAttributeName : @0.7}] autorelease];
+    _heroCaption.textColor = [UIColor colorWithRed:0.62 green:0.86 blue:0.75 alpha:1.0];
+  }
   xe_apply_label_font(_heroCaption, UIFontTextStyleFootnote, 13.0, UIFontWeightSemibold);
   _heroTitle = [[UILabel alloc] init];
   _heroTitle.textColor = UIColor.whiteColor;
@@ -943,7 +1096,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
         xe_scaled_system_font(UIFontTextStyleHeadline, 16.0, UIFontWeightSemibold);
     return updated;
   };
-  _heroPlayButton = [[UIButton buttonWithConfiguration:playCfg primaryAction:nil] retain];
+  _heroPlayButton = [xe_make_custom_button(playCfg, nil) retain];
   _heroPlayButton.translatesAutoresizingMaskIntoConstraints = NO;
   [_heroPlayButton setContentCompressionResistancePriority:UILayoutPriorityRequired
                                                    forAxis:UILayoutConstraintAxisHorizontal];
@@ -955,7 +1108,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   moreCfg.image = [UIImage systemImageNamed:@"ellipsis"];
   moreCfg.baseForegroundColor = UIColor.whiteColor;
   moreCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-  _heroMoreButton = [[UIButton buttonWithConfiguration:moreCfg primaryAction:nil] retain];
+  _heroMoreButton = [xe_make_custom_button(moreCfg, nil) retain];
   _heroMoreButton.translatesAutoresizingMaskIntoConstraints = NO;
   [_heroMoreButton addTarget:self
                       action:@selector(heroMoreTapped:)
@@ -980,10 +1133,67 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _heroCompatButton = [xe_new_compat_capsule() retain];
   _heroCompatButton.hidden = YES;
 
+  if (_macChrome) {
+    // A Mac's push buttons, drawn dark as the art under them is: Play in the accent colour,
+    // Game Settings… and a ⋯ pull-down with the game's menu, as on the game's page.
+    [_heroPlayButton release];
+    _heroPlayButton = [[UIButton buttonWithType:UIButtonTypeSystem] retain];
+    UIButtonConfiguration* mac_play = [UIButtonConfiguration borderedProminentButtonConfiguration];
+    mac_play.title = playCfg.title;
+    mac_play.image = [UIImage systemImageNamed:@"play.fill"];
+    mac_play.imagePadding = 6.0;
+    mac_play.preferredSymbolConfigurationForImage =
+        [UIImageSymbolConfiguration configurationWithScale:UIImageSymbolScaleSmall];
+    _heroPlayButton.configuration = mac_play;
+    _heroPlayButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [_heroPlayButton addTarget:self
+                        action:@selector(heroPlayTapped:)
+              forControlEvents:UIControlEventTouchUpInside];
+    _heroMacSettingsButton = [xe_mac_push_button(
+        NSLocalizedString(@"Game Settings…", @"game page: button (Mac)"), XEMacButtonRoleNormal,
+        nil) retain];
+    [_heroMacSettingsButton addTarget:self
+                               action:@selector(heroGameSettingsTapped:)
+                     forControlEvents:UIControlEventTouchUpInside];
+    // Game Page as a button of its own, as the game's ⋯ is on iPhone and iPad.
+    _heroMacPageButton = [xe_mac_push_button(
+        NSLocalizedString(@"Game Page", @"Library tile menu"), XEMacButtonRoleNormal, nil) retain];
+    [_heroMacPageButton addTarget:self
+                           action:@selector(heroMoreTapped:)
+                 forControlEvents:UIControlEventTouchUpInside];
+    // The ⋯ menu has the rest of the game's menu (Show in Finder, Remove…): Play and Game Page
+    // are the buttons beside it.
+    __unsafe_unretained XeniaIOSLauncherOverlayView* unsafe_self = self;
+    UIMenu* more = [UIMenu menuWithChildren:@[ [UIDeferredMenuElement
+        elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement*>*)) {
+          const NSUInteger index = [unsafe_self heroGameIndex];
+          UIMenu* menu = index != NSNotFound && unsafe_self->_gameMenuProvider
+                             ? unsafe_self->_gameMenuProvider(index)
+                             : nil;
+          unsafe_self->_heroMenuHold = YES;
+          completion(XEWithoutBannerActions(menu.children ?: @[]));
+        }] ]];
+    [_heroMoreButton release];
+    // A bordered button with the ⋯ symbol and no pop-up chevron (an image-only pull-down drew
+    // as an empty pill with a chevron).
+    UIButtonConfiguration* more_cfg = [UIButtonConfiguration borderedButtonConfiguration];
+    more_cfg.image = [UIImage systemImageNamed:@"ellipsis"];
+    more_cfg.indicator = UIButtonConfigurationIndicatorNone;
+    _heroMoreButton = [[UIButton buttonWithType:UIButtonTypeSystem] retain];
+    _heroMoreButton.configuration = more_cfg;
+    _heroMoreButton.menu = more;
+    _heroMoreButton.showsMenuAsPrimaryAction = YES;
+    _heroMoreButton.translatesAutoresizingMaskIntoConstraints = NO;
+    _heroMoreButton.accessibilityLabel =
+        NSLocalizedString(@"More", @"launcher overlay view: Continue Playing actions button");
+    _heroMoreButton.toolTip = _heroMoreButton.accessibilityLabel;
+  }
   UIStackView* heroButtons = [[[UIStackView alloc]
-      initWithArrangedSubviews:@[ _heroPlayButton, _heroMoreButton, _heroTouchButton,
-                                  _heroSettingsButton ]] autorelease];
-  heroButtons.spacing = 10.0;
+      initWithArrangedSubviews:_macChrome ? @[ _heroPlayButton, _heroMacPageButton,
+                                               _heroMacSettingsButton, _heroMoreButton ]
+                                          : @[ _heroPlayButton, _heroMoreButton, _heroTouchButton,
+                                               _heroSettingsButton ]] autorelease];
+  heroButtons.spacing = _macChrome ? kXEMacButtonSpacing : 10.0;
   heroButtons.alignment = UIStackViewAlignmentCenter;
   _heroButtons = heroButtons;
   _heroText = [[UIStackView alloc]
@@ -1005,10 +1215,17 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     _heroTextLeading,
     _heroTextBottom,
     _heroTextTrailing,
-    [_heroPlayButton.heightAnchor constraintGreaterThanOrEqualToConstant:kMinTapTarget],
-    [_heroMoreButton.widthAnchor constraintEqualToConstant:kMinTapTarget],
-    [_heroMoreButton.heightAnchor constraintEqualToConstant:kMinTapTarget],
   ]];
+  if (_macChrome) {
+    // The art is dark under the hero's text and buttons in either appearance.
+    _heroText.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+  } else {
+    [NSLayoutConstraint activateConstraints:@[
+      [_heroPlayButton.heightAnchor constraintGreaterThanOrEqualToConstant:kMinTapTarget],
+      [_heroMoreButton.widthAnchor constraintEqualToConstant:kMinTapTarget],
+      [_heroMoreButton.heightAnchor constraintEqualToConstant:kMinTapTarget],
+    ]];
+  }
 
   // ── Header: Library (left) · Online and the settings capsule (right) ───
 
@@ -1131,7 +1348,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
         xe_scaled_system_font(UIFontTextStyleSubheadline, 15.0, UIFontWeightSemibold);
     return updated;
   };
-  _sortButton = [[UIButton buttonWithConfiguration:sortCfg primaryAction:nil] retain];
+  _sortButton = [xe_make_custom_button(sortCfg, nil) retain];
   _sortButton.translatesAutoresizingMaskIntoConstraints = NO;
   _sortButton.showsMenuAsPrimaryAction = YES;
   [_sortButton setContentHuggingPriority:UILayoutPriorityRequired
@@ -1255,8 +1472,11 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   zarIcon.tintColor = [XeniaTheme accent];
   _zarSuggestionTitle = [[UILabel alloc] init];
   _zarSuggestionDetail = [[UILabel alloc] init];
+  // It opens the conversion's options: a Mac's button says so.
   UIButton* zarConvert = xe_new_notice_action(
-      NSLocalizedString(@"Convert", @"launcher overlay view: ZAR suggestion button"));
+      _macChrome
+          ? NSLocalizedString(@"Convert…", @"launcher overlay view: ZAR suggestion button (Mac)")
+          : NSLocalizedString(@"Convert", @"launcher overlay view: ZAR suggestion button"));
   [zarConvert addTarget:self
                  action:@selector(zarSuggestionTapped:)
        forControlEvents:UIControlEventTouchUpInside];
@@ -1270,7 +1490,11 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                                                                              UIImageSymbolScaleSmall]];
   dismissCfg.baseForegroundColor = [XeniaTheme textSecondary];
   dismissCfg.contentInsets = NSDirectionalEdgeInsetsMake(8.0, 6.0, 8.0, 6.0);
-  UIButton* zarDismiss = [UIButton buttonWithConfiguration:dismissCfg primaryAction:nil];
+  UIButton* zarDismiss =
+      _macChrome ? xe_mac_push_button(NSLocalizedString(@"Not Now", @"launcher overlay view: "
+                                                                    @"hides the ZAR suggestion"),
+                                      XEMacButtonRoleNormal, nil)
+                 : xe_make_custom_button(dismissCfg, nil);
   zarDismiss.tag = kNoticeDismissTag;
   zarDismiss.accessibilityLabel =
       NSLocalizedString(@"Not Now", @"launcher overlay view: hides the ZAR suggestion");
@@ -1279,7 +1503,13 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [zarDismiss addTarget:self
                  action:@selector(zarSuggestionDismissTapped:)
        forControlEvents:UIControlEventTouchUpInside];
-  [(UIStackView*)_zarSuggestionCard.subviews.firstObject addArrangedSubview:zarDismiss];
+  UIStackView* zarRow = (UIStackView*)_zarSuggestionCard.subviews.firstObject;
+  if (_macChrome) {
+    // Not Now, then the action at the trailing end, as a Mac's buttons are ordered.
+    [zarRow insertArrangedSubview:zarDismiss atIndex:zarRow.arrangedSubviews.count - 1];
+  } else {
+    [zarRow addArrangedSubview:zarDismiss];
+  }
   _zarSuggestionCard.hidden = YES;
 
   NSArray<UIView*>* noticeSeparators = nil;
@@ -1287,14 +1517,42 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                                      &noticeSeparators);
   _noticeSeparators = [noticeSeparators retain];
 
-  _topInfoStack = [[UIStackView alloc] initWithArrangedSubviews:@[ _noticeGroup, _searchRow ]];
+  // A Mac's search is in the window's toolbar.
+  if (_macChrome) {
+    UILabel* shelf_title = [[[UILabel alloc] init] autorelease];
+    shelf_title.text = NSLocalizedString(@"All Games", @"launcher overlay view: grid title (Mac)");
+    // 17-pt semibold on a Mac (its Title 2).
+    shelf_title.font = xe_scaled_system_font(UIFontTextStyleTitle2, 22.0, UIFontWeightSemibold);
+    shelf_title.textColor = [XeniaTheme textPrimary];
+    shelf_title.accessibilityTraits = UIAccessibilityTraitHeader;
+    _macShelfCount = [[UILabel alloc] init];
+    _macShelfCount.font = xe_text_style_font(UIFontTextStyleCaption1);
+    _macShelfCount.textColor = [XeniaTheme textSecondary];
+    // The count follows the title; the rest of the row stays empty.
+    UIView* shelf_rest = [[[UIView alloc] init] autorelease];
+    [shelf_rest setContentHuggingPriority:UILayoutPriorityDefaultLow - 1.0
+                                  forAxis:UILayoutConstraintAxisHorizontal];
+    [_macShelfCount setContentHuggingPriority:UILayoutPriorityRequired
+                                      forAxis:UILayoutConstraintAxisHorizontal];
+    _macShelfHeader = [[UIStackView alloc]
+        initWithArrangedSubviews:@[ shelf_title, _macShelfCount, shelf_rest ]];
+    _macShelfHeader.axis = UILayoutConstraintAxisHorizontal;
+    _macShelfHeader.alignment = UIStackViewAlignmentFirstBaseline;
+    _macShelfHeader.spacing = 10.0;
+    _macShelfHeader.hidden = YES;
+  }
+  _topInfoStack = [[UIStackView alloc]
+      initWithArrangedSubviews:_macChrome ? @[ _noticeGroup, _macShelfHeader ]
+                                          : @[ _noticeGroup, _searchRow ]];
   _topInfoStack.axis = UILayoutConstraintAxisVertical;
   _topInfoStack.spacing = 18.0;
   _topInfoStack.translatesAutoresizingMaskIntoConstraints = NO;
 
   // ── Games grid ─────────────────────────────────────────────────────────
 
-  UICollectionViewFlowLayout* gridLayout = [[UICollectionViewFlowLayout alloc] init];
+  UICollectionViewFlowLayout* gridLayout = _macChrome
+                                                ? [[XeniaLeftAlignedGridLayout alloc] init]
+                                                : [[UICollectionViewFlowLayout alloc] init];
   gridLayout.minimumInteritemSpacing = 16;
   gridLayout.minimumLineSpacing = 20;
   gridLayout.sectionInset = UIEdgeInsetsZero;
@@ -1314,6 +1572,25 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                                                      action:@selector(tileHeld:)] autorelease];
   hold.minimumPressDuration = 0.45;
   [_gamesCollectionView addGestureRecognizer:hold];
+  // A right-click (mouse or trackpad) opens the tile's menu. It is an edit menu presented from
+  // the click rather than a context menu interaction, which would also take over a touch hold.
+  UITapGestureRecognizer* secondary_click = [[[UITapGestureRecognizer alloc]
+      initWithTarget:self
+              action:@selector(tileSecondaryClicked:)] autorelease];
+  secondary_click.buttonMaskRequired = UIEventButtonMaskSecondary;
+  [_gamesCollectionView addGestureRecognizer:secondary_click];
+  _tileMenu = [[UIEditMenuInteraction alloc] initWithDelegate:self];
+  [_gamesCollectionView addInteraction:_tileMenu];
+  if (xe_host_is_mac()) {
+    // On a Mac a click picks a tile and a double-click plays it, as in Finder.
+    UITapGestureRecognizer* double_click = [[[UITapGestureRecognizer alloc]
+        initWithTarget:self
+                action:@selector(tileDoubleClicked:)] autorelease];
+    double_click.numberOfTapsRequired = 2;
+    double_click.cancelsTouchesInView = NO;
+    double_click.delaysTouchesEnded = NO;  // Or a single click never selects.
+    [_gamesCollectionView addGestureRecognizer:double_click];
+  }
   [self insertSubview:_gamesCollectionView belowSubview:_headerBackdrop];
   // The art, the notices and search scroll with the games, in the grid's top inset.
   [_gamesCollectionView addSubview:_topInfoStack];
@@ -1324,6 +1601,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _emptyStateProxy.owner = self;
   _pendingArtLoads = [[NSMutableSet alloc] init];
   _pendingIconDecodes = [[NSMutableSet alloc] init];
+  _heroIcons = [[NSMutableDictionary alloc] init];
 
   // ── Layout ─────────────────────────────────────────────────────────────
   // The header, the art and the grid have frames from -layoutSubviews; what is
@@ -1401,6 +1679,27 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _sideRail.hidden = YES;
   [self addSubview:_sideRail];
 
+  [center addObserver:self
+             selector:@selector(onlineFeaturesChanged:)
+                 name:XeniaOnlineFeaturesDidChangeNotification
+               object:nil];
+  if (_macChrome) {
+    _headerView.hidden = YES;
+    _headerBackdrop.hidden = YES;
+    _heroArtCache = [[NSCache alloc] init];
+    _heroArtCache.countLimit = 16;
+    _heroArtLoading = [[NSMutableSet alloc] init];
+    UIHoverGestureRecognizer* grid_hover =
+        [[[UIHoverGestureRecognizer alloc] initWithTarget:self
+                                                   action:@selector(gridHovered:)] autorelease];
+    grid_hover.delegate = self;
+    [_gamesCollectionView addGestureRecognizer:grid_hover];
+    UIHoverGestureRecognizer* hero_hover =
+        [[[UIHoverGestureRecognizer alloc] initWithTarget:self
+                                                   action:@selector(heroHovered:)] autorelease];
+    hero_hover.delegate = self;
+    [_heroView addGestureRecognizer:hero_hover];
+  }
   [self applyLibraryBackground];
   return self;
 }
@@ -1414,6 +1713,28 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   self.overrideUserInterfaceStyle =
       field ? UIUserInterfaceStyleDark : UIUserInterfaceStyleUnspecified;
   [self setNeedsLayout];
+}
+
+- (void)prefetchBackgroundArt {
+  NSMutableArray<NSNumber*>* art_titles = [NSMutableArray array];
+  for (XeniaIOSLauncherGameSnapshot* game in _games) {
+    if (game.supportsRemoteArt && game.titleId) {
+      [art_titles addObject:@(game.titleId)];
+    }
+  }
+  XEPrefetchBackgroundArt(art_titles, 0);
+}
+
+// Art isn't fetched while Online Features is off; once it is on, the hero, the tiles and every
+// game's background art are asked for.
+- (void)onlineFeaturesChanged:(NSNotification*)__unused notification {
+  if (!xe_ios_online_features_enabled()) {
+    return;
+  }
+  _heroArtTitleId = 0;
+  [self applyHeroGame:_detailGame ?: _heroGame];
+  [self refreshVisibleCoversLoading:YES];
+  [self prefetchBackgroundArt];
 }
 
 - (void)libraryBackgroundChanged:(NSNotification*)__unused notification {
@@ -1461,7 +1782,17 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _libraryLabel.font = xe_scaled_system_font(UIFontTextStyleLargeTitle, title_size,
                                              UIFontWeightBold);
   _heroTitle.font = xe_scaled_system_font(UIFontTextStyleLargeTitle, _sideLayout ? 32.0 : 34.0,
-                                          UIFontWeightHeavy);
+                                          _macChrome ? UIFontWeightBold : UIFontWeightHeavy);
+  if (_macChrome) {
+    // A Mac's banner: a 34-pt title (the size an iPad's has; a Mac's Large Title is smaller), a
+    // small uppercase line above it and a 13-pt line under it.
+    const CGFloat large = MAX(xe_text_style_font(UIFontTextStyleLargeTitle).pointSize, 1.0);
+    _heroTitle.font =
+        xe_scaled_system_font(UIFontTextStyleLargeTitle, 34.0 * 34.0 / large, UIFontWeightBold);
+    _heroCaption.font =
+        xe_scaled_system_font(UIFontTextStyleSubheadline, 15.0, UIFontWeightSemibold);
+    _heroDetail.font = xe_scaled_system_font(UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+  }
 }
 
 // Friends keeps its word while the header has room for it; short of room (a large text size, a
@@ -1548,6 +1879,9 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _searchWidth.active = _sideLayout;
   _searchMinWidth.active = _sideLayout;
   [self updateSearchPlaceholder];
+  if (_macChrome) {
+    return;
+  }
   if (_sideLayout) {
     if (_searchRow.superview != _headerActions) {
       [_searchRow removeFromSuperview];
@@ -1572,7 +1906,8 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
         MAX(bounds.size.width / image_size.width, bounds.size.height / image_size.height);
     visible.size.width = MIN(1.0, bounds.size.width / (image_size.width * scale));
     visible.size.height = MIN(1.0, bounds.size.height / (image_size.height * scale));
-    visible.origin.y = (1.0 - visible.size.height) * 0.5;
+    // A Mac's wide banner keeps the upper part of the art, where faces and titles usually are.
+    visible.origin.y = (1.0 - visible.size.height) * (_macChrome ? 0.3 : 0.5);
   }
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
@@ -1590,15 +1925,36 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     const CGFloat top = CGRectGetMaxY(_headerView.frame) + 16.0;
     const CGFloat bottom = CGRectGetMinY(_heroText.frame) - 18.0;
     const CGFloat max_width = CGRectGetWidth(_heroView.bounds) - 2.0 * _heroTextLeading.constant;
+    // The box art is 219x300 pixels, so an iPad keeps the card at 260 pt. A Mac window can be far
+    // larger, but drawn past about 1.5 times its own pixels the art only gets softer: there the
+    // card stops at that size and sits in the middle of the column's free space, the blur behind
+    // it carrying the rest.
+    // A game's icon (64 pixels) is held to twice its pixels everywhere, centred the same way.
+    const BOOL mac = xe_host_is_mac();
+    const BOOL icon = _heroArtIsIcon;
+    const BOOL centred = mac || icon;
+    const CGFloat screen_scale = MAX(self.traitCollection.displayScale, 1.0);
+    const CGFloat image_pixels = _heroCover.image.size.height * _heroCover.image.scale;
     CGFloat height = MIN(bottom - top, 260.0);
-    CGFloat width = floor(height * 219.0 / 300.0);
+    if (icon) {
+      height = MIN(bottom - top, floor(2.0 * image_pixels / screen_scale));
+    } else if (mac) {
+      height = MIN(bottom - top, floor(1.5 * image_pixels / screen_scale));
+    }
+    const CGSize image_size = _heroCover.image.size;
+    const CGFloat aspect =
+        icon && image_size.height > 0.0 ? image_size.width / image_size.height : 219.0 / 300.0;
+    CGFloat width = floor(height * aspect);
     if (width > max_width) {
       width = max_width;
-      height = floor(width * 300.0 / 219.0);
+      height = floor(width / aspect);
     }
-    show = height >= 96.0;
+    show = height >= (icon ? 48.0 : 96.0);
     if (show) {
-      _heroCover.frame = CGRectMake(_heroTextLeading.constant, top, width, height);
+      const CGFloat x =
+          _heroTextLeading.constant + (centred ? floor((max_width - width) * 0.5) : 0.0);
+      const CGFloat y = top + (centred ? floor((bottom - top - height) * 0.5) : 0.0);
+      _heroCover.frame = CGRectMake(x, y, width, height);
     }
   }
   _heroCover.hidden = !show;
@@ -1635,7 +1991,9 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   const CGRect bounds = self.bounds;
   const UIEdgeInsets safe = self.safeAreaInsets;
   [self updateSideRailForSafeInsets:safe];
-  const BOOL side = bounds.size.width > bounds.size.height;
+  // A Mac's banner runs across the top at every window shape (the art beside the grid left the
+  // grid a narrow column).
+  const BOOL side = !_macChrome && bounds.size.width > bounds.size.height;
   if (side != _sideLayout) {
     _sideLayout = side;
     [self placeSearchRow];
@@ -1646,14 +2004,24 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     // Rotating brings other tiles on screen while covers may be landing.
     [self refreshVisibleCoversSoon];
   }
-  const BOOL hero = _heroGame != nil || _detailGame != nil || _detailClosing;
+  if (xe_host_is_mac() && _gamesCollectionView) {
+    // Covers are decoded at the tiles' size on a Mac; a window that grew past it asks again.
+    const CGFloat pixels = [self coverPixelSizeForCollectionView:_gamesCollectionView];
+    if (pixels != _coverPixels) {
+      _coverPixels = pixels;
+      [self refreshVisibleCoversSoon];
+    }
+  }
+  const BOOL hero = _heroGame != nil || (_macChrome && _shownHeroGame != nil) ||
+                    _detailGame != nil || _detailClosing;
   _heroView.hidden = !hero;
 
   // Header: clear of the Dynamic Island and the corners on both sides.
-  const CGFloat left = MAX(safe.left, kLibraryMargin);
-  const CGFloat right = MAX(safe.right, kLibraryMargin);
-  const CGFloat header_height = 52.0;
-  const CGFloat header_top = side ? MAX(safe.top, 10.0) : safe.top;
+  const CGFloat left = MAX(safe.left, XELibraryMargin());
+  const CGFloat right = MAX(safe.right, XELibraryMargin());
+  // A Mac's header is the window's toolbar, above the safe area.
+  const CGFloat header_height = _macChrome ? 0.0 : 52.0;
+  const CGFloat header_top = side && !_macChrome ? MAX(safe.top, 10.0) : safe.top;
   _headerView.frame =
       CGRectMake(left, header_top, bounds.size.width - left - right, header_height);
   [self updateHeaderActionsFitForWidth:CGRectGetWidth(_headerView.frame)];
@@ -1687,11 +2055,11 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     _gridSideInsets = grid_sides;
     [_gamesCollectionView.collectionViewLayout invalidateLayout];
   }
-  _topInfoLeading.constant = kLibraryMargin + grid_sides.left;
-  _topInfoTrailing.constant = -(kLibraryMargin + grid_sides.right);
-  _heroTextTrailing.constant = side ? -kLibraryMargin : -right;
+  _topInfoLeading.constant = XELibraryMargin() + grid_sides.left;
+  _topInfoTrailing.constant = -(XELibraryMargin() + grid_sides.right);
+  _heroTextTrailing.constant = side ? -XELibraryMargin() : -right;
   const CGFloat info_width =
-      MAX(grid_width - 2.0 * kLibraryMargin - grid_sides.left - grid_sides.right, 0.0);
+      MAX(grid_width - 2.0 * XELibraryMargin() - grid_sides.left - grid_sides.right, 0.0);
   [self fitNoticeCardsToWidth:info_width];
   const CGFloat stack_height =
       _topInfoStack.hidden
@@ -1716,7 +2084,10 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
         [_heroView removeFromSuperview];
         [self insertSubview:_heroView belowSubview:_gamesCollectionView];
       }
-      _heroView.frame = CGRectMake(0.0, 0.0, hero_width, bounds.size.height);
+      // A Mac's art starts under the toolbar, so the window's title and items sit on the
+      // Library's own background rather than on the art.
+      const CGFloat hero_top = _macChrome ? safe.top : 0.0;
+      _heroView.frame = CGRectMake(0.0, hero_top, hero_width, bounds.size.height - hero_top);
       _heroTextLeading.constant = left;
       _heroTextBottom.constant = -MAX(safe.bottom, 24.0);
     }
@@ -1751,15 +2122,31 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     // Art across the top, under the header, scrolling away with the grid.
     _gamesCollectionView.maskView = nil;
     grid_frame = bounds;
+    if (_macChrome) {
+      // A Mac's toolbar is clear: the banner and the covers end at its bottom edge instead of
+      // passing under the window's title and controls.
+      UIView* mask = [[[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, bounds.size.width,
+                                                               bounds.size.height)] autorelease];
+      UIView* shown = [[[UIView alloc]
+          initWithFrame:CGRectMake(0.0, header_bottom, bounds.size.width,
+                                   MAX(bounds.size.height - header_bottom, 0.0))] autorelease];
+      shown.backgroundColor = UIColor.blackColor;
+      [mask addSubview:shown];
+      _gamesCollectionView.maskView = mask;
+    }
     if (hero) {
       [_heroText layoutIfNeeded];
       const CGFloat text_height =
           [_heroText systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].height;
-      hero_height = MAX(318.0, header_bottom + 24.0 + text_height + 20.0);
-      _heroTextLeading.constant = left + 4.0;
-      _heroTextBottom.constant = -20.0;
+      // A Mac's art starts under the toolbar (header_bottom is the toolbar's bottom there).
+      hero_height = _macChrome ? MAX(kMacHeroHeight, 30.0 + text_height + 30.0)
+                               : MAX(318.0, header_bottom + 24.0 + text_height + 20.0);
+      _heroTextLeading.constant = _macChrome ? left : left + 4.0;
+      _heroTextBottom.constant = _macChrome ? -30.0 : -20.0;
     }
-    top_inset = (hero ? hero_height : header_bottom) + stack_block;
+    _macHeroHeight = hero ? hero_height : 0.0;
+    top_inset = (hero ? hero_height + (_macChrome ? header_bottom : 0.0) : header_bottom) +
+                stack_block;
     // The game's rows fill the page under its art.
     XEPlaceSlidingView(_detailRows, CGRectMake(0.0, hero_height, bounds.size.width,
                                                bounds.size.height - hero_height));
@@ -1777,7 +2164,8 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
       [_heroView removeFromSuperview];
       [_gamesCollectionView insertSubview:_heroView atIndex:0];
     }
-    _heroView.frame = CGRectMake(0.0, -top_inset, grid_frame.size.width, hero_height);
+    _heroView.frame = CGRectMake(0.0, -top_inset + (_macChrome ? header_bottom : 0.0),
+                                 grid_frame.size.width, hero_height);
   }
   [self layoutHeroArt];
   [self updateFieldAnchor];
@@ -1861,8 +2249,9 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     _heroTopScrim.mask = nil;
     _heroView.backgroundColor = [XeniaTheme bgPrimary];
   }
-  if (field && !ambient) {
-    // Over the Library Background: a dark shade toward the white text at the bottom only. Fading
+  if ((field && !ambient) || (_macChrome && hero)) {
+    // Over the Library Background, and on a Mac in either appearance: a dark shade toward the
+    // white text at the bottom only. Fading
     // to the page colour would haze the art where it meets the field; the mask does that edge.
     UIColor* shade = UIColor.blackColor;
     _heroScrim.colors = @[
@@ -1901,8 +2290,22 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     _heroScrim.startPoint = CGPointMake(0.5, 0.0);
     _heroScrim.endPoint = CGPointMake(0.5, 1.0);
   }
+  if (_macChrome && hero && !side) {
+    // A Mac's banner: a dark shade from the left, under the title and buttons, as well.
+    _heroTopScrim.frame = hero_bounds;
+    _heroTopScrim.colors = @[
+      (id)[UIColor colorWithWhite:0.07 alpha:0.9].CGColor,
+      (id)[UIColor colorWithWhite:0.07 alpha:0.55].CGColor,
+      (id)[UIColor colorWithWhite:0.07 alpha:0.05].CGColor
+    ];
+    _heroTopScrim.locations = @[ @0.0, @0.45, @0.75 ];
+    _heroTopScrim.startPoint = CGPointMake(0.0, 0.5);
+    _heroTopScrim.endPoint = CGPointMake(1.0, 0.5);
+    _heroTopScrim.mask = _heroScrim.mask ? fade_down(_heroTopScrim) : nil;
+  }
   [CATransaction commit];
   [self layoutHeroCover];
+  [self layoutMacMiniBarBelow:header_bottom];
 
   const CGFloat bottom = MAX(side ? 0.0 : safe.bottom, _keyboardOverlap) + 16.0;
   UIEdgeInsets insets = _gamesCollectionView.contentInset;
@@ -1924,7 +2327,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 // The header gets a bar behind it once the art or the first row scrolls under it.
 - (void)updateHeaderBackdrop {
   CGFloat alpha = 0.0;
-  if (_sideLayout || _detailGame) {
+  if (_sideLayout || _detailGame || _macChrome) {
     alpha = 0.0;
     // A scroll view's mask moves with its content; keep the fade pinned under the header.
     UIView* mask = _gamesCollectionView.maskView;
@@ -1945,7 +2348,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _headerBackdrop.alpha = alpha;
   _libraryLabel.layer.shadowOpacity = (alpha > 0.5 && !_sideLayout) ? 0.0f : 0.35f;
   // Over the art the title is white, as the hero's own text is; on the bar it takes the theme's.
-  const BOOL over_art = !_heroView.hidden && alpha <= 0.5;
+  const BOOL over_art = !_macChrome && !_heroView.hidden && alpha <= 0.5;
   _libraryLabel.textColor = over_art ? UIColor.whiteColor : [XeniaTheme textPrimary];
   if (over_art != _headerOverArt) {
     _headerOverArt = over_art;
@@ -1959,6 +2362,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   if (scrollView == _gamesCollectionView) {
     [self updateHeaderBackdrop];
     [self updateFieldAnchor];
+    [self updateMacMiniBar];
   }
 }
 
@@ -1992,17 +2396,183 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     // The page in place keeps its game; the hero comes back to this one when it closes.
     return;
   }
-  [self applyHeroGame:latest];
+  // On a Mac the game under the pointer or selected, if there is one (-wantedHeroGame).
+  XeniaIOSLauncherGameSnapshot* shown = [self wantedHeroGame];
+  [shown retain];
+  [_shownHeroGame release];
+  _shownHeroGame = shown;
+  [self applyHeroGame:shown];
 }
 
-// The hero's art: wide background art fills it; box art (|is_cover|) is shown as a card over a
-// blur of itself, since it is too small to fill the page sharply.
+#pragma mark - The hero follows the pointer and the selection (Mac)
+
+// The game the hero shows: on a Mac the one under the pointer, else the selected one, else the
+// last one played. Elsewhere, and while no game has been played (no hero), the last one played.
+- (XeniaIOSLauncherGameSnapshot*)wantedHeroGame {
+  if (!_macChrome || _detailGame) {
+    return _heroGame;
+  }
+  XeniaIOSLauncherGameSnapshot* hovered = _hoverItem >= 0 ? [self gameAtItem:_hoverItem] : nil;
+  if (hovered) {
+    return hovered;
+  }
+  // The pointer went from a tile to the hero's buttons (or on into the ⋯ menu): it keeps that game.
+  if ((_pointerInHero || _heroMenuHold) && _shownHeroGame && [_games indexOfObjectIdenticalTo:_shownHeroGame] !=
+                                              NSNotFound) {
+    return _shownHeroGame;
+  }
+  if (_controllerNavigationEnabled && _libraryFocusActive && _focusedGameIndex >= 0) {
+    XeniaIOSLauncherGameSnapshot* selected = [self gameAtItem:_focusedGameIndex];
+    if (selected) {
+      return selected;
+    }
+  }
+  // Before any game has been played, a Mac's banner shows the first game in the grid.
+  return _heroGame ?: [self gameAtItem:[self gameItemOffset]];
+}
+
+// Turns the hero after |delay|, each request replacing the last: a pointer sweeping across the
+// tiles settles before the art changes, so it doesn't flicker through every game.
+- (void)followHeroAfter:(NSTimeInterval)delay {
+  if (!_macChrome) {
+    return;
+  }
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                           selector:@selector(followHero)
+                                             object:nil];
+  [self performSelector:@selector(followHero) withObject:nil afterDelay:delay];
+}
+
+- (void)followHero {
+  XeniaIOSLauncherGameSnapshot* game = [self wantedHeroGame];
+  if (!game || _detailGame) {
+    return;
+  }
+  const BOOL same = _shownHeroGame && xe_snapshot_same_game(game, _shownHeroGame);
+  [game retain];
+  [_shownHeroGame release];
+  _shownHeroGame = game;
+  if (same) {
+    return;
+  }
+  if (_heroView.window && !_heroView.hidden && !self.hidden) {
+    [self crossfadeHeroToGame:game];
+  } else {
+    [self applyHeroGame:game];
+  }
+}
+
+- (void)gridHovered:(UIHoverGestureRecognizer*)hover {
+  NSInteger item = -1;
+  if (hover.state == UIGestureRecognizerStateBegan ||
+      hover.state == UIGestureRecognizerStateChanged) {
+    NSIndexPath* path =
+        [_gamesCollectionView indexPathForItemAtPoint:[hover locationInView:_gamesCollectionView]];
+    if (path && path.item < [self libraryItemCount]) {
+      item = path.item;
+    }
+  }
+  if (item == _hoverItem) {
+    return;
+  }
+  _hoverItem = item;
+  if (item >= 0) {
+    _heroMenuHold = NO;
+  }
+  if (item >= 0) {
+    [self prefetchHeroArtAroundItem:item];
+  }
+  // Off the games (or in a gap between two), it waits longer before going back.
+  [self followHeroAfter:item >= 0 ? 0.15 : 0.6];
+}
+
+- (void)heroHovered:(UIHoverGestureRecognizer*)hover {
+  _pointerInHero = hover.state == UIGestureRecognizerStateBegan ||
+                   hover.state == UIGestureRecognizerStateChanged;
+  if (!_pointerInHero) {
+    [self followHeroAfter:0.6];
+  }
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer*)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer* __unused)other {
+  return [gestureRecognizer isKindOfClass:[UIHoverGestureRecognizer class]];
+}
+
+// Decodes the art of the tile at |item| and of those around it, and blurs it, off the main
+// thread, so the hero has it at once when the pointer moves on to one of them.
+- (void)prefetchHeroArtAroundItem:(NSInteger)item {
+  if (!_heroArtCache) {
+    return;
+  }
+  const NSInteger columns = MAX([self columnCount], (NSInteger)1);
+  for (NSInteger neighbour : {item, item + 1, item - 1, item + columns, item - columns}) {
+    const uint32_t title_id = [self gameAtItem:neighbour].titleId;
+    NSNumber* key = @(title_id);
+    if (!title_id || [_heroArtCache objectForKey:key] || [_heroArtLoading containsObject:key]) {
+      continue;
+    }
+    [_heroArtLoading addObject:key];
+    NSCache<NSNumber*, NSArray*>* cache = _heroArtCache;
+    NSMutableSet<NSNumber*>* loading = _heroArtLoading;
+    [cache retain];
+    [loading retain];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      UIImage* image = xe_cached_game_background_art(title_id);
+      const BOOL cover = image == nil;
+      if (cover) {
+        image = xe_cached_game_art(title_id);
+      }
+      image = [image imageByPreparingForDisplay] ?: image;
+      UIImage* blurred = XEBlurredBackdropImage(image);
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [loading removeObject:key];
+        if (image && blurred) {
+          [cache setObject:@[ image, blurred, @(cover) ] forKey:key];
+        }
+        [cache release];
+        [loading release];
+      });
+    });
+  }
+}
+
 - (void)setHeroImage:(UIImage*)image isCover:(BOOL)is_cover {
-  _heroArtIsCover = image && is_cover;
-  UIImage* blurred = XEBlurredBackdropImage(image);
+  [self setHeroImage:image isCover:is_cover isIcon:NO blurred:nil];
+}
+
+- (void)setHeroImage:(UIImage*)image isCover:(BOOL)is_cover isIcon:(BOOL)is_icon {
+  [self setHeroImage:image isCover:is_cover isIcon:is_icon blurred:nil];
+}
+
+// The hero's art: wide background art fills it; box art (|is_cover|) or, with none, the game's
+// icon (|is_icon|) is shown as a card over a blur of itself, since it is too small to fill the
+// page sharply.
+// |blurred| is the image's blur when it was made already (the Mac's art cache), else nil.
+- (void)setHeroImage:(UIImage*)image
+             isCover:(BOOL)is_cover
+              isIcon:(BOOL)is_icon
+             blurred:(UIImage*)blurred {
+  _heroArtIsCover = image && (is_cover || is_icon);
+  _heroArtIsIcon = image && is_icon;
+  if (!blurred) {
+    blurred = XEBlurredBackdropImage(image);
+  }
   _heroArt.image = _heroArtIsCover ? blurred : image;
   _heroCover.image = _heroArtIsCover ? image : nil;
-  _ambientArt.image = blurred;
+  if (_macChrome && _ambientArt.image && blurred && _ambientArt.window) {
+    // The page's colours turn with the hero's art rather than jumping.
+    [UIView transitionWithView:_ambientArt
+                      duration:0.35
+                       options:UIViewAnimationOptionTransitionCrossDissolve |
+                               UIViewAnimationOptionAllowUserInteraction
+                    animations:^{
+                      _ambientArt.image = blurred;
+                    }
+                    completion:nil];
+  } else {
+    _ambientArt.image = blurred;
+  }
   [self publishArtWash];
   [_ambientField setGameImage:image
                           key:image ? [NSString stringWithFormat:@"%08X-%d", _heroArtTitleId,
@@ -2020,6 +2590,11 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     return;
   }
   _heroTitle.text = latest.title;
+  if (_macChrome) {
+    // "Continue Playing" names the last game played, not one the pointer is over.
+    _heroCaption.hidden = latest != _heroGame;
+    [self applyMacMiniBarGame:latest];
+  }
   NSRelativeDateTimeFormatter* formatter = [[[NSRelativeDateTimeFormatter alloc] init] autorelease];
   formatter.unitsStyle = NSRelativeDateTimeFormatterUnitsStyleFull;
   // Under a minute (or a clock a little ahead) would read "in 0 seconds".
@@ -2042,18 +2617,41 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                        latest.title];
   if (_heroArtTitleId != latest.titleId) {
     _heroArtTitleId = latest.titleId;
-    // The wide background art, else the cover, else the game's own art.
-    UIImage* background = xe_cached_game_background_art(latest.titleId);
-    [self setHeroImage:background ?: (xe_cached_game_art(latest.titleId) ?: latest.decodedIcon)
-               isCover:background == nil];
+    // The wide background art, else the cover, else the game's own icon (decoded on the way when
+    // it isn't yet: decodeIconForGame: shows it then).
+    NSArray* cached = [_heroArtCache objectForKey:@(latest.titleId)];
+    UIImage* background = nil;
+    UIImage* cover = nil;
+    if (cached) {
+      background = [cached[2] boolValue] ? nil : cached[0];
+      cover = [cached[2] boolValue] ? cached[0] : nil;
+    } else {
+      background = xe_cached_game_background_art(latest.titleId);
+      cover = background ? nil : xe_cached_game_art(latest.titleId);
+    }
+    UIImage* icon = background || cover ? nil : [self heroIconForGame:latest];
+    [self setHeroImage:background ?: (cover ?: icon)
+               isCover:background == nil
+                isIcon:icon != nil
+               blurred:cached ? cached[1] : nil];
+    if (_heroArtCache && !cached && (background || cover) && _heroArt.image) {
+      UIImage* blurred = _heroArtIsCover ? _heroArt.image : _ambientArt.image;
+      if (blurred) {
+        [_heroArtCache setObject:@[ background ?: cover, blurred, @(background == nil) ]
+                          forKey:@(latest.titleId)];
+      }
+    }
     if (latest.supportsRemoteArt && !background) {
       const uint32_t title_id = latest.titleId;
+      // Art that arrives replaces the icon.
       xe_fetch_game_background_art(title_id, ^(UIImage* image) {
         if (image && self->_heroArtTitleId == title_id) {
           [self setHeroImage:image isCover:NO];
-        } else if (!image && self->_heroArtTitleId == title_id && !self->_heroArt.image) {
+        } else if (!image && self->_heroArtTitleId == title_id &&
+                   (!self->_heroArt.image || self->_heroArtIsIcon)) {
           xe_fetch_game_art(title_id, ^(UIImage* cover) {
-            if (cover && self->_heroArtTitleId == title_id && !self->_heroArt.image) {
+            if (cover && self->_heroArtTitleId == title_id &&
+                (!self->_heroArt.image || self->_heroArtIsIcon)) {
               [self setHeroImage:cover isCover:YES];
             }
           });
@@ -2066,7 +2664,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 
 // The game the hero shows: the open page's, else the last one played.
 - (NSUInteger)heroGameIndex {
-  XeniaIOSLauncherGameSnapshot* game = _detailGame ?: _heroGame;
+  XeniaIOSLauncherGameSnapshot* game = _detailGame ?: (_shownHeroGame ?: _heroGame);
   return game ? [_games indexOfObjectIdenticalTo:game] : NSNotFound;
 }
 
@@ -2371,10 +2969,147 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 }
 
 - (void)heroMoreTapped:(UIButton*)__unused sender {
-  const NSUInteger index = _heroGame ? [_games indexOfObjectIdenticalTo:_heroGame] : NSNotFound;
+  const NSUInteger index = [self heroGameIndex];
   if (index != NSNotFound && _gameActionsHandler) {
     _gameActionsHandler(index);
   }
+}
+
+#pragma mark - The banner's slim bar and the grid's title (Mac)
+
+- (void)updateMacShelf {
+  if (!_macShelfHeader) {
+    return;
+  }
+  const NSUInteger count = _shownGames.count;
+  _macShelfCount.text =
+      count == 1 ? NSLocalizedString(@"1 game", @"launcher overlay view: grid count (Mac)")
+                 : [NSString stringWithFormat:NSLocalizedString(
+                                                  @"%lu games",
+                                                  @"launcher overlay view: grid count (Mac); %lu "
+                                                  @"is a number"),
+                                              (unsigned long)count];
+  const BOOL hidden = _games.count == 0;
+  if (_macShelfHeader.hidden != hidden) {
+    _macShelfHeader.hidden = hidden;
+    [self setNeedsLayout];
+  }
+}
+
+- (void)buildMacMiniBar {
+  UIVisualEffectView* bar = [[UIVisualEffectView alloc]
+      initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial]];
+  bar.alpha = 0.0;
+  bar.hidden = YES;
+  UIView* line = [[[UIView alloc] init] autorelease];
+  line.backgroundColor = [UIColor separatorColor];
+  line.translatesAutoresizingMaskIntoConstraints = NO;
+  [bar.contentView addSubview:line];
+  _macMiniCover = [[UIImageView alloc] init];
+  _macMiniCover.contentMode = UIViewContentModeScaleAspectFill;
+  _macMiniCover.clipsToBounds = YES;
+  _macMiniCover.layer.cornerRadius = 4.0;
+  _macMiniCover.translatesAutoresizingMaskIntoConstraints = NO;
+  _macMiniTitle = [[UILabel alloc] init];
+  _macMiniTitle.font = xe_text_style_font(UIFontTextStyleHeadline);
+  _macMiniTitle.textColor = [XeniaTheme textPrimary];
+  _macMiniDetail = [[UILabel alloc] init];
+  _macMiniDetail.font = xe_text_style_font(UIFontTextStyleCaption1);
+  _macMiniDetail.textColor = [XeniaTheme textSecondary];
+  UIStackView* text =
+      [[[UIStackView alloc] initWithArrangedSubviews:@[ _macMiniTitle, _macMiniDetail ]]
+          autorelease];
+  text.axis = UILayoutConstraintAxisVertical;
+  text.spacing = 1.0;
+  [text setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                        forAxis:UILayoutConstraintAxisHorizontal];
+  UIButton* play = [UIButton buttonWithType:UIButtonTypeSystem];
+  play.configuration = _heroPlayButton.configuration;
+  [play addTarget:self
+                action:@selector(heroPlayTapped:)
+      forControlEvents:UIControlEventTouchUpInside];
+  UIButton* page = xe_mac_push_button(NSLocalizedString(@"Game Page", @"Library tile menu"),
+                                      XEMacButtonRoleNormal, nil);
+  [page addTarget:self
+                action:@selector(heroMoreTapped:)
+      forControlEvents:UIControlEventTouchUpInside];
+  UIButton* settings =
+      xe_mac_push_button(NSLocalizedString(@"Game Settings…", @"game page: button (Mac)"),
+                         XEMacButtonRoleNormal, nil);
+  [settings addTarget:self
+                action:@selector(heroGameSettingsTapped:)
+      forControlEvents:UIControlEventTouchUpInside];
+  UIView* spacer = [[[UIView alloc] init] autorelease];
+  [spacer setContentHuggingPriority:UILayoutPriorityDefaultLow
+                            forAxis:UILayoutConstraintAxisHorizontal];
+  UIStackView* row = [[[UIStackView alloc]
+      initWithArrangedSubviews:@[ _macMiniCover, text, spacer, play, page, settings ]] autorelease];
+  row.axis = UILayoutConstraintAxisHorizontal;
+  row.alignment = UIStackViewAlignmentCenter;
+  row.spacing = kXEMacButtonSpacing;
+  [row setCustomSpacing:14.0 afterView:_macMiniCover];
+  row.translatesAutoresizingMaskIntoConstraints = NO;
+  [bar.contentView addSubview:row];
+  [NSLayoutConstraint activateConstraints:@[
+    [_macMiniCover.heightAnchor constraintEqualToConstant:40.0],
+    [_macMiniCover.widthAnchor constraintEqualToConstant:floor(40.0 / kCoverAspect)],
+    [row.leadingAnchor constraintEqualToAnchor:bar.contentView.leadingAnchor
+                                      constant:XELibraryMargin()],
+    [row.trailingAnchor constraintEqualToAnchor:bar.contentView.trailingAnchor
+                                       constant:-XELibraryMargin()],
+    [row.centerYAnchor constraintEqualToAnchor:bar.contentView.centerYAnchor],
+    [line.leadingAnchor constraintEqualToAnchor:bar.contentView.leadingAnchor],
+    [line.trailingAnchor constraintEqualToAnchor:bar.contentView.trailingAnchor],
+    [line.bottomAnchor constraintEqualToAnchor:bar.contentView.bottomAnchor],
+    [line.heightAnchor constraintEqualToConstant:0.5],
+  ]];
+  _macMiniBar = bar;
+  [self addSubview:_macMiniBar];
+}
+
+- (void)applyMacMiniBarGame:(XeniaIOSLauncherGameSnapshot*)game {
+  if (!_macMiniBar) {
+    return;
+  }
+  _macMiniTitle.text = game.title;
+  _macMiniDetail.text =
+      game.hasCompatInfo ? xe_compat_status_label(game.compatStatus) : nil;
+  _macMiniCover.image = xe_cached_game_art(game.titleId) ?: [self heroIconForGame:game];
+}
+
+// Under the toolbar, over the grid: the banner's game once its banner has scrolled away.
+- (void)layoutMacMiniBarBelow:(CGFloat)top {
+  if (!_macChrome) {
+    return;
+  }
+  if (!_macMiniBar) {
+    [self buildMacMiniBar];
+    if (_shownHeroGame) {
+      [self applyMacMiniBarGame:_shownHeroGame];
+    }
+  }
+  _macMiniBar.frame = CGRectMake(0.0, top, self.bounds.size.width, kMacMiniBarHeight);
+  [self bringSubviewToFront:_macMiniBar];
+  [self updateMacMiniBar];
+}
+
+// The banner shrinks into the bar: the bar fades in over the last stretch of the banner, and the
+// banner's text fades out under it.
+- (void)updateMacMiniBar {
+  if (!_macMiniBar) {
+    return;
+  }
+  CGFloat progress = 0.0;
+  if (!_heroView.hidden && _macHeroHeight > 0.0 && !_detailGame) {
+    const CGFloat scrolled =
+        _gamesCollectionView.contentOffset.y + _gamesCollectionView.contentInset.top;
+    const CGFloat collapse_at = _macHeroHeight - kMacMiniBarHeight;
+    progress = MIN(MAX((scrolled - (collapse_at - kMacMiniBarHeight)) / kMacMiniBarHeight, 0.0),
+                   1.0);
+  }
+  _macMiniBar.alpha = progress;
+  _macMiniBar.hidden = progress <= 0.0;
+  _heroText.alpha = 1.0 - progress;
 }
 
 #pragma mark - Search and sort
@@ -2401,8 +3136,15 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _sortButton.menu = [UIMenu menuWithTitle:NSLocalizedString(@"Sort By",
                                                              @"launcher overlay view: sort menu")
                                   children:actions];
-  _sortButton.accessibilityValue = titles[static_cast<NSUInteger>(
+  _sortBarItem.menu = _sortButton.menu;
+  NSString* current = titles[static_cast<NSUInteger>(
       MIN(MAX(_sortMode, (NSInteger)0), (NSInteger)titles.count - 1))];
+  _sortButton.accessibilityValue = current;
+  // A Mac's toolbar names the order it shows.
+  _sortBarItem.title = [NSString
+      stringWithFormat:NSLocalizedString(@"Sort: %@", @"launcher overlay view: toolbar sort menu "
+                                                      @"(Mac); %@ is Name or Recently Played"),
+                       current];
 }
 
 - (void)setSortMode:(NSInteger)mode {
@@ -2424,6 +3166,99 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [_query release];
   _query = [query copy];
   [self reloadShownGames];
+}
+
+- (void)updateSearchResultsForSearchController:(UISearchController*)searchController {
+  NSString* query = [searchController.searchBar.text ?: @""
+      stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+  if ([query isEqualToString:_query]) {
+    return;
+  }
+  [_query release];
+  _query = [query copy];
+  [self reloadShownGames];
+}
+
+// A toolbar button: a symbol, with its name as the label Customize Toolbar and the tooltip show.
+- (UIBarButtonItem*)newMacBarItem:(NSString*)symbol title:(NSString*)title action:(SEL)action {
+  UIBarButtonItem* item = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:symbol]
+                                                           style:UIBarButtonItemStylePlain
+                                                          target:self
+                                                          action:action];
+  item.title = title;
+  item.accessibilityLabel = title;
+  return item;
+}
+
+- (UIMenu*)sortMenu {
+  return _sortButton.menu;
+}
+
+- (void)installMacToolbarInNavigationItem:(UINavigationItem*)item {
+  if (!_macChrome || _macSearch) {
+    return;
+  }
+  item.title = NSLocalizedString(@"Library", @"launcher overlay view: label text");
+  // The window's one page: no large title.
+  item.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+
+  _macSearch = [[UISearchController alloc] initWithSearchResultsController:nil];
+  _macSearch.searchResultsUpdater = self;
+  _macSearch.obscuresBackgroundDuringPresentation = NO;
+  _macSearch.hidesNavigationBarDuringPresentation = NO;
+  _macSearch.searchBar.placeholder =
+      NSLocalizedString(@"Search", @"launcher overlay view: search placeholder");
+  item.searchController = _macSearch;
+  item.preferredSearchBarPlacement = UINavigationItemSearchBarPlacementIntegrated;
+  item.hidesSearchBarWhenScrolling = NO;
+
+  // Sort and Add Games as text pull-downs; Friends and Public Games are in the Window menu.
+  _sortBarItem = [[UIBarButtonItem alloc] initWithTitle:@""
+                                                  style:UIBarButtonItemStylePlain
+                                                 target:nil
+                                                 action:nil];
+  _sortBarItem.accessibilityLabel =
+      NSLocalizedString(@"Sort By", @"launcher overlay view: sort menu");
+  [self updateSortMenu];
+  _addBarItem = [[UIBarButtonItem alloc]
+      initWithTitle:NSLocalizedString(@"Add Games", @"launcher overlay view: user-visible text")
+              style:UIBarButtonItemStylePlain
+             target:nil
+             action:nil];
+  _addBarItem.menu = _addMenu;
+  _settingsBarItem = [self
+      newMacBarItem:@"gearshape"
+              title:NSLocalizedString(@"Settings", @"launcher overlay view: user-visible text")
+             action:@selector(settingsTapped:)];
+  _profileBarItem =
+      [self newMacBarItem:@"person.crop.circle"
+                    title:NSLocalizedString(@"Profile", @"launcher overlay view: user-visible text")
+                   action:@selector(profileTapped:)];
+  [self applyMacProfileImage];
+  // Right to left: the profile at the window's edge, as an account sits in Mac toolbars.
+  item.rightBarButtonItems = @[ _profileBarItem, _settingsBarItem, _addBarItem, _sortBarItem ];
+  [self applyActionsEnabledState];
+}
+
+// The toolbar's profile button shows the signed-in profile's picture (its initial without one).
+- (void)setProfileGamertag:(NSString*)gamertag {
+  if ((gamertag == _macProfileGamertag) || [gamertag isEqualToString:_macProfileGamertag]) {
+    return;
+  }
+  [_macProfileGamertag release];
+  _macProfileGamertag = [gamertag copy];
+  [self applyMacProfileImage];
+}
+
+- (void)applyMacProfileImage {
+  if (!_profileBarItem) {
+    return;
+  }
+  _profileBarItem.image =
+      _macProfileGamertag.length
+          ? [xe_profile_avatar_image(_macProfileGamertag, YES, 24.0)
+                imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal]
+          : [UIImage systemImageNamed:@"person.crop.circle"];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField*)textField {
@@ -2526,14 +3361,19 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     _focusedGameIndex = [self libraryItemCount] > 0 ? 0 : -1;
   }
   [_gamesCollectionView reloadData];
+  [self updateMacShelf];
 }
 
 - (void)dealloc {
   [[NSNotificationCenter defaultCenter] removeObserver:self];
+  [_tileMenu release];
+  [_gameMenuProvider release];
+  [_tilePickedHandler release];
   _emptyStateProxy.owner = nil;
   [_emptyStateProxy release];
   [_pendingArtLoads release];
   [_pendingIconDecodes release];
+  [_heroIcons release];
   [_openStikDebugHandler release];
   [_headerOverArtChangedHandler release];
   [_games release];
@@ -2556,6 +3396,12 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [_sideRail release];
   [_searchRow release];
   [_searchField release];
+  _macSearch.searchResultsUpdater = nil;
+  [_macSearch release];
+  [_sortBarItem release];
+  [_addBarItem release];
+  [_settingsBarItem release];
+  [_profileBarItem release];
   [_sortButton release];
   [_searchWidth release];
   [_searchMinWidth release];
@@ -2579,7 +3425,20 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [_heroMoreButton release];
   [_heroTextLeading release];
   [_heroTextBottom release];
+  [NSObject cancelPreviousPerformRequestsWithTarget:self];
   [_heroGame release];
+  [_shownHeroGame release];
+  [_heroArtCache release];
+  [_heroArtLoading release];
+  [_heroMacSettingsButton release];
+  [_heroMacPageButton release];
+  [_macMiniBar release];
+  [_macMiniCover release];
+  [_macMiniTitle release];
+  [_macMiniDetail release];
+  [_macShelfHeader release];
+  [_macShelfCount release];
+  [_macProfileGamertag release];
   [_detailGame release];
   [_detailRows release];
   [_onlineButton release];
@@ -2832,6 +3691,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _addMenu = [addMenu retain];
   _openGameButton.menu = addMenu;
   _openGameButton.showsMenuAsPrimaryAction = addMenu != nil;
+  _addBarItem.menu = addMenu;
 }
 
 #pragma mark - Focus visuals
@@ -2840,6 +3700,10 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _settingsButton.enabled = _actionsEnabled;
   _profileButton.enabled = _actionsEnabled;
   _openGameButton.enabled = _actionsEnabled;
+
+  _settingsBarItem.enabled = _actionsEnabled;
+  _profileBarItem.enabled = _actionsEnabled;
+  _addBarItem.enabled = _actionsEnabled;
 
   CGFloat actionAlpha = _actionsEnabled ? 1.0 : 0.5;
   _settingsButton.alpha = actionAlpha;
@@ -2949,6 +3813,9 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   if (_libraryFocusActive && _focusedGameIndex < 0 && _games.count > 0) {
     [self setFocusedGameIndex:0 scroll:NO];
   }
+  if (previousLibraryFocusActive != _libraryFocusActive) {
+    [self followHeroAfter:0.15];
+  }
 
   if (previousLibraryFocusActive != _libraryFocusActive && _focusedGameIndex >= 0 &&
       _focusedGameIndex < [self libraryItemCount]) {
@@ -2962,7 +3829,12 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 }
 
 - (BOOL)controllerShowsSearch {
-  return !_searchRow.hidden && _searchRow.superview != nil;
+  // A Mac's search is a toolbar item, out of a controller's reach.
+  return !_macChrome && !_searchRow.hidden && _searchRow.superview != nil;
+}
+
+- (BOOL)searchAvailable {
+  return _macChrome ? _games.count > 0 : [self controllerShowsSearch];
 }
 
 - (BOOL)controllerSideLayout {
@@ -2970,17 +3842,23 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 }
 
 - (BOOL)controllerSearchEditing {
-  return _searchField.isFirstResponder;
+  return _searchField.isFirstResponder || _macSearch.searchBar.searchTextField.isFirstResponder;
 }
 
 - (void)endControllerSearch {
   [_searchField resignFirstResponder];
+  [_macSearch.searchBar.searchTextField resignFirstResponder];
 }
 
 - (UIAlertController*)activateControllerFocusTarget:(XeniaIOSLauncherFocusTarget)target {
   switch (target) {
     case XeniaIOSLauncherFocusTargetSearch:
-      [_searchField becomeFirstResponder];
+      if (_macSearch) {
+        _macSearch.active = YES;
+        [_macSearch.searchBar.searchTextField becomeFirstResponder];
+      } else {
+        [_searchField becomeFirstResponder];
+      }
       return nil;
     case XeniaIOSLauncherFocusTargetOnline:
       [_onlineButton sendActionsForControlEvents:UIControlEventTouchUpInside];
@@ -3009,7 +3887,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   UIAlertController* sheet =
       [UIAlertController alertControllerWithTitle:title
                                           message:nil
-                                   preferredStyle:UIAlertControllerStyleActionSheet];
+                                   preferredStyle:XEActionSheetStyle()];
   NSMutableArray<UIMenuElement*>* pending =
       [NSMutableArray arrayWithArray:menu.children ?: @[]];
   while (pending.count) {
@@ -3105,10 +3983,17 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   UIContentUnavailableConfiguration* empty = [UIContentUnavailableConfiguration emptyConfiguration];
   empty.image = [UIImage systemImageNamed:@"gamecontroller"];
   empty.text = NSLocalizedString(@"No Games", @"launcher overlay view: empty library title");
-  empty.secondaryText = NSLocalizedString(@"Add games with Files or Finder.",
-                                          @"launcher overlay view: empty library message");
+  // A Mac adds games only by linking the folder they are in.
+  empty.secondaryText =
+      xe_host_is_mac() ? NSLocalizedString(@"Add a folder of games to play them where they are.",
+                                           @"launcher overlay view: empty library message (Mac)")
+                       : NSLocalizedString(@"Add games with Files or Finder.",
+                                           @"launcher overlay view: empty library message");
   UIButtonConfiguration* importCfg = [UIButtonConfiguration filledButtonConfiguration];
-  importCfg.title = NSLocalizedString(@"Import Games", @"launcher overlay view: button title");
+  importCfg.title =
+      xe_host_is_mac()
+          ? NSLocalizedString(@"Add Game Folder…", @"launcher overlay view: button title (Mac)")
+          : NSLocalizedString(@"Import Games", @"launcher overlay view: button title");
   importCfg.baseBackgroundColor = [XeniaTheme textPrimary];
   importCfg.baseForegroundColor = [XeniaTheme bgPrimary];
   importCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
@@ -3150,14 +4035,9 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [self updateEmptyState];
   [self updateSearchPlaceholder];
   _searchRow.hidden = _games.count == 0;
+  [self updateMacShelf];
   [self updateHero];
-  NSMutableArray<NSNumber*>* art_titles = [NSMutableArray array];
-  for (XeniaIOSLauncherGameSnapshot* game in _games) {
-    if (game.supportsRemoteArt && game.titleId) {
-      [art_titles addObject:@(game.titleId)];
-    }
-  }
-  XEPrefetchBackgroundArt(art_titles, 0);
+  [self prefetchBackgroundArt];
 
   // Pair the games that are in both lists (identity: title id and title) so
   // that only inserted, removed and changed tiles are touched.
@@ -3336,6 +4216,12 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                                  atScrollPosition:UICollectionViewScrollPositionCenteredVertically
                                          animated:YES];
   }
+  if (_macChrome && _focusedGameIndex != previous) {
+    if (_focusedGameIndex >= 0) {
+      [self prefetchHeroArtAroundItem:_focusedGameIndex];
+    }
+    [self followHeroAfter:0.15];
+  }
 }
 
 - (NSInteger)focusedGameIndex {
@@ -3445,18 +4331,29 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 }
 
 - (NSInteger)columnCountForContentSize:(CGSize)contentSize {
-  CGFloat contentWidth = contentSize.width - _gridSideInsets.left - _gridSideInsets.right;
+  // A Mac's columns fit between the grid's margins.
+  CGFloat contentWidth = _macChrome ? contentSize.width - 2.0 * XELibraryMargin()
+                                    : contentSize.width - _gridSideInsets.left -
+                                          _gridSideInsets.right;
   BOOL compactLandscape = [self usesCompactLandscapeLayoutForContentSize:contentSize];
-  CGFloat gridSpacing = 12.0f;
+  CGFloat gridSpacing = [self interitemSpacingForCollectionView:_gamesCollectionView];
   // Phones in portrait show three covers across, like Photos' and Files' grids.
   const BOOL compactWidth =
       self.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact;
-  CGFloat minimumTileWidth = compactLandscape ? 170.0f : (compactWidth ? 100.0f : 190.0f);
+  // A Mac's grid is Finder's and Music's: covers from 160 pt.
+  CGFloat minimumTileWidth = compactLandscape ? 170.0f
+                             : xe_host_is_mac() ? 160.0f
+                                                : (compactWidth ? 100.0f : 190.0f);
   NSInteger minimumColumns = compactLandscape ? 4 : 2;
   // Wide iPad windows (13-inch, Stage Manager) have room for more columns.
   BOOL wideRegular = !compactLandscape && contentWidth >= 1100.0f &&
                      self.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular;
   NSInteger maximumColumns = compactLandscape ? 5 : (wideRegular ? 8 : 6);
+  // A Mac window can be far wider than any iPad: past the iPad's columns it shows more games
+  // rather than larger, softer covers (the box art is 219x300 pixels).
+  if (xe_host_is_mac() && !compactLandscape) {
+    maximumColumns = NSIntegerMax;
+  }
 
   NSInteger columns = static_cast<NSInteger>(
       floor((contentWidth + gridSpacing) / (minimumTileWidth + gridSpacing)));
@@ -3469,11 +4366,14 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   return [self columnCountForContentSize:_gamesCollectionView.bounds.size];
 }
 
-- (CGFloat)interitemSpacingForCollectionView:(UICollectionView*)collectionView {
-  return 12.0f;
+- (CGFloat)interitemSpacingForCollectionView:(UICollectionView* __unused)collectionView {
+  return _macChrome ? 18.0f : 12.0f;
 }
 
 - (CGFloat)lineSpacingForCollectionView:(UICollectionView*)collectionView {
+  if (_macChrome) {
+    return 22.0f;
+  }
   return [self usesCompactLandscapeLayoutForContentSize:collectionView.bounds.size] ? 14.0f : 18.0f;
 }
 
@@ -3498,7 +4398,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   CGFloat contentWidth =
       collectionView.bounds.size.width - _gridSideInsets.left - _gridSideInsets.right;
   CGFloat totalSpacing = spacing * MAX(columns - 1, 0);
-  CGFloat availableWidth = MAX(contentWidth - totalSpacing - 2.0 * kLibraryMargin, 0.0f);
+  CGFloat availableWidth = MAX(contentWidth - totalSpacing - 2.0 * XELibraryMargin(), 0.0f);
   CGFloat tileWidth = availableWidth / MAX(columns, 1);
   CGFloat screenScale =
       collectionView.window.screen ? collectionView.window.screen.scale : UIScreen.mainScreen.scale;
@@ -3593,8 +4493,12 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
           ? game.title
           : NSLocalizedString(@"Untitled game", @"launcher overlay view: accessibility label");
   cell.accessibilityValue = [accessibility_values componentsJoinedByString:@", "];
-  cell.accessibilityHint = NSLocalizedString(@"Opens the game. Long press for more actions.",
-                                             @"launcher overlay view: accessibility hint");
+  cell.accessibilityHint =
+      xe_host_is_mac()
+          ? NSLocalizedString(@"Opens the game. Control-click for more actions.",
+                              @"launcher overlay view: accessibility hint (Mac)")
+          : NSLocalizedString(@"Opens the game. Long press for more actions.",
+                              @"launcher overlay view: accessibility hint");
   cell.accessibilityTraits = UIAccessibilityTraitButton;
 
   cell.representedTitleId = game.titleId;
@@ -3602,6 +4506,10 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   UIImage* cover = game.supportsRemoteArt ? xe_cached_game_art_thumbnail(game.titleId) : nil;
   if (cover) {
     cell.iconView.image = cover;
+    if (xe_host_is_mac()) {
+      // Decoded for smaller tiles, before the window grew: asks again (needsCover:pixels:).
+      [self loadCoverForTitleId:game.titleId collectionView:collectionView];
+    }
   } else {
     cell.iconView.image = [self placeholderImageForGame:game];
     if (game.supportsRemoteArt) {
@@ -3648,6 +4556,18 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   return cover;
 }
 
+// The game's own icon for the hero, or nil while it is decoded (the hero picks it up then).
+- (UIImage*)heroIconForGame:(XeniaIOSLauncherGameSnapshot*)game {
+  if (!game.titleId) {
+    return nil;
+  }
+  UIImage* icon = _heroIcons[@(game.titleId)];
+  if (!icon && game.iconData.length) {
+    [self decodeIconForGame:game];
+  }
+  return icon;
+}
+
 - (void)decodeIconForGame:(XeniaIOSLauncherGameSnapshot*)game {
   NSNumber* key = @(game.titleId);
   if (game.titleId && [_pendingIconDecodes containsObject:key]) {
@@ -3662,6 +4582,13 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     dispatch_async(dispatch_get_main_queue(), ^{
       [_pendingIconDecodes removeObject:key];
       if (decoded) {
+        if (titleId) {
+          _heroIcons[@(titleId)] = decoded;
+          // The hero waiting for this icon, with no art of its own.
+          if (_heroArtTitleId == titleId && !_heroArt.image) {
+            [self setHeroImage:decoded isCover:NO isIcon:YES];
+          }
+        }
         UIImage* placeholder = xe_placeholder_cover_art(decoded, self.traitCollection);
         for (XeniaIOSLauncherGameSnapshot* candidate in _games) {
           if (candidate.titleId == titleId && candidate.iconData.length &&
@@ -3689,16 +4616,28 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   }
 }
 
+// No cover in the cache yet, or, on a Mac, one decoded for smaller tiles: there covers are scaled
+// up to the tile's size as they are decoded (xe_load_game_art_thumbnail), so a window that grew
+// asks again. Elsewhere covers are never scaled up and any cached one does.
+- (BOOL)needsCover:(UIImage*)cover pixels:(CGFloat)pixels {
+  if (!cover) {
+    return YES;
+  }
+  return xe_host_is_mac() && MAX(cover.size.width, cover.size.height) * cover.scale < pixels;
+}
+
 // Decodes the cover for `titleId` on a background queue, downloading it first
 // when it is not on disk. The block retains the overlay until it finishes.
 - (void)loadCoverForTitleId:(uint32_t)titleId collectionView:(UICollectionView*)collectionView {
   NSNumber* key = @(titleId);
-  if (!titleId || [_pendingArtLoads containsObject:key] ||
-      xe_cached_game_art_thumbnail(titleId)) {
+  if (!titleId || [_pendingArtLoads containsObject:key]) {
+    return;
+  }
+  CGFloat pixels = [self coverPixelSizeForCollectionView:collectionView];
+  if (![self needsCover:xe_cached_game_art_thumbnail(titleId) pixels:pixels]) {
     return;
   }
   [_pendingArtLoads addObject:key];
-  CGFloat pixels = [self coverPixelSizeForCollectionView:collectionView];
   xe_load_game_art_thumbnail(titleId, pixels, ^(UIImage* image) {
     if (image) {
       [_pendingArtLoads removeObject:key];
@@ -3749,7 +4688,9 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
       if (cell.iconView.image != cover) {
         cell.iconView.image = cover;
       }
-      continue;
+      if (!load || ![self needsCover:cover pixels:_coverPixels]) {
+        continue;
+      }
     }
     if (!load) {
       continue;
@@ -3794,28 +4735,105 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   if (indexPath.item < 0 || indexPath.item >= [self libraryItemCount]) {
     return;
   }
-  [self setFocusedGameIndex:indexPath.item scroll:NO];
-  if ([self isDashboardItem:indexPath.item]) {
-    [self openDashboardTile:[self dashboardTileAtItem:indexPath.item]];
+  [self pickTileItem:indexPath.item];
+  if (!xe_host_is_mac()) {
+    [self playItem:indexPath.item];
+  }
+}
+
+- (void)pickTileItem:(NSInteger)item {
+  if (_tilePickedHandler) {
+    _tilePickedHandler(item);
+  } else {
+    [self setFocusedGameIndex:item scroll:NO];
+  }
+}
+
+- (void)playItem:(NSInteger)item {
+  if ([self isDashboardItem:item]) {
+    [self openDashboardTile:[self dashboardTileAtItem:item]];
     return;
   }
   if (_gameLaunchedHandler) {
-    const NSInteger gameIndex = [self gameIndexForItem:indexPath.item];
+    const NSInteger gameIndex = [self gameIndexForItem:item];
     if (gameIndex >= 0) {
       _gameLaunchedHandler(static_cast<NSUInteger>(gameIndex));
     }
   }
 }
 
-// Holding a tile does what X does on a controller: it opens the game's page (the tile becomes
-// the hero, which expands into the page), or System Software for the Dashboard. There is no
+- (void)tileDoubleClicked:(UITapGestureRecognizer*)click {
+  NSIndexPath* indexPath =
+      [_gamesCollectionView indexPathForItemAtPoint:[click locationInView:_gamesCollectionView]];
+  if (click.state == UIGestureRecognizerStateRecognized && indexPath &&
+      indexPath.item < [self libraryItemCount]) {
+    [self playItem:indexPath.item];
+  }
+}
+
+// Holding a tile does what X does on a controller: it opens the game's page (the tile becomes the
+// hero, which expands into the page), or System Software for the Dashboard. There is no
 // long-press menu; everything it held lives on the game page.
 - (void)tileHeld:(UILongPressGestureRecognizer*)hold {
-  if (hold.state != UIGestureRecognizerStateBegan) {
+  if (hold.state == UIGestureRecognizerStateBegan) {
+    [self openTilePageAtGesture:hold];
+  }
+}
+
+// A right-click opens the tile's menu.
+- (void)tileSecondaryClicked:(UITapGestureRecognizer*)click {
+  const CGPoint point = [click locationInView:_gamesCollectionView];
+  NSIndexPath* indexPath = [_gamesCollectionView indexPathForItemAtPoint:point];
+  if (click.state != UIGestureRecognizerStateRecognized || !indexPath ||
+      indexPath.item >= [self libraryItemCount]) {
     return;
   }
+  [_tileMenu presentEditMenuWithConfiguration:[UIEditMenuConfiguration
+                                                  configurationWithIdentifier:nil
+                                                                  sourcePoint:point]];
+}
+
+- (UIMenu*)editMenuInteraction:(UIEditMenuInteraction*)__unused interaction
+          menuForConfiguration:(UIEditMenuConfiguration*)configuration
+              suggestedActions:(NSArray<UIMenuElement*>*)__unused suggested_actions {
+  NSIndexPath* indexPath = [_gamesCollectionView indexPathForItemAtPoint:configuration.sourcePoint];
+  const NSInteger item = indexPath ? indexPath.item : NSNotFound;
+  if (item >= [self libraryItemCount]) {
+    return nil;
+  }
+  // The Mac opens this menu on a right-click by itself, so the tile is picked here rather than
+  // in the click's handler, which then never runs.
+  [self pickTileItem:item];
+  __unsafe_unretained XeniaIOSLauncherOverlayView* unsafe_self = self;
+  if ([self isDashboardItem:item]) {
+    return [UIMenu menuWithChildren:@[
+      [UIAction actionWithTitle:NSLocalizedString(@"Open Dashboard",
+                                                  @"Library tile menu: starts the Dashboard")
+                          image:[UIImage systemImageNamed:@"play.fill"]
+                     identifier:nil
+                        handler:^(__kindof UIAction* __unused action) {
+                          [unsafe_self openDashboardTile:[unsafe_self dashboardTileAtItem:item]];
+                        }],
+      [UIAction actionWithTitle:NSLocalizedString(@"System Software…",
+                                                  @"Library tile menu: the System Software page")
+                          image:[UIImage systemImageNamed:@"square.stack.3d.up"]
+                     identifier:nil
+                        handler:^(__kindof UIAction* __unused action) {
+                          if (unsafe_self->_dashboardSystemSoftwareHandler) {
+                            unsafe_self->_dashboardSystemSoftwareHandler();
+                          }
+                        }],
+    ]];
+  }
+  const NSInteger gameIndex = [self gameIndexForItem:item];
+  return gameIndex >= 0 && _gameMenuProvider
+             ? _gameMenuProvider(static_cast<NSUInteger>(gameIndex))
+             : nil;
+}
+
+- (void)openTilePageAtGesture:(UIGestureRecognizer*)gesture {
   NSIndexPath* indexPath =
-      [_gamesCollectionView indexPathForItemAtPoint:[hold locationInView:_gamesCollectionView]];
+      [_gamesCollectionView indexPathForItemAtPoint:[gesture locationInView:_gamesCollectionView]];
   if (!indexPath || indexPath.item >= [self libraryItemCount]) {
     return;
   }
@@ -3824,14 +4842,14 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
       initWithStyle:UIImpactFeedbackStyleMedium] autorelease];
   if ([self isDashboardItem:indexPath.item]) {
     if (_dashboardSystemSoftwareHandler) {
-      [haptic impactOccurredAtLocation:[hold locationInView:self]];
+      [haptic impactOccurredAtLocation:[gesture locationInView:self]];
       _dashboardSystemSoftwareHandler();
     }
     return;
   }
   const NSInteger gameIndex = [self gameIndexForItem:indexPath.item];
   if (gameIndex >= 0 && _gameActionsHandler) {
-    [haptic impactOccurredAtLocation:[hold locationInView:self]];
+    [haptic impactOccurredAtLocation:[gesture locationInView:self]];
     _gameActionsHandler(static_cast<NSUInteger>(gameIndex));
   }
 }

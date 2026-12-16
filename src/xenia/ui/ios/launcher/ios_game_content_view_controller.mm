@@ -21,7 +21,10 @@
 #import "xenia/ui/ios/launcher/ios_content_management.h"
 #import "xenia/ui/ios/launcher/ios_file_transfer.h"
 #import "xenia/ui/ios/launcher/ios_game_library_store.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
+#import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 NSNotificationName const XeniaGameContentDidChangeNotification =
     @"XeniaGameContentDidChangeNotification";
@@ -55,7 +58,7 @@ void XeniaConfirmRemoveInstalledContent(UIViewController* presenter,
   UIAlertController* confirm =
       [UIAlertController alertControllerWithTitle:confirm_title
                                           message:confirm_message
-                                   preferredStyle:UIAlertControllerStyleActionSheet];
+                                   preferredStyle:XEActionSheetStyle()];
   UIPopoverPresentationController* popover = confirm.popoverPresentationController;
   if (popover) {
     popover.sourceView = source ?: presenter.view;
@@ -334,19 +337,31 @@ void XeniaConfirmRemoveInstalledContent(UIViewController* presenter,
 - (void)viewDidLoad {
   [super viewDidLoad];
   self.tableView.backgroundColor = [UIColor systemBackgroundColor];
-  self.tableView.separatorInset = UIEdgeInsetsMake(0, 16, 0, 16);
   XESetSheetClose(self, self, @selector(doneTapped:));
-  UIBarButtonItem* add = [[[UIBarButtonItem alloc]
-      initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
-                           target:self
-                           action:@selector(addTapped:)] autorelease];
-  add.accessibilityLabel =
-      NSLocalizedString(@"Add from Files", @"game content view controller: add button");
-  XESetSheetActions(self, @[ add ]);
+  if (xe_host_is_mac()) {
+    // A Mac sheet's other command is a push button at the bottom left, beside Done.
+    self.tableView.separatorInset = UIEdgeInsetsMake(0, kXEMacContentInset, 0, kXEMacContentInset);
+    XESetFormExtra(self, [self addButtonTitle], self, @selector(addTapped:));
+  } else {
+    self.tableView.separatorInset = UIEdgeInsetsMake(0, 16, 0, 16);
+    UIBarButtonItem* add = [[[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
+                             target:self
+                             action:@selector(addTapped:)] autorelease];
+    add.accessibilityLabel = [self addButtonTitle];
+    XESetSheetActions(self, @[ add ]);
+  }
   [[NSNotificationCenter defaultCenter] addObserver:self
                                            selector:@selector(contentChanged:)
                                                name:XeniaGameContentDidChangeNotification
                                              object:nil];
+}
+
+- (NSString*)addButtonTitle {
+  return xe_host_is_mac()
+             ? NSLocalizedString(@"Add Updates or DLC…",
+                                 @"game content view controller: add button (Mac)")
+             : NSLocalizedString(@"Add from Files", @"game content view controller: add button");
 }
 
 - (void)addTapped:(id)__unused sender {
@@ -364,16 +379,35 @@ void XeniaConfirmRemoveInstalledContent(UIViewController* presenter,
   empty.image = [UIImage systemImageNamed:@"square.stack.3d.up"];
   empty.text = NSLocalizedString(@"No Updates or Add-ons",
                                  @"game content view controller: empty title");
-  empty.secondaryText =
-      game_title_.length
-          ? [NSString stringWithFormat:NSLocalizedString(
-                                           @"Add title updates and DLC for %@ from Files.",
-                                           @"game content view controller: empty detail"),
-                                       game_title_]
-          : NSLocalizedString(@"Add title updates and DLC for this game from Files.",
-                              @"game content view controller: empty detail");
+  if (xe_host_is_mac()) {
+    // The Mac picks them in an open panel, not the Files app.
+    empty.secondaryText =
+        game_title_.length
+            ? [NSString stringWithFormat:NSLocalizedString(
+                                             @"Add title updates and DLC for %@.",
+                                             @"game content view controller: empty detail (Mac)"),
+                                         game_title_]
+            : NSLocalizedString(@"Add title updates and DLC for this game.",
+                                @"game content view controller: empty detail (Mac)");
+  } else {
+    empty.secondaryText =
+        game_title_.length
+            ? [NSString stringWithFormat:NSLocalizedString(
+                                             @"Add title updates and DLC for %@ from Files.",
+                                             @"game content view controller: empty detail"),
+                                         game_title_]
+            : NSLocalizedString(@"Add title updates and DLC for this game from Files.",
+                                @"game content view controller: empty detail");
+  }
+  if (xe_host_is_mac()) {
+    // Add Updates or DLC… is the sheet's own button at the bottom left.
+    empty.textProperties.font = xe_text_style_font(UIFontTextStyleTitle3);
+    empty.secondaryTextProperties.font = xe_text_style_font(UIFontTextStyleBody);
+    self.contentUnavailableConfiguration = empty;
+    return;
+  }
   UIButtonConfiguration* button = [UIButtonConfiguration filledButtonConfiguration];
-  button.title = NSLocalizedString(@"Add from Files", @"game content view controller: add button");
+  button.title = [self addButtonTitle];
   button.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
   button.baseBackgroundColor = [UIColor whiteColor];
   button.baseForegroundColor = [UIColor blackColor];
@@ -381,7 +415,7 @@ void XeniaConfirmRemoveInstalledContent(UIViewController* presenter,
   button.titleTextAttributesTransformer =
       ^NSDictionary<NSAttributedStringKey, id>*(NSDictionary<NSAttributedStringKey, id>* in) {
         NSMutableDictionary* out = [[in mutableCopy] autorelease];
-        out[NSFontAttributeName] = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+        out[NSFontAttributeName] = xe_text_style_font(UIFontTextStyleHeadline);
         return out;
       };
   empty.button = button;
@@ -454,6 +488,11 @@ void XeniaConfirmRemoveInstalledContent(UIViewController* presenter,
 
 - (NSString*)tableView:(UITableView* __unused)tableView
     titleForFooterInSection:(NSInteger __unused)section {
+  if (xe_host_is_mac()) {
+    return NSLocalizedString(
+        @"Control-click an item to delete it. Linked DLC stays in its folder.",
+        @"game content view controller: footer (Mac)");
+  }
   return NSLocalizedString(
       @"Swipe left on an item to delete it. Linked DLC stays in its folder.",
       @"game content view controller: user-visible text");
@@ -466,6 +505,7 @@ void XeniaConfirmRemoveInstalledContent(UIViewController* presenter,
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kContentCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
   }
 
   const IOSInstalledContentEntry& entry = installed_content_[static_cast<size_t>(indexPath.row)];

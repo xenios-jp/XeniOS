@@ -18,6 +18,9 @@
 // default is a single constant in ios_online_features.mm.
 BOOL xe_ios_online_features_enabled(void);
 void xe_ios_set_online_features_enabled(BOOL enabled);
+// Posted when Online Features is turned on or off (from the UI, on the main thread), so what was
+// skipped while it was off (cover and background art) is fetched once it is on.
+extern NSNotificationName const XeniaOnlineFeaturesDidChangeNotification;
 
 // Short text for the unavailable state of a feature, e.g. in an alert.
 NSString* xe_ios_online_features_off_message(void);

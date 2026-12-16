@@ -68,8 +68,17 @@ BOOL xe_ios_online_features_enabled(void) {
   return [defaults boolForKey:kOnlineFeaturesKey];
 }
 
+NSNotificationName const XeniaOnlineFeaturesDidChangeNotification =
+    @"XeniaOnlineFeaturesDidChangeNotification";
+
 void xe_ios_set_online_features_enabled(BOOL enabled) {
+  const BOOL was_enabled = xe_ios_online_features_enabled();
   [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kOnlineFeaturesKey];
+  if (enabled != was_enabled) {
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:XeniaOnlineFeaturesDidChangeNotification
+                      object:nil];
+  }
 }
 
 NSString* xe_ios_online_features_off_message(void) {
