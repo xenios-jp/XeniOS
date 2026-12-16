@@ -29,8 +29,8 @@
 #import "xenia/ui/ios/launcher/ios_compat_data.h"
 #import "xenia/ui/ios/launcher/ios_external_folders_view_controller.h"
 #import "xenia/ui/ios/settings/ios_choice_list_view_controller.h"
-#import "xenia/ui/ios/settings/ios_config_catalog.h"
 #import "xenia/ui/ios/settings/ios_config_builder.h"
+#import "xenia/ui/ios/settings/ios_config_catalog.h"
 #import "xenia/ui/ios/settings/ios_config_models.h"
 #import "xenia/ui/ios/settings/ios_config_storage.h"
 #import "xenia/ui/ios/settings/ios_debug_settings_view_controller.h"
@@ -38,9 +38,11 @@
 #import "xenia/ui/ios/settings/ios_system_software_view_controller.h"
 #import "xenia/ui/ios/shared/ios_art_wash.h"
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
+#import "xenia/ui/ios/shared/ios_mac_form.h"
 #import "xenia/ui/ios/shared/ios_microphone.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 namespace {
 
@@ -244,7 +246,7 @@ UIView* XeniaConfigMakeValueAccessoryView(NSString* value, CGFloat max_width, BO
   label.numberOfLines = 1;
   label.lineBreakMode = NSLineBreakByTruncatingTail;
   label.textAlignment = NSTextAlignmentRight;
-  xe_apply_label_font(label, UIFontTextStyleBody, 17.0, UIFontWeightRegular);
+  xe_apply_form_label_font(label, UIFontTextStyleBody, 17.0, UIFontWeightRegular);
   [label setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
                                          forAxis:UILayoutConstraintAxisHorizontal];
   [label.widthAnchor constraintLessThanOrEqualToConstant:MAX(max_width, 44.0)].active = YES;
@@ -275,6 +277,15 @@ UIView* XeniaConfigMakeValueAccessoryView(NSString* value, CGFloat max_width, BO
 
 // Text fields reused across rows are told apart by tag so a row only reuses a field wired for its
 // own kind of value.
+// VoiceOver's hint for a row with a text field. A Mac's VoiceOver isn't driven by taps.
+static NSString* XeniaConfigEditHint() {
+  return xe_host_is_mac()
+             ? NSLocalizedString(@"Click to edit. ",
+                                 @"config view controller: accessibility hint (Mac)")
+             : NSLocalizedString(@"Double tap to edit. ",
+                                 @"config view controller: accessibility hint");
+}
+
 static const NSInteger kXeniaConfigIntegerFieldTag = 9101;
 static const NSInteger kXeniaConfigDoubleFieldTag = 9102;
 static const NSInteger kXeniaConfigStringFieldTag = 9103;
@@ -503,7 +514,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
                    : nil;
   title.textColor = [XeniaTheme textPrimary];
   title.numberOfLines = 0;
-  xe_apply_label_font(title, UIFontTextStyleHeadline, 17.0, UIFontWeightSemibold);
+  xe_apply_form_label_font(title, UIFontTextStyleHeadline, 17.0, UIFontWeightSemibold);
   [title setContentCompressionResistancePriority:UILayoutPriorityRequired
                                          forAxis:UILayoutConstraintAxisVertical];
   [card addSubview:title];
@@ -529,7 +540,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   }
   body.textColor = [XeniaTheme textSecondary];
   body.numberOfLines = 0;
-  xe_apply_label_font(body, UIFontTextStyleFootnote, 13.0, UIFontWeightRegular);
+  xe_apply_form_label_font(body, UIFontTextStyleFootnote, 13.0, UIFontWeightRegular);
   [body setContentCompressionResistancePriority:UILayoutPriorityRequired
                                         forAxis:UILayoutConstraintAxisVertical];
   [card addSubview:body];
@@ -573,7 +584,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   label.textColor = [XeniaTheme textMuted];
   // Wraps at large text sizes and in longer languages; the layout helper measures the height.
   label.numberOfLines = 0;
-  xe_apply_label_font(label, UIFontTextStyleCaption1, 12.0, UIFontWeightMedium);
+  xe_apply_form_label_font(label, UIFontTextStyleCaption1, 12.0, UIFontWeightMedium);
   [label setContentCompressionResistancePriority:UILayoutPriorityRequired
                                          forAxis:UILayoutConstraintAxisVertical];
   [container addSubview:label];
@@ -678,7 +689,9 @@ static bool IsSliderItem(const IOSConfigItem* item) {
                                                  name:XeniaMicrophoneStatusDidChangeNotification
                                                object:nil];
   }
-  self.tableView.separatorInset = UIEdgeInsetsMake(0, 16, 0, 16);
+  self.tableView.separatorInset = xe_host_is_mac()
+                                      ? UIEdgeInsetsMake(0, kXEMacFormRowInset, 0, 16)
+                                      : UIEdgeInsetsMake(0, 16, 0, 16);
   self.tableView.rowHeight = UITableViewAutomaticDimension;
   self.tableView.estimatedRowHeight = 132.0;
   self.tableView.sectionHeaderTopPadding = 0;
@@ -719,8 +732,11 @@ static bool IsSliderItem(const IOSConfigItem* item) {
         NSLocalizedString(@"Search Settings", @"config view controller: placeholder");
     self.navigationItem.searchController = search_controller_;
     self.navigationItem.hidesSearchBarWhenScrolling = NO;
-    // Under the title, not floating over the rows at the bottom of a phone in landscape.
-    self.navigationItem.preferredSearchBarPlacement = UINavigationItemSearchBarPlacementStacked;
+    // Under the title, not floating over the rows at the bottom of a phone in landscape. A Mac's
+    // is in the bar beside the title, at the bar's size, as a window's toolbar search is.
+    self.navigationItem.preferredSearchBarPlacement =
+        xe_host_is_mac() ? UINavigationItemSearchBarPlacementIntegrated
+                         : UINavigationItemSearchBarPlacementStacked;
     self.definesPresentationContext = YES;
   }
 
@@ -1061,7 +1077,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   if ([cell.accessoryView isKindOfClass:[UISwitch class]]) {
     return (UISwitch*)cell.accessoryView;
   }
-  UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
+  UISwitch* toggle = xe_make_switch();
   [toggle addTarget:self
                 action:@selector(toggleChanged:)
       forControlEvents:UIControlEventValueChanged];
@@ -1147,24 +1163,30 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     return cell;
   }
 
-  UIListContentConfiguration* content = [UIListContentConfiguration subtitleCellConfiguration];
+  UIListContentConfiguration* content =
+      xe_style_list_content([UIListContentConfiguration subtitleCellConfiguration]);
   content.text = ToNSString(item->title);
   content.textProperties.color = [XeniaTheme textPrimary];
   content.textProperties.numberOfLines = 0;
-  content.textProperties.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  content.textProperties.font = xe_text_style_font(UIFontTextStyleBody);
   // Descriptions in the small secondary style, as in Settings, and kept to three lines in the
   // long All Settings list.
   content.secondaryTextProperties.color = [XeniaTheme textSecondary];
   content.secondaryTextProperties.numberOfLines =
       catalog_kind_ == IOSConfigCatalogKind::kAllSettings ? 3 : 0;
-  content.secondaryTextProperties.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-  content.textToSecondaryTextVerticalPadding = 3.0;
+  content.secondaryTextProperties.font = xe_text_style_font(UIFontTextStyleFootnote);
+  content.textToSecondaryTextVerticalPadding = xe_host_is_mac() ? kXEMacFormTextSpacing : 3.0;
   content.prefersSideBySideTextAndSecondaryText = NO;
-  content.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(11.0, 0.0, 11.0, 0.0);
+  // A Mac's grouped rows start their text where the group's title does, on the form metrics
+  // (ios_mac_form.h); with no leading margin the text met the group's rounded edge.
+  content.directionalLayoutMargins =
+      xe_host_is_mac() ? NSDirectionalEdgeInsetsMake(kXEMacFormRowPadding, kXEMacFormRowInset,
+                                                     kXEMacFormRowPadding, 0.0)
+                       : NSDirectionalEdgeInsetsMake(11.0, 0.0, 11.0, 0.0);
 
   UIFont* field_font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody]
       scaledFontForFont:[UIFont monospacedDigitSystemFontOfSize:16.0 weight:UIFontWeightRegular]];
-  UIFont* text_font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  UIFont* text_font = xe_text_style_font(UIFontTextStyleBody);
 
   if (item->control_type == IOSConfigControlType::kToggle) {
     const bool letterbox_blocked = IsLetterboxBlockedByWindowStretch(*item);
@@ -1195,7 +1217,8 @@ static bool IsSliderItem(const IOSConfigItem* item) {
                                         tag:kXeniaConfigIntegerFieldTag
                                   endAction:@selector(integerFieldChanged:)];
     field.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
-    if (!field.inputAccessoryView) {
+    // A Mac has no on-screen keyboard to put a Done bar on.
+    if (!field.inputAccessoryView && !xe_host_is_mac()) {
       field.inputAccessoryView = [self numberPadAccessoryToolbar];
     }
     [self configureField:field
@@ -1212,8 +1235,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     cell.accessibilityLabel = content.text;
     cell.accessibilityValue = field.text;
     cell.accessibilityHint =
-        [NSLocalizedString(@"Double tap to edit. ", @"config view controller: accessibility hint")
-            stringByAppendingString:content.secondaryText ?: @""];
+        [XeniaConfigEditHint() stringByAppendingString:content.secondaryText ?: @""];
     cell.accessibilityTraits = UIAccessibilityTraitNone;
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
   } else if (item->control_type == IOSConfigControlType::kDouble && item->step > 0.0) {
@@ -1230,7 +1252,8 @@ static bool IsSliderItem(const IOSConfigItem* item) {
                                         tag:kXeniaConfigDoubleFieldTag
                                   endAction:@selector(doubleFieldChanged:)];
     field.keyboardType = UIKeyboardTypeDecimalPad;
-    if (!field.inputAccessoryView) {
+    // A Mac has no on-screen keyboard to put a Done bar on.
+    if (!field.inputAccessoryView && !xe_host_is_mac()) {
       field.inputAccessoryView = [self numberPadAccessoryToolbar];
     }
     [self configureField:field
@@ -1247,8 +1270,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     cell.accessibilityLabel = content.text;
     cell.accessibilityValue = field.text;
     cell.accessibilityHint =
-        [NSLocalizedString(@"Double tap to edit. ", @"config view controller: accessibility hint")
-            stringByAppendingString:content.secondaryText ?: @""];
+        [XeniaConfigEditHint() stringByAppendingString:content.secondaryText ?: @""];
     cell.accessibilityTraits = UIAccessibilityTraitNone;
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
   } else if (item->control_type == IOSConfigControlType::kString ||
@@ -1270,8 +1292,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     cell.accessibilityLabel = content.text;
     cell.accessibilityValue = field.text;
     cell.accessibilityHint =
-        [NSLocalizedString(@"Double tap to edit. ", @"config view controller: accessibility hint")
-            stringByAppendingString:content.secondaryText ?: @""];
+        [XeniaConfigEditHint() stringByAppendingString:content.secondaryText ?: @""];
     cell.accessibilityTraits = UIAccessibilityTraitNone;
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
   } else if (item->control_type == IOSConfigControlType::kAction) {
@@ -1302,6 +1323,15 @@ static bool IsSliderItem(const IOSConfigItem* item) {
                                                  @"config view controller: user-visible text");
     cell.accessibilityTraits = UIAccessibilityTraitButton;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+  } else if (xe_host_is_mac() && !item->choices.empty()) {
+    // A Mac shows the choices in a pop-up button on the row, as System Settings does, instead of
+    // a page of their own.
+    content.secondaryText = [self secondaryTextForItem:*item];
+    cell.contentConfiguration = content;
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.accessoryView = [self popUpButtonForItem:*item atIndexPath:indexPath];
+    cell.isAccessibilityElement = NO;  // The pop-up button is the control.
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
   } else {
     // kChoiceInt32, kChoiceUInt32, kChoiceUInt64, kChoiceString, kEnum: the value sits on the
     // trailing edge, like in Settings; the description stays below the title.
@@ -1316,7 +1346,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
       NSMutableAttributedString* secondary = [[[NSMutableAttributedString alloc]
           initWithString:ToNSString(value_title)
               attributes:@{
-                NSFontAttributeName : [UIFont preferredFontForTextStyle:UIFontTextStyleBody],
+                NSFontAttributeName : xe_text_style_font(UIFontTextStyleBody),
                 NSForegroundColorAttributeName : [XeniaTheme textSecondary],
               }] autorelease];
       if (content.secondaryText.length) {
@@ -1325,7 +1355,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
                            initWithString:[@"\n" stringByAppendingString:content.secondaryText]
                                attributes:@{
                                  NSFontAttributeName :
-                                     [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote],
+                                     xe_text_style_font(UIFontTextStyleFootnote),
                                  NSForegroundColorAttributeName : [XeniaTheme textSecondary],
                                }] autorelease]];
       }
@@ -1511,7 +1541,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
 
     UILabel* title = [[[UILabel alloc] init] autorelease];
     title.tag = kXeniaConfigSliderTitleTag;
-    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    title.font = xe_text_style_font(UIFontTextStyleBody);
     title.adjustsFontForContentSizeCategory = YES;
     title.textColor = [XeniaTheme textPrimary];
     title.numberOfLines = 0;
@@ -1537,7 +1567,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     min_label.tag = kXeniaConfigSliderMinLabelTag;
     max_label.tag = kXeniaConfigSliderMaxLabelTag;
     for (UILabel* label in @[ min_label, max_label ]) {
-      label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+      label.font = xe_text_style_font(UIFontTextStyleFootnote);
       label.adjustsFontForContentSizeCategory = YES;
       label.textColor = [XeniaTheme textMuted];
       label.isAccessibilityElement = NO;
@@ -1887,6 +1917,11 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     return;
   }
 
+  if (xe_host_is_mac() && !item->choices.empty()) {
+    // The row's pop-up button holds the choices (popUpButtonForItem:).
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    return;
+  }
   NSIndexPath* selected_index_path = indexPath;
   XeniaChoiceListViewController* choice_vc = [[XeniaChoiceListViewController alloc]
       initWithTitle:ToNSString(item->title)
@@ -1894,28 +1929,62 @@ static bool IsSliderItem(const IOSConfigItem* item) {
             choices:item->choices
       selectedValue:item->choice_value
         onSelection:^(int64_t selected_value) {
-          IOSConfigItem* selected_item = [self itemAtIndexPath:selected_index_path];
-          if (!selected_item) {
-            return;
-          }
-          selected_item->choice_value = selected_value;
-          if ((selected_item->control_type == IOSConfigControlType::kChoiceString ||
-               selected_item->control_type == IOSConfigControlType::kEnum) &&
-              selected_value >= 0 &&
-              selected_value < static_cast<int64_t>(selected_item->choice_string_values.size())) {
-            selected_item->string_value =
-                selected_item->choice_string_values[static_cast<size_t>(selected_value)];
-          }
-          [self markPendingChangesForItem:selected_item];
-          if (live_override_) {
-            [self applyLiveOverrideForItem:selected_item];
-          }
-          [self configItemDidChange:selected_item];
-          [self.tableView reloadRowsAtIndexPaths:@[ selected_index_path ]
-                                withRowAnimation:UITableViewRowAnimationNone];
+          [self applyChoiceValue:selected_value atIndexPath:selected_index_path];
         }];
   [self.navigationController pushViewController:choice_vc animated:YES];
   [tableView deselectRowAtIndexPath:indexPath animated:YES];
+}
+
+// A choice picked for the row at |index_path|, from its page or (Mac) its pop-up button.
+- (void)applyChoiceValue:(int64_t)selected_value atIndexPath:(NSIndexPath*)index_path {
+  IOSConfigItem* selected_item = [self itemAtIndexPath:index_path];
+  if (!selected_item) {
+    return;
+  }
+  selected_item->choice_value = selected_value;
+  if ((selected_item->control_type == IOSConfigControlType::kChoiceString ||
+       selected_item->control_type == IOSConfigControlType::kEnum) &&
+      selected_value >= 0 &&
+      selected_value < static_cast<int64_t>(selected_item->choice_string_values.size())) {
+    selected_item->string_value =
+        selected_item->choice_string_values[static_cast<size_t>(selected_value)];
+  }
+  [self markPendingChangesForItem:selected_item];
+  if (live_override_) {
+    [self applyLiveOverrideForItem:selected_item];
+  }
+  [self configItemDidChange:selected_item];
+  [self.tableView reloadRowsAtIndexPaths:@[ index_path ]
+                        withRowAnimation:UITableViewRowAnimationNone];
+}
+
+// A Mac's choice row: a pop-up button (UIKit draws a Mac one) listing the choices, the current one
+// checked. A value the list doesn't offer shows checked and can't be picked.
+- (UIButton*)popUpButtonForItem:(const IOSConfigItem&)item atIndexPath:(NSIndexPath*)index_path {
+  __unsafe_unretained XeniaConfigViewController* unsafe_self = self;
+  NSIndexPath* path = [[index_path copy] autorelease];
+  NSMutableArray<UIMenuElement*>* actions = [NSMutableArray array];
+  for (const IOSConfigChoice& choice : item.choices) {
+    const int64_t value = choice.value;
+    UIAction* action = [UIAction actionWithTitle:ToNSString(choice.title)
+                                           image:nil
+                                      identifier:nil
+                                         handler:^(__kindof UIAction* __unused picked) {
+                                           [unsafe_self applyChoiceValue:value atIndexPath:path];
+                                         }];
+    action.state = value == item.choice_value ? UIMenuElementStateOn : UIMenuElementStateOff;
+    if (choice.is_custom) {
+      action.attributes = UIMenuElementAttributesDisabled;
+    }
+    [actions addObject:action];
+  }
+  UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+  button.menu = [UIMenu menuWithChildren:actions];
+  button.showsMenuAsPrimaryAction = YES;
+  button.changesSelectionAsPrimaryAction = YES;
+  button.accessibilityLabel = ToNSString(item.title);
+  [button sizeToFit];
+  return button;
 }
 
 - (void)confirmResetGameSettings {

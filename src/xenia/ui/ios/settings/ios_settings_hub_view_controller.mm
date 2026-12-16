@@ -30,14 +30,18 @@
 #import "xenia/ui/ios/shared/ios_art_wash.h"
 #import "xenia/ui/ios/shared/ios_diagnostics.h"
 #import "xenia/ui/ios/shared/ios_diagnostics_outbox.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_live_account.h"
 #import "xenia/ui/ios/shared/ios_online_features.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_update_check.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 namespace {
+
+NSString* const kMacSidebarHoverName = @"XeniaSidebarHover";
 
 void XeniaOpenSettingsURL(NSString* url_string) {
   if (!url_string.length) {
@@ -450,7 +454,9 @@ static XeniaSettingsHubItem* XeniaSettingsResultItem(const IOSConfigSearchEntry&
 enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kAppearanceCount };
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView* __unused)tableView {
-  return kAppearanceCount;
+  // No App Icon choice where the app cannot change its icon (a Mac).
+  return UIApplication.sharedApplication.supportsAlternateIcons ? kAppearanceCount
+                                                                : kAppearanceIcon;
 }
 
 - (NSInteger)tableView:(UITableView* __unused)tableView numberOfRowsInSection:(NSInteger)section {
@@ -485,6 +491,7 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
     cell.textLabel.numberOfLines = 1;
     cell.detailTextLabel.numberOfLines = 2;
   }
@@ -534,8 +541,11 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
   cell.textLabel.textColor = [XeniaTheme textPrimary];
   cell.detailTextLabel.text = detail;
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
-  xe_apply_label_font(cell.textLabel, UIFontTextStyleBody, 17.0, UIFontWeightSemibold);
-  xe_apply_label_font(cell.detailTextLabel, UIFontTextStyleSubheadline, 15.0, UIFontWeightRegular);
+  // A Mac's choice rows are plain Body, as in System Settings.
+  xe_apply_form_label_font(cell.textLabel, UIFontTextStyleBody, 17.0,
+                           xe_host_is_mac() ? UIFontWeightRegular : UIFontWeightSemibold);
+  xe_apply_form_label_font(cell.detailTextLabel, UIFontTextStyleSubheadline, 15.0,
+                           UIFontWeightRegular);
   cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
   cell.selectionStyle = UITableViewCellSelectionStyleDefault;
   XEApplyAccessibility(cell, title, detail, nil,
@@ -554,6 +564,7 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
     cell.textLabel.numberOfLines = 1;
     cell.detailTextLabel.numberOfLines = 2;
   }
@@ -568,8 +579,11 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
   cell.textLabel.textColor = supported ? [XeniaTheme textPrimary] : [XeniaTheme textSecondary];
   cell.detailTextLabel.text = XeniaAppIconSubtitleForRow(row);
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
-  xe_apply_label_font(cell.textLabel, UIFontTextStyleBody, 17.0, UIFontWeightSemibold);
-  xe_apply_label_font(cell.detailTextLabel, UIFontTextStyleSubheadline, 15.0, UIFontWeightRegular);
+  // A Mac's choice rows are plain Body, as in System Settings.
+  xe_apply_form_label_font(cell.textLabel, UIFontTextStyleBody, 17.0,
+                           xe_host_is_mac() ? UIFontWeightRegular : UIFontWeightSemibold);
+  xe_apply_form_label_font(cell.detailTextLabel, UIFontTextStyleSubheadline, 15.0,
+                           UIFontWeightRegular);
   cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
   cell.selectionStyle =
       supported ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
@@ -781,6 +795,7 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
     cell.textLabel.numberOfLines = 1;
     cell.detailTextLabel.numberOfLines = 3;
   }
@@ -791,10 +806,11 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
                                              : [XeniaTheme textSecondary];
   cell.detailTextLabel.text = item.subtitle;
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
-  xe_apply_label_font(cell.textLabel, UIFontTextStyleBody, 17.0,
-                      UIFontWeightSemibold);
-  xe_apply_label_font(cell.detailTextLabel, UIFontTextStyleSubheadline, 15.0,
-                      UIFontWeightRegular);
+  // A Mac's rows are System Settings' plain titles.
+  xe_apply_form_label_font(cell.textLabel, UIFontTextStyleBody, 17.0,
+                           xe_host_is_mac() ? UIFontWeightRegular : UIFontWeightSemibold);
+  xe_apply_form_label_font(cell.detailTextLabel, UIFontTextStyleSubheadline, 15.0,
+                           UIFontWeightRegular);
   cell.selectionStyle = item.selectable ? UITableViewCellSelectionStyleDefault
                                         : UITableViewCellSelectionStyleNone;
   cell.accessoryType = item.selectable ? UITableViewCellAccessoryDisclosureIndicator
@@ -964,6 +980,7 @@ static NSArray* XeniaTouchLayoutActionItems(BOOL no_game_running) {
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                    reuseIdentifier:kCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
     cell.textLabel.numberOfLines = 1;
     cell.detailTextLabel.numberOfLines = 3;
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -991,10 +1008,11 @@ static NSArray* XeniaTouchLayoutActionItems(BOOL no_game_running) {
   cell.textLabel.textColor = [XeniaTheme textPrimary];
   cell.detailTextLabel.text = subtitle;
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
-  xe_apply_label_font(cell.textLabel, UIFontTextStyleBody, 17.0,
-                      UIFontWeightSemibold);
-  xe_apply_label_font(cell.detailTextLabel, UIFontTextStyleSubheadline, 15.0,
-                      UIFontWeightRegular);
+  // A Mac's choice rows are plain Body, as in System Settings.
+  xe_apply_form_label_font(cell.textLabel, UIFontTextStyleBody, 17.0,
+                           xe_host_is_mac() ? UIFontWeightRegular : UIFontWeightSemibold);
+  xe_apply_form_label_font(cell.detailTextLabel, UIFontTextStyleSubheadline, 15.0,
+                           UIFontWeightRegular);
 
   cell.imageView.image = XERowSymbolImage(symbol_name, tint_color);
   XEApplyAccessibility(cell, title, subtitle,
@@ -1086,6 +1104,20 @@ constexpr NSInteger kPrivacyDeleteMetricsRow = 3;
   return 1;
 }
 
+// A Mac's groups have titles, as System Settings' privacy panes do.
+- (NSString*)tableView:(UITableView* __unused)tableView titleForHeaderInSection:(NSInteger)section {
+  if (!xe_host_is_mac()) {
+    return nil;
+  }
+  if (section == XeniaPrivacySectionOnline) {
+    return NSLocalizedString(@"Internet", @"settings privacy: group of the Online Features switch (Mac)");
+  }
+  if (section == XeniaPrivacySectionDiagnostics && xe_ios_diagnostics_available()) {
+    return NSLocalizedString(@"Diagnostics", @"settings privacy: group of Share Diagnostics (Mac)");
+  }
+  return nil;
+}
+
 - (NSString*)tableView:(UITableView* __unused)tableView
 titleForFooterInSection:(NSInteger)section {
   if (section == XeniaPrivacySectionOnline) {
@@ -1127,6 +1159,7 @@ titleForFooterInSection:(NSInteger)section {
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
                                    reuseIdentifier:kCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
   }
   cell.selectionStyle = UITableViewCellSelectionStyleNone;
   cell.accessoryType = UITableViewCellAccessoryNone;
@@ -1167,7 +1200,7 @@ titleForFooterInSection:(NSInteger)section {
       cell.textLabel.text =
           NSLocalizedString(@"Share Diagnostics", @"settings hub view controller: label text");
       cell.detailTextLabel.text = @"";
-      UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
+      UISwitch* toggle = xe_make_switch();
       // Online Features off sends nothing, diagnostics included.
       toggle.on = xe_ios_online_features_enabled() && xe_ios_share_diagnostics_enabled();
       toggle.enabled = xe_ios_online_features_enabled();
@@ -1179,7 +1212,7 @@ titleForFooterInSection:(NSInteger)section {
     } else if (indexPath.row == kPrivacyPerPassTimingRow) {
       cell.textLabel.text = @"Frame Timing";
       cell.detailTextLabel.text = @"";
-      UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
+      UISwitch* toggle = xe_make_switch();
       toggle.on = XeniaGpuLabPerPassMetricsEnabled();
       toggle.enabled = xe_ios_online_features_enabled();
       toggle.accessibilityLabel = cell.textLabel.text;
@@ -1207,7 +1240,7 @@ titleForFooterInSection:(NSInteger)section {
     cell.textLabel.text =
         NSLocalizedString(@"Online Features", @"settings hub view controller: label text");
     cell.detailTextLabel.text = @"";
-    UISwitch* toggle = [[[UISwitch alloc] init] autorelease];
+    UISwitch* toggle = xe_make_switch();
     toggle.on = xe_ios_online_features_enabled();
     toggle.accessibilityLabel = cell.textLabel.text;
     [toggle addTarget:self
@@ -1353,7 +1386,7 @@ titleForFooterInSection:(NSInteger)section {
 
   UILabel* name = [[[UILabel alloc] init] autorelease];
   name.text = XeniaBundleValue((NSString*)kCFBundleNameKey) ?: @"XeniOS";
-  name.font = xe_scaled_system_font(UIFontTextStyleTitle2, 22.0, UIFontWeightBold);
+  name.font = xe_form_font(UIFontTextStyleTitle2, 22.0, UIFontWeightBold);
   name.adjustsFontForContentSizeCategory = YES;
   name.textColor = [XeniaTheme textPrimary];
 
@@ -1371,7 +1404,7 @@ titleForFooterInSection:(NSInteger)section {
           : NSLocalizedString(
                 @"Development Build",
                 @"settings hub view controller: build name shown when no version is available");
-  detail.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+  detail.font = xe_text_style_font(UIFontTextStyleSubheadline);
   detail.adjustsFontForContentSizeCategory = YES;
   detail.textColor = [XeniaTheme textSecondary];
 
@@ -1499,6 +1532,7 @@ titleForFooterInSection:(NSInteger)section {
   if (!cell) {
     cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
                                    reuseIdentifier:kCellIdentifier] autorelease];
+    xe_style_table_cell(cell);
   }
   cell.selectionStyle = UITableViewCellSelectionStyleNone;
   cell.accessoryType = UITableViewCellAccessoryNone;
@@ -1675,6 +1709,8 @@ titleForFooterInSection:(NSInteger)section {
     on_status_ = [on_status copy];
     initial_section_ = initial_section;
     sidebar_kind_ = -1;
+    // A Mac's hub is the Settings sheet's sidebar, a source list rather than a form.
+    self.macKeepsTableLayout = xe_host_is_mac();
     all_sections_ = [[self buildSections] retain];
     sections_ = [all_sections_ retain];
     self.title = NSLocalizedString(@"Settings", @"settings hub view controller: title");
@@ -1773,19 +1809,22 @@ titleForFooterInSection:(NSInteger)section {
                        itemWithKind:XeniaSettingsHubCategoryKindLibrary
                               title:NSLocalizedString(@"Library & Storage",
                                                       @"settings hub view controller: title")
-                           subtitle:
-                               NSLocalizedString(
-                                   @"Import games and free up space.",
-                                   @"settings hub view controller: title")
+                           subtitle:NSLocalizedString(@"Import games and free up space.",
+                                                      @"settings hub view controller: title")
                          symbolName:@"externaldrive.fill"
                           tintColor:nil],
                    [XeniaSettingsHubItem
                        itemWithKind:XeniaSettingsHubCategoryKindSystemSoftware
-                              title:NSLocalizedString(@"Xbox 360 System Software",
+                              // The Mac's narrow sidebar keeps every row on one line; the
+                              // page itself says it is the Xbox 360's.
+                              title:xe_host_is_mac()
+                                        ? NSLocalizedString(@"System Software",
+                                                            @"settings hub view controller: "
+                                                            @"title (Mac)")
+                                        : NSLocalizedString(@"Xbox 360 System Software",
+                                                            @"settings hub view controller: title")
+                           subtitle:NSLocalizedString(@"Needed for the Xbox 360 Dashboard.",
                                                       @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(
-                                        @"Needed for the Xbox 360 Dashboard.",
-                                        @"settings hub view controller: title")
                          symbolName:@"square.stack.3d.up.fill"
                           tintColor:nil],
                  ]];
@@ -1950,7 +1989,23 @@ titleForFooterInSection:(NSInteger)section {
                  ]];
 
   // What a player changes first; help, news and the community close the page.
-  return @[ account, gameplay, games, app, advanced, community ];
+  NSArray* sections = @[ account, gameplay, games, app, advanced, community ];
+  if (xe_host_has_touch_screen()) {
+    return sections;
+  }
+  // Every row of the Controls page is for the touch controls.
+  NSMutableArray* host_sections = [NSMutableArray arrayWithCapacity:sections.count];
+  for (XeniaSettingsHubSection* section in sections) {
+    NSIndexSet* touch_rows = [section.items
+        indexesOfObjectsPassingTest:^BOOL(XeniaSettingsHubItem* item, __unused NSUInteger index,
+                                          __unused BOOL* stop) {
+          return item.kind == XeniaSettingsHubCategoryKindControls;
+        }];
+    NSMutableArray* items = [[section.items mutableCopy] autorelease];
+    [items removeObjectsAtIndexes:touch_rows];
+    [host_sections addObject:[XeniaSettingsHubSection sectionWithTitle:section.title items:items]];
+  }
+  return host_sections;
 }
 
 - (void)viewDidLoad {
@@ -1967,9 +2022,19 @@ titleForFooterInSection:(NSInteger)section {
   // field; the first section's header alone sets the gap.
   self.tableView.tableHeaderView =
       [[[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, 0.0, 1.0)] autorelease];
-  // A large title on the leading side, ✕ in the bar above it, as on the Friends card.
-  self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
-  self.navigationController.navigationBar.prefersLargeTitles = YES;
+  // A large title on the leading side, ✕ in the bar above it, as on the Friends card. A Mac's
+  // sidebar is a source list: no title or separators over the sidebar material, closed with Esc
+  // or ⌘W (and the menu bar), as System Settings is with its window's close button.
+  const BOOL mac = xe_host_is_mac();
+  self.navigationItem.largeTitleDisplayMode = mac ? UINavigationItemLargeTitleDisplayModeNever
+                                                  : UINavigationItemLargeTitleDisplayModeAlways;
+  self.navigationController.navigationBar.prefersLargeTitles = !mac;
+  if (mac) {
+    self.tableView.backgroundColor = [UIColor clearColor];
+    self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
+    // Rows scrolled up end at the search field, as in System Settings, not under it.
+    self.tableView.topEdgeEffect.style = UIScrollEdgeEffectStyle.hardStyle;
+  }
   search_controller_ = [[UISearchController alloc] initWithSearchResultsController:nil];
   search_controller_.searchResultsUpdater = self;
   search_controller_.delegate = self;
@@ -1982,7 +2047,7 @@ titleForFooterInSection:(NSInteger)section {
   // Under the title, not floating over the rows at the bottom of a phone in landscape.
   self.navigationItem.preferredSearchBarPlacement = UINavigationItemSearchBarPlacementStacked;
   self.definesPresentationContext = YES;
-  if (shows_close_button_) {
+  if (shows_close_button_ && !mac) {
     XESetSheetClose(self, self, @selector(closeTapped:));
   }
 }
@@ -2117,6 +2182,9 @@ titleForFooterInSection:(NSInteger)section {
 }
 
 - (void)appendTouchLayoutSearchResults:(NSMutableArray*)results query:(NSString*)query {
+  if (!xe_host_has_touch_screen()) {
+    return;
+  }
   NSArray* items = @[
     [XeniaSettingsHubItem
         itemWithKind:XeniaSettingsHubCategoryKindControls
@@ -2206,17 +2274,31 @@ titleForFooterInSection:(NSInteger)section {
   NSArray* items = @[
     [XeniaSettingsHubItem
         itemWithKind:XeniaSettingsHubCategoryKindLibrary
-               title:NSLocalizedString(@"Import Game", @"settings hub view controller: title")
-            subtitle:NSLocalizedString(@"Games · Copy a game or add-on from Files.",
-                                       @"settings hub view controller: title")
-          symbolName:@"plus"
+               title:xe_host_is_mac()
+                         ? NSLocalizedString(@"Add Game Folder…",
+                                             @"settings hub view controller: title (Mac)")
+                         : NSLocalizedString(@"Import Game", @"settings hub view controller: title")
+            subtitle:xe_host_is_mac()
+                         ? NSLocalizedString(@"Games · Play the games in a folder, drive or "
+                                             @"network share where they are.",
+                                             @"settings hub view controller: title (Mac)")
+                         : NSLocalizedString(@"Games · Copy a game or add-on from Files.",
+                                             @"settings hub view controller: title")
+          symbolName:xe_host_is_mac() ? @"folder.badge.plus" : @"plus"
            tintColor:[XeniaTheme accent]],
     [XeniaSettingsHubItem
         itemWithKind:XeniaSettingsHubCategoryKindLibrary
-               title:NSLocalizedString(@"External Folders", @"settings hub view controller: title")
-            subtitle:NSLocalizedString(@"Games · Play games from Files, USB drives or network "
-                                       @"shares without copying them.",
-                                       @"settings hub view controller: title")
+               title:xe_host_is_mac()
+                         ? NSLocalizedString(@"Game Folders",
+                                             @"settings hub view controller: title (Mac)")
+                         : NSLocalizedString(@"External Folders",
+                                             @"settings hub view controller: title")
+            subtitle:xe_host_is_mac()
+                         ? NSLocalizedString(@"Games · The folders XeniOS plays games from.",
+                                             @"settings hub view controller: title (Mac)")
+                         : NSLocalizedString(@"Games · Play games from Files, USB drives or "
+                                             @"network shares without copying them.",
+                                             @"settings hub view controller: title")
           symbolName:@"folder.fill"
            tintColor:nil],
     [XeniaSettingsHubItem
@@ -2391,8 +2473,12 @@ titleForFooterInSection:(NSInteger)section {
 - (void)tableView:(UITableView* __unused)tableView
       willDisplayCell:(UITableViewCell*)cell
     forRowAtIndexPath:(NSIndexPath*)indexPath {
-  // Every row, the profile included, is in a glass group on the wash.
+  // Every row, the profile included, is in a glass group on the wash. A Mac's sidebar has no
+  // groups: its rows are on the sidebar itself (applySidebarStyleToCell:).
   (void)indexPath;
+  if (xe_host_is_mac() && [self showsSidebarSelection]) {
+    return;
+  }
   cell.backgroundColor = [XeniaTheme glassGroupFill];
 }
 
@@ -2410,7 +2496,9 @@ titleForFooterInSection:(NSInteger)section {
     }
   }
   NSString* gamertag = signed_in_profile.signed_in ? ToNSString(signed_in_profile.gamertag) : nil;
-  UIListContentConfiguration* content = [UIListContentConfiguration subtitleCellConfiguration];
+  const BOOL mac = xe_host_is_mac();
+  UIListContentConfiguration* content =
+      xe_style_sidebar_list_content([UIListContentConfiguration subtitleCellConfiguration]);
   if (gamertag.length) {
     content.text = gamertag;
     NSString* where = NSLocalizedString(@"Profiles and account",
@@ -2423,34 +2511,42 @@ titleForFooterInSection:(NSInteger)section {
                                                            @"row, the profile is online"),
                                          where]
             : where;
-    content.image = xe_profile_avatar_image(gamertag, YES, 36.0);
+    content.image = xe_profile_avatar_image(gamertag, YES, mac ? 28.0 : 36.0);
   } else {
     content.text = any_profile
                        ? NSLocalizedString(@"Sign In", @"settings hub view controller: account card")
                        : NSLocalizedString(@"Add a Profile",
                                            @"settings hub view controller: account card");
-    content.secondaryText = NSLocalizedString(@"Games save progress and achievements to it.",
-                                              @"settings hub view controller: account card");
+    // The Mac's sidebar row, like System Settings' account row, has room for a short line only.
+    content.secondaryText =
+        mac ? NSLocalizedString(@"Saves and achievements",
+                                @"settings hub view controller: account card (Mac sidebar)")
+            : NSLocalizedString(@"Games save progress and achievements to it.",
+                                @"settings hub view controller: account card");
     content.image = [UIImage systemImageNamed:@"person.crop.circle.fill"
                             withConfiguration:[UIImageSymbolConfiguration
-                                                  configurationWithPointSize:34.0]];
-    content.imageProperties.tintColor = [UIColor colorWithWhite:1.0 alpha:0.5];
+                                                  configurationWithPointSize:mac ? 26.0 : 34.0]];
+    content.imageProperties.tintColor =
+        mac ? [UIColor secondaryLabelColor] : [UIColor colorWithWhite:1.0 alpha:0.5];
   }
   content.textProperties.color = [XeniaTheme textPrimary];
-  content.textProperties.font =
-      xe_scaled_system_font(UIFontTextStyleBody, 17.0, UIFontWeightSemibold);
+  content.textProperties.font = xe_form_font(UIFontTextStyleBody, 17.0, UIFontWeightSemibold);
   content.secondaryTextProperties.color = [XeniaTheme textSecondary];
   content.secondaryTextProperties.font =
-      xe_scaled_system_font(UIFontTextStyleSubheadline, 14.0, UIFontWeightRegular);
+      xe_form_font(UIFontTextStyleSubheadline, 14.0, UIFontWeightRegular);
   content.textToSecondaryTextVerticalPadding = 2.0;
-  // An avatar row: 36-pt circle, 64 high, text where every other row's text starts.
-  content.imageProperties.reservedLayoutSize = CGSizeMake(36.0, 36.0);
-  content.imageProperties.maximumSize = CGSizeMake(36.0, 36.0);
-  content.imageToTextPadding = 14.0;
-  content.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(10.0, 16.0, 10.0, 16.0);
+  // An avatar row: 36-pt circle, 64 high, text where every other row's text starts (on a Mac,
+  // 28 pt beside the sidebar's 20-pt symbols).
+  const CGFloat avatar = mac ? 28.0 : 36.0;
+  content.imageProperties.reservedLayoutSize = CGSizeMake(avatar, avatar);
+  content.imageProperties.maximumSize = CGSizeMake(avatar, avatar);
+  content.imageToTextPadding = mac ? 8.0 : 14.0;
+  content.directionalLayoutMargins = mac ? NSDirectionalEdgeInsetsMake(6.0, 6.0, 6.0, 10.0)
+                                         : NSDirectionalEdgeInsetsMake(10.0, 16.0, 10.0, 16.0);
   cell.contentConfiguration = content;
   cell.accessoryView = nil;
-  cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+  cell.accessoryType =
+      mac ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
   cell.selectionStyle = UITableViewCellSelectionStyleDefault;
   cell.isAccessibilityElement = YES;
   XEApplyAccessibility(cell, content.text, content.secondaryText,
@@ -2476,15 +2572,61 @@ titleForFooterInSection:(NSInteger)section {
 }
 
 // Beside the page on iPad: no chevrons, and the open page filled in the accent with white text.
+// A Mac sidebar row's lighter fill under the pointer (its background configuration's view).
+- (void)sidebarRowHovered:(UIHoverGestureRecognizer*)recognizer {
+  UIView* fill = nil;
+  if ([recognizer.view isKindOfClass:[UITableViewCell class]]) {
+    fill = ((UITableViewCell*)recognizer.view).backgroundConfiguration.customView;
+  }
+  const BOOL inside = recognizer.state == UIGestureRecognizerStateBegan ||
+                      recognizer.state == UIGestureRecognizerStateChanged;
+  fill.backgroundColor = inside ? [UIColor quaternarySystemFillColor] : [UIColor clearColor];
+}
+
 - (void)applySidebarStyleToCell:(UITableViewCell*)cell hasValue:(BOOL)has_value {
   if (![self showsSidebarSelection]) {
     cell.selectedBackgroundView = nil;
     cell.configurationUpdateHandler = nil;
+    if (xe_host_is_mac()) {
+      cell.backgroundConfiguration = nil;
+    }
     cell.focusEffect = [UIFocusHaloEffect effect];
     return;
   }
   if (!has_value) {
     cell.accessoryType = UITableViewCellAccessoryNone;
+  }
+  if (xe_host_is_mac()) {
+    // A source list's row: on the sidebar itself, the open page in a grey rounded fill, its text
+    // unchanged, as System Settings marks it; a lighter one under the pointer.
+    // The row's background is the configuration's (the sidebar's clear one, not the grouped
+    // card), its custom view the hover fill.
+    cell.selectedBackgroundView = nil;
+    cell.focusEffect = nil;
+    UIView* hover_fill = [[[UIView alloc] initWithFrame:CGRectZero] autorelease];
+    cell.configurationUpdateHandler =
+        ^(UITableViewCell* updated_cell, UICellConfigurationState* state) {
+          UIBackgroundConfiguration* row = [UIBackgroundConfiguration clearConfiguration];
+          row.customView = hover_fill;
+          row.backgroundColor = state.isSelected || state.isHighlighted
+                                    ? [UIColor tertiarySystemFillColor]
+                                    : [UIColor clearColor];
+          row.cornerRadius = 6.0;
+          row.backgroundInsets = NSDirectionalEdgeInsetsMake(1.0, 0.0, 1.0, 0.0);
+          updated_cell.backgroundConfiguration = row;
+        };
+    BOOL has_hover = NO;
+    for (UIGestureRecognizer* recognizer in cell.gestureRecognizers) {
+      has_hover |= [recognizer.name isEqualToString:kMacSidebarHoverName];
+    }
+    if (!has_hover) {
+      UIHoverGestureRecognizer* hover = [[[UIHoverGestureRecognizer alloc]
+          initWithTarget:self
+                  action:@selector(sidebarRowHovered:)] autorelease];
+      hover.name = kMacSidebarHoverName;
+      [cell addGestureRecognizer:hover];
+    }
+    return;
   }
   // A rounded fill of its own rather than the group's corners; with a keyboard it is also the
   // focus, as the selection follows it.
@@ -2510,6 +2652,15 @@ titleForFooterInSection:(NSInteger)section {
     content.secondaryTextProperties.color =
         filled ? [UIColor colorWithWhite:1.0 alpha:0.8] : [XeniaTheme textSecondary];
     updated_cell.contentConfiguration = content;
+    // A value in the accent colour would vanish on the accent fill.
+    if ([updated_cell.accessoryView isKindOfClass:[UIStackView class]]) {
+      for (UIView* view in ((UIStackView*)updated_cell.accessoryView).arrangedSubviews) {
+        if ([view isKindOfClass:[UILabel class]]) {
+          ((UILabel*)view).highlightedTextColor = [UIColor colorWithWhite:1.0 alpha:0.8];
+          ((UILabel*)view).highlighted = filled;
+        }
+      }
+    }
   };
 }
 
@@ -2544,25 +2695,34 @@ titleForFooterInSection:(NSInteger)section {
   // carries a path and a per-game note as well as a description).
   // A category is one line, as in Settings; a search result also says where it is.
   const BOOL search_result = item.focusKey.length > 0;
-  UIListContentConfiguration* content = [UIListContentConfiguration subtitleCellConfiguration];
+  // A Mac's list is a sidebar like System Settings': 13-pt rows, small symbols, no values or
+  // chevrons on the trailing edge (the page beside it says them), a result's value under it.
+  const BOOL mac = xe_host_is_mac();
+  UIListContentConfiguration* content =
+      xe_style_sidebar_list_content([UIListContentConfiguration subtitleCellConfiguration]);
   content.text = item.title;
   content.textProperties.color = [XeniaTheme textPrimary];
-  content.textProperties.numberOfLines = 0;
+  // A Mac sidebar's category is one line, as in System Settings.
+  content.textProperties.numberOfLines = mac && !search_result ? 1 : 0;
   content.textProperties.font = xe_scaled_system_font(UIFontTextStyleBody, 17.0,
                                                       UIFontWeightRegular);
   // Beside the title while the title keeps its whole line and the value has room to show;
   // under it otherwise, so neither a word of the title is broken nor the value squeezed to a stub.
   const XeniaConfigValuePlacement placement =
       XeniaConfigValuePlacementForRow(tableView, item.title, item.valueText, 29.0 + 14.0);
-  const BOOL value_below = item.valueText.length && placement.below;
+  // A Mac's category row has no value (the page beside it says it); a search result's goes under it.
+  const BOOL value_below = item.valueText.length && (mac ? search_result : placement.below);
   content.secondaryText =
       value_below && search_result
           ? [NSString stringWithFormat:@"%@\n%@", item.subtitle ?: @"", item.valueText]
       : value_below   ? item.valueText
       : search_result ? item.subtitle
                       : nil;
-  content.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(
-      search_result ? 10.0 : 11.5, 16.0, search_result ? 10.0 : 11.5, 16.0);
+  content.directionalLayoutMargins =
+      mac ? NSDirectionalEdgeInsetsMake(search_result ? 6.0 : 5.0, 10.0, search_result ? 6.0 : 5.0,
+                                        10.0)
+          : NSDirectionalEdgeInsetsMake(search_result ? 10.0 : 11.5, 16.0,
+                                        search_result ? 10.0 : 11.5, 16.0);
   content.secondaryTextProperties.color = (value_below && !search_result && item.valueColor)
                                               ? item.valueColor
                                               : [XeniaTheme textSecondary];
@@ -2574,13 +2734,17 @@ titleForFooterInSection:(NSInteger)section {
   content.prefersSideBySideTextAndSecondaryText = NO;
   content.image = XERowSymbolImage(item.symbolName, item.tintColor);
   content.imageProperties.cornerRadius = 8.0;
-  content.imageProperties.reservedLayoutSize = CGSizeMake(29.0, 29.0);
-  content.imageProperties.maximumSize = CGSizeMake(29.0, 29.0);
-  content.imageToTextPadding = 14.0;
+  const CGFloat symbol_box = mac ? 20.0 : 29.0;
+  content.imageProperties.reservedLayoutSize = CGSizeMake(symbol_box, symbol_box);
+  content.imageProperties.maximumSize = CGSizeMake(symbol_box, symbol_box);
+  content.imageToTextPadding = mac ? 8.0 : 14.0;
   cell.contentConfiguration = content;
 
   cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-  if (item.valueText.length && !value_below) {
+  if (mac) {
+    cell.accessoryView = nil;
+    cell.accessoryType = UITableViewCellAccessoryNone;
+  } else if (item.valueText.length && !value_below) {
     // The current value, on the trailing edge like in Settings.
     cell.accessoryType = UITableViewCellAccessoryNone;
     cell.accessoryView =
@@ -2675,8 +2839,43 @@ titleForFooterInSection:(NSInteger)section {
   show();
 }
 
+// The category a Settings sheet opens at (XeniaSettingsInitialSection), or -1 for the first one.
+static NSInteger XeniaSettingsInitialKind(XeniaSettingsInitialSection section) {
+  switch (section) {
+    case XeniaSettingsInitialSectionOnline:
+      return XeniaSettingsHubCategoryKindOnline;
+    case XeniaSettingsInitialSectionLibrary:
+      return XeniaSettingsHubCategoryKindLibrary;
+    case XeniaSettingsInitialSectionSystemSoftware:
+      return XeniaSettingsHubCategoryKindSystemSoftware;
+    case XeniaSettingsInitialSectionAppearance:
+      return XeniaSettingsHubCategoryKindAppearance;
+    case XeniaSettingsInitialSectionDiagnostics:
+      return XeniaSettingsHubCategoryKindDiagnostics;
+    case XeniaSettingsInitialSectionPrivacy:
+      return XeniaSettingsHubCategoryKindPrivacy;
+    case XeniaSettingsInitialSectionAbout:
+      return XeniaSettingsHubCategoryKindAbout;
+    default:
+      return -1;
+  }
+}
+
 - (UIViewController*)makeInitialDetailController {
   XeniaSettingsHubItem* item = nil;
+  // A page asked for by name: its own row in the list.
+  const NSInteger wanted = XeniaSettingsInitialKind(initial_section_);
+  for (XeniaSettingsHubSection* section in all_sections_) {
+    for (XeniaSettingsHubItem* candidate in section.items) {
+      if (wanted >= 0 && !item && candidate.kind == wanted && !candidate.focusKey.length) {
+        item = candidate;
+      }
+    }
+  }
+  if (item) {
+    sidebar_kind_ = item.kind;
+    return [self makeDetailControllerForItem:item];
+  }
   if (initial_section_ == XeniaSettingsInitialSectionProfile) {
     item = [XeniaSettingsHubItem
         itemWithKind:XeniaSettingsHubCategoryKindProfile
@@ -2768,18 +2967,32 @@ titleForFooterInSection:(NSInteger)section {
       NSArray* library = @[
         [XeniaSettingsActionListItem
             itemWithAction:XeniaSettingsHubActionImportGame
-                     title:NSLocalizedString(@"Import Game", @"settings hub view controller: title")
-                  subtitle:NSLocalizedString(@"Copy a game or add-on from Files.",
-                                             @"settings hub view controller: title")
-                symbolName:@"plus"
+                     title:xe_host_is_mac()
+                               ? NSLocalizedString(@"Add Game Folder…",
+                                                   @"settings hub view controller: title (Mac)")
+                               : NSLocalizedString(@"Import Game",
+                                                   @"settings hub view controller: title")
+                  subtitle:xe_host_is_mac()
+                               ? NSLocalizedString(@"Play the games in a folder, drive or network "
+                                                   @"share where they are.",
+                                                   @"settings hub view controller: title (Mac)")
+                               : NSLocalizedString(@"Copy a game or add-on from Files.",
+                                                   @"settings hub view controller: title")
+                symbolName:xe_host_is_mac() ? @"folder.badge.plus" : @"plus"
                  tintColor:[XeniaTheme accent]],
         [XeniaSettingsActionListItem
             itemWithAction:XeniaSettingsHubActionManageExternalFolders
-                     title:NSLocalizedString(@"External Folders",
-                                             @"settings hub view controller: title")
-                  subtitle:NSLocalizedString(@"Play games from Files, USB drives or network "
-                                             @"shares without copying them.",
-                                             @"settings hub view controller: title")
+                     title:xe_host_is_mac()
+                               ? NSLocalizedString(@"Game Folders",
+                                                   @"settings hub view controller: title (Mac)")
+                               : NSLocalizedString(@"External Folders",
+                                                   @"settings hub view controller: title")
+                  subtitle:xe_host_is_mac()
+                               ? NSLocalizedString(@"The folders XeniOS plays games from.",
+                                                   @"settings hub view controller: title (Mac)")
+                               : NSLocalizedString(@"Play games from Files, USB drives or network "
+                                                   @"shares without copying them.",
+                                                   @"settings hub view controller: title")
                 symbolName:@"folder.fill"
                  tintColor:nil],
         [XeniaSettingsActionListItem
@@ -2927,8 +3140,7 @@ titleForFooterInSection:(NSInteger)section {
 
 @end
 
-@interface XeniaSettingsWorkspaceViewController () <
-    XeniaSettingsHubViewControllerDelegate>
+@interface XeniaSettingsWorkspaceViewController () <XeniaSettingsHubViewControllerDelegate>
 @end
 
 @implementation XeniaSettingsWorkspaceViewController {
@@ -2955,9 +3167,17 @@ titleForFooterInSection:(NSInteger)section {
     self.title = NSLocalizedString(@"Settings", @"settings hub view controller: title");
     self.preferredDisplayMode = UISplitViewControllerDisplayModeOneBesideSecondary;
     self.preferredSplitBehavior = UISplitViewControllerSplitBehaviorTile;
-    // Wide enough for every category on one line at the default text size.
-    self.minimumPrimaryColumnWidth = 340.0;
-    self.preferredPrimaryColumnWidth = 340.0;
+    // Wide enough for every category on one line at the default text size. A Mac's Settings is a
+    // 780 x 520 sheet: a 240-pt source list, its own material behind it, and no button to hide
+    // it.
+    const BOOL mac = xe_host_is_mac();
+    self.minimumPrimaryColumnWidth = mac ? 240.0 : 340.0;
+    self.preferredPrimaryColumnWidth = mac ? 240.0 : 340.0;
+    self.maximumPrimaryColumnWidth = mac ? 240.0 : self.maximumPrimaryColumnWidth;
+    if (mac) {
+      self.primaryBackgroundStyle = UISplitViewControllerBackgroundStyleSidebar;
+      self.displayModeButtonVisibility = UISplitViewControllerDisplayModeButtonVisibilityNever;
+    }
 
     XeniaSettingsHubViewController* hub =
         [[[XeniaSettingsHubViewController alloc] initWithAppContext:app_context
@@ -2970,20 +3190,19 @@ titleForFooterInSection:(NSInteger)section {
 
     UINavigationController* primary =
         [[[UINavigationController alloc] initWithRootViewController:hub] autorelease];
-    primary.navigationBar.prefersLargeTitles = YES;
-
-    UIViewController* detail = [hub makeInitialDetailController];
-    UINavigationController* secondary =
-        [[[UINavigationController alloc] initWithRootViewController:detail] autorelease];
-    secondary.navigationBar.prefersLargeTitles = NO;
+    primary.navigationBar.prefersLargeTitles = !mac;
 
     [self setViewController:primary forColumn:UISplitViewControllerColumnPrimary];
-    [self setViewController:secondary forColumn:UISplitViewControllerColumnSecondary];
+    UINavigationController* secondary =
+        [self showDetailController:[hub makeInitialDetailController]];
     // Settings is the app's own chrome: dark glass whatever the system appearance, on the one
-    // charcoal the other sheets use (see docs/ios_design_language.md).
-    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    primary.view.backgroundColor = [UIColor clearColor];  // The wash shows through.
-    secondary.view.backgroundColor = [UIColor clearColor];  // The wash shows through.
+    // charcoal the other sheets use (see docs/ios_design_language.md). A Mac's is System
+    // Settings' window: the system's appearance, the sidebar material and an opaque form.
+    if (!mac) {
+      self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+      primary.view.backgroundColor = [UIColor clearColor];    // The wash shows through.
+      secondary.view.backgroundColor = [UIColor clearColor];  // The wash shows through.
+    }
   }
   return self;
 }
@@ -2993,6 +3212,27 @@ titleForFooterInSection:(NSInteger)section {
   [dismissal_handler_ release];
   [action_handler_ release];
   [super dealloc];
+}
+
+// A category's page in the detail column, in a navigation controller of its own.
+- (UINavigationController*)showDetailController:(UIViewController*)controller {
+  UINavigationController* secondary =
+      [[[UINavigationController alloc] initWithRootViewController:controller] autorelease];
+  secondary.navigationBar.prefersLargeTitles = NO;
+  if (xe_host_is_mac()) {
+    // A Mac's sheet closes with Done at the bottom right of the page (Return, Esc); pages pushed
+    // in the column get it too.
+    XESetSheetClose(controller, hub_controller_, @selector(closeTapped:));
+  }
+  [self setViewController:secondary forColumn:UISplitViewControllerColumnSecondary];
+  return secondary;
+}
+
+- (UINavigationController*)detailNavigationController {
+  UIViewController* secondary = [self viewControllerForColumn:UISplitViewControllerColumnSecondary];
+  return [secondary isKindOfClass:[UINavigationController class]]
+             ? (UINavigationController*)secondary
+             : nil;
 }
 
 - (void)setDismissalHandler:(void (^)(void))dismissalHandler {
@@ -3024,10 +3264,7 @@ titleForFooterInSection:(NSInteger)section {
   hub_controller_.noGameRunning = noGameRunning;
   // The first detail page is made in init, before this is known, so make it again.
   if (!self.isViewLoaded) {
-    UINavigationController* secondary = [[[UINavigationController alloc]
-        initWithRootViewController:[hub_controller_ makeInitialDetailController]] autorelease];
-    secondary.navigationBar.prefersLargeTitles = NO;
-    [self setViewController:secondary forColumn:UISplitViewControllerColumnSecondary];
+    [self showDetailController:[hub_controller_ makeInitialDetailController]];
   }
 }
 
@@ -3045,10 +3282,7 @@ titleForFooterInSection:(NSInteger)section {
 
 - (void)settingsHubViewController:(XeniaSettingsHubViewController* __unused)hub
                didSelectController:(UIViewController*)controller {
-  UINavigationController* secondary =
-      [[[UINavigationController alloc] initWithRootViewController:controller] autorelease];
-  secondary.navigationBar.prefersLargeTitles = NO;
-  [self setViewController:secondary forColumn:UISplitViewControllerColumnSecondary];
+  [self showDetailController:controller];
 }
 
 @end

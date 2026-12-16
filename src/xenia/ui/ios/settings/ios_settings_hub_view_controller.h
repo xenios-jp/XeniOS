@@ -18,6 +18,14 @@ typedef void (^XeniaSettingsStatusHandler)(NSString* status_message);
 typedef NS_ENUM(NSInteger, XeniaSettingsInitialSection) {
   XeniaSettingsInitialSectionMain,
   XeniaSettingsInitialSectionProfile,
+  // A Mac's Settings sheet opened at one of its pages.
+  XeniaSettingsInitialSectionOnline,
+  XeniaSettingsInitialSectionLibrary,
+  XeniaSettingsInitialSectionSystemSoftware,
+  XeniaSettingsInitialSectionAppearance,
+  XeniaSettingsInitialSectionDiagnostics,
+  XeniaSettingsInitialSectionPrivacy,
+  XeniaSettingsInitialSectionAbout,
 };
 
 typedef NS_ENUM(NSInteger, XeniaSettingsHubAction) {

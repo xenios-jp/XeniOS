@@ -2809,8 +2809,9 @@ static bool XeJITUsable() {
     [unsafe_self handleSettingsHubAction:action];
   };
 
+  // iPad and Mac: sections and page side by side.
   const BOOL use_workspace =
-      UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPad &&
+      UI_USER_INTERFACE_IDIOM() != UIUserInterfaceIdiomPhone &&
       self.traitCollection.horizontalSizeClass != UIUserInterfaceSizeClassCompact;
 
   UIViewController* destination = nil;
@@ -2841,8 +2842,12 @@ static bool XeJITUsable() {
     destination = nav;
   }
 
+  // A Mac's Settings is a fixed 780 x 520 sheet on the Library window.
   XEConfigureDestinationControllerPresentation(
-      destination, self.view, use_workspace ? CGSizeMake(920.0, 760.0) : CGSizeMake(620.0, 760.0),
+      destination, self.view,
+      xe_host_is_mac()  ? CGSizeMake(780.0, 520.0)
+      : use_workspace ? CGSizeMake(920.0, 760.0)
+                      : CGSizeMake(620.0, 760.0),
       prevent_interactive_dismissal);
   destination.presentationController.delegate = self;
 

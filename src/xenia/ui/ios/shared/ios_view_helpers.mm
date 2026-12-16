@@ -99,6 +99,25 @@ void XEAddMacSheetKeys(UIViewController* view_controller) {
   }
 }
 
+// The close item of the page showing in |presented|: the top page of a navigation controller,
+// and for a split view (Settings) the detail column's, else the sidebar's.
+UIBarButtonItem* XEVisibleSheetCloseItem(UIViewController* presented) {
+  if ([presented isKindOfClass:[UISplitViewController class]]) {
+    UISplitViewController* split = (UISplitViewController*)presented;
+    return XEVisibleSheetCloseItem(
+               [split viewControllerForColumn:UISplitViewControllerColumnSecondary])
+               ?: XEVisibleSheetCloseItem(
+                      [split viewControllerForColumn:UISplitViewControllerColumnPrimary]);
+  }
+  if ([presented isKindOfClass:[UINavigationController class]]) {
+    UINavigationController* navigation = (UINavigationController*)presented;
+    // A pushed page gets the root's item when it appears.
+    return XESheetCloseItem(navigation.topViewController)
+               ?: XESheetCloseItem(navigation.viewControllers.firstObject);
+  }
+  return presented ? XESheetCloseItem(presented) : nil;
+}
+
 }  // namespace
 
 @implementation UIViewController (XESheetKeys)
@@ -125,11 +144,26 @@ void XEAddMacSheetKeys(UIViewController* view_controller) {
 }
 
 - (void)xe_closeSheetCommand:(UIKeyCommand*)__unused command {
+  // A sheet that can't be swiped away (Settings) closes through its page's own Done, which saves
+  // what it has to first.
+  UIViewController* presented = self;
+  while (presented.parentViewController) {
+    presented = presented.parentViewController;
+  }
+  if (presented.modalInPresentation || self.modalInPresentation) {
+    UIBarButtonItem* close = XEVisibleSheetCloseItem(presented);
+    if (close.enabled && close.target && close.action) {
+      [[UIApplication sharedApplication] sendAction:close.action
+                                                 to:close.target
+                                               from:close
+                                           forEvent:nil];
+    }
+    return;
+  }
   UIPresentationController* presentation = self.presentationController;
   id<UIAdaptivePresentationControllerDelegate> delegate = presentation.delegate;
-  if (self.modalInPresentation ||
-      ([delegate respondsToSelector:@selector(presentationControllerShouldDismiss:)] &&
-       ![delegate presentationControllerShouldDismiss:presentation])) {
+  if ([delegate respondsToSelector:@selector(presentationControllerShouldDismiss:)] &&
+      ![delegate presentationControllerShouldDismiss:presentation]) {
     return;
   }
   if ([delegate respondsToSelector:@selector(presentationControllerWillDismiss:)]) {

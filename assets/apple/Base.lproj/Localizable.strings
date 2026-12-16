@@ -510,7 +510,8 @@
 /* game page: under Updates & Add-ons */
 "Add from Files…" = "Add from Files…";
 
-/* Action sheet button: links a folder of games (Mac) */
+/* Action sheet button: links a folder of games (Mac)
+   settings hub view controller: title (Mac) */
 "Add Game Folder…" = "Add Game Folder…";
 
 /* launcher overlay view: user-visible text */
@@ -1113,6 +1114,9 @@
 
 /* settings hub view controller: title */
 "Clear This Game's Shaders" = "Clear This Game's Shaders";
+
+/* config view controller: accessibility hint (Mac) */
+"Click to edit. " = "Click to edit. ";
 
 /* Online panel: confirm leaving the party (Mac) */
 "Click to Leave" = "Click to Leave";
@@ -1802,7 +1806,8 @@
 "Devices" = "Devices";
 
 /* Pause menu row
-   settings hub view controller: title */
+   settings hub view controller: title
+   settings privacy: group of Share Diagnostics (Mac) */
 "Diagnostics" = "Diagnostics";
 
 /* Slider label in the touch analog tuning screen */
@@ -2327,6 +2332,9 @@
 /* Alert message: the game file is gone */
 "Game file is no longer available." = "Game file is no longer available.";
 
+/* settings hub view controller: title (Mac) */
+"Game Folders" = "Game Folders";
+
 /* Alert title: the game is not stopping */
 "Game Isn't Responding" = "Game Isn't Responding";
 
@@ -2440,6 +2448,12 @@
 
 /* settings hub view controller: title */
 "Games · Play games from Files, USB drives or network shares without copying them." = "Games · Play games from Files, USB drives or network shares without copying them.";
+
+/* settings hub view controller: title (Mac) */
+"Games · Play the games in a folder, drive or network share where they are." = "Games · Play the games in a folder, drive or network share where they are.";
+
+/* settings hub view controller: title (Mac) */
+"Games · The folders XeniOS plays games from." = "Games · The folders XeniOS plays games from.";
 
 /* Profile page: button */
 "Get a Gamertag" = "Get a Gamertag";
@@ -2725,6 +2739,9 @@
 
 /* system software view controller: title */
 "Installing the Xbox Emulator" = "Installing the Xbox Emulator";
+
+/* settings privacy: group of the Online Features switch (Mac) */
+"Internet" = "Internet";
 
 /* game content view controller: title */
 "Invalid Package" = "Invalid Package";
@@ -4046,6 +4063,9 @@
 /* Launch screen button: start the game while shaders keep being prepared */
 "Play Now" = "Play Now";
 
+/* settings hub view controller: title (Mac) */
+"Play the games in a folder, drive or network share where they are." = "Play the games in a folder, drive or network share where they are.";
+
 /* Online panel section */
 "Play together" = "Play together";
 
@@ -4582,6 +4602,9 @@
 
 /* Layout library row detail: layout the user saved */
 "Saved local copy" = "Saved local copy";
+
+/* settings hub view controller: account card (Mac sidebar) */
+"Saves and achievements" = "Saves and achievements";
 
 /* profile view controller: add menu detail */
 "Saves and achievements from a Copy Profile file." = "Saves and achievements from a Copy Profile file.";
@@ -5238,7 +5261,8 @@
 /* In-game menu: System Link card */
 "System Link · Turned Away" = "System Link · Turned Away";
 
-/* storage: kind; the Xbox 360 system software
+/* settings hub view controller: title (Mac)
+   storage: kind; the Xbox 360 system software
    system software view controller: title */
 "System Software" = "System Software";
 
@@ -5401,6 +5425,9 @@
 
 /* system software view controller: install error */
 "The files couldn't be copied. Check that there is room on this device and try again. What was installed before is unchanged." = "The files couldn't be copied. Check that there is room on this device and try again. What was installed before is unchanged.";
+
+/* settings hub view controller: title (Mac) */
+"The folders XeniOS plays games from." = "The folders XeniOS plays games from.";
 
 /* Delete game: alert message */
 "The game couldn’t be removed." = "The game couldn’t be removed.";
