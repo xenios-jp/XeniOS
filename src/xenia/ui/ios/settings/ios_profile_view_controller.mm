@@ -10,13 +10,18 @@
 #import "xenia/ui/ios/shared/ios_network_status.h"
 #import "xenia/ui/ios/settings/ios_profile_view_controller.h"
 
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
 #include <vector>
 
 #import "xenia/ui/ios/settings/ios_gamer_picture_view_controller.h"
 #import "xenia/ui/ios/settings/ios_live_account_view_controllers.h"
+#import "xenia/ui/ios/settings/ios_profile_import.h"
 #import "xenia/ui/ios/shared/ios_glass_card.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_live_account.h"
 #import "xenia/ui/ios/shared/ios_live_account_real.h"
+#import "xenia/ui/ios/shared/ios_online_features.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
@@ -215,6 +220,23 @@ static UIImage* PlaceholderAvatarImage(CGFloat diameter, UIColor* color) {
 
 @end
 
+// The ways to add a profile: a new gamertag, the account signed in on another device (a code or
+// an approval from it), or a profile file made there with Copy Profile….
+typedef NS_ENUM(NSInteger, XEAddProfileChoice) {
+  XEAddProfileChoiceNew,
+  XEAddProfileChoiceSignIn,
+  XEAddProfileChoiceImport,
+};
+
+// The profile file type (Info.plist's exported jp.xenios.xenios.profile, *.xeniosprofile).
+static UTType* ProfileFileType(void) {
+  return [UTType typeWithIdentifier:@"jp.xenios.xenios.profile"]
+             ?: [UTType typeWithFilenameExtension:@"xeniosprofile"];
+}
+
+@interface XeniaProfileViewController () <UIDocumentPickerDelegate>
+@end
+
 @implementation XeniaProfileViewController {
   xe::ui::IOSWindowedAppContext* app_context_;
   IOSProfileStatusHandler on_status_;
@@ -253,27 +275,11 @@ static UIImage* PlaceholderAvatarImage(CGFloat diameter, UIColor* color) {
   if (shows_dismiss_button_) {
     XESetSheetClose(self, self, @selector(doneTapped:));
   }
-  // + adds a profile, just before ✕: a new one, or (online) one signed in with a gamertag.
+  // + adds a profile, just before ✕: a new one, the account from another device, or a file.
   UIBarButtonItem* add = nil;
-  if (xe_ios_live_account_ui_enabled()) {
-    __unsafe_unretained XeniaProfileViewController* unsafe_self = self;
-    UIMenu* menu = [UIMenu menuWithChildren:@[
-      [UIAction actionWithTitle:NSLocalizedString(@"New Profile", @"profile view controller: menu")
-                          image:[UIImage systemImageNamed:@"person.badge.plus"]
-                     identifier:nil
-                        handler:^(__unused UIAction* action) {
-                          [unsafe_self presentCreateProfileAlert];
-                        }],
-      [UIAction actionWithTitle:NSLocalizedString(@"I Have a Gamertag",
-                                                  @"profile view controller: menu")
-                          image:[UIImage systemImageNamed:@"qrcode.viewfinder"]
-                     identifier:nil
-                        handler:^(__unused UIAction* action) {
-                          xe_ios_present_sign_in(unsafe_self, nil);
-                        }],
-    ]];
+  if ([self addChoices].count > 1) {
     add = [[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"plus"]
-                                             menu:menu] autorelease];
+                                             menu:[self addProfileMenu]] autorelease];
   } else {
     add = [[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"plus"]
                                             style:UIBarButtonItemStylePlain
@@ -290,6 +296,178 @@ static UIImage* PlaceholderAvatarImage(CGFloat diameter, UIColor* color) {
 
 - (void)addTapped:(id __unused)sender {
   [self presentCreateProfileAlert];
+}
+
+#pragma mark - Adding a profile
+
+- (NSArray<NSNumber*>*)addChoices {
+  // Signing in and profile files go through the account service; a build without it can only
+  // make a new profile.
+  if (!xe_ios_live_account_ui_enabled()) {
+    return @[ @(XEAddProfileChoiceNew) ];
+  }
+  return @[ @(XEAddProfileChoiceNew), @(XEAddProfileChoiceSignIn), @(XEAddProfileChoiceImport) ];
+}
+
+- (NSString*)titleForAddChoice:(XEAddProfileChoice)choice {
+  // On a Mac, menu items that open a sheet or a panel end in an ellipsis.
+  const BOOL mac = xe_host_is_mac();
+  switch (choice) {
+    case XEAddProfileChoiceNew:
+      return mac ? NSLocalizedString(@"New Profile…", @"profile view controller: add menu (Mac)")
+                 : NSLocalizedString(@"New Profile", @"profile view controller: menu");
+    case XEAddProfileChoiceSignIn:
+      return mac ? NSLocalizedString(@"Sign In From Another Device…",
+                                     @"profile view controller: add menu (Mac)")
+                 : NSLocalizedString(@"Sign In From Another Device",
+                                     @"profile view controller: menu; signs in to the account "
+                                     @"a profile has on another device");
+    case XEAddProfileChoiceImport:
+      return mac ? NSLocalizedString(@"Import Profile File…",
+                                     @"profile view controller: add menu (Mac)")
+                 : NSLocalizedString(@"Import Profile File", @"profile view controller: menu");
+  }
+  return nil;
+}
+
+// A line under each choice in the iPhone and iPad menu.
+- (NSString*)detailForAddChoice:(XEAddProfileChoice)choice {
+  switch (choice) {
+    case XEAddProfileChoiceNew:
+      return NSLocalizedString(@"A new gamertag on this device.",
+                               @"profile view controller: add menu detail");
+    case XEAddProfileChoiceSignIn:
+      // Signing in goes online: say so before the tap, which asks to turn it on.
+      return xe_ios_online_features_enabled()
+                 ? NSLocalizedString(@"Your gamertag and friends, with a code from it.",
+                                     @"profile view controller: add menu detail")
+                 : NSLocalizedString(@"Your gamertag and friends. Needs Online Features.",
+                                     @"profile view controller: add menu detail, Online "
+                                     @"Features off");
+    case XEAddProfileChoiceImport:
+      return NSLocalizedString(@"Saves and achievements from a Copy Profile file.",
+                               @"profile view controller: add menu detail");
+  }
+  return nil;
+}
+
+- (NSString*)symbolForAddChoice:(XEAddProfileChoice)choice {
+  switch (choice) {
+    case XEAddProfileChoiceNew:
+      return @"person.badge.plus";
+    case XEAddProfileChoiceSignIn:
+      return @"qrcode.viewfinder";
+    case XEAddProfileChoiceImport:
+      return @"square.and.arrow.down";
+  }
+  return nil;
+}
+
+- (void)performAddChoice:(XEAddProfileChoice)choice {
+  switch (choice) {
+    case XEAddProfileChoiceNew:
+      [self presentCreateProfileAlert];
+      break;
+    case XEAddProfileChoiceSignIn:
+      // Asks to turn on Online Features first when they are off.
+      xe_ios_present_sign_in(self, nil);
+      break;
+    case XEAddProfileChoiceImport:
+      [self presentProfileFilePicker];
+      break;
+  }
+}
+
+- (UIMenu*)addProfileMenu {
+  __unsafe_unretained XeniaProfileViewController* unsafe_self = self;
+  NSMutableArray<UIMenuElement*>* items = [NSMutableArray array];
+  for (NSNumber* number in [self addChoices]) {
+    const XEAddProfileChoice choice = (XEAddProfileChoice)number.integerValue;
+    UIAction* action =
+        [UIAction actionWithTitle:[self titleForAddChoice:choice]
+                            image:[UIImage systemImageNamed:[self symbolForAddChoice:choice]]
+                       identifier:nil
+                          handler:^(__unused UIAction* a) {
+                            [unsafe_self performAddChoice:choice];
+                          }];
+    if (!xe_host_is_mac()) {
+      action.subtitle = [self detailForAddChoice:choice];
+    }
+    [items addObject:action];
+  }
+  return [UIMenu menuWithChildren:items];
+}
+
+// The empty page's Add Profile button: the same choices, as a sheet from the button.
+- (void)presentAddProfileChoicesFrom:(UIView*)source {
+  NSArray<NSNumber*>* choices = [self addChoices];
+  if (choices.count < 2) {
+    [self presentCreateProfileAlert];
+    return;
+  }
+  UIAlertController* sheet = [UIAlertController
+      alertControllerWithTitle:NSLocalizedString(@"Add a Profile",
+                                                 @"profile view controller: choices title")
+                       message:nil
+                preferredStyle:UIAlertControllerStyleActionSheet];
+  __unsafe_unretained XeniaProfileViewController* unsafe_self = self;
+  for (NSNumber* number in choices) {
+    const XEAddProfileChoice choice = (XEAddProfileChoice)number.integerValue;
+    [sheet addAction:[UIAlertAction actionWithTitle:[self titleForAddChoice:choice]
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(__unused UIAlertAction* action) {
+                                              [unsafe_self performAddChoice:choice];
+                                            }]];
+  }
+  [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedString(
+                                                      @"Cancel", @"profile view controller: button")
+                                            style:UIAlertActionStyleCancel
+                                          handler:nil]];
+  UIView* anchor = source ?: self.view;
+  sheet.popoverPresentationController.sourceView = anchor;
+  sheet.popoverPresentationController.sourceRect = anchor.bounds;
+  [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)presentProfileFilePicker {
+  UIDocumentPickerViewController* picker =
+      [[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ ProfileFileType() ]
+                                                                   asCopy:NO] autorelease];
+  picker.delegate = self;
+  picker.allowsMultipleSelection = NO;
+  [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController* __unused)controller
+    didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
+  NSURL* url = urls.firstObject;
+  if (url) {
+    [self importProfileFileWhenPickerGone:url attempts:30];
+  }
+}
+
+// Asks first (what the file holds, new profile or this one), then imports; the list reloads
+// when the account service says the profiles changed. The confirmation is presented once the
+// picker has gone: presented over a picker that then dismisses itself, it would be taken along.
+- (void)importProfileFileWhenPickerGone:(NSURL*)url attempts:(int)attempts {
+  UIViewController* top = self.navigationController ?: self;
+  while (top.presentingViewController) {
+    top = top.presentingViewController;
+  }
+  BOOL picker_up = NO;
+  for (UIViewController* p = top.presentedViewController; p; p = p.presentedViewController) {
+    picker_up |= [p isKindOfClass:[UIDocumentPickerViewController class]];
+  }
+  if (picker_up && attempts > 0) {
+    [url retain];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 10), dispatch_get_main_queue(),
+                   ^{
+                     [self importProfileFileWhenPickerGone:url attempts:attempts - 1];
+                     [url release];
+                   });
+    return;
+  }
+  xe_ios_profile_import_handle_url(url, self);
 }
 
 - (void)scheduleProfileServicesReload {
@@ -395,10 +573,11 @@ static UIImage* PlaceholderAvatarImage(CGFloat diameter, UIColor* color) {
       };
   config.button = button;
   __unsafe_unretained XeniaProfileViewController* unsafe_self = self;
-  config.buttonProperties.primaryAction =
-      [UIAction actionWithHandler:^(__unused UIAction* action) {
-        [unsafe_self presentCreateProfileAlert];
-      }];
+  config.buttonProperties.primaryAction = [UIAction actionWithHandler:^(UIAction* action) {
+    [unsafe_self presentAddProfileChoicesFrom:[action.sender isKindOfClass:[UIView class]]
+                                                  ? (UIView*)action.sender
+                                                  : nil];
+  }];
   self.contentUnavailableConfiguration = config;
 }
 

@@ -395,6 +395,9 @@
 /* Friends: the name of a game the library doesn't have */
 "a game that isn't in your library" = "a game that isn't in your library";
 
+/* profile view controller: add menu detail */
+"A new gamertag on this device." = "A new gamertag on this device.";
+
 /* Fallback version text in the update notice */
 "a new version" = "a new version";
 
@@ -480,7 +483,8 @@
 /* settings hub view controller: title */
 "Add a layout from Files." = "Add a layout from Files.";
 
-/* settings hub view controller: account card */
+/* profile view controller: choices title
+   settings hub view controller: account card */
 "Add a Profile" = "Add a Profile";
 
 /* VoiceOver label of the add control button */
@@ -914,6 +918,7 @@
    Online panel: leave search
    Profile import: confirm button
    Profile page: alert button
+   profile view controller: button
    Remove friend alert button
    Share saves: alert button
    storage: alert button
@@ -2495,9 +2500,6 @@
 /* Slider label in the touch analog tuning screen */
 "Horizontal Sensitivity" = "Horizontal Sensitivity";
 
-/* profile view controller: menu */
-"I Have a Gamertag" = "I Have a Gamertag";
-
 /* Subtitle of the Stretch screen mode */
 "Ignore aspect ratio" = "Ignore aspect ratio";
 
@@ -2551,6 +2553,12 @@
 
 /* JIT sheet: primary button before a pairing file is imported */
 "Import Pairing File" = "Import Pairing File";
+
+/* profile view controller: menu */
+"Import Profile File" = "Import Profile File";
+
+/* profile view controller: add menu (Mac) */
+"Import Profile File…" = "Import Profile File…";
 
 /* JIT sheet: built-in step 1 */
 "Import this device's pairing file. You do this once." = "Import this device's pairing file. You do this once.";
@@ -3263,6 +3271,9 @@
 /* new profile sheet: title
    profile view controller: menu */
 "New Profile" = "New Profile";
+
+/* profile view controller: add menu (Mac) */
+"New Profile…" = "New Profile…";
 
 /* Alert message; %s is the log file name */
 "No %s file exists yet." = "No %s file exists yet.";
@@ -4525,6 +4536,9 @@
 /* Layout library row detail: layout the user saved */
 "Saved local copy" = "Saved local copy";
 
+/* profile view controller: add menu detail */
+"Saves and achievements from a Copy Profile file." = "Saves and achievements from a Copy Profile file.";
+
 /* storage: kind */
 "Saves and Profiles" = "Saves and Profiles";
 
@@ -4845,6 +4859,12 @@
    Sign in sheet title
    Sign in sheet: button */
 "Sign In" = "Sign In";
+
+/* profile view controller: menu; signs in to the account a profile has on another device */
+"Sign In From Another Device" = "Sign In From Another Device";
+
+/* profile view controller: add menu (Mac) */
+"Sign In From Another Device…" = "Sign In From Another Device…";
 
 /* Friends action: take the account back from the other device
    Signed in elsewhere: take the account back on this device */
@@ -6330,6 +6350,12 @@
 
 /* Online panel: QR code */
 "Your friend QR code" = "Your friend QR code";
+
+/* profile view controller: add menu detail */
+"Your gamertag and friends, with a code from it." = "Your gamertag and friends, with a code from it.";
+
+/* profile view controller: add menu detail, Online Features off */
+"Your gamertag and friends. Needs Online Features." = "Your gamertag and friends. Needs Online Features.";
 
 /* Public Games: offline state */
 "Your games still work offline." = "Your games still work offline.";
