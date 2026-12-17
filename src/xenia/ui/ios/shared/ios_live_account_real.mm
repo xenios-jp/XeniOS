@@ -1395,8 +1395,6 @@ NSArray* TakeWaiters(NSMutableArray* list) {
   export_options.saves = options.saves;
   export_options.achievements = options.achievements;
   export_options.settings = options.settings;
-  // Per-game settings (options.gameSettings) are host config, tuned for each device, and
-  // don't go in the file.
   NSDictionary* info = NSBundle.mainBundle.infoDictionary;
   export_options.app = ToStd([NSString stringWithFormat:@"XeniOS %@ (%@)",
                                                         info[@"CFBundleShortVersionString"] ?: @"",

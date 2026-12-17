@@ -2109,8 +2109,6 @@ UIView* AttentionAccessory() {
   }
   _options = [[XeniaLiveExportOptions alloc] init];
   _options.saves = _options.achievements = _options.settings = YES;
-  // Graphics and patches are tuned to each device: off unless asked for.
-  _options.gameSettings = NO;
   _sizes = [@[ @"", @"", @"" ] retain];
   __unsafe_unretained XECopyProfileForm* unsafe_self = self;
   [xe_ios_live_account_service()
@@ -2141,7 +2139,7 @@ UIView* AttentionAccessory() {
 }
 
 - (BOOL)anything {
-  return _options.saves || _options.achievements || _options.settings || _options.gameSettings;
+  return _options.saves || _options.achievements || _options.settings;
 }
 
 // The destinations, enabled while there is something to copy and no copy is running.
@@ -2174,7 +2172,7 @@ UIView* AttentionAccessory() {
 }
 
 - (NSInteger)tableView:(UITableView* __unused)tableView numberOfRowsInSection:(NSInteger)section {
-  return section == 0 ? 4 : 2;
+  return section == 0 ? 3 : 2;
 }
 
 // Two plain section headers, What and To, lined up with each other.
@@ -2231,7 +2229,6 @@ UIView* AttentionAccessory() {
     @[ NSLocalizedString(@"Achievements", @"Copy profile sheet: switch"), @"trophy" ],
     @[ NSLocalizedString(@"Controls and Profile Settings", @"Copy profile sheet: switch"),
        @"gamecontroller" ],
-    @[ NSLocalizedString(@"Game Settings", @"Copy profile sheet: switch"), @"slider.horizontal.3" ],
   ];
   const NSUInteger index = (NSUInteger)indexPath.row;
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
@@ -2240,20 +2237,14 @@ UIView* AttentionAccessory() {
   UIListContentConfiguration* content =
       xe_style_list_content([UIListContentConfiguration subtitleCellConfiguration]);
   content.text = rows[index][0];
-  if (index < 3) {
-    content.secondaryText = _sizes[index].length ? _sizes[index] : nil;
-  } else {
-    content.secondaryText =
-        NSLocalizedString(@"Tuned for each device", @"Copy profile sheet: switch detail");
-  }
+  content.secondaryText = _sizes[index].length ? _sizes[index] : nil;
   content.secondaryTextProperties.color = [XeniaTheme textSecondary];
   content.image = Glyph(rows[index][1]);
   cell.contentConfiguration = content;
   UISwitch* toggle = xe_make_switch();
   toggle.on = index == 0   ? _options.saves
               : index == 1 ? _options.achievements
-              : index == 2 ? _options.settings
-                           : _options.gameSettings;
+                           : _options.settings;
   toggle.onTintColor = [XeniaTheme accent];
   toggle.tag = (NSInteger)index;
   toggle.accessibilityLabel = rows[index][0];
@@ -2270,11 +2261,8 @@ UIView* AttentionAccessory() {
     case 1:
       _options.achievements = toggle.on;
       break;
-    case 2:
-      _options.settings = toggle.on;
-      break;
     default:
-      _options.gameSettings = toggle.on;
+      _options.settings = toggle.on;
       break;
   }
   if (xe_host_is_mac()) {

@@ -2467,8 +2467,7 @@
 /* Copy profile sheet: switch */
 "Game Saves" = "Game Saves";
 
-/* Copy profile sheet: switch
-   game page: button */
+/* game page: button */
 "Game Settings" = "Game Settings";
 
 /* Alert title: result of resetting game settings
@@ -6165,9 +6164,6 @@
 /* Row title in the touch control edit panel
    VoiceOver label of a touch control edit button */
 "Tune response" = "Tune response";
-
-/* Copy profile sheet: switch detail */
-"Tuned for each device" = "Tuned for each device";
 
 /* Alert button: disables online features */
 "Turn Off" = "Turn Off";
