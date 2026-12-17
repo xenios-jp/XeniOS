@@ -473,7 +473,7 @@ void RunDebugTriggers() {
       @"This is off unless you turn it on.\n\n"
       @"If you share, XeniOS sends a report when the app or a game crashes (where it stopped and "
       @"the system's description of the crash) and a summary of each play session: the game's "
-      @"title ID, your device model, the iOS and XeniOS versions, performance figures (frame "
+      @"title ID, your device model, the system and XeniOS versions, performance figures (frame "
       @"rate, load time, shader compiles, GPU errors, temperature, Low Power Mode, memory use), "
       @"the settings you changed, and any patch that could not be applied (its name, the game's "
       @"version and why). Every 5 minutes of play it also times how long one frame takes to "
