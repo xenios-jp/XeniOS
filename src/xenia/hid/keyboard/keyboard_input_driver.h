@@ -11,10 +11,13 @@
 #define XENIA_HID_KEYBOARD_KEYBOARD_INPUT_DRIVER_H_
 
 #include <queue>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "xenia/base/mutex.h"
+#include "xenia/base/platform.h"
 #include "xenia/hid/input_driver.h"
 #include "xenia/ui/virtual_key.h"
 
@@ -22,16 +25,11 @@ namespace xe {
 namespace hid {
 namespace keyboard {
 
-// Whether the input_script asked for a screenshot since the last call.
-bool TakeScriptScreenshotRequest();
-// A BURST N command from input_script: how many shown frames to save, else 0.
-uint32_t TakeScriptBurstRequest();
-// Whether the script has asked for a GPU trace.
-bool TakeScriptTraceRequest();
-// A WINDOW W H command from input_script, if one is pending.
-bool TakeScriptWindowSizeRequest(uint32_t* width, uint32_t* height);
-// A PICTURE command from input_script, if one is pending, else empty.
-std::string TakeScriptPictureSizeRequest();
+#if !XE_PLATFORM_IOS
+// The input_script's commands for the desktop app since the last call, in
+// order: SCREENSHOT, TRACE, BURST N, WINDOW W H and PICTURE SIZE.
+std::vector<std::string> TakeScriptRequests();
+#endif
 
 // How far the input_script file has been read, in bytes.
 int64_t ScriptReadOffset();

@@ -4344,32 +4344,35 @@ void EmulatorWindow::PollGamepads() {
         }
       }  // Lock is released here when input_lock goes out of scope
 
-      if (hid::keyboard::TakeScriptScreenshotRequest()) {
-        app_context_.CallInUIThread([this]() { TakeScreenshot(true); });
-      }
-      if (hid::keyboard::TakeScriptTraceRequest()) {
-        emulator_->graphics_system()->RequestFrameTrace();
-      }
-      if (uint32_t count = hid::keyboard::TakeScriptBurstRequest()) {
-        std::thread([this, count]() { CaptureScriptBurst(count); }).detach();
-      }
-      if (uint32_t width, height;
-          hid::keyboard::TakeScriptWindowSizeRequest(&width, &height)) {
-        app_context_.CallInUIThread([this, width, height]() {
-          if (auto* wx_window = dynamic_cast<ui::WxWindow*>(window_.get())) {
-            wx_window->frame()->SetClientSize(wxSize(int(width), int(height)));
+      for (const std::string& request : hid::keyboard::TakeScriptRequests()) {
+        uint32_t width = 0, height = 0;
+        if (request == "SCREENSHOT") {
+          app_context_.CallInUIThread([this]() { TakeScreenshot(true); });
+        } else if (request == "TRACE") {
+          emulator_->graphics_system()->RequestFrameTrace();
+        } else if (request.starts_with("BURST ")) {
+          if (uint32_t count = uint32_t(std::atoi(request.c_str() + 6))) {
+            std::thread([this, count]() {
+              CaptureScriptBurst(count);
+            }).detach();
           }
-        });
-      }
-
-      if (std::string size = hid::keyboard::TakeScriptPictureSizeRequest();
-          !size.empty()) {
-        app_context_.CallInUIThread([this, size]() {
-          cvars::screen_fill_detail = size;
-          if (auto* patcher = emulator_->patcher()) {
-            patcher->UpdatePictureSize();
-          }
-        });
+        } else if (request.starts_with("PICTURE ")) {
+          app_context_.CallInUIThread([this, size = request.substr(8)]() {
+            cvars::screen_fill_detail = size;
+            if (auto* patcher = emulator_->patcher()) {
+              patcher->UpdatePictureSize();
+            }
+          });
+        } else if (std::sscanf(request.c_str(), "WINDOW %u %u", &width,
+                               &height) == 2 &&
+                   width && height) {
+          app_context_.CallInUIThread([this, width, height]() {
+            if (auto* wx_window = dynamic_cast<ui::WxWindow*>(window_.get())) {
+              wx_window->frame()->SetClientSize(
+                  wxSize(int(width), int(height)));
+            }
+          });
+        }
       }
 
       // Process input without holding the lock

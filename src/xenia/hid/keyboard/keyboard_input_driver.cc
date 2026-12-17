@@ -313,16 +313,10 @@ bool PopScriptedKeystroke(X_INPUT_KEYSTROKE* out_keystroke) {
   return true;
 }
 
-std::atomic<bool> script_screenshot_requested{false};
-// WINDOW W H: width << 32 | height, 0 when none is pending.
-std::atomic<uint64_t> script_window_size_requested{0};
-// PICTURE SIZE: high, medium or original, empty when none is pending.
-std::mutex script_picture_size_mutex;
-std::string script_picture_size_requested;
-// BURST N: the frames around the next change of screen ratio are to be saved
-// (three before, N after), 0 when none is pending.
-std::atomic<uint32_t> script_burst_requested{0};
-std::atomic<bool> script_trace_requested{false};
+#if !XE_PLATFORM_IOS
+std::mutex script_requests_mutex;
+std::vector<std::string> script_requests;
+#endif
 
 // Sticks and triggers the input_script file holds right now. They don't hold
 // up the commands after them.
@@ -424,36 +418,16 @@ uint16_t ScriptedButtons() {
       {"LB", X_INPUT_GAMEPAD_LEFT_SHOULDER, VK::kXInputPadLShoulder},
       {"RB", X_INPUT_GAMEPAD_RIGHT_SHOULDER, VK::kXInputPadRShoulder},
   };
-  if (command == "SCREENSHOT") {
-    script_screenshot_requested = true;
-    XELOGI("input_script: SCREENSHOT");
-    return 0;
-  }
-  if (command == "TRACE") {
-    script_trace_requested = true;
-    XELOGI("input_script: TRACE");
-    return 0;
-  }
-  if (command.rfind("BURST ", 0) == 0) {
-    script_burst_requested = uint32_t(std::atoi(command.c_str() + 6));
+#if !XE_PLATFORM_IOS
+  if (command == "SCREENSHOT" || command == "TRACE" ||
+      command.starts_with("BURST ") || command.starts_with("WINDOW ") ||
+      command.starts_with("PICTURE ")) {
+    std::lock_guard lock(script_requests_mutex);
+    script_requests.push_back(command);
     XELOGI("input_script: {}", command);
     return 0;
   }
-  if (command.rfind("WINDOW ", 0) == 0) {
-    unsigned width = 0, height = 0;
-    if (std::sscanf(command.c_str() + 7, "%u %u", &width, &height) == 2 &&
-        width && height) {
-      script_window_size_requested = uint64_t(width) << 32 | height;
-      XELOGI("input_script: WINDOW {} {}", width, height);
-    }
-    return 0;
-  }
-  if (command.rfind("PICTURE ", 0) == 0) {
-    std::lock_guard picture_lock(script_picture_size_mutex);
-    script_picture_size_requested = command.substr(8);
-    XELOGI("input_script: {}", command);
-    return 0;
-  }
+#endif
   if (command.rfind("WAIT ", 0) == 0) {
     until = now + std::chrono::milliseconds(std::atoi(command.c_str() + 5));
     return 0;
@@ -519,28 +493,12 @@ uint16_t ScriptedButtons() {
 
 int64_t ScriptReadOffset() { return std::max<int64_t>(script_read.load(), 0); }
 
-bool TakeScriptScreenshotRequest() {
-  return script_screenshot_requested.exchange(false);
+#if !XE_PLATFORM_IOS
+std::vector<std::string> TakeScriptRequests() {
+  std::lock_guard lock(script_requests_mutex);
+  return std::exchange(script_requests, {});
 }
-
-uint32_t TakeScriptBurstRequest() { return script_burst_requested.exchange(0); }
-
-bool TakeScriptTraceRequest() { return script_trace_requested.exchange(false); }
-
-bool TakeScriptWindowSizeRequest(uint32_t* width, uint32_t* height) {
-  const uint64_t size = script_window_size_requested.exchange(0);
-  if (!size) {
-    return false;
-  }
-  *width = uint32_t(size >> 32);
-  *height = uint32_t(size);
-  return true;
-}
-
-std::string TakeScriptPictureSizeRequest() {
-  std::lock_guard lock(script_picture_size_mutex);
-  return std::exchange(script_picture_size_requested, {});
-}
+#endif
 
 X_RESULT KeyboardInputDriver::GetState(uint32_t user_index,
                                        X_INPUT_STATE* out_state) {
