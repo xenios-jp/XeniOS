@@ -194,6 +194,8 @@ class SystemLink {
 
   // This console's XNADDR.
   const secure::Address& identity() const { return identity_; }
+  // Its XNADDR while logged on to Live, with the online fields filled in.
+  const secure::Address& online_identity() const { return online_identity_; }
   static uint64_t MachineId(const secure::Address& address);
 
   static void CreateKey(KeyId& id, Key& key, bool cross_platform);
@@ -259,6 +261,7 @@ class SystemLink {
   class Stream;
 
   secure::Address identity_{};
+  secure::Address online_identity_{};
   // Shared with the bound ports and streams, which can outlive this.
   std::shared_ptr<State> state_;
 };

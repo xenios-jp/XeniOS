@@ -94,6 +94,10 @@ std::unique_ptr<net::SystemLink> CreateSystemLink(KernelState* kernel_state,
 // or could not start, then the title gets no System Link at all.
 std::shared_ptr<net::SystemLink> GetSystemLink(KernelState* kernel_state);
 
+// The XNADDR XNetGetTitleXnAddr gives: the online one while a user is signed in
+// to Live, as titles reading XNET_GET_XNADDR_ONLINE expect inaOnline set.
+const net::secure::Address& TitleXnAddr(const net::SystemLink& link);
+
 // Hands a title with its own network stack, such as the original Xbox
 // emulator, the raw Ethernet frames that arrive on the System Link LAN.
 class EthernetIntercept {

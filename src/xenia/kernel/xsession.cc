@@ -247,7 +247,9 @@ X_RESULT XSession::Create(uint32_t flags, uint32_t user_index,
         info->session_id, info->key_exchange_key,
         link ? link->cross_platform()
              : xam::CrossPlatformSystemLink(kernel_state_));
-    info->host_address = link ? link->identity() : net::secure::Address{};
+    // The address XNetGetTitleXnAddr gives.
+    info->host_address =
+        link ? xam::TitleXnAddr(*link) : net::secure::Address{};
   } else if (!peer_network) {
     *info = {};
   }

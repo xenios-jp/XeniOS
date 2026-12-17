@@ -1036,6 +1036,31 @@ TEST_CASE("System Link maps the XNADDRs of one machine to one address",
   CHECK(pair.a->Map(unnamed, pair.id, again) == kWsaInvalid);
 }
 
+TEST_CASE("System Link names itself online by its XNADDR with inaOnline set",
+          "[net][system_link]") {
+  Pair pair;
+  const auto& offline = pair.b->identity();
+  const auto& online = pair.b->online_identity();
+  // inaOnline repeats ina, wPortOnline is 3074, abOnline holds the machine id.
+  CHECK(std::equal(online.begin() + 4, online.begin() + 8, offline.begin()));
+  CHECK(online[8] == 0x0C);
+  CHECK(online[9] == 0x02);
+  CHECK(std::equal(online.begin() + 10, online.begin() + 16,
+                   offline.begin() + 10));
+  uint64_t machine_id = 0;
+  for (size_t i = 0; i < 8; ++i) {
+    machine_id |= uint64_t(online[24 + i]) << (8 * i);
+  }
+  CHECK(machine_id == SystemLink::MachineId(offline));
+  // Both name one machine.
+  uint32_t address, again;
+  REQUIRE(pair.a->Map(offline, pair.id, address) == 0);
+  REQUIRE(pair.a->Map(online, pair.id, again) == 0);
+  CHECK(again == address);
+  REQUIRE(pair.b->Map(online, pair.id, again) == 0);
+  CHECK(again == 0x7F000001);
+}
+
 TEST_CASE("System Link maps an online peer whose XNADDR changed anew",
           "[net][system_link]") {
   Pair pair;

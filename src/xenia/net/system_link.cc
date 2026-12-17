@@ -41,9 +41,10 @@ using secure::Kind;
 using secure::Packet;
 
 // XNADDR is ina, inaOnline, wPortOnline, abEnet[6], abOnline[20].
+constexpr size_t kInaOnlineOffset = 4, kPortOnlineOffset = 8;
 constexpr size_t kEnetOffset = 10;
-// SGADDR.platform_type within abOnline.
-constexpr size_t kPlatformOffset = 32;
+// SGADDR.machine_id and platform_type within abOnline.
+constexpr size_t kMachineIdOffset = 24, kPlatformOffset = 32;
 constexpr uint8_t kXbox360Platform = 1;
 
 constexpr size_t kKeyLimit = 8, kPeerLimit = 32;
@@ -1585,6 +1586,16 @@ SystemLink::SystemLink(uint32_t address,
   std::copy(mac.begin(), mac.end(), identity_.begin() + kEnetOffset);
   // Offline, but SGADDR still names the console platform.
   identity_[kPlatformOffset] = kXbox360Platform;
+  // Online peers meet on this LAN so inaOnline repeats ina.
+  online_identity_ = identity_;
+  std::copy_n(identity_.begin(), 4,
+              online_identity_.begin() + kInaOnlineOffset);
+  online_identity_[kPortOnlineOffset] = uint8_t(secure::kSystemLinkPort >> 8);
+  online_identity_[kPortOnlineOffset + 1] = uint8_t(secure::kSystemLinkPort);
+  const uint64_t machine_id = MachineId(identity_);
+  for (size_t i = 0; i < 8; ++i) {
+    online_identity_[kMachineIdOffset + i] = uint8_t(machine_id >> (8 * i));
+  }
   association.identity = identity_;
   if (association.cross_platform) {
     association.cross_platform->address = address;

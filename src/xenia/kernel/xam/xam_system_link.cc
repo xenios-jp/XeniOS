@@ -34,6 +34,7 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/xam_live_social.h"
 #include "xenia/kernel/xam/xam_module.h"
+#include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_crypt.h"
 #include "xenia/kernel/xboxkrnl/xecrypt_sha.h"
 #include "xenia/kernel/xevent.h"
@@ -583,6 +584,10 @@ std::shared_ptr<net::SystemLink> GetSystemLink(KernelState* kernel_state) {
     return nullptr;
   }
   return kernel_state->GetKernelModule<XamModule>("xam.xex")->system_link();
+}
+
+const net::secure::Address& TitleXnAddr(const net::SystemLink& link) {
+  return AnyUserSignedInToLive() ? link.online_identity() : link.identity();
 }
 
 struct EthernetIntercept::Queue {

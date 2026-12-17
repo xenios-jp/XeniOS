@@ -626,11 +626,13 @@ struct XnAddrStatus {
 dword_result_t NetDll_XNetGetTitleXnAddr_entry(dword_t caller,
                                                pointer_t<XNADDR> addr_ptr) {
   if (auto link = GetSystemLink(kernel_state())) {
-    std::memcpy(addr_ptr, link->identity().data(), sizeof(XNADDR));
+    std::memcpy(addr_ptr, TitleXnAddr(*link).data(), sizeof(XNADDR));
     uint32_t status = XnAddrStatus::XNET_GET_XNADDR_ETHERNET |
                       XnAddrStatus::XNET_GET_XNADDR_STATIC;
     if (AnyUserSignedInToLive()) {
-      status |= XnAddrStatus::XNET_GET_XNADDR_ONLINE;
+      status |= XnAddrStatus::XNET_GET_XNADDR_GATEWAY |
+                XnAddrStatus::XNET_GET_XNADDR_DNS |
+                XnAddrStatus::XNET_GET_XNADDR_ONLINE;
     }
     return status;
   }
@@ -741,7 +743,11 @@ dword_result_t NetDll_XNetInAddrToXnAddr_entry(dword_t caller, dword_t in_addr,
   }
   net::secure::Address address;
   net::KeyId id;
-  const uint32_t result = link->Reverse(in_addr, address, id);
+  uint32_t result = link->Reverse(in_addr, address, id);
+  // This console is named by the XNADDR XNetGetTitleXnAddr gives.
+  if (!result && address == link->identity()) {
+    address = TitleXnAddr(*link);
+  }
   if (!result) {
     if (xn_addr) {
       std::memcpy(xn_addr, address.data(), address.size());
