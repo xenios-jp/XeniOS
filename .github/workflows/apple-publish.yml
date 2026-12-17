@@ -414,7 +414,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          command -v ccache >/dev/null || brew install ccache
+          command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet ccache
           {
             echo "CCACHE_DIR=${GITHUB_WORKSPACE}/.ccache"
             echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
@@ -426,15 +426,36 @@ jobs:
           mkdir -p .lto-cache
           CCACHE_DIR="${GITHUB_WORKSPACE}/.ccache" ccache -z
 
+      # The shader tool is rebuilt only when what it is built from changes: its
+      # source, the build files, glslang and SPIRV-Tools, and Xcode.
+      - name: Key the host shader tool
+        id: host-tool-key
+        shell: bash
+        run: |
+          set -euo pipefail
+          key="$({ xcodebuild -version; cmake --version; git ls-tree HEAD third_party/glslang third_party/SPIRV-Tools third_party/SPIRV-Headers;
+                   cat tools/build/shader_cc.cc CMakeLists.txt third_party/CMakeLists.txt cmake/*.cmake; } | shasum -a 256 | cut -c1-40)"
+          echo "key=${key}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the host shader tool
+        uses: actions/cache@v4
+        with:
+          path: host-tool
+          key: host-shader-cc-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-tool-key.outputs.key }}
+
       - name: Build the host shader tool
         # The iOS build runs a native macOS xenia-shader-cc from this revision.
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B build-host -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-host --target xenia-shader-cc
-          tool="$(find build-host -type f -name xenia-shader-cc -perm -u+x -print -quit)"
-          [ -n "${tool}" ] || { echo "::error::xenia-shader-cc was not built"; exit 1; }
+          tool=host-tool/xenia-shader-cc
+          if [ ! -x "${tool}" ]; then
+            cmake -S . -B build-host -G Ninja -DCMAKE_BUILD_TYPE=Release
+            cmake --build build-host --target xenia-shader-cc
+            built="$(find build-host -type f -name xenia-shader-cc -perm -u+x -print -quit)"
+            [ -n "${built}" ] || { echo "::error::xenia-shader-cc was not built"; exit 1; }
+            mkdir -p host-tool && cp "${built}" "${tool}"
+          fi
           echo "XENIA_SHADER_CC=${GITHUB_WORKSPACE}/${tool}" >> "$GITHUB_ENV"
 
       - name: Configure the iOS build
@@ -606,7 +627,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          command -v ccache >/dev/null || brew install ccache
+          command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet ccache
           {
             echo "CCACHE_DIR=${GITHUB_WORKSPACE}/.ccache"
             echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
@@ -618,15 +639,36 @@ jobs:
           mkdir -p .lto-cache
           CCACHE_DIR="${GITHUB_WORKSPACE}/.ccache" ccache -z
 
+      # The shader tool is rebuilt only when what it is built from changes: its
+      # source, the build files, glslang and SPIRV-Tools, and Xcode.
+      - name: Key the host shader tool
+        id: host-tool-key
+        shell: bash
+        run: |
+          set -euo pipefail
+          key="$({ xcodebuild -version; cmake --version; git ls-tree HEAD third_party/glslang third_party/SPIRV-Tools third_party/SPIRV-Headers;
+                   cat tools/build/shader_cc.cc CMakeLists.txt third_party/CMakeLists.txt cmake/*.cmake; } | shasum -a 256 | cut -c1-40)"
+          echo "key=${key}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the host shader tool
+        uses: actions/cache@v4
+        with:
+          path: host-tool
+          key: host-shader-cc-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-tool-key.outputs.key }}
+
       - name: Build the host shader tool
         # As for the iOS build: the Mac Catalyst build runs a native xenia-shader-cc.
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B build-host -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-host --target xenia-shader-cc
-          tool="$(find build-host -type f -name xenia-shader-cc -perm -u+x -print -quit)"
-          [ -n "${tool}" ] || { echo "::error::xenia-shader-cc was not built"; exit 1; }
+          tool=host-tool/xenia-shader-cc
+          if [ ! -x "${tool}" ]; then
+            cmake -S . -B build-host -G Ninja -DCMAKE_BUILD_TYPE=Release
+            cmake --build build-host --target xenia-shader-cc
+            built="$(find build-host -type f -name xenia-shader-cc -perm -u+x -print -quit)"
+            [ -n "${built}" ] || { echo "::error::xenia-shader-cc was not built"; exit 1; }
+            mkdir -p host-tool && cp "${built}" "${tool}"
+          fi
           echo "XENIA_SHADER_CC=${GITHUB_WORKSPACE}/${tool}" >> "$GITHUB_ENV"
 
       - name: Configure the Mac Catalyst build
