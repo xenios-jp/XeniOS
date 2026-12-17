@@ -11,11 +11,16 @@ name: Apple Publish
 # the DMG and stop: they are workflow artifacts, nothing is published.
 #
 # Publishing:
-# - Publish from the Actions tab or `gh workflow run apple-publish.yml --ref xenios
-#   -f notes="$(cat notes.md)"`. The notes are the release body, with the build
-#   details appended. Release notes live on the release page only, never in the repo.
-# - A push to `xenios` (or `preview`) publishes at once, without notes: the body is
-#   just the build details. Prefer the dispatch above for a real release.
+# - Write the notes first, as a draft release tagged notes-v<version>:
+#   `gh release create notes-v2.4.1 --draft --title "XeniOS 2.4.1" -F notes.md`.
+#   A push to `xenios` then publishes that draft: it becomes the release, with the
+#   build details appended to its body. Without the draft a push to `xenios` builds
+#   the IPA and the DMG and publishes nothing; create the draft and re-run the run
+#   to publish it. Release notes live on the release page only, never in the repo.
+# - Or publish from the Actions tab or `gh workflow run apple-publish.yml --ref
+#   xenios -f notes="$(cat notes.md)"`.
+# - A push to `preview` publishes at once, without notes: the body is just the
+#   build details.
 # - The release is created as a draft, the IPA and DMG are uploaded, and only then is it
 #   published, so what the Discord webhook announces is complete. Tags are never
 #   a trigger: create them by hand if wanted.
@@ -92,7 +97,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       channel: "${{ steps.channel.outputs.channel }}"
-      publish: "${{ steps.channel.outputs.publish }}"
+      publish: "${{ steps.notes.outputs.publish }}"
+      notes_tag: "${{ steps.notes.outputs.tag }}"
       stage: "${{ steps.metadata.outputs.stage }}"
       version: "${{ steps.metadata.outputs.version }}"
       build_number: "${{ steps.metadata.outputs.build_number }}"
@@ -228,11 +234,42 @@ jobs:
           echo "tag=${release_tag}" >> "$GITHUB_OUTPUT"
           echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
 
+      # A release pushed to xenios takes its notes from the draft release
+      # notes-v<version>. Without one the run only builds, so nothing is ever
+      # published without notes by a push.
+      - name: Find the release notes
+        id: notes
+        shell: bash
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          CHANNEL: "${{ steps.channel.outputs.channel }}"
+          PUBLISH: "${{ steps.channel.outputs.publish }}"
+          VERSION: "${{ steps.metadata.outputs.version }}"
+          RELEASE_TAG: "${{ steps.release.outputs.tag }}"
+        run: |
+          set -euo pipefail
+
+          publish="${PUBLISH}"
+          notes_tag=""
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${CHANNEL}" == "release" && "${publish}" == "true" ]]; then
+            notes_tag="notes-v${VERSION}"
+            # The draft itself, or on a rerun the release it has become.
+            found="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              | jq -s --arg notes "${notes_tag}" --arg tag "${RELEASE_TAG}" \
+                  'add | map(select((.draft and .tag_name == $notes) or .tag_name == $tag)) | length')"
+            if [[ "${found}" == "0" ]]; then
+              echo "::warning::No draft release ${notes_tag}: building only, nothing is published. Create it (gh release create ${notes_tag} --draft -F notes.md) and re-run this run to publish."
+              publish="false"
+            fi
+          fi
+          echo "publish=${publish}" >> "$GITHUB_OUTPUT"
+          echo "tag=${notes_tag}" >> "$GITHUB_OUTPUT"
+
       # Everything a publish needs is checked here, before the hours-long build and
       # before anything is created, so a bad token or a repeat can't leave a half
       # published release behind.
       - name: Preflight the publish
-        if: "${{ steps.channel.outputs.publish == 'true' }}"
+        if: "${{ steps.notes.outputs.publish == 'true' }}"
         shell: bash
         env:
           GH_TOKEN: "${{ github.token }}"
@@ -711,6 +748,7 @@ jobs:
           RELEASE_TAG: "${{ needs.resolve-metadata.outputs.release_tag }}"
           PRERELEASE: "${{ needs.resolve-metadata.outputs.prerelease }}"
           NOTES: "${{ inputs.notes }}"
+          NOTES_TAG: "${{ needs.resolve-metadata.outputs.notes_tag }}"
         run: |
           set -euo pipefail
           assets=(
@@ -718,6 +756,17 @@ jobs:
             artifacts/macos-arm64/xenios_macos_apple_silicon.dmg
           )
           repo_api="repos/${GITHUB_REPOSITORY}"
+
+          # A push takes its notes from the draft release notes-v<version>, and
+          # that draft becomes this release. On a rerun it already has, so it is
+          # no longer found here and its body is kept.
+          notes_release_id=""
+          if [ -z "${NOTES}" ] && [ -n "${NOTES_TAG}" ]; then
+            notes_json="$(gh api --paginate "${repo_api}/releases?per_page=100" \
+              | jq -s --arg tag "${NOTES_TAG}" 'add | map(select(.draft and .tag_name == $tag)) | first // empty')"
+            notes_release_id="$(jq -r '.id // empty' <<<"${notes_json:-null}")"
+            NOTES="$(jq -r '.body // empty' <<<"${notes_json:-null}")"
+          fi
 
           # Release notes are written on the release page or passed as the notes
           # input. With notes the body is the notes plus the build details; without,
@@ -760,6 +809,10 @@ jobs:
           if [ -n "${release_id}" ] && ! [[ "${release_id}" =~ ^[0-9]+$ ]]; then
             echo "::error::Unexpected release id payload for ${RELEASE_TAG}: ${release_id}"
             exit 1
+          fi
+
+          if [ -z "${release_id}" ] && [[ "${notes_release_id}" =~ ^[0-9]+$ ]]; then
+            release_id="${notes_release_id}"
           fi
 
           # 1. A draft (or the existing release, body untouched unless notes were
