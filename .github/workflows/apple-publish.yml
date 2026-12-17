@@ -636,6 +636,8 @@ jobs:
           # before the compilers start.
           XENIOS_BUILD_ATTESTATION_KEY: "${{ (needs.resolve-metadata.outputs.publish == 'true' || github.ref == 'refs/heads/xenios') && secrets.XENIOS_BUILD_ATTESTATION_KEY || '' }}"
           XENIOS_BUILD_ATTESTATION_KEY_ID: "${{ secrets.XENIOS_BUILD_ATTESTATION_KEY_ID }}"
+          # Where the app sends diagnostics, as for the IPA.
+          XENIOS_DIAGNOSTICS_URL: "${{ vars.XENIOS_DIAGNOSTICS_URL || 'https://xenios-diagnostics.xenios.workers.dev/v1/diag' }}"
           PUBLISH: "${{ needs.resolve-metadata.outputs.publish }}"
           CHANNEL: "${{ needs.resolve-metadata.outputs.channel }}"
           VERSION: "${{ needs.resolve-metadata.outputs.version }}"

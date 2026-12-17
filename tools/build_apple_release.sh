@@ -1013,6 +1013,9 @@ if [ -n "$catalyst_build_dir" ]; then
 
   stamp_bundle_version_metadata "$app_bundle" "$release_version" "$release_build_number"
   stamp_bundle_stage_metadata "$app_bundle" "$release_stage"
+  if [ -n "$diagnostics_url" ]; then
+    plist_set_string "$(bundle_plist_path "$app_bundle")" "XeniOSDiagnosticsURL" "$diagnostics_url"
+  fi
   # The CMake build already compiled the asset catalog, app icon included.
   stamp_bundle_attestation "$app_bundle" "maccatalyst" "$build_channel" "$release_version" \
     "$release_build_number" "$release_stage" "$commit_short" "$issued_at" "$attestation_key_id" "$attestation_key"
