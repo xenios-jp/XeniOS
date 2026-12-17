@@ -178,6 +178,10 @@ void QueueMetricsForUpload() {
   if (queued) {
     [defaults setObject:@{@"day" : today, @"counts" : counts} forKey:kQueuedTodayKey];
     XELOGI("GPU Lab: queued {} timed frames for upload", queued);
+    // The session's own upload went out before these were queued.
+    dispatch_async(dispatch_get_main_queue(), ^{
+      xe_ios_diagnostics_upload_pending();
+    });
   }
 }
 
