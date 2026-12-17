@@ -94,6 +94,45 @@ def atos_shard(dwarf, textvmaddr, addrs):
     return blocks
 
 
+def llvm_shard(symbolizer, dwarf, addrs, root):
+    """Chains for addrs from llvm-symbolizer, which reads the DWARF once and takes
+    a fraction of atos's memory; it names code that identical-code folding merged
+    where atos says only <deduplicated_symbol>."""
+    data = ''.join('0x%x\n' % a for a in addrs)
+    out = subprocess.run([symbolizer, '--obj=' + dwarf, '--inlining', '--demangle', '--functions=linkage'],
+                         input=data, check=True, capture_output=True, text=True, errors='replace').stdout
+    blocks = out.split('\n\n')
+    if blocks and blocks[-1].strip() == '':
+        blocks.pop()
+    if len(blocks) != len(addrs):
+        raise SystemExit('llvm-symbolizer answered %d blocks for %d addresses' % (len(blocks), len(addrs)))
+    chains = []
+    for block in blocks:
+        lines, chain = block.split('\n'), []
+        for name, where in zip(lines[0::2], lines[1::2]):
+            if name == '??':
+                chain = []
+                break
+            path, number, _ = where.rsplit(':', 2)
+            chain.append((name, None if path == '??' else repo_path(path, root), int(number)))
+        chains.append(intern_chain(chain))
+    return chains
+
+
+_chains = {}
+
+
+def intern_chain(chain):
+    """One shared object per distinct chain and per name and path: two million
+    answers repeat the same names, and copies of them ran to gigabytes."""
+    chain = tuple((sys.intern(n), p and sys.intern(p), l) for n, p, l in chain) or None
+    return _chains.setdefault(chain, chain)
+
+
+def atos_chains(dwarf, textvmaddr, addrs, root):
+    return [intern_chain(parse_block(block, root) or ()) for block in atos_shard(dwarf, textvmaddr, addrs)]
+
+
 def parse_block(block, root):
     """((name, file, line), ...) innermost first, or None when atos found nothing."""
     chain = []
@@ -139,6 +178,7 @@ def main():
     ap.add_argument('--root', required=True)
     ap.add_argument('--out', required=True)
     ap.add_argument('--lines', action='store_true', help='the DWARF file has line tables')
+    ap.add_argument('--symbolizer', help='llvm-symbolizer to use instead of atos')
     args = ap.parse_args()
     textvmaddr = int(args.textvmaddr, 16)
     root = args.root.rstrip('/')
@@ -151,16 +191,18 @@ def main():
     addrs = sorted(addrs)
     print('addresses: %d (%d functions) in %.1fs' % (len(addrs), nm_count, time.time() - t0), file=sys.stderr)
 
-    # atos over shards of consecutive addresses, a few at a time; the results are
-    # taken in order and consecutive addresses with the same answer merged.
+    # Shards of consecutive addresses, a few at a time; the results are taken in
+    # order and consecutive addresses with the same answer merged.
+    if args.symbolizer:
+        workers, shard_chains = min(os.cpu_count() or 4, 8), lambda s: llvm_shard(args.symbolizer, args.dwarf, s, root)
+    else:
+        workers, shard_chains = ATOS_WORKERS, lambda s: atos_chains(args.dwarf, textvmaddr, s, root)
     size = ATOS_SHARD
     shards = [addrs[i:i + size] for i in range(0, len(addrs), size)]
     entries, last = [], None
-    with concurrent.futures.ThreadPoolExecutor(ATOS_WORKERS) as pool:
-        futures = [pool.submit(atos_shard, args.dwarf, textvmaddr, s) for s in shards]
-        for shard, future in zip(shards, futures):
-            for addr, block in zip(shard, future.result()):
-                chain = parse_block(block, root)
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        for shard, chains in zip(shards, pool.map(shard_chains, shards)):
+            for addr, chain in zip(shard, chains):
                 if chain != last or not entries:
                     entries.append((addr, chain))
                     last = chain

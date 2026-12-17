@@ -44,6 +44,12 @@ else
 fi
 [ ${#lines[@]} -gt 0 ] || echo "no line tables in the dSYM; the asset names functions only" >&2
 
-python3 -I "$here/make_symbol_asset.py" --exe "$exe" --dwarf "$dwarf" ${lines[@]+"${lines[@]}"} \
+# llvm-symbolizer (Homebrew's llvm; the GitHub macOS images carry one) is far
+# lighter than atos; atos is the fallback.
+symbolizer="${LLVM_SYMBOLIZER:-$(command -v llvm-symbolizer || ls -d /opt/homebrew/opt/llvm*/bin/llvm-symbolizer 2>/dev/null | head -n 1 || true)}"
+sym=()
+[ -x "$symbolizer" ] && sym=(--symbolizer "$symbolizer") || echo "no llvm-symbolizer; using atos" >&2
+
+python3 -I "$here/make_symbol_asset.py" --exe "$exe" --dwarf "$dwarf" ${lines[@]+"${lines[@]}"} ${sym[@]+"${sym[@]}"} \
   --uuid "$uuid" --textvmaddr "$textvmaddr" --root "$root" --out "$out_dir/symbols-$uuid.bin"
 echo "$out_dir/symbols-$uuid.bin"
