@@ -343,6 +343,7 @@ jobs:
           fetch-depth: 0
 
       - name: Select Xcode 27
+        id: xcode
         shell: bash
         run: |
           set -euo pipefail
@@ -354,6 +355,9 @@ jobs:
           fi
           sudo xcode-select -s "${xcode}"
           xcodebuild -version
+          # Runner images roll out unevenly, so a job can get an older Xcode;
+          # its compiler cache only serves the same Xcode build.
+          echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
 
       - name: Install Metal Toolchain
         # Apple's MobileAsset catalog fetch is flaky; retry with backoff.
@@ -407,8 +411,8 @@ jobs:
           path: |
             .ccache
             .lto-cache
-          key: ${{ github.job }}-ccache-${{ github.sha }}
-          restore-keys: ${{ github.job }}-ccache-
+          key: ${{ github.job }}-ccache-${{ steps.xcode.outputs.build }}-${{ github.sha }}
+          restore-keys: ${{ github.job }}-ccache-${{ steps.xcode.outputs.build }}-
 
       - name: Set up the compiler cache
         shell: bash
@@ -560,6 +564,7 @@ jobs:
           fetch-depth: 0
 
       - name: Select Xcode 27
+        id: xcode
         shell: bash
         run: |
           set -euo pipefail
@@ -571,6 +576,9 @@ jobs:
           fi
           sudo xcode-select -s "${xcode}"
           xcodebuild -version
+          # Runner images roll out unevenly, so a job can get an older Xcode;
+          # its compiler cache only serves the same Xcode build.
+          echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
 
       - name: Install Metal Toolchain
         # Apple's MobileAsset catalog fetch is flaky; retry with backoff.
@@ -620,8 +628,8 @@ jobs:
           path: |
             .ccache
             .lto-cache
-          key: ${{ github.job }}-ccache-${{ github.sha }}
-          restore-keys: ${{ github.job }}-ccache-
+          key: ${{ github.job }}-ccache-${{ steps.xcode.outputs.build }}-${{ github.sha }}
+          restore-keys: ${{ github.job }}-ccache-${{ steps.xcode.outputs.build }}-
 
       - name: Set up the compiler cache
         shell: bash
