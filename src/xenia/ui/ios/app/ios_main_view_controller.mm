@@ -1759,10 +1759,15 @@ static NSString* XeniaLaunchNoteForGamePath(const std::filesystem::path& path) {
                            @"Launch screen note: the game is read over the network");
 }
 
+// The built-in helper ended while no game ran. The process can still look traced after it lost
+// the device, but nothing answers a game's prepare request until a new helper attaches.
+static bool built_in_jit_tool_ended = false;
+
 static bool XeJITUsable() {
   using xe::cpu::backend::IOSJitMemory;
   return xe_check_jit_available() &&
-         (!IOSJitMemory::NeedsAttachedTool() || IOSJitMemory::ToolAttached());
+         (!IOSJitMemory::NeedsAttachedTool() ||
+          (IOSJitMemory::ToolAttached() && !built_in_jit_tool_ended));
 }
 
 // Notices that JIT was turned on but its tool has detached before a game could start, and waits
@@ -4292,6 +4297,9 @@ static bool XeJITUsable() {
   __unsafe_unretained XeniaViewController* unsafe_self = self;
   [built_in
       enableWithStageHandler:^(XeniaIOSBuiltInJITStage stage, double fraction) {
+        if (stage == XeniaIOSBuiltInJITStageAttaching) {
+          built_in_jit_tool_ended = false;
+        }
         unsafe_self.builtInJITStatusText = [XeniaIOSBuiltInJIT statusTextForStage:stage
                                                                          fraction:fraction];
         [unsafe_self updateJITStatusIndicator];
@@ -4309,6 +4317,9 @@ static bool XeJITUsable() {
 
 - (void)builtInJITFinishedWithError:(NSError*)error {
   self.builtInJITStatusText = nil;
+  if (!self.gameRunning) {
+    built_in_jit_tool_ended = true;
+  }
   if (!error) {
     // Where the tool only has to attach, it is done; elsewhere it has stayed until a game
     // prepared its code, and JIT was noticed long before.
