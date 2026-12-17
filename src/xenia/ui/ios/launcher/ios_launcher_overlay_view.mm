@@ -29,6 +29,13 @@
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
+// The Window menu's commands (ios_main_menu.mm), which the toolbar's Friends and Public Games
+// send up the responder chain.
+@protocol XeniaLauncherOnlineCommands
+- (void)friendsCommand:(id)sender;
+- (void)publicGamesCommand:(id)sender;
+@end
+
 // Fetches the wide background art of |title_ids| one at a time, so a game's page has it the first
 // time it opens. Each title is asked for once per run while Online Features is on; titles the art
 // repository has no image for are remembered by the art cache and not asked for again for a while.
@@ -905,6 +912,8 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   UIBarButtonItem* _addBarItem;
   UIBarButtonItem* _settingsBarItem;
   UIBarButtonItem* _profileBarItem;
+  UIBarButtonItem* _publicGamesBarItem;
+  UIBarButtonItem* _friendsBarItem;
   // A Mac's hero follows the game under the pointer, else the selected one, else the last one
   // played (_heroGame): the game it shows now, the tile the pointer is over (-1 for none), and
   // whether the pointer is over the hero itself (it keeps its game while the pointer goes to Play).
@@ -3615,6 +3624,17 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [self reloadShownGames];
 }
 
+// The toolbar sends its items' actions to their target; the commands are the view controller's.
+- (void)friendsBarItemTapped:(id)__unused sender {
+  id target = [self targetForAction:@selector(friendsCommand:) withSender:self];
+  [target friendsCommand:self];
+}
+
+- (void)publicGamesBarItemTapped:(id)__unused sender {
+  id target = [self targetForAction:@selector(publicGamesCommand:) withSender:self];
+  [target publicGamesCommand:self];
+}
+
 // A toolbar button: a symbol, with its name as the label Customize Toolbar and the tooltip show.
 - (UIBarButtonItem*)newMacBarItem:(NSString*)symbol title:(NSString*)title action:(SEL)action {
   UIBarButtonItem* item = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:symbol]
@@ -3648,7 +3668,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   item.preferredSearchBarPlacement = UINavigationItemSearchBarPlacementIntegrated;
   item.hidesSearchBarWhenScrolling = NO;
 
-  // Sort and Add Games as text pull-downs; Friends and Public Games are in the Window menu.
+  // Sort and Add Games as text pull-downs.
   _sortBarItem = [[UIBarButtonItem alloc] initWithTitle:@""
                                                   style:UIBarButtonItemStylePlain
                                                  target:nil
@@ -3671,6 +3691,18 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                     title:NSLocalizedString(@"Profile", @"launcher overlay view: user-visible text")
                    action:@selector(profileTapped:)];
   [self applyMacProfileImage];
+  // Public Games (the globe) and Friends, as the iOS Library has them. They run the view
+  // controller's Window menu commands, which open the Mac sheets.
+  _publicGamesBarItem = [self
+      newMacBarItem:@"globe"
+              title:NSLocalizedString(@"Public Games", @"launcher overlay view: toolbar button "
+                                                       @"that opens Public Games (Mac)")
+             action:@selector(publicGamesBarItemTapped:)];
+  _friendsBarItem = [self
+      newMacBarItem:@"person.2"
+              title:NSLocalizedString(@"Friends", @"launcher overlay view: toolbar button that "
+                                                  @"opens the Online panel (Mac)")
+             action:@selector(friendsBarItemTapped:)];
   // The game panel's button, as Finder's preview and Keynote's inspector have one (⌥⌘I).
   _inspectorBarItem = [self
       newMacBarItem:@"sidebar.right"
@@ -3680,8 +3712,14 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _inspectorBarItem.selected = _inspectorShown;
   // Right to left: the panel's button at the window's edge, over the panel; then the profile.
   item.rightBarButtonItems =
-      _inspector ? @[ _inspectorBarItem, _profileBarItem, _settingsBarItem, _addBarItem, _sortBarItem ]
-                 : @[ _profileBarItem, _settingsBarItem, _addBarItem, _sortBarItem ];
+      _inspector ? @[
+        _inspectorBarItem, _profileBarItem, _settingsBarItem, _friendsBarItem, _publicGamesBarItem,
+        _addBarItem, _sortBarItem
+      ]
+                 : @[
+                     _profileBarItem, _settingsBarItem, _friendsBarItem, _publicGamesBarItem,
+                     _addBarItem, _sortBarItem
+                   ];
   [self applyActionsEnabledState];
 }
 
@@ -3865,6 +3903,8 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [_addBarItem release];
   [_settingsBarItem release];
   [_profileBarItem release];
+  [_publicGamesBarItem release];
+  [_friendsBarItem release];
   [_sortButton release];
   [_searchWidth release];
   [_searchMinWidth release];

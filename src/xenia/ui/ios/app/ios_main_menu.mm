@@ -173,7 +173,7 @@ void XeniaBuildMainMenu(id<UIMenuBuilder> builder) {
           : XeniaMenuCommand(NSLocalizedString(@"Friends…", @"Main menu: the Online panel"),
                              @selector(friendsCommand:));
   if (xe_host_is_mac()) {
-    // Public Games is here too: the Library's toolbar no longer has its globe.
+    // Friends and Public Games, as the Library's toolbar buttons are, with Friends' shortcut.
     [builder insertChildMenu:XeniaMenuSection(@[
       XeniaMenuKeyCommand(NSLocalizedString(@"Friends", @"Main menu: the Online panel (Mac)"),
                           @selector(friendsCommand:), @"f",
