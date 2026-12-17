@@ -420,7 +420,7 @@ jobs:
             echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
             echo "CCACHE_NOHASHDIR=1"
             echo "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime,modules,clang_index_store"
-            echo "CCACHE_MAXSIZE=2500M"
+            echo "CCACHE_MAXSIZE=4G"
             for lang in C CXX OBJC OBJCXX; do echo "CMAKE_${lang}_COMPILER_LAUNCHER=ccache"; done
           } >> "$GITHUB_ENV"
           mkdir -p .lto-cache
@@ -612,7 +612,7 @@ jobs:
             echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
             echo "CCACHE_NOHASHDIR=1"
             echo "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime,modules,clang_index_store"
-            echo "CCACHE_MAXSIZE=2500M"
+            echo "CCACHE_MAXSIZE=4G"
             for lang in C CXX OBJC OBJCXX; do echo "CMAKE_${lang}_COMPILER_LAUNCHER=ccache"; done
           } >> "$GITHUB_ENV"
           mkdir -p .lto-cache
