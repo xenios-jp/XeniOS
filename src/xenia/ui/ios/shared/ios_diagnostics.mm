@@ -670,8 +670,8 @@ void xe_ios_diagnostics_start(NSDictionary* previous_marker) {
     RunDebugTriggers();
 #endif
 
-    // Pending records go out at launch and on coming back to the foreground,
-    // and at no other time.
+    // Pending records go out at launch, on coming back to the foreground and
+    // when a game ends.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kLaunchUploadDelaySeconds * NSEC_PER_SEC),
                    dispatch_get_main_queue(), ^{
                      xe_ios_diagnostics_upload_pending();
@@ -716,6 +716,7 @@ void xe_ios_diagnostics_note_game_running(BOOL running) {
   ReportTitleState(0);
   if (NSDictionary* session = xe_ios_session_stats_end()) {
     xe_ios_diagnostics_enqueue(@"session", session);
+    xe_ios_diagnostics_upload_pending();
   }
   if (void (^handler)(void) = g_session_end_handler.load(std::memory_order_acquire)) {
     handler();

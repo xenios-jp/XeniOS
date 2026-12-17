@@ -50,15 +50,8 @@ constexpr NSUInteger kMaxBatchesPerRun = 10;
 // more tries until the next launch.
 constexpr NSTimeInterval kRetryDelays[] = {5 * 60, 30 * 60, 2 * 3600, 12 * 3600};
 constexpr NSTimeInterval kMaxRetryAfter = 48 * 3600;
-// Sessions go together once the UTC day they were played is over: the Worker
-// adds a batch's sessions of one game and day into one daily row (one row
-// written), where sessions sent apart cost one row each. It counts a session on
-// its "day" when that is the day it arrives or the day before, so held ones go
-// at the first chance the next day. Sooner with kSessionFlushCount queued; at
-// once the first time. Passes records (GPU Lab) are held and sent with them,
-// on the UTC day they were queued, rather than in batches of their own at
-// every launch.
-constexpr NSUInteger kSessionFlushCount = 40;
+// Sessions and passes records (GPU Lab) go as soon as a game ends, at launch
+// and on coming back to the foreground, with whatever else is queued.
 // Crash records queued per device in any 24 hours; more (a crash loop) are
 // dropped. The sessions' end reasons still count every crash.
 constexpr NSUInteger kMaxCrashesPerDay = 5;
@@ -81,7 +74,6 @@ NSString* const kCrashRetryAfterKey = @"XeniaDiagnosticsCrashRetryAfter";
 NSString* const kFailuresKey = @"XeniaDiagnosticsFailures";
 // The launch that ran out of retries; it sends nothing more.
 NSString* const kGaveUpLaunchKey = @"XeniaDiagnosticsGaveUpLaunch";
-NSString* const kSessionsSentKey = @"XeniaDiagnosticsSessionsSentAt";
 // When the crash records of the last 24 hours were queued, seconds since 1970.
 NSString* const kCrashTimesKey = @"XeniaDiagnosticsCrashTimes";
 // {signature: seconds since 1970} of the crashes queued in kCrashRepeatWindow.
@@ -616,10 +608,6 @@ void SendNextLocked(NSArray<NSDictionary*>* batches, NSUInteger index, NSURL* ur
                                error:nil];
               }
               NoteServerAnsweredLocked();
-              if (!crashes) {
-                [[NSUserDefaults standardUserDefaults] setObject:[NSDate date]
-                                                          forKey:kSessionsSentKey];
-              }
               SendNextLocked(batches, index + 1, url);
               return;
             }
@@ -651,53 +639,6 @@ void SendNextLocked(NSArray<NSDictionary*>* batches, NSUInteger index, NSURL* ur
   [task resume];
 }
 
-NSString* UTCDay(NSDate* date) {
-  static NSDateFormatter* formatter = [] {
-    NSDateFormatter* f = [[NSDateFormatter alloc] init];
-    f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-    f.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"UTC"];
-    f.dateFormat = @"yyyy-MM-dd";
-    return f;
-  }();
-  return [formatter stringFromDate:date];
-}
-
-// Whether queued sessions and passes go now: the first time, once the oldest
-// one's day is over (a session's "day", the UTC day a passes record was
-// queued), or with kSessionFlushCount of them queued.
-BOOL SessionsDueLocked() {
-  if (![[[NSUserDefaults standardUserDefaults] objectForKey:kSessionsSentKey]
-          isKindOfClass:[NSDate class]]) {
-    return YES;
-  }
-  NSString* today = UTCDay([NSDate date]);
-  NSUInteger count = 0;
-  for (NSString* name in SortedRecordNames()) {
-    if (!IsHeldKind(KindOfRecordName(name))) {
-      continue;
-    }
-    // The oldest first: due once its day is over.
-    if (!count++) {
-      NSString* path = [OutboxDirectory() stringByAppendingPathComponent:name];
-      NSData* json = [NSData dataWithContentsOfFile:path];
-      NSDictionary* stored =
-          json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:nil] : nil;
-      id day = [stored isKindOfClass:[NSDictionary class]] &&
-                       [stored[@"body"] isKindOfClass:[NSDictionary class]]
-                   ? stored[@"body"][@"day"]
-                   : nil;
-      if (![day isKindOfClass:[NSString class]]) {
-        day = UTCDay([[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil]
-                         .fileModificationDate ?: [NSDate date]);
-      }
-      if ([day compare:today] == NSOrderedAscending) {
-        return YES;
-      }
-    }
-  }
-  return count >= kSessionFlushCount;
-}
-
 void UploadLocked() {
   if (g_uploading || !UploadAllowedNow()) {
     return;
@@ -718,11 +659,6 @@ void UploadLocked() {
   }
   PruneLocked();
   NSArray<NSDictionary*>* batches = BatchesLocked();
-  if (!SessionsDueLocked()) {
-    batches =
-        [batches filteredArrayUsingPredicate:
-                     [NSPredicate predicateWithFormat:@"kind != 'session' AND kind != 'passes'"]];
-  }
   if (!batches.count) {
     return;
   }
