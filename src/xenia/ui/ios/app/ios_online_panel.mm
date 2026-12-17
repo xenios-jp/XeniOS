@@ -3224,9 +3224,18 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
   if (xe_host_is_mac()) {
-    // The sheet grows and shrinks with the panel's rows; no card grows out of the button.
+    // The sheet grows and shrinks with the panel's rows; no card grows out of the button. The
+    // rows' own height, not the panel's frame: the panel stretches with the sheet, so sizing the
+    // sheet by it grew the sheet 16 points a pass, inside AppKit's layout, until AppKit stopped
+    // the app (opening Friends).
     if (_panel && !CGRectIsEmpty(_panel.frame)) {
-      XEFitMacSheetToHeight(self, _panel.frame.size.height + 16.0, kXEMacSheetWidthRegular);
+      const CGFloat rows =
+          [_panel systemLayoutSizeFittingSize:CGSizeMake(_panel.bounds.size.width,
+                                                         UILayoutFittingCompressedSize.height)
+                withHorizontalFittingPriority:UILayoutPriorityRequired
+                      verticalFittingPriority:UILayoutPriorityFittingSizeLevel]
+              .height;
+      XEFitMacSheetToHeight(self, rows + 16.0, kXEMacSheetWidthRegular);
     }
     return;
   }
