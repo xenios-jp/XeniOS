@@ -783,15 +783,8 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
   }
   if (from_render_target_candidate && !direct_kind &&
       render_target_cache_.GetDirectResolveEligibility(
-          resolve_info, copy_shader, true,
-          /*allow_cross_depth_color=*/true,
-          /*allow_full32_rgb10f_1x=*/true,
-          /*allow_full64_rgba16_1x=*/true,
-          /*allow_full64_rgb10f_rgba16_1x=*/true,
-          /*allow_samples_as_pixels=*/true,
-          /*allow_full64_rgb10f_rgba16_average=*/true,
-          /*allow_full32_1x_conversion=*/true,
-          /*allow_pixels_as_4x_samples=*/true,
+          resolve_info, copy_shader,
+          /*metal_paths=*/true,
           /*allow_from_render_targets=*/false) ==
           MetalRenderTargetCache::DirectResolveEligibility::kEligible) {
     from_render_target_candidate = false;

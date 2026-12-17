@@ -969,31 +969,18 @@ class RenderTargetCache {
 
   // copy_shader is the one ResolveInfo::GetCopyShader picked for this resolve.
   // Both destination layouts are covered - the caller decides which by what it
-  // binds and by EdramDumpShaderKey::native_layout. allow_full32_4x_average
-  // admits the unsigned 8_8_8_8 and 2_10_10_10 four-sample averages into the
-  // same format, and the 8_8_8_8 two-sample one, for backends that can do
-  // those directly.
-  // allow_cross_depth_color permits bitwise 32bpp copies from the other kind
-  // of source when the backend compensates for the depth tile-column swap.
-  // allow_full64_rgba16_1x admits the single-sample copy of a 16_16_16_16
-  // source into a 16_16_16_16 destination, allow_full64_rgb10f_rgba16_1x that
-  // of a 2_10_10_10_FLOAT source. allow_samples_as_pixels admits bitwise 1x
-  // copies of 4x render targets, each sample read as a pixel.
-  // allow_full64_rgb10f_rgba16_average admits the 2x two-sample and 4x
-  // four-sample averages of a 2_10_10_10_FLOAT source into 16_16_16_16.
-  // allow_full32_1x_conversion admits the single-sample copy of an 8_8_8_8,
-  // 2_10_10_10 or 2_10_10_10_FLOAT source into any 32bpp destination.
+  // binds and by EdramDumpShaderKey::native_layout. metal_paths admits what
+  // the Metal backend copies directly besides bitwise copies: the unsigned
+  // 8_8_8_8 and 2_10_10_10 four-sample and 8_8_8_8 two-sample averages into the
+  // same format; 32bpp copies from the other kind of source, compensating for
+  // the depth tile-column swap; single-sample copies of 16_16_16_16 or
+  // 2_10_10_10_FLOAT into 16_16_16_16, and the latter's 2x and 4x averages;
+  // single-sample copies of 8_8_8_8, 2_10_10_10 or 2_10_10_10_FLOAT into any
+  // 32bpp destination; and 4x render targets read with each sample as a pixel,
+  // or pixels as 4x samples.
   DirectResolveEligibility GetDirectResolveEligibility(
       const draw_util::ResolveInfo& resolve_info,
-      draw_util::ResolveCopyShaderIndex copy_shader,
-      bool allow_full32_4x_average = false,
-      bool allow_cross_depth_color = false, bool allow_full32_rgb10f_1x = false,
-      bool allow_full64_rgba16_1x = false,
-      bool allow_full64_rgb10f_rgba16_1x = false,
-      bool allow_samples_as_pixels = false,
-      bool allow_full64_rgb10f_rgba16_average = false,
-      bool allow_full32_1x_conversion = false,
-      bool allow_pixels_as_4x_samples = false,
+      draw_util::ResolveCopyShaderIndex copy_shader, bool metal_paths = false,
       bool allow_from_render_targets = false) const;
 
   // What a resolve clear will write, without creating render targets or

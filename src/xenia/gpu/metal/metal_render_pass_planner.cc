@@ -2430,15 +2430,8 @@ bool MetalRenderTargetCache::TryResolveDirectly(
 
   if (!::cvars::direct_host_resolve || draw_resolution_scaled ||
       dest_rows_alias ||
-      GetDirectResolveEligibility(resolve_info, copy_shader, true,
-                                  /*allow_cross_depth_color=*/true,
-                                  /*allow_full32_rgb10f_1x=*/true,
-                                  /*allow_full64_rgba16_1x=*/true,
-                                  /*allow_full64_rgb10f_rgba16_1x=*/true,
-                                  /*allow_samples_as_pixels=*/true,
-                                  /*allow_full64_rgb10f_rgba16_average=*/true,
-                                  /*allow_full32_1x_conversion=*/true,
-                                  /*allow_pixels_as_4x_samples=*/true,
+      GetDirectResolveEligibility(resolve_info, copy_shader,
+                                  /*metal_paths=*/true,
                                   /*allow_from_render_targets=*/true) !=
           DirectResolveEligibility::kEligible) {
     end_tile_pass(draw_resolution_scaled ? "scaled" : "not_direct");

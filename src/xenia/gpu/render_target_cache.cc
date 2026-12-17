@@ -2114,11 +2114,7 @@ bool RenderTargetCache::IsResolveSourceNativeOnly(uint32_t base,
 RenderTargetCache::DirectResolveEligibility
 RenderTargetCache::GetDirectResolveEligibility(
     const draw_util::ResolveInfo& resolve_info,
-    draw_util::ResolveCopyShaderIndex copy_shader, bool allow_full32_4x_average,
-    bool allow_cross_depth_color, bool allow_full32_rgb10f_1x,
-    bool allow_full64_rgba16_1x, bool allow_full64_rgb10f_rgba16_1x,
-    bool allow_samples_as_pixels, bool allow_full64_rgb10f_rgba16_average,
-    bool allow_full32_1x_conversion, bool allow_pixels_as_4x_samples,
+    draw_util::ResolveCopyShaderIndex copy_shader, bool metal_paths,
     bool allow_from_render_targets) const {
   if (GetPath() != Path::kHostRenderTargets) {
     return DirectResolveEligibility::kNotHostRenderTargets;
@@ -2176,7 +2172,7 @@ RenderTargetCache::GetDirectResolveEligibility(
       // 2_10_10_10 source into a destination of the same layout, or the
       // two-sample one of an 8_8_8_8 source.
       bool full32_4x_average =
-          allow_full32_4x_average && dest_unsigned_fraction &&
+          metal_paths && dest_unsigned_fraction &&
           !resolve_info.copy_dest_info.copy_dest_exp_bias &&
           ((msaa_samples == xenos::MsaaSamples::k4X &&
             sample_select == xenos::CopySampleSelect::k0123 &&
@@ -2193,7 +2189,7 @@ RenderTargetCache::GetDirectResolveEligibility(
       // The single-sample conversion of a 2_10_10_10_FLOAT source into an
       // unsigned normalized 2_10_10_10 destination, exponent bias included.
       bool full32_rgb10f_1x =
-          allow_full32_rgb10f_1x && dest_unsigned_fraction &&
+          metal_paths && dest_unsigned_fraction &&
           msaa_samples == xenos::MsaaSamples::k1X &&
           sample_select == xenos::CopySampleSelect::k0 &&
           (source_format ==
@@ -2205,8 +2201,7 @@ RenderTargetCache::GetDirectResolveEligibility(
       // 2_10_10_10, or a 2_10_10_10_FLOAT, source into any 32bpp destination,
       // exponent bias and number format included.
       bool full32_1x_conversion =
-          allow_full32_1x_conversion &&
-          msaa_samples == xenos::MsaaSamples::k1X &&
+          metal_paths && msaa_samples == xenos::MsaaSamples::k1X &&
           sample_select == xenos::CopySampleSelect::k0 &&
           (source_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
            source_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
@@ -2239,10 +2234,9 @@ RenderTargetCache::GetDirectResolveEligibility(
                      (msaa_samples == xenos::MsaaSamples::k4X &&
                       sample_select == xenos::CopySampleSelect::k0123);
       bool rgba16 =
-          allow_full64_rgba16_1x && one_sample &&
+          metal_paths && one_sample &&
           source_format == xenos::ColorRenderTargetFormat::k_16_16_16_16;
-      bool rgb10f = ((allow_full64_rgb10f_rgba16_1x && one_sample) ||
-                     (allow_full64_rgb10f_rgba16_average && average)) &&
+      bool rgb10f = metal_paths && (one_sample || average) &&
                     (source_format ==
                          xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT ||
                      source_format == xenos::ColorRenderTargetFormat::
@@ -2281,7 +2275,7 @@ RenderTargetCache::GetDirectResolveEligibility(
     // A tile holds 80x16 samples at any sample count, so a bitwise 1x copy
     // can also read a 4x render target, one sample per resolve pixel.
     bool samples_as_pixels =
-        allow_samples_as_pixels &&
+        metal_paths &&
         (copy_shader == draw_util::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA ||
          copy_shader ==
              draw_util::ResolveCopyShaderIndex::kFast64bpp1x2xMSAA) &&
@@ -2290,7 +2284,7 @@ RenderTargetCache::GetDirectResolveEligibility(
     // And the 64bpp copy's 2_10_10_10_FLOAT four-sample average can read a 1x
     // render target's pixels as the samples the layout places them at.
     bool pixels_as_samples =
-        allow_pixels_as_4x_samples &&
+        metal_paths &&
         copy_shader == draw_util::ResolveCopyShaderIndex::kFull64bpp &&
         edram_info.msaa_samples == xenos::MsaaSamples::k4X &&
         rt_key.msaa_samples == xenos::MsaaSamples::k1X;
@@ -2300,7 +2294,7 @@ RenderTargetCache::GetDirectResolveEligibility(
       return DirectResolveEligibility::kSourceLayoutMismatch;
     }
     if (rt_key.is_depth != uint32_t(is_depth) &&
-        (!allow_cross_depth_color || rt_key.Is64bpp() ||
+        (!metal_paths || rt_key.Is64bpp() ||
          copy_shader == draw_util::ResolveCopyShaderIndex::kFull32bpp)) {
       return DirectResolveEligibility::kSourceLayoutMismatch;
     }
