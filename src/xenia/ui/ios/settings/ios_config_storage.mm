@@ -85,7 +85,9 @@ std::string IOSConfigCustomChoiceTitle(const std::string& value) {
 
 bool IOSConfigIsHiddenKey(const std::string& key) {
   return key == "storage_root" || key == "content_root" || key == "cache_root" ||
-         key == "log_file" || key == "render_target_path";
+         key == "log_file" || key == "render_target_path" ||
+         key == "xam_dialogs_auto_answer" || key == "input_script" ||
+         key == "input_script_offset" || key == "input_script_keystrokes";
 }
 
 std::string StripTomlQuotes(std::string value) {
