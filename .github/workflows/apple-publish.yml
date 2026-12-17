@@ -399,6 +399,33 @@ jobs:
           # game-patches and the compatibility data baked into the app.
           ./xenia-build.py fetchdata
 
+      # Compiled objects and ThinLTO code from the last run on this branch, so a
+      # release rebuilds only what changed. Both are keyed by content, never by time.
+      - name: Restore the compiler cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .ccache
+            .lto-cache
+          key: ${{ github.job }}-ccache-${{ github.sha }}
+          restore-keys: ${{ github.job }}-ccache-
+
+      - name: Set up the compiler cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v ccache >/dev/null || brew install ccache
+          {
+            echo "CCACHE_DIR=${GITHUB_WORKSPACE}/.ccache"
+            echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime,modules,clang_index_store"
+            echo "CCACHE_MAXSIZE=2500M"
+            for lang in C CXX OBJC OBJCXX; do echo "CMAKE_${lang}_COMPILER_LAUNCHER=ccache"; done
+          } >> "$GITHUB_ENV"
+          mkdir -p .lto-cache
+          CCACHE_DIR="${GITHUB_WORKSPACE}/.ccache" ccache -z
+
       - name: Build the host shader tool
         # The iOS build runs a native macOS xenia-shader-cc from this revision.
         shell: bash
@@ -419,7 +446,7 @@ jobs:
           # link unless told where to keep them, and dsymutil finds none then.
           mkdir -p build-ios/lto-objects
           cmake -S . -B build-ios -G "Ninja Multi-Config" \
-            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-object_path_lto,${GITHUB_WORKSPACE}/build-ios/lto-objects" \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-object_path_lto,${GITHUB_WORKSPACE}/build-ios/lto-objects -Wl,-cache_path_lto,${GITHUB_WORKSPACE}/.lto-cache" \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_SYSROOT=iphoneos \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
@@ -477,6 +504,11 @@ jobs:
             echo "### Crash symbols"
             echo "\`$(basename "${symbols[0]}")\`: $(wc -c < "${symbols[0]}" | tr -d ' ') bytes, attached to the release when it is published."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compiler cache hits
+        if: always()
+        shell: bash
+        run: ccache -s | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       - name: Upload the IPA
         uses: actions/upload-artifact@v4
@@ -559,6 +591,33 @@ jobs:
             -j"$(sysctl -n hw.ncpu)" third_party/wxWidgets
           ./xenia-build.py fetchdata
 
+      # Compiled objects and ThinLTO code from the last run on this branch, so a
+      # release rebuilds only what changed. Both are keyed by content, never by time.
+      - name: Restore the compiler cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .ccache
+            .lto-cache
+          key: ${{ github.job }}-ccache-${{ github.sha }}
+          restore-keys: ${{ github.job }}-ccache-
+
+      - name: Set up the compiler cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v ccache >/dev/null || brew install ccache
+          {
+            echo "CCACHE_DIR=${GITHUB_WORKSPACE}/.ccache"
+            echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime,modules,clang_index_store"
+            echo "CCACHE_MAXSIZE=2500M"
+            for lang in C CXX OBJC OBJCXX; do echo "CMAKE_${lang}_COMPILER_LAUNCHER=ccache"; done
+          } >> "$GITHUB_ENV"
+          mkdir -p .lto-cache
+          CCACHE_DIR="${GITHUB_WORKSPACE}/.ccache" ccache -z
+
       - name: Build the host shader tool
         # As for the iOS build: the Mac Catalyst build runs a native xenia-shader-cc.
         shell: bash
@@ -576,6 +635,7 @@ jobs:
           set -euo pipefail
           # The iOS configuration with the macOS SDK.
           cmake -S . -B build-macos -G "Ninja Multi-Config" \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-cache_path_lto,${GITHUB_WORKSPACE}/.lto-cache" \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_SYSROOT=macosx \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
@@ -687,6 +747,11 @@ jobs:
             security delete-keychain "${keychain}" || true
           fi
           rm -f "${RUNNER_TEMP}/developer-id.p12"
+
+      - name: Compiler cache hits
+        if: always()
+        shell: bash
+        run: ccache -s | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       - name: Upload the DMG
         uses: actions/upload-artifact@v4
