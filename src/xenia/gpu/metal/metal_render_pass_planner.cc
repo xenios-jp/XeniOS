@@ -2265,10 +2265,12 @@ uint32_t MetalRenderTargetCache::SetClearQuadLoadActions(
     MTL::RenderPassDescriptor* pass_descriptor) {
   const uint32_t written_mask = clear_quad_written_mask_;
   // Queued transfers encoded into the pass may fail and drop it before the
-  // quad is drawn.
+  // quad is drawn, unless they are held until after the quad
+  // (HoldDrawPassTransfersForQuad).
   if (!clear_quad_pass_begin_ || !written_mask || !pass_descriptor ||
       pass_descriptor != cached_render_pass_descriptor_ ||
-      HasPendingDrawPassTransfers()) {
+      (HasPendingDrawPassTransfers() &&
+       (quad_hold_slot_ == UINT32_MAX || !quad_hold_candidate_valid_))) {
     return 0;
   }
   const Transfer::Rectangle& rectangle = clear_quad_rectangle_;
