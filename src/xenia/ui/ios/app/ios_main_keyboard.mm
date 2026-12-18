@@ -108,12 +108,18 @@ uint16_t NavigationButtonForKey(UIKeyboardHIDUsage usage) {
     if (to_game) {
       _gameKeys.insert(key.keyCode);
       [self sendGameKey:key down:YES];
+      [_viewController.controllerNavigationCoordinator setGameKeysHeld:YES];
       continue;
     }
     // Outside a game the keys move the app's focus on a Mac only. An iPad keeps iPadOS's own
     // keyboard focus, as in 2.4.
     // TODO(xenios-jp): try them on an iPad with a keyboard before turning them on there.
-    const uint16_t button = xe_host_is_mac() ? NavigationButtonForKey(key.keyCode) : 0;
+    uint16_t button = xe_host_is_mac() ? NavigationButtonForKey(key.keyCode) : 0;
+    // Delete, the keyboard's Guide (keybind_guide's default), closes the game menu it opened.
+    if (xe_host_is_mac() && _viewController.gameRunning &&
+        key.keyCode == UIKeyboardHIDUsageKeyboardDeleteOrBackspace) {
+      button = xe::hid::X_INPUT_GAMEPAD_GUIDE;
+    }
     if (!button) {
       [unused addObject:press];
       continue;
@@ -138,6 +144,7 @@ uint16_t NavigationButtonForKey(UIKeyboardHIDUsage usage) {
     }
     if (key && _gameKeys.erase(key.keyCode)) {
       [self sendGameKey:key down:NO];
+      [_viewController.controllerNavigationCoordinator setGameKeysHeld:!_gameKeys.empty()];
     } else if (key && _navigationKeys.erase(key.keyCode)) {
       navigation_changed = YES;
     } else {

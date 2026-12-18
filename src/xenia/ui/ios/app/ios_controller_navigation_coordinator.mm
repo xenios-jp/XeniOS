@@ -305,6 +305,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   // The controller is in the Mac Library's game panel, not the grid.
   BOOL _inspectorFocused;
   uint16_t _keyboardButtons;
+  BOOL _gameKeysHeld;
   BOOL _keyboardNavigationUsed;
   uint32_t _nativeControllerPacketNumber;
   // The cursor row of each table the controller has moved through.
@@ -378,7 +379,8 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 // Polls at 60 Hz only while a controller is connected or a key is held, so
 // touch-only use doesn't wake the app every frame.
 - (void)updatePolling {
-  if (_started && ([_host controllerNavigationHasConnectedController] || _keyboardButtons)) {
+  if (_started &&
+      ([_host controllerNavigationHasConnectedController] || _keyboardButtons || _gameKeysHeld)) {
     if (!_timer) {
       _timer = [[NSTimer scheduledTimerWithTimeInterval:(1.0 / 60.0)
                                                 target:self
@@ -400,6 +402,12 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   [_timer invalidate];
   [_timer release];
   _timer = nil;
+}
+
+- (void)setGameKeysHeld:(BOOL)held {
+  _gameKeysHeld = held;
+  [self poll:nil];
+  [self updatePolling];
 }
 
 - (void)setKeyboardButtons:(uint16_t)buttons {
@@ -435,7 +443,8 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 
 // Focus shows while a controller is connected and once the keyboard has moved it.
 - (BOOL)navigationEnabled {
-  return _keyboardNavigationUsed || [_host controllerNavigationHasConnectedController];
+  return _keyboardNavigationUsed || _gameKeysHeld ||
+         [_host controllerNavigationHasConnectedController];
 }
 
 - (void)refreshLauncherFocus {

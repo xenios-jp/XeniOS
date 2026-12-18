@@ -93,6 +93,9 @@
 - (void)refreshLauncherFocus;
 - (void)refreshInGameFocus;
 - (void)focusDefaultInGameAction;
+// Whether a key the game has is held: its keys can be the guest's Guide (keybind_guide), which
+// opens the game menu as a controller's does, so presses are read while one is down.
+- (void)setGameKeysHeld:(BOOL)held;
 // The controller buttons the hardware keyboard holds while the game doesn't have it. The first
 // key turns navigation on, as connecting a controller does.
 - (void)setKeyboardButtons:(uint16_t)buttons;
