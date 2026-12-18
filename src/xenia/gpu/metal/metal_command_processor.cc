@@ -5457,6 +5457,13 @@ void MetalCommandProcessor::BeginCommandBuffer() {
     EndRenderEncoder();
   }
 
+  // A draw for other attachments begins a pass of its own below, so what it
+  // reaches says nothing about the open pass's area.
+  const bool draw_continues_pass =
+      current_render_encoder_ &&
+      (!render_target_cache_ ||
+       render_target_cache_->IsRenderPassDescriptorCompatible(
+           current_render_pass_descriptor_, 1));
   // A draw reaching below the open pass's render area needs a pass covering
   // it. Its vertices may keep it inside, though not with transfers into rows
   // its scissor claims below the area, which the area would cut off. Neither
@@ -5465,7 +5472,7 @@ void MetalCommandProcessor::BeginCommandBuffer() {
       render_target_cache_
           ? render_target_cache_->GetPendingDrawPassTransferRows()
           : 0;
-  if (current_render_encoder_ && render_encoder_area_restricted_ &&
+  if (draw_continues_pass && render_encoder_area_restricted_ &&
       (transfer_rows > render_encoder_height_ ||
        (GetDrawScissorBottom() > render_encoder_height_ &&
         (!render_target_cache_ ||
@@ -5480,7 +5487,7 @@ void MetalCommandProcessor::BeginCommandBuffer() {
           std::max(bottom, transfer_rows));
     }
     EndRenderEncoder();
-  } else if (current_render_encoder_ && render_target_cache_ &&
+  } else if (draw_continues_pass && render_target_cache_ &&
              render_target_cache_->render_area_ungrown_height()) {
     // How far into its grown rows the pass still draws.
     uint32_t bottom = GetDrawScissorBottom();
