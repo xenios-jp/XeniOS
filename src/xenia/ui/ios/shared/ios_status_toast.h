@@ -28,6 +28,12 @@ typedef NS_ENUM(NSInteger, XeniaIOSStatusToastStyle) {
                  style:(XeniaIOSStatusToastStyle)style
                 inView:(UIView*)view
               duration:(NSTimeInterval)duration;
+// A banner that does |tap| when tapped (and is gone), such as opening the setting it is about.
+- (void)presentMessage:(NSString*)message
+                 style:(XeniaIOSStatusToastStyle)style
+                inView:(UIView*)view
+              duration:(NSTimeInterval)duration
+                   tap:(void (^)(void))tap;
 - (void)updateMessage:(NSString*)message;
 - (void)dismiss;
 

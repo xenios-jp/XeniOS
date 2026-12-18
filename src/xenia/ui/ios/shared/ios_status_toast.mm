@@ -51,6 +51,7 @@ NSString* SymbolForStyle(XeniaIOSStatusToastStyle style) {
   UIView* toast_;
   UILabel* label_;
   NSTimer* timer_;
+  void (^tap_)(void);
 }
 
 - (void)dealloc {
@@ -59,6 +60,8 @@ NSString* SymbolForStyle(XeniaIOSStatusToastStyle style) {
 }
 
 - (void)dismiss {
+  [tap_ release];
+  tap_ = nil;
   [timer_ invalidate];
   [timer_ release];
   timer_ = nil;
@@ -70,7 +73,13 @@ NSString* SymbolForStyle(XeniaIOSStatusToastStyle style) {
 }
 
 - (void)dismissGesture:(UIGestureRecognizer*)recognizer {
+  void (^tap)(void) = [recognizer isKindOfClass:[UITapGestureRecognizer class]]
+                          ? [[tap_ retain] autorelease]
+                          : (void (^)(void))nil;
   [self dismiss];
+  if (tap) {
+    tap();
+  }
 }
 
 - (void)timerFired:(NSTimer*)timer {
@@ -107,14 +116,23 @@ NSString* SymbolForStyle(XeniaIOSStatusToastStyle style) {
                  style:(XeniaIOSStatusToastStyle)style
                 inView:(UIView*)view
               duration:(NSTimeInterval)duration {
+  [self presentMessage:message style:style inView:view duration:duration tap:nil];
+}
+
+- (void)presentMessage:(NSString*)message
+                 style:(XeniaIOSStatusToastStyle)style
+                inView:(UIView*)view
+              duration:(NSTimeInterval)duration
+                   tap:(void (^)(void))action {
   if (!view || message.length == 0) {
     return;
   }
   [self dismiss];
+  tap_ = [action copy];
 
   UIView* toast = [[[UIView alloc] init] autorelease];
   toast.translatesAutoresizingMaskIntoConstraints = NO;
-  // Tap or swipe up dismisses early; the toast never carries an action.
+  // Tap or swipe up dismisses early; a tap also does the banner's one action, if it has one.
   toast.userInteractionEnabled = YES;
   UITapGestureRecognizer* tap =
       [[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissGesture:)]
