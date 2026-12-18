@@ -2764,8 +2764,11 @@ static bool XeJITUsable() {
 
   [self refreshInGameDisplayMenu];
   // The header names the running game and shows its cover.
-  NSString* game_title = nil;
+  NSString* game_title = [self runningGameDisplayName];
   for (const IOSDiscoveredGame& game : discovered_games_) {
+    if (game_title) {
+      break;
+    }
     if (active_game_title_id_ && game.title_id == active_game_title_id_) {
       game_title =
           game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
@@ -5096,9 +5099,15 @@ static bool XeJITUsable() {
   pending_url_confirmation_ = nil;
 }
 
+// The running game's name as the game itself reports it (noted at launch), else its library name.
 - (NSString*)runningGameDisplayName {
   if (!active_game_title_id_) {
     return nil;
+  }
+  NSDictionary* reported = [NSDictionary
+      dictionaryWithContentsOfFile:@((xe_get_ios_caches_path() / "title-names.plist").c_str())];
+  if (NSString* name = reported[[NSString stringWithFormat:@"%08x", active_game_title_id_]]) {
+    return name;
   }
   for (const IOSDiscoveredGame& game : discovered_games_) {
     if (game.title_id == active_game_title_id_ && !game.title.empty()) {
