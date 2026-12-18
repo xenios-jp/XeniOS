@@ -1006,10 +1006,13 @@ void PatchDB::ReadPatchHeader(PatchInfoEntry& patch_info,
 
 namespace {
 
-const std::regex kPatchHeaderRegex(R"(^\s*\[\[\s*patch\s*\]\]\s*(#[^\n]*)?$)");
-const std::regex kTableHeaderRegex(R"(^\s*\[)");
-const std::regex kEnabledRegex(
-    R"((^\s*is_enabled\s*=\s*)(true|false)([^\n]*)$)");
+// Never destroyed, as the bundled index below: patch files are read on other
+// threads, which may still run while the app exits.
+const std::regex& kPatchHeaderRegex =
+    *new std::regex(R"(^\s*\[\[\s*patch\s*\]\]\s*(#[^\n]*)?$)");
+const std::regex& kTableHeaderRegex = *new std::regex(R"(^\s*\[)");
+const std::regex& kEnabledRegex =
+    *new std::regex(R"((^\s*is_enabled\s*=\s*)(true|false)([^\n]*)$)");
 
 // A patch file's lines before its first [[patch]], then each patch's lines.
 struct PatchFileText {
@@ -1086,7 +1089,7 @@ struct BundledIndex {
 };
 
 const BundledIndex& GetBundledIndex() {
-  static const BundledIndex index = []() {
+  static const BundledIndex& index = *new BundledIndex([]() {
     BundledIndex idx;
     EmbeddedBundle bundle(xe::embedded_bundle_patches::kBundleData,
                           xe::embedded_bundle_patches::kBundleSize);
@@ -1105,7 +1108,7 @@ const BundledIndex& GetBundledIndex() {
       }
     }
     return idx;
-  }();
+  }());
   return index;
 }
 
@@ -1203,8 +1206,8 @@ std::vector<PatchSourceFile> EnumeratePatchesForTitle(
 
 namespace {
 
-const std::regex kAspectAutoRegex(
-    R"((^\s*aspect_auto\s*=\s*)(true|false)([^\n]*)$)");
+const std::regex& kAspectAutoRegex =
+    *new std::regex(R"((^\s*aspect_auto\s*=\s*)(true|false)([^\n]*)$)");
 
 // Sets a true/false key in the patch's own table (before its first subtable),
 // adding it after the [[patch]] line when the patch has none.

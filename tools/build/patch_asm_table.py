@@ -27,7 +27,7 @@ with open(os.path.join(out, "patch_asm_table.inc"), "w", encoding="utf-8") as f:
     f.write("};\n")
     for name, pattern in (("kNumber", patch.NUMBER.pattern), ("kFloat", patch.FLOAT.pattern), ("kHalf", patch.HALF.pattern),
                           ("kMemory", patch.MEM.pattern), ("kPlain", patch.PLAIN_CODE.pattern)):
-        f.write(f'const std::regex {name}(R"re({pattern})re");\n')
+        f.write(f'const std::regex& {name} = *new std::regex(R"re({pattern})re");\n')
     f.write(f'const std::string kPlaceNumber = R"re({patch.PLACE_NUMBER})re";\n')
 with open(os.path.join(out, "patch_asm_words.txt"), "w", encoding="utf-8") as f:
     f.write("".join(line + "\n" for line in patch.block_words(sys.argv[1])))

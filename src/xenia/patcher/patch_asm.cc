@@ -25,13 +25,16 @@ namespace {
 // tools/build/patch_asm_table.py.
 #include "patch_asm_table.inc"
 
-const std::regex kPlace("([A-Za-z_][A-Za-z0-9_.]*)?((?:[+-]" + kPlaceNumber +
-                        ")*)");
-const std::regex kTerm("[+-]" + kPlaceNumber);
-const std::regex kDifference(R"((.+?[^+-])-([A-Za-z_][A-Za-z0-9_]*))");
-const std::regex kLine(
-    R"(\s*(?:([A-Za-z_][A-Za-z0-9_.]*):)?\s*(\S*)\s*(.*?)\s*)");
-const std::regex kHex(R"([0-9A-Fa-f?\s]+)");
+// Never destroyed: a patch file read on another thread may still use them while
+// the app exits.
+const std::regex& kPlace = *new std::regex(
+    "([A-Za-z_][A-Za-z0-9_.]*)?((?:[+-]" + kPlaceNumber + ")*)");
+const std::regex& kTerm = *new std::regex("[+-]" + kPlaceNumber);
+const std::regex& kDifference =
+    *new std::regex(R"((.+?[^+-])-([A-Za-z_][A-Za-z0-9_]*))");
+const std::regex& kLine =
+    *new std::regex(R"(\s*(?:([A-Za-z_][A-Za-z0-9_.]*):)?\s*(\S*)\s*(.*?)\s*)");
+const std::regex& kHex = *new std::regex(R"([0-9A-Fa-f?\s]+)");
 
 struct AsmError {
   std::string why;
@@ -103,7 +106,7 @@ Place ParsePlace(const std::string& text, const Labels& labels = {},
 }
 
 uint32_t Reg(char kind, const std::string& text) {
-  static const std::regex kReg("(r|f|cr)([0-9]+)");
+  static const std::regex& kReg = *new std::regex("(r|f|cr)([0-9]+)");
   std::smatch m;
   const std::string t = Strip(text);
   if (!std::regex_match(t, m, kReg) ||
@@ -255,7 +258,7 @@ std::vector<Word> Assemble(const std::string& text, const Place& start) {
     std::string name;
     std::vector<std::string> args;
   };
-  static const std::regex kNewline("\n");
+  static const std::regex& kNewline = *new std::regex("\n");
   const std::vector<std::string> lines(
       std::sregex_token_iterator(text.begin(), text.end(), kNewline, -1), {});
   // Labels first: a line is a word, or a directive's values.
