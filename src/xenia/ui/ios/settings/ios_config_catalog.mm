@@ -470,6 +470,19 @@ static std::vector<IOSConfigSection> BuildPerformanceSections() {
   return sections;
 }
 
+// A range shown as a slider between two words, with its value and unit beside the title.
+static void AddSliderSetting(std::vector<IOSConfigItem>& items, const std::string& key,
+                             const std::string& title, const std::string& value_unit,
+                             double min_value, double max_value, double step,
+                             const std::string& min_label, const std::string& max_label) {
+  const size_t count = items.size();
+  AddDoubleSetting(items, key, title, std::string(), value_unit, min_value, max_value, step);
+  if (items.size() > count) {
+    items.back().min_label = min_label;
+    items.back().max_label = max_label;
+  }
+}
+
 static std::vector<IOSConfigSection> BuildAudioSections() {
   std::vector<IOSConfigSection> sections;
 
@@ -487,6 +500,7 @@ static std::vector<IOSConfigSection> BuildAudioSections() {
     audio.footer = "This install can't use AirPods head tracking, so spatial sound stays "
                    "fixed in front of you.";
   }
+  AddSliderSetting(audio.items, "volume", "Volume", "%", 0.0, 100.0, 5.0, "Off", "Full");
   AddStringChoiceSetting(audio.items, "apu", "Sound",
                          "Spatial plays surround sound over headphones. Applies after "
                          "relaunch.",
@@ -522,19 +536,6 @@ static std::vector<IOSConfigSection> BuildOnlineSections() {
   PushIfNotEmpty(sections, std::move(voice));
 
   return sections;
-}
-
-// A range shown as a slider between two words, with its value and unit beside the title.
-static void AddSliderSetting(std::vector<IOSConfigItem>& items, const std::string& key,
-                             const std::string& title, const std::string& value_unit,
-                             double min_value, double max_value, double step,
-                             const std::string& min_label, const std::string& max_label) {
-  const size_t count = items.size();
-  AddDoubleSetting(items, key, title, std::string(), value_unit, min_value, max_value, step);
-  if (items.size() > count) {
-    items.back().min_label = min_label;
-    items.back().max_label = max_label;
-  }
 }
 
 static std::vector<IOSConfigSection> BuildControlsSections() {

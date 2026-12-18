@@ -25,9 +25,14 @@
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
+#include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/ui/ios/settings/ios_config_storage.h"
+
+DECLARE_uint32(volume);
 
 @interface XeniaIOSInGameMenuOverlay ()
 - (UIStackView*)newRowWithButtons:(NSArray<UIButton*>*)buttons;
@@ -148,6 +153,8 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   UIButton* _friendsButton;
   NSInteger _friendsAttentionCount;
   UIButton* _microphoneButton;
+  UISlider* _volumeSlider;
+  UIStackView* _volumeRow;
   UIButton* _pauseEmulatorButton;
   UIButton* _exitButton;
   NSLayoutConstraint* _panelWidthConstraint;
@@ -330,6 +337,28 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
                                            selector:@selector(microphoneStatusChanged:)
                                                name:XeniaMicrophoneStatusDidChangeNotification
                                              object:nil];
+
+  // Volume, live while dragged and kept when let go: the same one as Settings ▸ Audio ▸ Volume.
+  _volumeSlider = [[UISlider alloc] init];
+  _volumeSlider.minimumValue = 0.0f;
+  _volumeSlider.maximumValue = 100.0f;
+  _volumeSlider.accessibilityLabel = NSLocalizedString(@"Volume", @"In-game volume slider");
+  [_volumeSlider addTarget:self
+                    action:@selector(volumeChanged:)
+          forControlEvents:UIControlEventValueChanged];
+  [_volumeSlider addTarget:self
+                    action:@selector(volumeSet:)
+          forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside |
+                           UIControlEventTouchCancel];
+  UIImageView* speaker =
+      [[[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"speaker.wave.2.fill"]]
+          autorelease];
+  speaker.tintColor = [XeniaTheme textSecondary];
+  [speaker setContentHuggingPriority:UILayoutPriorityRequired
+                             forAxis:UILayoutConstraintAxisHorizontal];
+  _volumeRow = [[UIStackView alloc] initWithArrangedSubviews:@[ speaker, _volumeSlider ]];
+  _volumeRow.spacing = 10.0;
+  _volumeRow.alignment = UIStackViewAlignmentCenter;
 
   // Quit Game: full width, the symbol beside the name.
   {
@@ -531,6 +560,8 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   [_liveLogButton release];
   [_friendsButton release];
   [_microphoneButton release];
+  [_volumeSlider release];
+  [_volumeRow release];
   [_onlineAcceptInviteHandler release];
   [_onlineJoinFriendHandler release];
   [_panelCenterXConstraint release];
@@ -742,6 +773,7 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
     }
     [_rightStack addArrangedSubview:_tileGrid];
     [_rightStack addArrangedSubview:_secondaryGrid];
+    [_rightStack addArrangedSubview:_volumeRow];
     [_contentStack addArrangedSubview:_leftStack];
     [_contentStack addArrangedSubview:_rightStack];
     _leftWidthConstraint.active = YES;
@@ -749,7 +781,8 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
     _leftWidthConstraint.active = NO;
     _contentStack.axis = UILayoutConstraintAxisVertical;
     for (UIView* view in
-         @[ _headerStack, _thermalLabel, _resumeButton, _tileGrid, _secondaryGrid, _exitButton ]) {
+         @[ _headerStack, _thermalLabel, _resumeButton, _tileGrid, _secondaryGrid, _volumeRow,
+            _exitButton ]) {
       [_contentStack addArrangedSubview:view];
     }
   }
@@ -1256,6 +1289,14 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
 
 // The symbol of what is live (this device's mic, a headset's, off, no access); VoiceOver reads
 // the whole status, and the menu's heading says which microphone it is.
+- (void)volumeChanged:(UISlider*)slider {
+  cvars::volume = uint32_t(std::lround(slider.value));
+}
+
+- (void)volumeSet:(UISlider*)slider {
+  IOSConfigSetAndSaveInteger("volume", std::lround(slider.value));
+}
+
 - (void)updateMicrophoneButton {
   UIButtonConfiguration* config = _microphoneButton.configuration;
   config.title = NSLocalizedString(@"Mic", @"In-game Microphone button");
@@ -1508,6 +1549,7 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
     [self updateHeader];
     [self updateFriendsButtonVisibility];
     [self updateMicrophoneButton];
+    _volumeSlider.value = float(cvars::volume);
     // After layout, so the room beside the menu is known.
     XeniaIOSInGameMenuOverlay* retained = [self retain];
     dispatch_async(dispatch_get_main_queue(), ^{

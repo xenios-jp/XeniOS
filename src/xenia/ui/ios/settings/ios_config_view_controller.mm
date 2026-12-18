@@ -153,7 +153,8 @@ bool OverrideFloatingCvarByName(const std::string& key, double value) {
     cv->SetGameConfigValue(static_cast<float>(value));
     return true;
   }
-  return false;
+  // A whole-number setting shown as a slider (Volume).
+  return OverrideIntegerCvarByName(key, std::llround(value));
 }
 
 bool OverrideStringLikeCvarByName(const std::string& key, const std::string& value) {

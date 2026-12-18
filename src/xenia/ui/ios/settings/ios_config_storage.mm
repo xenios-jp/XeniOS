@@ -300,6 +300,8 @@ int64_t IntegerValueForConfigItem(const IOSConfigItem& item) {
       return item.choice_value;
     case IOSConfigControlType::kInteger:
       return item.integer_value;
+    case IOSConfigControlType::kDouble:
+      return std::llround(item.double_value);
     default:
       return 0;
   }
@@ -530,8 +532,8 @@ static bool SetConfigVarFloatingValue(const std::string& key, double value) {
   if (dynamic_cast<cvar::ConfigVar<float>*>(var)) {
     return LoadConfigVarValue(var, static_cast<float>(value));
   }
-  XELOGW("iOS settings: config var '{}' is not a floating-point type", key);
-  return false;
+  // A whole-number setting shown as a slider (Volume).
+  return SetConfigVarIntegerValue(key, std::llround(value));
 }
 
 static bool SetConfigVarStringLikeValue(const std::string& key, const std::string& value) {
@@ -550,6 +552,14 @@ static bool SetConfigVarStringLikeValue(const std::string& key, const std::strin
 
 bool IOSConfigSetAndSaveString(const std::string& key, const std::string& value) {
   if (!SetConfigVarStringLikeValue(key, value)) {
+    return false;
+  }
+  config::SaveConfigValues({key});
+  return true;
+}
+
+bool IOSConfigSetAndSaveInteger(const std::string& key, int64_t value) {
+  if (!SetConfigVarIntegerValue(key, value)) {
     return false;
   }
   config::SaveConfigValues({key});

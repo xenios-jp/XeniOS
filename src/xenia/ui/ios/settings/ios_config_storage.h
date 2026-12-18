@@ -68,6 +68,7 @@ std::filesystem::path TakePendingExternalLaunchPathPreference(void);
 bool IOSConfigHasConfigVar(const std::string& key);
 // Sets a string setting and saves it to the config file.
 bool IOSConfigSetAndSaveString(const std::string& key, const std::string& value);
+bool IOSConfigSetAndSaveInteger(const std::string& key, int64_t value);
 std::string IOSConfigGetConfigVarString(const std::string& key, const std::string& fallback);
 std::string IOSConfigDecodeTomlStringValue(const std::string& value);
 std::string IOSConfigNormalizeEditableStringLikeValue(const std::string& value);
