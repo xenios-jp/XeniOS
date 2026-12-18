@@ -84,11 +84,34 @@ enum class PatchEdram {
   kExtended,  // 40 MB.
 };
 
-// cvar screen_fill_detail.
+// The Picture setting's Quality (cvar screen_fill_detail).
 enum class PatchPictureSize {
   kHigh,
   kMedium,
   kOriginal,
+};
+constexpr uint8_t PictureBit(PatchPictureSize size) {
+  return uint8_t(1u << uint32_t(size));
+}
+
+// [picture_setting]: a game's Picture setting, the only thing that changes the
+// size of its picture, its EDRAM and MetalFX.
+struct PatchPicture {
+  std::string screen;  // The patch that fills the screen.
+  uint8_t levels = 0;  // PictureBit of each Quality level; Original always.
+  uint8_t edram = 0;   // Those that need the 40 MB EDRAM; never Original.
+  bool metalfx = false;
+  std::vector<std::string> alternatives;  // Size patches: one on leaves screen.
+  float pixels[3] = {};  // Each level's pixels over the console's (0: unknown).
+  // A level the file doesn't have draws at the next larger one it has.
+  PatchPictureSize Effective(PatchPictureSize chosen) const {
+    for (int level = int(chosen); level >= 0; --level) {
+      if (levels & (1u << level)) {
+        return PatchPictureSize(level);
+      }
+    }
+    return PatchPictureSize::kOriginal;
+  }
 };
 
 // `b`, `bl`, `ha` or `lo` of a symbol, worked out when symbols are known.
@@ -273,6 +296,7 @@ struct PatchFileEntry {
   std::string scene_toml;  // [scene], for gpu::SceneInfo::Read.
   PatchHud hud = {};
   std::string effects_toml;  // [[picture]] and [[effect]].
+  std::optional<PatchPicture> picture;
   std::vector<PatchSymbolDef> symbols;
   std::map<std::string, PatchCode> code;
 };

@@ -22,10 +22,11 @@
 
 DEFINE_string(screen_fill_detail, "auto",
               "The size of the picture a game draws with a screen-fill patch "
-              "that enlarges it. auto: medium on iOS, high elsewhere. high: "
-              "the largest the patch has. medium: a smaller one that's quicker "
-              "to draw. original: the console's own. Applies while the game "
-              "runs where the patch can do that, or when the game next starts.",
+              "that enlarges it. auto: what the device runs well, high where "
+              "the app doesn't say. high: the largest the patch has. medium: "
+              "a smaller one that's quicker to draw. original: the console's "
+              "own. Applies while the game runs where the patch can do that, "
+              "or when the game next starts.",
               "General");
 
 DEFINE_string(screen_fill_aspect, "auto",
@@ -97,24 +98,44 @@ void DropEntriesForOtherEdram(PatchInfoEntry& patch, bool extended_edram) {
   patch.patch_data.swap(kept);
 }
 
-// The picture size "auto" picks: one the device draws quickly enough. A Mac
-// running the iOS app (Catalyst) has a Mac's GPU and screen, so it gets High.
-#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
-constexpr PatchPictureSize kAutomaticPictureSize = PatchPictureSize::kMedium;
-#else
-constexpr PatchPictureSize kAutomaticPictureSize = PatchPictureSize::kHigh;
-#endif
-
 // The ratio from which the native side of a patch with sides is used.
 double NativeFrom(const PatchInfoEntry& patch) {
   return std::max(patch.aspect_native_min,
                   patch.aspect_base * (1.0 + kMinChange));
 }
+
+// Patcher::SetPictureLimits, for every title.
+std::atomic<PatchPictureSize> picture_automatic = PatchPictureSize::kHigh;
+std::atomic<PatchPictureSize> picture_memory_max = PatchPictureSize::kHigh;
+std::atomic<double> picture_pixel_budget = 0.0;
+
 }  // namespace
+
+PatchPictureSize Patcher::AutomaticPictureSize(PictureState::Why* why) const {
+  PictureState::Why reason = PictureState::Why::kDevice;
+  PatchPictureSize size = picture_automatic;
+  // High's pixels: the console's 1280x720 at High, widened with the screen.
+  const double high = (picture_ ? picture_->pixels[0] : 0.0) * 1280 * 720 *
+                      std::max(1.0, TargetAspect() * 9.0 / 16.0);
+  if (size == PatchPictureSize::kHigh && picture_pixel_budget > 0.0 &&
+      high > picture_pixel_budget) {
+    size = PatchPictureSize::kMedium;
+    reason = PictureState::Why::kGpu;
+  }
+  // The larger of two levels is the smaller enum.
+  if (picture_memory_max > size) {
+    size = picture_memory_max;
+    reason = PictureState::Why::kMemory;
+  }
+  if (why) {
+    *why = reason;
+  }
+  return size;
+}
 
 PatchPictureSize Patcher::ChosenPictureSize() const {
   const std::string& size = cvars::screen_fill_detail;
-  return size == "auto"       ? kAutomaticPictureSize
+  return size == "auto"       ? AutomaticPictureSize()
          : size == "medium"   ? PatchPictureSize::kMedium
          : size == "original" ? PatchPictureSize::kOriginal
                               : PatchPictureSize::kHigh;
@@ -150,6 +171,10 @@ void Patcher::SetDisplayAspect(double aspect) {
   }
   display_aspect_ = aspect;
   UpdateFill();
+  // "auto" can depend on the screen's shape (a wider one draws more).
+  if (cvars::screen_fill_detail == "auto") {
+    SendPictureSize();
+  }
 }
 
 void Patcher::SetDelegate(Delegate* delegate) {
@@ -166,6 +191,10 @@ bool Patcher::HasPictureSizes() {
 
 void Patcher::UpdatePictureSize() {
   std::lock_guard lock(mutex_);
+  SendPictureSize();
+}
+
+void Patcher::SendPictureSize() {
   const PatchPictureSize size = ChosenPictureSize();
   if (size == picture_size_ || !memory_) {
     return;
@@ -243,6 +272,32 @@ bool Patcher::HasFillPatches() {
 bool Patcher::UsesExtendedEdram() {
   std::lock_guard lock(mutex_);
   return extended_edram_;
+}
+
+void Patcher::SetPictureLimits(PatchPictureSize automatic,
+                               PatchPictureSize memory_max,
+                               double high_pixel_budget) {
+  picture_automatic = automatic;
+  picture_memory_max = memory_max;
+  picture_pixel_budget = high_pixel_budget;
+}
+
+Patcher::PictureState Patcher::Picture() {
+  std::lock_guard lock(mutex_);
+  PictureState state;
+  state.setting = picture_;
+  state.alternative = picture_alternative_;
+  state.level = picture_ ? picture_->Effective(picture_size_) : picture_size_;
+  state.automatic = AutomaticPictureSize(&state.why);
+  state.memory_max = picture_memory_max;
+  state.extended_edram = extended_edram_;
+  for (const Fill& fill : fills_) {
+    if (picture_ && fill.patch.patch_name == picture_->screen) {
+      state.filling |= fill.written != 0.0;
+      state.live |= fill.patch.size_request != 0;
+    }
+  }
+  return state;
 }
 
 PatchPictureSize Patcher::PictureSize() {
@@ -408,17 +463,39 @@ void Patcher::NotifyTitleStart(uint32_t title_id,
                                const std::vector<PatchFileEntry>& files) {
   fills_.clear();
   size_lists_.clear();
-  picture_size_ = ChosenPictureSize();
   options_ = {};
   // The EDRAM and the scene are set up once, so what a file for a module that
   // isn't loaded yet says about them counts too.
   const std::vector<PatchFileEntry> all_files =
       patch_db_->GetTitleFiles(title_id);
+  picture_.reset();
+  picture_alternative_.clear();
+  for (const PatchFileEntry& file : all_files) {
+    if (file.picture && !picture_) {
+      picture_ = file.picture;
+    }
+  }
+  picture_size_ = ChosenPictureSize();
+  if (picture_) {
+    static const char* const kLevels[] = {"high", "medium", "original"};
+    XELOGI("Patcher: picture {}, setting {}, auto {} (High {:.2f}x the pixels)",
+           kLevels[int(picture_size_)], cvars::screen_fill_detail,
+           kLevels[int(AutomaticPictureSize())], picture_->pixels[0]);
+  }
   bool needs_extended_edram = false;
   for (const PatchFileEntry& file : all_files) {
+    const PatchPicture* picture = file.picture ? &*file.picture : nullptr;
     for (const PatchInfoEntry& patch : file.patch_info) {
+      if (picture && patch.is_enabled &&
+          std::ranges::count(picture->alternatives, patch.patch_name)) {
+        picture_alternative_ = patch.patch_name;
+      }
+      // The Picture setting's screen patch needs it at some levels only.
+      const bool screen = picture && patch.patch_name == picture->screen;
       needs_extended_edram |=
           patch.extended_edram &&
+          (!screen ||
+           picture->edram & PictureBit(picture->Effective(picture_size_))) &&
           (patch.is_enabled || (patch.aspect_auto && TargetAspect() > 0.0));
     }
   }

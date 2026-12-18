@@ -763,3 +763,32 @@ TEST_CASE("Asking for a version's support fills in the issue, nothing else",
   CHECK(VersionSupportURL("G", 1, 2, "tu3", {}).find("&build=tu3&") !=
         std::string::npos);
 }
+
+TEST_CASE("A game's Picture setting owns its size, EDRAM and MetalFX",
+          "[patcher]") {
+  const PatchFileEntry file = Read(R"(
+title_name = "T"
+title_id = "ABCD0001"
+hash = "0123456789ABCDEF"
+[picture_setting]
+screen = "Fill Screen"
+levels = ["high"]
+edram = ["high", "original"]
+metalfx = true
+[[patch]]
+name = "Fill Screen"
+    [[patch.be32]]
+    address = 0x82000000
+    value = 1
+)");
+  REQUIRE(file.picture);
+  // Original is always a level, and never needs the 40 MB EDRAM.
+  CHECK(file.picture->levels == 0b101);
+  CHECK(file.picture->edram == 0b001);
+  // Medium, which the file doesn't have, draws at High.
+  CHECK(file.picture->Effective(PatchPictureSize::kMedium) ==
+        PatchPictureSize::kHigh);
+  CHECK(file.patch_info[0].extended_edram);
+  CHECK(file.patch_info[0].metalfx);
+  CHECK_FALSE(Read(kGame).picture);
+}

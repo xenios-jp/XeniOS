@@ -9,6 +9,7 @@
 #include "xenia/patcher/patch_db.h"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <fstream>
 #include <map>
@@ -142,6 +143,9 @@ std::optional<std::array<uint8_t, 32>> ParseSha256(std::string_view text) {
   std::ranges::copy(bytes, out.begin());
   return out;
 }
+
+// The file's Picture setting (below).
+void ReadPicture(const toml::table* table, PatchFileEntry& file);
 }  // namespace
 
 // A [code] block's file, as the repository's tools write it beside the patch
@@ -340,6 +344,8 @@ PatchFileEntry PatchDB::ReadPatchFromString(
     patch.patch_data = std::move(data);
     patch_file.patch_info.push_back(patch);
   }
+  ReadPicture(patch_toml_fields.get_as<toml::table>("picture_setting"),
+              patch_file);
   return patch_file;
 }
 
@@ -420,6 +426,66 @@ std::vector<std::string> ReadStringList(const toml::table& table,
     }
   }
   return out;
+}
+
+// [picture_setting], or an older file's Fill Screen as one, and what it gives
+// its screen patch: the 40 MB EDRAM, MetalFX, and each level's pixels over the
+// console's: the middle two of its sizes over the console's, multiplied.
+void ReadPicture(const toml::table* table, PatchFileEntry& file) {
+  constexpr std::string_view kLevels[] = {"high", "medium", "original"};
+  auto bits = [&](std::string_view key) {
+    uint8_t out = 0;
+    for (const std::string& name : ReadStringList(*table, key)) {
+      const auto it = std::ranges::find(kLevels, name);
+      out |= it != std::end(kLevels) ? 1u << (it - std::begin(kLevels)) : 0u;
+    }
+    return out;
+  };
+  if (table) {
+    file.picture = {.screen = (*table)["screen"].value_or(std::string()),
+                    .levels = uint8_t(bits("levels") | 0b100),
+                    .edram = uint8_t(bits("edram") & 0b011),
+                    .metalfx = (*table)["metalfx"].value_or(false),
+                    .alternatives = ReadStringList(*table, "alternatives")};
+  }
+  auto size = [](const std::vector<uint8_t>& bytes) {
+    uint32_t word = 0;
+    if (bytes.size() == 4) {
+      std::memcpy(&word, bytes.data(), 4);
+      word = xe::byte_swap(word);
+    }
+    const double v = word <= 8192 ? word : std::bit_cast<float>(word);
+    return v >= 200 && v <= 8192 ? v : 0.0;
+  };
+  for (PatchInfoEntry& patch : file.patch_info) {
+    if (!file.picture && patch.aspect_auto) {
+      file.picture = {.screen = patch.patch_name,
+                      .levels = 0b111,
+                      .edram = uint8_t(patch.extended_edram ? 0b011 : 0),
+                      .metalfx = patch.metalfx};
+    }
+    if (!file.picture || patch.patch_name != file.picture->screen) {
+      continue;
+    }
+    patch.extended_edram = file.picture->edram != 0;
+    patch.metalfx = file.picture->metalfx;
+    file.picture->pixels[2] = 1.0f;
+    for (int level : {0, 1}) {
+      std::vector<double> ratios;
+      for (const PatchDataEntry& entry : patch.patch_data) {
+        const double from = size(entry.original);
+        const double to = size(entry.ForSize(PatchPictureSize(level)));
+        if (from && to) {
+          ratios.push_back(to / from);
+        }
+      }
+      if (!ratios.empty()) {
+        std::ranges::sort(ratios);
+        file.picture->pixels[level] =
+            float(ratios[(ratios.size() - 1) / 2] * ratios[ratios.size() / 2]);
+      }
+    }
+  }
 }
 
 // `expect = 0x4E800020` (as many bytes as |size|) or `expect = "4E 80 ?? 20"`,
@@ -701,6 +767,20 @@ std::vector<PatchFileEntry> PatchDB::GetTitleFiles(const uint32_t title_id) {
     file.entry.filename = std::move(file.filename);
     file.entry.bundled = !file.in_folder;
     files.push_back(std::move(file.entry));
+  }
+  // A size patch the player turned on leaves Fill Screen out: never both.
+  for (PatchFileEntry& file : files) {
+    const auto on = [&](const PatchInfoEntry& p) {
+      return p.is_enabled &&
+             std::ranges::count(file.picture->alternatives, p.patch_name);
+    };
+    if (file.picture && std::ranges::any_of(file.patch_info, on)) {
+      for (PatchInfoEntry& patch : file.patch_info) {
+        if (patch.patch_name == file.picture->screen) {
+          patch.is_enabled = patch.aspect_auto = false;
+        }
+      }
+    }
   }
   return files;
 }

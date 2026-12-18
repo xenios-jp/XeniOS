@@ -124,6 +124,27 @@ class Patcher {
   // The picture size screen-fill patches that have several draw at now.
   PatchPictureSize PictureSize();
 
+  // The running title's Picture setting, for the app.
+  struct PictureState {
+    std::optional<PatchPicture> setting;
+    std::string alternative;  // A size patch on in its place.
+    PatchPictureSize level = PatchPictureSize::kOriginal;  // Drawn at now.
+    // What "auto" draws at, why, and the largest level the memory holds.
+    PatchPictureSize automatic = PatchPictureSize::kOriginal;
+    enum class Why { kDevice, kGpu, kMemory } why = Why::kDevice;
+    PatchPictureSize memory_max = PatchPictureSize::kHigh;
+    bool live = false;     // Quality changes while the game runs.
+    bool filling = false;  // Screen: Fill is in use now.
+    bool extended_edram = false;
+  };
+  PictureState Picture();
+  // What "auto" draws at on this device, for every title: |automatic|, but
+  // Medium where High draws more than |high_pixel_budget| pixels (0: no limit),
+  // and never above |memory_max|, the largest level its memory holds.
+  static void SetPictureLimits(PatchPictureSize automatic,
+                               PatchPictureSize memory_max,
+                               double high_pixel_budget);
+
  private:
   // The module being patched.
   struct ModuleInfo {
@@ -172,6 +193,9 @@ class Patcher {
   // size_request: a guest address, or 0. Made once for each size. Needs mutex_.
   uint32_t PictureSizeList(const PatchInfoEntry& patch);
   PatchPictureSize ChosenPictureSize() const;
+  PatchPictureSize AutomaticPictureSize(PictureState::Why* why = nullptr) const;
+  // UpdatePictureSize. Needs mutex_.
+  void SendPictureSize();
 
   PatchDB* patch_db_;
   bool is_any_patch_applied_;
@@ -191,6 +215,9 @@ class Patcher {
   std::vector<Fill> fills_;
   double fill_aspect_ = 0.0;
   PatchPictureSize picture_size_ = PatchPictureSize::kHigh;
+  // The running title's Picture setting, and the size patch on in its place.
+  std::optional<PatchPicture> picture_;
+  std::string picture_alternative_;
   // By guest address of the size_request and size.
   std::map<std::pair<uint32_t, PatchPictureSize>, uint32_t> size_lists_;
   Delegate* delegate_ = nullptr;
