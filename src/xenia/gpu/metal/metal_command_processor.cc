@@ -5420,6 +5420,15 @@ void MetalCommandProcessor::BeginCommandBuffer() {
           std::max(bottom, transfer_rows));
     }
     EndRenderEncoder();
+  } else if (current_render_encoder_ && render_target_cache_ &&
+             render_target_cache_->render_area_ungrown_height()) {
+    // How far into its grown rows the pass still draws.
+    uint32_t bottom = GetDrawScissorBottom();
+    if (bottom > render_target_cache_->render_area_ungrown_height() &&
+        !render_target_cache_->HasPendingDrawPassTransfers()) {
+      bottom = std::min(bottom, GetDrawVertexBottom());
+    }
+    render_target_cache_->NoteRenderAreaReach(std::max(bottom, transfer_rows));
   }
 
   // Obtain the render pass descriptor. Prefer the one provided by

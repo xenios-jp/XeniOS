@@ -1948,6 +1948,8 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       constants.origin[1] + constants.size[1] > pass_height) {
     return "render_area";
   }
+  render_target_cache_.NoteRenderAreaReach(constants.origin[1] +
+                                           constants.size[1]);
   // Every tile dispatch of a pass declares the same imageblock member type:
   // half4 for the 16-bit float formats, float4 for the rest.
   const uint32_t member_class =

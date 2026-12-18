@@ -1170,6 +1170,7 @@ void MetalRenderTargetCache::SetRenderPassArea(
     MTL::RenderPassDescriptor* pass_descriptor, uint32_t min_height,
     const std::function<uint32_t()>& vertex_bottom) const {
   restricted_render_area_key_ = 0;
+  grown_render_area_ = nullptr;
   if (!pass_descriptor) {
     return;
   }
@@ -1213,9 +1214,31 @@ void MetalRenderTargetCache::SetRenderPassArea(
            1;
   };
   // How tall a later draw needed the pass's area in an earlier frame, or 0.
+  // If none of the passes reached that far in the last frame with them, they
+  // shrink back to what they reached, once, so passes alternating between
+  // short and tall frames don't end in every other one.
+  const uint64_t frame = command_processor_.GetCurrentFrame();
+  GrownRenderArea* grown = nullptr;
   auto get_grown_height = [&](uint64_t area_key) {
     auto it = render_area_grown_heights_.find(area_key);
-    return it != render_area_grown_heights_.end() ? it->second : 0u;
+    if (it == render_area_grown_heights_.end()) {
+      return 0u;
+    }
+    grown = &it->second;
+    if (!grown->shrunk && grown->frame != frame &&
+        grown->frame_reach < grown->height) {
+      grown->height =
+          xe::round_up(grown->frame_reach, xenos::kResolveAlignmentPixels *
+                                               draw_resolution_scale_y());
+      grown->shrunk = true;
+    }
+    return grown->height;
+  };
+  // A pass that grew notes how far it reaches (NoteRenderAreaReach).
+  auto note_grown = [&](uint32_t ungrown_height) {
+    grown->ungrown_height = ungrown_height;
+    NoteGrownRenderAreaReach(*grown, frame, 0);
+    grown_render_area_ = grown;
   };
   bool clear_deferred =
       current_depth_target_ && current_depth_target_->clear_deferred();
@@ -1262,6 +1285,7 @@ void MetalRenderTargetCache::SetRenderPassArea(
         return;
       }
       pass_descriptor->setRenderTargetHeight(grown_height);
+      note_grown(owned_area_height);
     }
     restricted_render_area_key_ = area_key;
   };
@@ -1288,6 +1312,7 @@ void MetalRenderTargetCache::SetRenderPassArea(
       min_height, xenos::kResolveAlignmentPixels * draw_resolution_scale_y());
   // Grown as a later draw needed in an earlier frame (above).
   const uint64_t area_key = make_area_key(min_height);
+  const uint32_t ungrown_height = min_height;
   min_height = std::max(min_height, get_grown_height(area_key));
   const uint32_t owned_height = uint32_t(pass_descriptor->renderTargetHeight());
   if (owned_height ? min_height >= owned_height : !key_count) {
@@ -1304,6 +1329,9 @@ void MetalRenderTargetCache::SetRenderPassArea(
   pass_descriptor->setRenderTargetWidth(width);
   pass_descriptor->setRenderTargetHeight(min_height);
   restricted_render_area_key_ = area_key;
+  if (min_height > ungrown_height) {
+    note_grown(ungrown_height);
+  }
   ++pass_stats_.render_area_draws_only;
   if (from_vertices) {
     ++pass_stats_.render_area_vertex_rows;
@@ -1319,11 +1347,31 @@ void MetalRenderTargetCache::NoteRenderAreaOverflow(uint32_t bottom) {
   if (render_area_grown_heights_.size() >= 4096) {
     render_area_grown_heights_.clear();
   }
-  uint32_t& height = render_area_grown_heights_[restricted_render_area_key_];
-  height =
-      std::max(height, xe::round_up(bottom, xenos::kResolveAlignmentPixels *
-                                                draw_resolution_scale_y()));
+  GrownRenderArea& area =
+      render_area_grown_heights_[restricted_render_area_key_];
+  const uint32_t height = xe::round_up(
+      bottom, xenos::kResolveAlignmentPixels * draw_resolution_scale_y());
+  area.height = std::max(area.height, height);
+  NoteGrownRenderAreaReach(area, command_processor_.GetCurrentFrame(), height);
   restricted_render_area_key_ = 0;
+  grown_render_area_ = nullptr;
+}
+
+void MetalRenderTargetCache::NoteRenderAreaReach(uint32_t bottom) {
+  if (grown_render_area_) {
+    NoteGrownRenderAreaReach(*grown_render_area_,
+                             command_processor_.GetCurrentFrame(), bottom);
+  }
+}
+
+void MetalRenderTargetCache::NoteGrownRenderAreaReach(GrownRenderArea& area,
+                                                      uint64_t frame,
+                                                      uint32_t reach) {
+  if (area.frame != frame) {
+    area.frame = frame;
+    area.frame_reach = 0;
+  }
+  area.frame_reach = std::max(area.frame_reach, reach);
 }
 
 uint32_t MetalRenderTargetCache::GetDrawVertexBottom(

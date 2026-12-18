@@ -340,6 +340,13 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // A draw reaching bottom, below the restricted area of the open draw pass,
   // ends it: the same pass in later frames starts tall enough for it.
   void NoteRenderAreaOverflow(uint32_t bottom);
+  // The rows the open draw pass would have had without growing, 0 if it didn't
+  // grow. A draw or resolve in it notes the bottom it reaches, so passes that
+  // no longer need the grown rows shrink back.
+  uint32_t render_area_ungrown_height() const {
+    return grown_render_area_ ? grown_render_area_->ungrown_height : 0;
+  }
+  void NoteRenderAreaReach(uint32_t bottom);
   // Below every row the current draw can touch, from its vertices run on the
   // CPU, for a draw without clipping of at most
   // DrawExtentEstimator::kMaxLastVertices vertices, whose viewport bounds
@@ -620,10 +627,24 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
 
   // Heights later draws needed in draw passes whose area SetRenderPassArea
   // restricted, by the pass's targets and the height of its first draw.
-  mutable std::unordered_map<uint64_t, uint32_t> render_area_grown_heights_;
+  struct GrownRenderArea {
+    uint32_t height = 0;
+    // The rows of the last pass that grew to it before growing.
+    uint32_t ungrown_height = 0;
+    // The lowest row the passes reached in the last frame with them.
+    uint32_t frame_reach = 0;
+    uint64_t frame = 0;
+    bool shrunk = false;
+  };
+  mutable std::unordered_map<uint64_t, GrownRenderArea>
+      render_area_grown_heights_;
+  static void NoteGrownRenderAreaReach(GrownRenderArea& area, uint64_t frame,
+                                       uint32_t reach);
   // The key of the open draw pass's restricted area, 0 when its area isn't
   // restricted.
   mutable uint64_t restricted_render_area_key_ = 0;
+  // The grown area of the open draw pass, nullptr if it didn't grow.
+  mutable GrownRenderArea* grown_render_area_ = nullptr;
 
   // Metal device reference
   MTL::Device* device_ = nullptr;
