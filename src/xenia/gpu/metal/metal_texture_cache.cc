@@ -38,12 +38,16 @@
 #include "xenia/gpu/shaders/bytecode/metal/texture_load_128bpb_scaled_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/texture_load_16bpb_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/texture_load_16bpb_scaled_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/texture_load_16bpb_vs.h"
 #include "xenia/gpu/shaders/bytecode/metal/texture_load_32bpb_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/texture_load_32bpb_scaled_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/texture_load_32bpb_vs.h"
 #include "xenia/gpu/shaders/bytecode/metal/texture_load_64bpb_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/texture_load_64bpb_scaled_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/texture_load_64bpb_vs.h"
 #include "xenia/gpu/shaders/bytecode/metal/texture_load_8bpb_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/texture_load_8bpb_scaled_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/texture_load_8bpb_vs.h"
 #include "xenia/gpu/shaders/bytecode/metal/texture_load_bgrg8_rgb8_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/texture_load_bgrg8_rgbg8_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/texture_load_ctx1_cs.h"
@@ -1072,6 +1076,153 @@ void MetalTextureCache::MoveResolveAliasViews(MTL::Texture* old_root,
     texture->metal_texture_ = view;
     texture->resolve_write_view_ = nullptr;
   }
+}
+
+MTL::RenderPipelineState* MetalTextureCache::GetRenderPassLoadPipeline(
+    LoadShaderIndex load_shader, MTL::RenderPassDescriptor* pass) {
+  MTL::Function* function = load_vertex_functions_[load_shader];
+  if (!function || !pass) {
+    return nullptr;
+  }
+  RenderPassLoadPipelineKey key = {};
+  key.load_shader = uint32_t(load_shader);
+  key.sample_count = 1;
+  auto note_attachment = [&](MTL::Texture* attachment, uint32_t& format) {
+    if (attachment) {
+      format = uint32_t(attachment->pixelFormat());
+      key.sample_count = uint32_t(attachment->sampleCount());
+    }
+  };
+  for (uint32_t i = 0; i < 4; ++i) {
+    note_attachment(pass->colorAttachments()->object(i)->texture(),
+                    key.color_formats[i]);
+  }
+  note_attachment(pass->depthAttachment()->texture(), key.depth_format);
+  note_attachment(pass->stencilAttachment()->texture(), key.stencil_format);
+  auto it = render_pass_load_pipelines_.find(key);
+  if (it != render_pass_load_pipelines_.end()) {
+    return it->second;
+  }
+  MTL::RenderPipelineDescriptor* descriptor =
+      MTL::RenderPipelineDescriptor::alloc()->init();
+  descriptor->setVertexFunction(function);
+  descriptor->setRasterizationEnabled(false);
+  for (uint32_t i = 0; i < 4; ++i) {
+    descriptor->colorAttachments()->object(i)->setPixelFormat(
+        MTL::PixelFormat(key.color_formats[i]));
+  }
+  descriptor->setDepthAttachmentPixelFormat(MTL::PixelFormat(key.depth_format));
+  descriptor->setStencilAttachmentPixelFormat(
+      MTL::PixelFormat(key.stencil_format));
+  descriptor->setRasterSampleCount(key.sample_count);
+  NS::Error* error = nullptr;
+  MTL::RenderPipelineState* pipeline =
+      command_processor_->GetMetalDevice()->newRenderPipelineState(descriptor,
+                                                                   &error);
+  descriptor->release();
+  if (!pipeline) {
+    XELOGE("Metal: failed to create a render pass load pipeline: {}",
+           error ? error->localizedDescription()->utf8String() : "unknown");
+  }
+  // A failure is remembered too, so it's not retried at every load.
+  render_pass_load_pipelines_.emplace(key, pipeline);
+  return pipeline;
+}
+
+bool MetalTextureCache::LoadInRenderPass(
+    MetalTexture& texture, LoadShaderIndex load_shader,
+    const LoadDispatch& dispatch, uint32_t row_pitch_bytes, uint32_t size_bytes,
+    uint32_t source_start, uint32_t source_length, LoadCommands& commands) {
+  MTL::Texture* old_image = texture.metal_texture_;
+  MTL::Texture* old_root = old_image ? GetRootTexture(old_image) : nullptr;
+  // The texture's own image, or the one an earlier load in a pass gave it (a
+  // view of a buffer's image); a view of another texture's image keeps it.
+  if (!load_vertex_functions_[load_shader] || !old_image ||
+      texture.texture_3d_as_2d_ ||
+      (old_root != old_image &&
+       (old_image->parentTexture() != old_root || !old_root->buffer())) ||
+      old_image->textureType() != MTL::TextureType2DArray ||
+      old_image->arrayLength() != 1 || old_image->mipmapLevelCount() != 1 ||
+      old_image->sampleCount() != 1) {
+    return false;
+  }
+  // A linear image: uncompressed color formats only, rows aligned for it.
+  MTL::Device* device = command_processor_->GetMetalDevice();
+  const MTL::PixelFormat format = old_image->pixelFormat();
+  if (uint32_t(format) >= uint32_t(MTL::PixelFormatBC1_RGBA)) {
+    return false;
+  }
+  const NS::UInteger alignment =
+      device->minimumLinearTextureAlignmentForPixelFormat(format);
+  if (!alignment || row_pitch_bytes % alignment) {
+    return false;
+  }
+  MTL::RenderPassDescriptor* pass =
+      command_processor_->GetRenderPassForLoad(source_start, source_length);
+  MTL::RenderPipelineState* pipeline =
+      pass ? GetRenderPassLoadPipeline(load_shader, pass) : nullptr;
+  if (!pipeline) {
+    return false;
+  }
+  MTL::Buffer* image_buffer =
+      device->newBuffer(size_bytes, MTL::ResourceStorageModePrivate);
+  if (!image_buffer) {
+    return false;
+  }
+  MTL::TextureDescriptor* descriptor =
+      MTL::TextureDescriptor::texture2DDescriptor(format, old_image->width(),
+                                                  old_image->height(), false);
+  descriptor->setStorageMode(MTL::StorageModePrivate);
+  // Resolves refreshing the texture write it through a view.
+  descriptor->setUsage(MTL::TextureUsageShaderRead |
+                       MTL::TextureUsagePixelFormatView |
+                       (old_image->usage() & MTL::TextureUsageShaderWrite));
+  MTL::Texture* linear =
+      image_buffer->newTexture(descriptor, 0, row_pitch_bytes);
+  // The view keeps the linear image, which keeps the buffer.
+  MTL::Texture* image =
+      linear
+          ? linear->newTextureView(format, MTL::TextureType2DArray,
+                                   NS::Range::Make(0, 1), NS::Range::Make(0, 1))
+          : nullptr;
+  if (linear) {
+    linear->release();
+  }
+  image_buffer->release();
+  if (!image) {
+    return false;
+  }
+  command_processor_->EncodeLoadInRenderPass(
+      pipeline, dispatch.constants, dispatch.constants_offset, image_buffer,
+      dispatch.source, dispatch.source_offset, source_start, source_length,
+      uint32_t(dispatch.threadgroups.width * dispatch.threads_per_group.width),
+      uint32_t(dispatch.threadgroups.height *
+               dispatch.threads_per_group.height));
+  // The draws before the load keep sampling the former image and its views.
+  auto retired = std::make_unique<ResolveRefreshStorage>();
+  retired->texture = old_image;
+  retired->write_view = texture.resolve_write_view_;
+  retired->views = std::move(texture.swizzled_view_cache_);
+  texture.swizzled_view_cache_.clear();
+  resolve_refresh_storage_retired_.emplace_back(
+      command_processor_->GetCurrentSubmission(), std::move(retired));
+  texture.metal_texture_ = image;
+  texture.resolve_write_view_ = nullptr;
+  // Textures sharing the former image get the new one, of the same data.
+  MoveResolveAliasViews(old_root, image, &texture);
+  OnGatherInputsChanged();
+  if (!commands.done_flags.empty()) {
+    auto done_flags =
+        std::make_shared<std::vector<std::shared_ptr<std::atomic<bool>>>>(
+            std::move(commands.done_flags));
+    command_processor_->GetCurrentCommandBuffer()->addCompletedHandler(
+        ^(MTL::CommandBuffer*) {
+          for (const std::shared_ptr<std::atomic<bool>>& done : *done_flags) {
+            done->store(true, std::memory_order_release);
+          }
+        });
+  }
+  return true;
 }
 
 bool MetalTextureCache::SwapResolveRefreshStorage(
@@ -2453,6 +2604,20 @@ bool MetalTextureCache::TryGpuLoadTexture(Texture& texture, bool load_base,
     }
     return encoded;
   };
+  // Rather than end the open pass, write a new image inside it.
+  if (use_current_command_buffer && !load_ahead && !texture_resolution_scaled &&
+      load_base && !load_mips && !snapshot_length[0] &&
+      stored_levels.size() == 1 && commands.dispatches.size() == 1 &&
+      command_processor_->HasActiveRenderEncoder() &&
+      LoadInRenderPass(*metal_texture, load_shader, commands.dispatches[0],
+                       stored_levels[0].row_pitch_bytes,
+                       stored_levels[0].slice_size_bytes, part_guest_address[0],
+                       xe::align(texture.GetGuestBaseSize(), UINT32_C(16)) + 16,
+                       commands)) {
+    release_buffer_after(cmd, constants_buffer, constants_buffer_size);
+    release_buffer_immediate(dest_buffer, size_t(dest_buffer_size));
+    return true;
+  }
   if (use_direct_raw) {
     direct_raw_view->retain();
     commands.textures.push_back(direct_raw_view);
@@ -2810,6 +2975,29 @@ bool MetalTextureCache::InitializeLoadPipelines() {
       device, texture_load_f16_direct_cs_metallib,
       sizeof(texture_load_f16_direct_cs_metallib), "texture_load_raw64");
 
+  static const struct {
+    TextureCache::LoadShaderIndex index;
+    const uint8_t* data;
+    size_t size;
+  } kLoadVertexFunctions[] = {
+      {TextureCache::kLoadShaderIndex8bpb, texture_load_8bpb_vs_metallib,
+       sizeof(texture_load_8bpb_vs_metallib)},
+      {TextureCache::kLoadShaderIndex16bpb, texture_load_16bpb_vs_metallib,
+       sizeof(texture_load_16bpb_vs_metallib)},
+      {TextureCache::kLoadShaderIndex32bpb, texture_load_32bpb_vs_metallib,
+       sizeof(texture_load_32bpb_vs_metallib)},
+      {TextureCache::kLoadShaderIndex64bpb, texture_load_64bpb_vs_metallib,
+       sizeof(texture_load_64bpb_vs_metallib)},
+  };
+  for (const auto& entry : kLoadVertexFunctions) {
+    if (MTL::Library* library = CreateLibraryFromEmbeddedMetallib(
+            device, entry.data, entry.size, "texture_load_vertex")) {
+      load_vertex_functions_[entry.index] = library->newFunction(
+          NS::String::string("entry_xe", NS::UTF8StringEncoding));
+      library->release();
+    }
+  }
+
   // Require at least the common loaders.
   return load_pipelines_[TextureCache::kLoadShaderIndex32bpb] != nullptr &&
          load_pipelines_[TextureCache::kLoadShaderIndex16bpb] != nullptr &&
@@ -2863,6 +3051,18 @@ void MetalTextureCache::Shutdown() {
     load_direct_raw64_pipeline_->release();
     load_direct_raw64_pipeline_ = nullptr;
   }
+  for (MTL::Function*& function : load_vertex_functions_) {
+    if (function) {
+      function->release();
+      function = nullptr;
+    }
+  }
+  for (auto& pipeline : render_pass_load_pipelines_) {
+    if (pipeline.second) {
+      pipeline.second->release();
+    }
+  }
+  render_pass_load_pipelines_.clear();
   // Follow existing shutdown pattern - explicit null checks and release
   if (null_texture_2d_) {
     null_texture_2d_->release();

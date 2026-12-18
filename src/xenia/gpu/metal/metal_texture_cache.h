@@ -13,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -456,6 +457,42 @@ class MetalTextureCache : public TextureCache {
     // Its keys in pass_splitting_textures_, the latest last.
     std::vector<uint32_t> pass_splitting_draw_indices_;
   };
+
+  // Vertex functions of the loaders that copy blocks, for loads inside a
+  // render pass, and their pipelines for the attachments of the passes.
+  MTL::Function* load_vertex_functions_[kLoadShaderCount] = {};
+  struct RenderPassLoadPipelineKey {
+    uint32_t load_shader;
+    uint32_t sample_count;
+    uint32_t color_formats[4];
+    uint32_t depth_format;
+    uint32_t stencil_format;
+    bool operator==(const RenderPassLoadPipelineKey& other) const {
+      return !std::memcmp(this, &other, sizeof(*this));
+    }
+  };
+  struct RenderPassLoadPipelineKeyHasher {
+    size_t operator()(const RenderPassLoadPipelineKey& key) const {
+      size_t hash = key.load_shader;
+      for (uint32_t i = 0; i < sizeof(key) / sizeof(uint32_t); ++i) {
+        hash = hash * 31 + reinterpret_cast<const uint32_t*>(&key)[i];
+      }
+      return hash;
+    }
+  };
+  std::unordered_map<RenderPassLoadPipelineKey, MTL::RenderPipelineState*,
+                     RenderPassLoadPipelineKeyHasher>
+      render_pass_load_pipelines_;
+  MTL::RenderPipelineState* GetRenderPassLoadPipeline(
+      LoadShaderIndex load_shader, MTL::RenderPassDescriptor* pass);
+  // A load that would end the open pass instead writes a new linear image of
+  // the texture from a vertex function of the pass, which the draws after it
+  // sample while those before keep the former image. For a whole single-level
+  // 2D texture its draws don't write. False if it can't, with nothing done.
+  bool LoadInRenderPass(MetalTexture& texture, LoadShaderIndex load_shader,
+                        const LoadDispatch& dispatch, uint32_t row_pitch_bytes,
+                        uint32_t size_bytes, uint32_t source_start,
+                        uint32_t source_length, LoadCommands& commands);
   // A texture may end several passes of a frame, as one written again between
   // them does: up to 13 in the trace corpus. Bounded, as passes that move from
   // frame to frame leave entries behind.

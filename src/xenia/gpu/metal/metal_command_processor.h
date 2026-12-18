@@ -303,6 +303,21 @@ class MetalCommandProcessor : public CommandProcessor,
   bool CanKeepRenderPassAfterTileResolve(bool takes_draws_after) const;
   void NoteTileResolveWrite(uint32_t start, uint32_t length);
   bool TileResolveWritesOverlap(uint32_t start, uint32_t length) const;
+  // A texture load inside the open pass, by a vertex function with
+  // rasterization off writing a new image that later draws of the pass
+  // sample. The descriptor of the pass, or null if there's none or it may not
+  // read the guest memory range: the pass itself writes it.
+  MTL::RenderPassDescriptor* GetRenderPassForLoad(uint32_t source_start,
+                                                  uint32_t source_length) const;
+  // Encodes the load's draw, a point per thread of a row of the grid, an
+  // instance per row, in order with the guest's draws, and makes its writes
+  // visible to the draws after it.
+  void EncodeLoadInRenderPass(MTL::RenderPipelineState* pipeline,
+                              MTL::Buffer* constants, size_t constants_offset,
+                              MTL::Buffer* dest, MTL::Buffer* source,
+                              size_t source_offset, uint32_t source_start,
+                              uint32_t source_length, uint32_t threads_x,
+                              uint32_t threads_y);
   // A pass kept open after a tile resolve that would have ended it takes
   // further resolves only: a draw, or anything else that would use the pass,
   // ends it first.

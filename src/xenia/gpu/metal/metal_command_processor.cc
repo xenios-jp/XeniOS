@@ -958,6 +958,48 @@ bool MetalCommandProcessor::TileResolveWritesOverlap(uint32_t start,
   return false;
 }
 
+MTL::RenderPassDescriptor* MetalCommandProcessor::GetRenderPassForLoad(
+    uint32_t source_start, uint32_t source_length) const {
+  if (!current_render_encoder_ || !current_render_pass_descriptor_ ||
+      RenderEncoderResolveOnly()) {
+    return nullptr;
+  }
+  // What the pass writes to guest memory - from its draws, its tile resolves
+  // or the resolves left to its end - lands only as or after it ends.
+  if (render_encoder_shared_memory_hazards_.HasWriteAccess(source_start,
+                                                           source_length) ||
+      TileResolveWritesOverlap(source_start, source_length) ||
+      (render_target_cache_ && render_target_cache_->PostPassResolvesWrite(
+                                   source_start, source_length))) {
+    return nullptr;
+  }
+  return current_render_pass_descriptor_;
+}
+
+void MetalCommandProcessor::EncodeLoadInRenderPass(
+    MTL::RenderPipelineState* pipeline, MTL::Buffer* constants,
+    size_t constants_offset, MTL::Buffer* dest, MTL::Buffer* source,
+    size_t source_offset, uint32_t source_start, uint32_t source_length,
+    uint32_t threads_x, uint32_t threads_y) {
+  if (render_encoder_shared_memory_hazards_.is_active() && source_length) {
+    render_encoder_shared_memory_hazards_.Access(source_start, source_length,
+                                                 false);
+  }
+  render_enc_.setRenderPipelineState(pipeline);
+  InvalidateRenderEncoderPipeline();
+  render_enc_.setVertexBuffer(constants, constants_offset, 0);
+  render_enc_.setVertexBuffer(dest, 0, 1);
+  render_enc_.setVertexBuffer(source, source_offset, 2);
+  render_enc_.drawPrimitives(MTL::PrimitiveTypePoint, 0, threads_x, threads_y,
+                             0);
+  // Vertex functions of the pass run before the fragments of any of its
+  // draws, in every tile, so the draws after this one see the image.
+  render_enc_.memoryBarrier(
+      MTL::BarrierScopeBuffers | MTL::BarrierScopeTextures,
+      MTL::RenderStageVertex,
+      MTL::RenderStageVertex | MTL::RenderStageFragment);
+}
+
 bool MetalCommandProcessor::DrawOverlapsPendingWrites(
     const std::vector<draw_util::MemExportRange>& pending_writes,
     const Shader& vertex_shader, const Shader* pixel_shader,

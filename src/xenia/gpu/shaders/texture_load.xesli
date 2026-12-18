@@ -61,6 +61,18 @@ push_const_end_xe
       xe_texture_load_source, 1, 0, t0, space0, 2)                 \
   [numthreads(LOCAL_SIZE_X_XE, LOCAL_SIZE_Y_XE, LOCAL_SIZE_Z_XE)]           \
   void main(uint3_xe in_global_thread_id_xe : SV_DispatchThreadID) {
+#elif defined(XE_TEXTURE_LOAD_VERTEX)
+// A vertex function with rasterization off, for a load inside a render pass:
+// a vertex per thread of a row of the grid, an instance per row.
+#define XE_TEXTURE_LOAD_ENTRY(source_byte_buffer_alignment)                 \
+  byte_buffer_align16_wo_declare_xe(xe_texture_load_dest, 0, 0, \
+                                    u0, space0, 1)                             \
+  byte_buffer_align##source_byte_buffer_alignment##_declare_xe(             \
+      xe_texture_load_source, 1, 0, t0, space0, 2)                 \
+  void main(uint xe_texture_load_vertex_id : SV_VertexID,                   \
+            uint xe_texture_load_instance_id : SV_InstanceID) {             \
+    uint3_xe in_global_thread_id_xe =                                       \
+        uint3_xe(xe_texture_load_vertex_id, xe_texture_load_instance_id, 0u);
 #else
 #define XE_TEXTURE_LOAD_ENTRY(source_byte_buffer_alignment)                 \
   byte_buffer_align16_wo_declare_xe(xe_texture_load_dest, 0, 0, \
