@@ -224,10 +224,8 @@ NSString* UnfinishedSessionEnd(NSDictionary* fault, NSString* state) {
 void QueuePreviousLaunch(NSDictionary* previous_marker, BOOL diagnostics_were_on) {
   NSDictionary* fault = xe_ios_fault_record_take_previous();
   NSMutableDictionary* session = xe_ios_session_stats_take_unfinished();
-  // The next-launch notice says so whether or not diagnostics are on.
-  if ([fault[@"inJit"] isKindOfClass:[NSNumber class]] && [fault[@"inJit"] boolValue]) {
-    xe_ios_note_previous_crash_in_jit();
-  }
+  // The next-launch notice offers it whether or not diagnostics are on.
+  xe_ios_note_previous_fault(fault);
   if (!diagnostics_were_on) {
     return;
   }

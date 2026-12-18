@@ -10,9 +10,12 @@
 #import "xenia/ui/ios/shared/ios_crash_reporting.h"
 
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <mutex>
 #include <string>
@@ -21,7 +24,9 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/system_ios.h"
+#import "xenia/ui/ios/launcher/ios_compat_data.h"
 #include "xenia/ui/ios/shared/ios_diagnostics.h"
+#import "xenia/ui/ios/shared/ios_diagnostics_outbox.h"
 #include "xenia/ui/ios/shared/ios_fault_record.h"
 #include "xenia/ui/ios/shared/ios_system_utils.h"
 
@@ -32,6 +37,7 @@
 #define XE_IOS_HAS_METRICKIT 0
 #endif
 
+DECLARE_string(gpu);
 DECLARE_path(log_file);
 
 #if XE_IOS_HAS_METRICKIT
@@ -717,6 +723,224 @@ NSDictionary* MetricKitCrashBody(MXCrashDiagnostic* crash) {
 @end
 #endif  // XE_IOS_HAS_METRICKIT
 
+// ---- Crash reports to copy -------------------------------------------------
+// Plain text for an issue or a chat: what happened in a sentence, the build,
+// device and settings, where in the game's code and ours, and the log's end.
+// Nothing personal: the log lines go through the diagnostics redaction.
+
+namespace {
+
+CFAbsoluteTime g_launch_time = 0;
+std::atomic<CFAbsoluteTime> g_game_start_time{0};
+// The previous session's state, while this launch reads its fault record.
+NSDictionary* g_previous_state = nil;
+
+NSString* ReportDuration(double seconds) {
+  const long s = std::max(0l, lround(seconds));
+  return s >= 3600 ? [NSString stringWithFormat:@"%ldh %02ldm", s / 3600, s / 60 % 60]
+         : s >= 60 ? [NSString stringWithFormat:@"%ldm %02lds", s / 60, s % 60]
+                   : [NSString stringWithFormat:@"%lds", s];
+}
+
+// The last |count| lines of a log before the first line holding |stop|,
+// redacted. Dotted quads go too: an IP address may be in a network line.
+NSString* LogTail(const std::filesystem::path& path, NSString* stop, NSUInteger count) {
+  NSFileHandle* file = [NSFileHandle fileHandleForReadingAtPath:ToNS(path.string())];
+  const unsigned long long size = [file seekToEndOfFile];
+  [file seekToFileOffset:size > 65536 ? size - 65536 : 0];
+  NSString* text = [[[NSString alloc] initWithData:[file readDataToEndOfFile] ?: [NSData data]
+                                          encoding:NSUTF8StringEncoding] autorelease];
+  [file closeFile];
+  NSMutableArray<NSString*>* lines =
+      [[[text componentsSeparatedByString:@"\n"] mutableCopy] autorelease];
+  if (size > 65536 && lines.count) {
+    [lines removeObjectAtIndex:0];
+  }
+  if (stop.length) {
+    const NSUInteger index = [lines indexOfObjectPassingTest:^BOOL(NSString* line, NSUInteger,
+                                                                    BOOL*) {
+      return [line containsString:stop];
+    }];
+    if (index != NSNotFound) {
+      [lines removeObjectsInRange:NSMakeRange(index, lines.count - index)];
+    }
+  }
+  while (lines.count && !lines.lastObject.length) {
+    [lines removeLastObject];
+  }
+  if (lines.count > count) {
+    [lines removeObjectsInRange:NSMakeRange(0, lines.count - count)];
+  }
+  static NSRegularExpression* const ip = [[NSRegularExpression alloc]
+      initWithPattern:@"\\b\\d{1,3}(\\.\\d{1,3}){3}\\b"
+              options:0
+                error:nil];
+  NSMutableString* tail = [NSMutableString stringWithString:xe_ios_diagnostics_redact(
+                                                                [lines componentsJoinedByString:@"\n"])];
+  [ip replaceMatchesInString:tail options:0 range:NSMakeRange(0, tail.length) withTemplate:@"<ip>"];
+  return tail;
+}
+
+// The build, the device, how the emulator was set up and for how long it ran.
+NSString* ReportContext(NSDictionary* details, NSArray* patches, NSString* times) {
+  NSDictionary* build = xe_current_compat_report_build_info();
+  NSMutableString* text = [NSMutableString
+      stringWithFormat:@"XeniOS %@ (build %@, %@)\n", build[@"appVersion"] ?: @"?",
+                       build[@"buildNumber"] ?: @"?", build[@"commitShort"] ?: @"?"];
+  NSString* model = xe_device_machine();
+  if (![model containsString:@","]) {
+    // A Mac names its model in hw.model.
+    size_t size = 0;
+    if (!sysctlbyname("hw.model", nullptr, &size, nullptr, 0) && size) {
+      std::string value(size, '\0');
+      sysctlbyname("hw.model", value.data(), &size, nullptr, 0);
+      model = @(value.c_str());
+    }
+  }
+  NSString* name = xe_device_display_name_for_machine(model);
+#if TARGET_OS_MACCATALYST
+  NSString* os = @"macOS";
+#else
+  NSString* os = UIDevice.currentDevice.systemName;
+#endif
+  NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
+  [text appendFormat:@"Device: %@%@, %@ %ld.%ld.%ld\n", name,
+                     [name isEqualToString:model] ? @"" : [NSString stringWithFormat:@" (%@)", model],
+                     os, (long)v.majorVersion, (long)v.minorVersion, (long)v.patchVersion];
+#if TARGET_OS_MACCATALYST
+  [text appendFormat:@"CPU: A64 JIT; GPU: %s\n", cvars::gpu.c_str()];
+#else
+  // How the JIT got its memory: "txm", "debugger" or "none".
+  [text appendFormat:@"CPU: A64 JIT (memory: %@); GPU: %s\n", details[@"jit"] ?: @"?",
+                     cvars::gpu.c_str()];
+#endif
+  if ([details[@"gameVersion"] isKindOfClass:[NSString class]]) {
+    [text appendFormat:@"Game version: %@\n", details[@"gameVersion"]];
+  }
+  [text appendFormat:@"Patches: %@\n",
+                     patches.count ? [patches componentsJoinedByString:@", "] : @"none"];
+  NSMutableArray<NSString*>* settings = [NSMutableArray array];
+  NSDictionary* changed = [details[@"settings"] isKindOfClass:[NSDictionary class]]
+                              ? details[@"settings"]
+                              : @{};
+  for (NSString* key in [changed.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+    [settings addObject:[NSString stringWithFormat:@"%@=%@", key, changed[key]]];
+  }
+  [text appendFormat:@"Changed settings: %@\n",
+                     settings.count ? [settings componentsJoinedByString:@", "] : @"none"];
+  if (times.length) {
+    [text appendFormat:@"%@\n", times];
+  }
+  return text;
+}
+
+// A crash record of the previous launch (xe_ios_fault_record_take_previous) as
+// a report, or nil.
+NSString* HostCrashReport(NSDictionary* fault) {
+  if (![fault isKindOfClass:[NSDictionary class]]) {
+    return nil;
+  }
+  NSArray* frames = [fault[@"frames"] isKindOfClass:[NSArray class]] ? fault[@"frames"] : @[];
+  NSString* top = nil;
+  NSMutableString* backtrace = [NSMutableString
+      stringWithFormat:@"Host backtrace (XeniOS binary %@):\n", fault[@"binaryUUID"] ?: @"?"];
+  for (NSUInteger i = 0; i < frames.count; ++i) {
+    NSDictionary* frame = frames[i];
+    NSString* where = frame[@"offset"]
+                          ? [NSString stringWithFormat:@"%@+%@", frame[@"image"], frame[@"offset"]]
+                          : frame[@"image"];
+    if (!top && frame[@"offset"]) {
+      top = where;
+    }
+    [backtrace appendFormat:@"  #%-2lu %@\n", (unsigned long)i, where];
+  }
+  NSDictionary* guest = [fault[@"guest"] isKindOfClass:[NSDictionary class]] ? fault[@"guest"]
+                                                                              : nil;
+  NSMutableString* report = [NSMutableString
+      stringWithFormat:@"XeniOS crashed: %@", fault[@"signal"] ?: @"a signal"];
+  if (fault[@"access"]) {
+    [report appendFormat:@", a bad %@ at %@", fault[@"access"], fault[@"faultAddress"]];
+  }
+  [report appendFormat:@", on a %@ thread", fault[@"thread"] ?: @"host"];
+  if (top) {
+    [report appendFormat:@", at %@", top];
+  }
+  if ([fault[@"inJit"] boolValue]) {
+    [report appendString:@" (code translated from the game)"];
+  }
+  if (fault[@"titleId"]) {
+    [report appendFormat:@", while running %@", fault[@"titleId"]];
+    if (guest[@"pc"]) {
+      [report appendFormat:@" at guest 0x%@", guest[@"pc"]];
+    }
+  }
+  [report appendString:@".\n\n"];
+  NSDictionary* previous = g_previous_state;
+  NSDictionary* details =
+      [previous[@"details"] isKindOfClass:[NSDictionary class]] ? previous[@"details"] : @{};
+  NSArray* patches = [previous[@"patches"] isKindOfClass:[NSArray class]] ? previous[@"patches"]
+                                                                          : @[];
+  NSMutableArray<NSString*>* events = [NSMutableArray array];
+  for (NSDictionary* event in [fault[@"events"] isKindOfClass:[NSArray class]] ? fault[@"events"]
+                                                                               : @[]) {
+    [events addObject:[NSString stringWithFormat:@"%@ at %@", event[@"e"],
+                                                 ReportDuration([event[@"ms"] doubleValue] / 1000)]];
+  }
+  [report appendString:ReportContext(details, patches,
+                                     events.count ? [@"Before it: " stringByAppendingString:
+                                                                       [events componentsJoinedByString:@", "]]
+                                                  : nil)];
+  if (guest) {
+    [report appendFormat:@"\nGuest thread %@: function 0x%@, PC 0x%@, LR 0x%@%@\n",
+                         guest[@"threadId"] ?: @"?", guest[@"function"] ?: @"?",
+                         guest[@"pc"] ?: @"?", guest[@"lr"] ?: @"?",
+                         [guest[@"viaHelper"] boolValue] ? @" (in a host helper it called)" : @""];
+    if ([guest[@"frames"] isKindOfClass:[NSArray class]] && [guest[@"frames"] count]) {
+      [report appendFormat:@"Stack: 0x%@\n", [guest[@"frames"] componentsJoinedByString:@" 0x"]];
+    }
+    if (fault[@"guestFaultAddress"]) {
+      [report appendFormat:@"Guest fault address: 0x%@\n", fault[@"guestFaultAddress"]];
+    }
+  }
+  [report appendFormat:@"\n%@", backtrace];
+  return report;
+}
+
+NSString* WithLogTail(NSString* report, const std::filesystem::path& log, NSString* stop) {
+  NSString* tail = LogTail(log, stop, 40);
+  return tail.length ? [NSString stringWithFormat:@"%@\nLog (last lines):\n%@\n", report, tail]
+                     : report;
+}
+
+}  // namespace
+
+NSString* xe_ios_guest_crash_report(std::string_view crash) {
+  NSString* text = ToNS(crash);
+  const NSRange split = [text rangeOfString:@"\n\n"];
+  NSString* summary = split.location == NSNotFound ? text : [text substringToIndex:split.location];
+  NSString* state = split.location == NSNotFound
+                        ? @""
+                        : [text substringFromIndex:NSMaxRange(split)];
+  NSDictionary* details = nil;
+  NSArray* patches = nil;
+  {
+    std::lock_guard<std::mutex> lock(StateMutex());
+    details = [[g_state[@"details"] retain] autorelease];
+    patches = [[g_state[@"patches"] retain] autorelease];
+  }
+  const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+  const CFAbsoluteTime game_start = g_game_start_time.load(std::memory_order_relaxed);
+  NSString* times = [NSString
+      stringWithFormat:@"Up %@%@", ReportDuration(now - g_launch_time),
+                       game_start ? [@", in game " stringByAppendingString:ReportDuration(now - game_start)]
+                                  : @""];
+  NSString* report = [NSString stringWithFormat:@"%@\n\n%@\n%@", summary,
+                                                ReportContext(details, patches, times), state];
+  // The log's end before the emulator logged this crash.
+  return WithLogTail(report, CurrentLogPath(),
+                     [summary substringToIndex:std::min<NSUInteger>(summary.length, 60)]);
+}
+
 void xe_ios_begin_session_log(const std::filesystem::path& log_path) {
   @autoreleasepool {
     {
@@ -727,6 +951,7 @@ void xe_ios_begin_session_log(const std::filesystem::path& log_path) {
       g_session_started = YES;
       g_log_path = log_path;
     }
+    g_launch_time = CFAbsoluteTimeGetCurrent();
 
     NSFileManager* fm = [NSFileManager defaultManager];
     [fm createDirectoryAtPath:SupportDirectory()
@@ -737,6 +962,7 @@ void xe_ios_begin_session_log(const std::filesystem::path& log_path) {
     [fm removeItemAtPath:ShareRootDirectory() error:nil];
 
     NSDictionary* previous = [NSDictionary dictionaryWithContentsOfFile:StatePath()];
+    g_previous_state = [previous retain];
     NSString* previous_state = previous[@"state"];
     // Last seen in the foreground, or a recorded FatalError. A background or
     // normal end is not a crash: iOS kills suspended apps without telling us.
@@ -759,7 +985,7 @@ void xe_ios_begin_session_log(const std::filesystem::path& log_path) {
     } else if (was_pending) {
       // Keep the older crash report until it has been offered.
       for (NSString* key in @[ @"pending", @"prev_state", @"prev_version", @"prev_game",
-                               @"prev_message", @"prev_jit" ]) {
+                               @"prev_message", @"prev_jit", @"prev_report" ]) {
         if (previous[key]) {
           state[key] = previous[key];
         }
@@ -830,11 +1056,14 @@ void xe_ios_begin_session_log(const std::filesystem::path& log_path) {
     [[MXMetricManager sharedManager] addSubscriber:[[XeniaMetricSubscriber alloc] init]];
 #endif
     xe_ios_diagnostics_start(previous);
+    [g_previous_state release];
+    g_previous_state = nil;
   }
 }
 
 void xe_ios_session_note_game_running(BOOL running) {
   xe_ios_diagnostics_note_game_running(running);
+  g_game_start_time.store(running ? CFAbsoluteTimeGetCurrent() : 0, std::memory_order_relaxed);
   std::lock_guard<std::mutex> lock(StateMutex());
   if (!g_state || [g_state[@"game"] boolValue] == running ||
       [g_state[@"state"] isEqualToString:kStateFatal]) {
@@ -853,12 +1082,25 @@ void xe_ios_session_note_crash_details(NSDictionary* details) {
   WriteStateLocked();
 }
 
-void xe_ios_note_previous_crash_in_jit(void) {
+void xe_ios_session_note_patches(NSArray<NSString*>* names) {
   std::lock_guard<std::mutex> lock(StateMutex());
-  if (g_state && [g_state[@"pending"] boolValue]) {
-    g_state[@"prev_jit"] = @YES;
+  if (g_state && ![g_state[@"state"] isEqualToString:kStateFatal]) {
+    g_state[@"patches"] = names ?: @[];
     WriteStateLocked();
   }
+}
+
+void xe_ios_note_previous_fault(NSDictionary* fault) {
+  NSString* report = HostCrashReport(fault);
+  std::lock_guard<std::mutex> lock(StateMutex());
+  if (!g_state || ![g_state[@"pending"] boolValue] || !report) {
+    return;
+  }
+  if ([fault[@"inJit"] boolValue]) {
+    g_state[@"prev_jit"] = @YES;
+  }
+  g_state[@"prev_report"] = report;
+  WriteStateLocked();
 }
 
 void xe_ios_offer_previous_session_report_if_needed(UIViewController* presenter) {
@@ -867,13 +1109,18 @@ void xe_ios_offer_previous_session_report_if_needed(UIViewController* presenter)
     return;
   }
   NSString* summary_text = nil;
+  NSString* report = nil;
   {
     std::lock_guard<std::mutex> lock(StateMutex());
     if (!g_state || ![g_state[@"pending"] boolValue] || [g_state[@"game"] boolValue]) {
       return;
     }
     NSString* message = g_state[@"prev_message"];
+    report = [[g_state[@"prev_report"] retain] autorelease];
     NSMutableString* text = [NSMutableString string];
+    if (report.length) {
+      [text appendFormat:@"%@\n\n", [report componentsSeparatedByString:@"\n"].firstObject];
+    }
     if ([g_state[@"prev_jit"] boolValue]) {
       [text appendString:NSLocalizedString(
                              @"It crashed in the code XeniOS translated from the game (a JIT "
@@ -922,6 +1169,18 @@ void xe_ios_offer_previous_session_report_if_needed(UIViewController* presenter)
                                  xe_ios_present_log_share(weak_presenter, nil, YES);
                                }]];
   alert.preferredAction = alert.actions.lastObject;
+  // The report, when there is one, is the thing to send.
+  if (report.length) {
+    const std::filesystem::path log = PreviousLogPath(CurrentLogPath());
+    [alert addAction:[UIAlertAction
+                         actionWithTitle:NSLocalizedString(@"Copy Crash Report",
+                                                           @"Alert button: copies the crash report")
+                                   style:UIAlertActionStyleDefault
+                                 handler:^(UIAlertAction* __unused action) {
+                                   UIPasteboard.generalPasteboard.string =
+                                       WithLogTail(report, log, nil);
+                                 }]];    alert.preferredAction = alert.actions.lastObject;
+  }
   // Offered once per crash, whatever the user picks, but only counted once the
   // alert is really on screen; a failed present is retried at the next appearance.
   [presenter presentViewController:alert

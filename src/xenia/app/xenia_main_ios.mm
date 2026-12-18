@@ -920,11 +920,17 @@ bool EmulatorAppIOS::OnInitialize() {
     // campaign and multiplayer files can both have one, and only the
     // running executable's applies.
     std::set<std::string> applied;
+    NSMutableArray<NSString*>* bundled = [NSMutableArray array];
     for (const auto& state : states) {
-      if (state.status == patcher::PatchStatus::kApplied) {
-        applied.insert(state.patch_name);
+      if (state.status == patcher::PatchStatus::kApplied &&
+          applied.insert(state.patch_name).second &&
+          patcher::ReadBundledPatchFile(state.file).find('"' + state.patch_name + '"') !=
+              std::string::npos) {
+        // Only the app's own patches are named in a crash report.
+        [bundled addObject:@(state.patch_name.c_str())];
       }
     }
+    xe_ios_session_note_patches(bundled);
     std::map<std::pair<uint32_t, uint64_t>, std::vector<std::string>> unavailable;
     for (const auto& state : states) {
       if (state.status == patcher::PatchStatus::kNeedsUpdate && state.wanted &&
@@ -978,9 +984,7 @@ bool EmulatorAppIOS::OnInitialize() {
   // The crashed thread is halted for good, and with nothing on screen the game just looks stuck.
   emulator_->on_guest_crash.AddListener([this](const std::string_view crash) {
     @autoreleasepool {
-      NSString* report = [[[NSString alloc] initWithBytes:crash.data()
-                                                   length:crash.size()
-                                                 encoding:NSUTF8StringEncoding] autorelease];
+      NSString* report = xe_ios_guest_crash_report(crash);
       dispatch_async(dispatch_get_main_queue(), ^{
         auto& context = static_cast<ui::IOSWindowedAppContext&>(app_context());
         XeniaViewController* controller = (XeniaViewController*)context.view_controller();

@@ -7893,13 +7893,18 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   if ([presenter.view.accessibilityIdentifier isEqualToString:@"xe.guestCrash"]) {
     return;
   }
+  // The report's first line says what happened and where.
+  NSString* summary = [report componentsSeparatedByString:@"\n"].firstObject ?: @"";
   UIAlertController* alert = [UIAlertController
       alertControllerWithTitle:NSLocalizedString(@"The Game Crashed",
                                                  @"Alert title: a guest thread crashed")
-                       message:NSLocalizedString(@"It hit an error it can't recover from, so it "
-                                                 @"won't go on. Stop it to go back to the "
-                                                 @"Library.",
-                                                 @"Alert message: a guest thread crashed")
+                       message:[NSString stringWithFormat:@"%@\n\n%@", summary,
+                                                          NSLocalizedString(
+                                                              @"It can't go on. Copy the crash "
+                                                              @"report to include it in a bug "
+                                                              @"report.",
+                                                              @"Alert message: a guest thread "
+                                                              @"crashed")]
                 preferredStyle:UIAlertControllerStyleAlert];
   alert.view.accessibilityIdentifier = @"xe.guestCrash";
   UIAlertAction* stop = [UIAlertAction
@@ -7908,24 +7913,25 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
               handler:^(__unused UIAlertAction* action) {
                 [self exitGameTapped:nil];
               }];
-  [alert addAction:stop];
   NSString* copied = [[report copy] autorelease];
-  [alert addAction:[UIAlertAction
+  UIAlertAction* copy = [UIAlertAction
                        actionWithTitle:NSLocalizedString(
-                                           @"Copy Crash Report",
-                                           @"Alert button: copies the crash dump, stops the game")
+                                           @"Copy Report and Stop",
+                                           @"Alert button: copies the crash report, stops the game")
                                  style:UIAlertActionStyleDefault
                                handler:^(__unused UIAlertAction* action) {
                                  UIPasteboard.generalPasteboard.string = copied;
                                  [self exitGameTapped:nil];
-                               }]];
+                               }];
+  [alert addAction:copy];
+  [alert addAction:stop];
   [alert addAction:[UIAlertAction
                        actionWithTitle:NSLocalizedString(
                                            @"Keep Open",
                                            @"Alert button: leaves the crashed game on screen")
                                  style:UIAlertActionStyleCancel
                                handler:nil]];
-  alert.preferredAction = stop;
+  alert.preferredAction = copy;
   [presenter presentViewController:alert animated:YES completion:nil];
 }
 

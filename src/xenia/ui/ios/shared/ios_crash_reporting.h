@@ -13,6 +13,7 @@
 #import <UIKit/UIKit.h>
 
 #include <filesystem>
+#include <string_view>
 
 // Session tracking, crash/fatal-error reporting and log sharing for iOS.
 //
@@ -39,9 +40,17 @@ void xe_ios_session_note_game_running(BOOL running);
 // presenting something, or a game is running; call it again later in that case.
 void xe_ios_offer_previous_session_report_if_needed(UIViewController* presenter);
 
-// The previous session's crash was in JIT code (its fault record's "inJit"):
-// the report says so. Call before the report is first offered.
-void xe_ios_note_previous_crash_in_jit(void);
+// The previous launch's fault record (xe_ios_fault_record_take_previous), for
+// the report offered after it: a crash in JIT code says so, and the report can
+// be copied. Call before the report is first offered.
+void xe_ios_note_previous_fault(NSDictionary* fault);
+
+// The bundled patches on in the running game, for crash reports.
+void xe_ios_session_note_patches(NSArray<NSString*>* names);
+
+// A guest crash report (Emulator::on_guest_crash) with this launch's build,
+// device, settings and patches and the end of the log, for the user to copy.
+NSString* xe_ios_guest_crash_report(std::string_view crash);
 
 // Kept with this launch's state for a crash record at the next launch:
 // {"settings", "gameVersion", "jit"} (xe_ios_diagnostics_note_game_details).
