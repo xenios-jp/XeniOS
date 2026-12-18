@@ -11,10 +11,14 @@
 
 #include "xenia/ui/ios/shared/ios_edge_adapter.h"
 
+#include <copyfile.h>
+
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <shared_mutex>
 #include <string_view>
@@ -23,10 +27,14 @@
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
+#include "xenia/base/utf8.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
+#include "xenia/ui/system_files_source_ios.h"
 #include "xenia/vfs/devices/xcontent_container_device.h"
 #include "xenia/vfs/stfs_metadata.h"
+#include "xenia/vfs/virtual_file_system.h"
 #include "xenia/vfs/xex_metadata.h"
 
 namespace {
@@ -929,4 +937,154 @@ std::vector<IOSInstalledContentEntry> xe_list_linked_content(uint32_t title_id) 
     }
   }
   return linked_content;
+}
+
+// ---- Saves: {content}/{xuid}/{title}/00000001/{save}, headers in {title}/Headers/00000001 ----
+namespace {
+namespace fs = std::filesystem;
+
+// Each save in |root| and its title: what a {title}/00000001 folder holds (as Xenia, a console's
+// USB drive and an exported zip keep saves), or a console save package anywhere.
+void ForEachSave(const fs::path& root,
+                 const std::function<void(const fs::path&, uint32_t)>& visit) {
+  const auto package_title = [](const fs::path& path) -> uint32_t {
+    const auto header = xe::vfs::XContentContainerDevice::ReadContainerHeader(path);
+    return header && header->content_header.is_magic_valid() &&
+                   header->content_metadata.content_type == xe::XContentType::kSavedGame
+               ? header->content_metadata.execution_info.title_id.get()
+               : 0;
+  };
+  std::error_code ec, item_ec;
+  uint32_t title = 0;
+  if (!fs::is_directory(root, ec) && (title = package_title(root))) {
+    visit(root, title);
+  }
+  for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+    const fs::path& path = it->path();
+    const std::string folder = path.parent_path().parent_path().filename().string();
+    char* rest = nullptr;
+    title = path.parent_path().filename() == "00000001" && folder.size() == 8
+                ? std::strtoul(folder.c_str(), &rest, 16)
+                : 0;
+    if ((title && !*rest) || path.filename() == "Headers") {
+      it.disable_recursion_pending();
+      if (title && !*rest && path.extension() != ".part") {
+        visit(path, title);
+      }
+    } else if (!it->is_directory(item_ec) && (title = package_title(path))) {
+      visit(path, title);
+    }
+  }
+}
+
+// When a save was last written: its newest file.
+fs::file_time_type Newest(const fs::path& path) {
+  std::error_code ec;
+  auto newest =
+      fs::is_regular_file(path, ec) ? fs::last_write_time(path, ec) : fs::file_time_type::min();
+  for (fs::recursive_directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code file_ec;
+    if (it->is_regular_file(file_ec)) {
+      newest = std::max(newest, it->last_write_time(file_ec));
+    }
+  }
+  return newest;
+}
+
+fs::path Header(const fs::path& save) {
+  return save.parent_path().parent_path() / "Headers/00000001" /
+         (save.filename().string() + ".header");
+}
+
+// A file or folder with its times; a source that isn't there is no failure.
+bool Copy(const fs::path& source, const fs::path& destination) {
+  std::error_code ec;
+  fs::create_directories(destination.parent_path(), ec);
+  return !fs::exists(source, ec) || copyfile(source.c_str(), destination.c_str(), nullptr,
+                                             COPYFILE_ALL | COPYFILE_RECURSIVE) == 0;
+}
+
+// Whether two folders hold the same files, byte for byte.
+bool Same(const fs::path& a, const fs::path& b) {
+  const auto files = [](const fs::path& root) {
+    std::map<fs::path, std::vector<uint8_t>> all;
+    std::error_code ec, file_ec;
+    for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+      if (it->is_regular_file(file_ec)) {
+        all[it->path().lexically_relative(root)] = xe::filesystem::ReadAllBytes(it->path());
+      }
+    }
+    return all;
+  };
+  std::error_code ec;
+  return fs::exists(b, ec) && files(a) == files(b);
+}
+
+bool IsZip(const fs::path& path) {
+  return xe::utf8::lower_ascii(xe::path_to_utf8(path.extension())) == ".zip";
+}
+}  // namespace
+
+bool xe_has_saves(const std::filesystem::path& path) {
+  bool found = IsZip(path);
+  if (!found) {
+    ForEachSave(path, [&](const fs::path&, uint32_t) { found = true; });
+  }
+  return found;
+}
+
+void xe_import_saves(const std::filesystem::path& path, uint64_t xuid, IOSSaveImport* result) {
+  const size_t before = result->saves + result->same + result->kept + result->skipped.size();
+  const std::string item = path.filename().string();
+  fs::path root = path;
+  std::error_code ec;
+  if (IsZip(path)) {
+    root = fs::temp_directory_path(ec) /
+           ("saves-import-" + std::string(NSUUID.UUID.UUIDString.UTF8String));
+    if (!xe::ui::UnzipFolder(path, root)) {
+      result->skipped.push_back(item + ": the zip couldn’t be read");
+    }
+  }
+  ForEachSave(root, [&](const fs::path& source, uint32_t title) {
+    // Same-name saves: the newer one stays, as with Copy Game Saves To.
+    const fs::path save = xe_get_ios_storage_root() / "content" / fmt::format("{:016X}", xuid) /
+                          fmt::format("{:08X}", title) / "00000001" / source.filename();
+    const fs::path part = save.string() + ".part";
+    result->titles.insert(title);
+    if (fs::exists(save, ec) && Newest(save) > Newest(source)) {
+      ++result->kept;
+      return;
+    }
+    fs::remove_all(part, ec);
+    bool copied;
+    if (fs::is_directory(source, ec)) {
+      copied = Copy(source, part) && Copy(Header(source), Header(save));
+    } else {  // A console package: its files, and its header for the game's save list.
+      const auto device = xe::vfs::XContentContainerDevice::CreateContentDevice("", source);
+      std::atomic<uint64_t> progress = 0;
+      copied =
+          fs::create_directories(part, ec) && device && device->Initialize() &&
+          XSUCCEEDED(xe::vfs::VirtualFileSystem::ExtractContentFiles(device.get(), part, progress));
+      if (copied) {
+        xe::vfs::VirtualFileSystem::ExtractContentHeader(device.get(),
+                                                         Header(save).replace_extension());
+      }
+    }
+    const bool same = copied && Same(part, save);
+    fs::remove_all(copied && !same ? save : part, ec);
+    fs::rename(part, save, ec);
+    if (same) {
+      ++result->same;
+    } else if (copied) {
+      ++result->saves;
+    } else {
+      result->skipped.push_back(source.filename().string() + ": couldn’t be copied");
+    }
+  });
+  if (before == result->saves + result->same + result->kept + result->skipped.size()) {
+    result->skipped.push_back(item + ": no saves in it");
+  }
+  if (root != path) {
+    fs::remove_all(root, ec);
+  }
 }

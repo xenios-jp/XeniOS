@@ -29,6 +29,11 @@ SystemFilesResult ExtractSystemUpdate(
     const std::filesystem::path& update_path,
     const std::function<bool(size_t done, size_t total)>& progress);
 
+// Unzips every file of the zip at |zip_path| into |folder| with its time, so
+// the newer of two saves can be told. False when it can't be read or written.
+bool UnzipFolder(const std::filesystem::path& zip_path,
+                 const std::filesystem::path& folder);
+
 }  // namespace ui
 }  // namespace xe
 

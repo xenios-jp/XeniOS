@@ -65,6 +65,9 @@
 // security scope, offers Import (copy, or an instant rename for an Inbox copy)
 // or Link Folder, and deletes the Documents/Inbox copy afterwards.
 - (void)handleOpenedDocumentURL:(NSURL*)url openInPlace:(BOOL)openInPlace;
+// Saves among |urls| (console save packages, zips, Xenia content folders) are added to their
+// games for one profile, with one line on what was added. |others| gets the rest.
+- (void)importSavesFromURLs:(NSArray<NSURL*>*)urls others:(void (^)(NSArray<NSURL*>* rest))others;
 - (void)presentTouchLayoutImportPickerFromViewController:(UIViewController*)presenter;
 
 @end

@@ -20,6 +20,7 @@
 #import "xenia/ui/ios/launcher/ios_game_library.h"
 #import "xenia/ui/ios/launcher/ios_game_library_store.h"
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
+#import "xenia/ui/ios/shared/ios_live_account.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
@@ -134,7 +135,7 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
   UIDocumentPickerViewController* picker =
       [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:content_types];
   picker.delegate = self;
-  picker.allowsMultipleSelection = NO;
+  picker.allowsMultipleSelection = YES;  // Saves come in any number.
   picker.shouldShowFileExtensions = YES;
   [self presentDocumentPicker:picker mode:IOSDocumentImportMode::kGameImport attemptsLeft:6];
   [picker release];
@@ -150,10 +151,12 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
   }
   XELOGI("iOS library action: presenting external folder picker");
 
-  UIDocumentPickerViewController* picker =
-      [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ UTTypeFolder ]];
+  // A Mac's only Add item: it takes saves too (packages, zips), any number at once.
+  UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc]
+      initForOpeningContentTypes:xe_host_is_mac() ? @[ UTTypeFolder, UTTypeData ]
+                                                  : @[ UTTypeFolder ]];
   picker.delegate = self;
-  picker.allowsMultipleSelection = NO;
+  picker.allowsMultipleSelection = xe_host_is_mac();
   picker.shouldShowFileExtensions = YES;
   [self presentDocumentPicker:picker
                          mode:IOSDocumentImportMode::kExternalLibraryFolder
@@ -473,6 +476,13 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
   if (!url.fileURL) {
     return;
   }
+  [self importSavesFromURLs:@[ url ]
+                     others:^(NSArray<NSURL*>* __unused rest) {
+                       [self offerOpenedDocumentURL:url openInPlace:openInPlace];
+                     }];
+}
+
+- (void)offerOpenedDocumentURL:(NSURL*)url openInPlace:(BOOL)openInPlace {
   const BOOL is_inbox_copy = xe::ui::IsPathInIOSDocumentsInbox(
       std::filesystem::path([url.path UTF8String]));
   XELOGI("iOS: Opened document {} (in place: {}, inbox copy: {})",
@@ -669,13 +679,144 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
     [_host documentImportCoordinatorImportTouchLayoutAtURL:url];
     return;
   }
-  if (_mode == IOSDocumentImportMode::kExternalLibraryFolder) {
-    _mode = IOSDocumentImportMode::kGameImport;
-    [self linkExternalLibraryAtURL:url];
+  const BOOL link = _mode == IOSDocumentImportMode::kExternalLibraryFolder;
+  _mode = IOSDocumentImportMode::kGameImport;
+  [self importSavesFromURLs:urls
+                     others:^(NSArray<NSURL*>* rest) {
+                       for (NSURL* other in link ? rest
+                                                 : @[ rest.firstObject ]) {  // One game at a time.
+                         link ? [self linkExternalLibraryAtURL:other]
+                              : [self importGameAtURL:other];
+                       }
+                     }];
+}
+
+// Saves among |urls| go to their games, for one profile; |others| gets the rest. Beside saves,
+// files are skipped (games come one at a time) and folders go on (a Mac links them).
+- (void)importSavesFromURLs:(NSArray<NSURL*>*)urls others:(void (^)(NSArray<NSURL*>*))others {
+  for (NSURL* url in urls) {
+    [url startAccessingSecurityScopedResource];
+  }
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    NSMutableArray<NSURL*>* saves = [NSMutableArray array];
+    NSMutableArray<NSURL*>* rest = [NSMutableArray array];
+    NSMutableArray<NSURL*>* files = [NSMutableArray array];
+    for (NSURL* url in urls) {
+      const std::filesystem::path path(url.path.UTF8String);
+      [(xe_has_saves(path)                    ? saves
+        : std::filesystem::is_directory(path) ? rest
+                                              : files) addObject:url];
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [self chooseSaveProfile:saves.count ? nil : @""
+                         then:^(NSString* profile) {
+                           NSArray<NSURL*>* go =
+                               saves.count ? rest : [rest arrayByAddingObjectsFromArray:files];
+                           if (go.count) {
+                             others(go);
+                           }
+                           if (profile.length) {
+                             [self addSaves:saves skipping:files profile:profile];
+                           }
+                           for (NSURL* url in profile.length ? rest : urls) {
+                             [url stopAccessingSecurityScopedResource];
+                           }
+                         }];
+    });
+  });
+}
+
+- (void)addSaves:(NSArray<NSURL*>*)saves
+        skipping:(NSArray<NSURL*>*)files
+         profile:(NSString*)profile {
+  [_host documentImportCoordinatorSetStatusText:NSLocalizedString(@"Adding saves…",
+                                                                  @"saves import: status")];
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    IOSSaveImport result;
+    for (NSURL* url in files) {
+      result.skipped.push_back(std::string(url.lastPathComponent.UTF8String) +
+                               ": not a save; add games one at a time");
+    }
+    for (NSURL* url in saves) {
+      xe_import_saves(url.path.UTF8String, std::strtoull(profile.UTF8String, nullptr, 16), &result);
+      if (xe::ui::IsPathInIOSDocumentsInbox(url.path.UTF8String)) {
+        [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+      }
+    }
+    // Counts as "Label: N", which read right at 1 too.
+    NSMutableString* message = [NSMutableString
+        stringWithFormat:NSLocalizedString(@"Saves added: %1$lu · Games: %2$lu",
+                                           @"saves import: result; counts"),
+                         (unsigned long)result.saves, (unsigned long)result.titles.size()];
+    if (result.same) {
+      [message
+          appendFormat:NSLocalizedString(@" · Already there: %lu", @"saves import: result; count"),
+                       (unsigned long)result.same];
+    }
+    if (result.kept) {
+      [message appendFormat:NSLocalizedString(@" · Newer there, kept: %lu",
+                                              @"saves import: result; count"),
+                            (unsigned long)result.kept];
+    }
+    for (const std::string& skipped : result.skipped) {
+      [message appendFormat:@"\n%s", skipped.c_str()];
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      for (NSURL* url in [saves arrayByAddingObjectsFromArray:files]) {
+        [url stopAccessingSecurityScopedResource];
+      }
+      [_host
+          documentImportCoordinatorPresentAlertWithTitle:NSLocalizedString(@"Saves Added",
+                                                                           @"saves import: title")
+                                                 message:message];
+    });
+  });
+}
+
+// |then| gets |profile| when given, else the signed-in profile, else the only one, else the one the
+// player picks; nil when there is none or the pick is cancelled.
+- (void)chooseSaveProfile:(NSString*)profile then:(void (^)(NSString*))then {
+  id<XeniaLiveAccountService> service = profile ? nil : xe_ios_live_account_service();
+  if (!service) {
+    then(profile);
     return;
   }
-
-  [self importGameAtURL:url];
+  then = [[then copy] autorelease];
+  [service localProfilesWithCompletion:^(NSArray<XeniaLiveLocalProfile*>* profiles) {
+    if (!profiles.count) {
+      [_host
+          documentImportCoordinatorPresentAlertWithTitle:NSLocalizedString(@"No Profile",
+                                                                           @"saves import: title")
+                                                 message:NSLocalizedString(
+                                                             @"Create a profile, then add the "
+                                                             @"saves again.",
+                                                             @"saves import: message")];
+    }
+    if (profiles.firstObject.thisProfile || profiles.count <= 1) {
+      then(profiles.firstObject.profileId);
+      return;
+    }
+    UIAlertController* menu = [UIAlertController
+        alertControllerWithTitle:NSLocalizedString(@"Add Saves To", @"saves import: profile menu")
+                         message:nil
+                  preferredStyle:UIAlertControllerStyleAlert];
+    for (XeniaLiveLocalProfile* one in profiles) {
+      [menu addAction:[UIAlertAction actionWithTitle:one.gamertag
+                                               style:UIAlertActionStyleDefault
+                                             handler:^(UIAlertAction* __unused action) {
+                                               then(one.profileId);
+                                             }]];
+    }
+    [menu addAction:[UIAlertAction
+                        actionWithTitle:NSLocalizedString(@"Cancel", @"saves import: profile menu")
+                                  style:UIAlertActionStyleCancel
+                                handler:^(UIAlertAction* __unused action) {
+                                  then(nil);
+                                }]];
+    [XETopPresenterAbove([_host documentImportCoordinatorPresenter]) presentViewController:menu
+                                                                                  animated:YES
+                                                                                completion:nil];
+  }];
 }
 
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController* __unused)controller {

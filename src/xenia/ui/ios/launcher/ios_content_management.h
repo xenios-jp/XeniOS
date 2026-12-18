@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -129,6 +130,19 @@ bool xe_remove_title_content(uint32_t title_id, std::string* error_message_out);
 // A title's saves on every profile on this device. Achievements stay with the profile.
 bool xe_title_has_saves(uint32_t title_id);
 bool xe_remove_title_saves(uint32_t title_id, std::string* error_message_out);
+
+// Saves, moved between devices and emulators. An item is a console save package, a zip, or a
+// folder holding saves as Xenia keeps them ({title}/00000001/{save}, as in a content folder).
+struct IOSSaveImport {
+  size_t saves = 0;
+  size_t same = 0;  // Already there, byte for byte.
+  size_t kept = 0;  // Newer saves of the same name, left as they were.
+  std::set<uint32_t> titles;
+  std::vector<std::string> skipped;  // "item: reason"
+};
+bool xe_has_saves(const std::filesystem::path& path);
+// Blocking. Installs every save in |path| for profile |xuid|, each for the game it names.
+void xe_import_saves(const std::filesystem::path& path, uint64_t xuid, IOSSaveImport* result);
 
 // Enumerators.
 void xe_collect_installed_content(const std::filesystem::path& root, IOSInstalledContentKind kind,

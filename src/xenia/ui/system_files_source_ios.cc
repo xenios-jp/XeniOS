@@ -11,12 +11,15 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <ctime>
 #include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <vector>
+
+#include <sys/time.h>
 
 #include "third_party/zlib-ng/zlib-ng.h"
 #include "xenia/base/filesystem.h"
@@ -52,6 +55,7 @@ class ZipReader {
     uint32_t crc32 = 0;
     uint16_t method = 0;
     uint16_t flags = 0;
+    uint32_t dos_time = 0;  // MS-DOS local time, in the date's high half
 
     bool is_directory() const { return !name.empty() && name.back() == '/'; }
   };
@@ -225,6 +229,7 @@ bool ZipReader::ReadCentralDirectory() {
     Entry entry;
     entry.flags = xe::load<uint16_t>(header + 8);
     entry.method = xe::load<uint16_t>(header + 10);
+    entry.dos_time = xe::load<uint32_t>(header + 12);
     entry.crc32 = xe::load<uint32_t>(header + 16);
     entry.compressed_size = xe::load<uint32_t>(header + 20);
     entry.size = xe::load<uint32_t>(header + 24);
@@ -450,6 +455,38 @@ SystemFilesResult CopyUpdateFolder(
 }
 
 }  // namespace
+
+bool UnzipFolder(const std::filesystem::path& zip_path,
+                 const std::filesystem::path& folder) {
+  const auto zip = ZipReader::Open(zip_path);
+  if (!zip) {
+    return false;
+  }
+  std::vector<uint8_t> data;
+  for (const auto& entry : zip->entries()) {
+    const auto relative = xe::to_path(entry.name).lexically_normal();
+    // Finder's resource-fork copies, folders, and names that leave |folder|.
+    if (entry.is_directory() || relative.empty() || relative.is_absolute() ||
+        *relative.begin() == ".." || *relative.begin() == "__MACOSX") {
+      continue;
+    }
+    const auto path = folder / relative;
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    if (!zip->Read(entry, data, kMaxUpdateFileSize) ||
+        !xe::filesystem::WriteAllBytes(path, data)) {
+      return false;
+    }
+    const uint32_t t = entry.dos_time;
+    std::tm tm = {};
+    tm.tm_year = int(t >> 25) + 80, tm.tm_mon = int(t >> 21 & 15) - 1;
+    tm.tm_mday = int(t >> 16 & 31), tm.tm_hour = int(t >> 11 & 31);
+    tm.tm_min = int(t >> 5 & 63), tm.tm_sec = int(t & 31) * 2, tm.tm_isdst = -1;
+    const timeval times[2] = {{std::mktime(&tm), 0}, {std::mktime(&tm), 0}};
+    utimes(path.c_str(), times);
+  }
+  return true;
+}
 
 SystemFilesResult ExtractSystemUpdate(
     const std::filesystem::path& source_path,

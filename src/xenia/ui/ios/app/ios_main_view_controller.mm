@@ -2113,12 +2113,14 @@ static bool XeJITUsable() {
 
 #pragma mark - Drop from Finder
 
-// A Mac adds games by linking their folder: a dropped folder is linked, and a single file is
-// refused (no drop cursor), as Add Game Folder… is the way to add one.
+// A Mac adds games by linking their folder: a dropped folder is linked. Saves (packages, zips,
+// content folders) are added to their games; any other file is refused.
 - (BOOL)dropInteraction:(UIDropInteraction*)__unused interaction
        canHandleSession:(id<UIDropSession>)session {
   return !self.gameRunning && !self.presentedViewController &&
-         [session hasItemsConformingToTypeIdentifiers:@[ UTTypeFolder.identifier ]];
+         [session hasItemsConformingToTypeIdentifiers:@[
+           UTTypeFolder.identifier, UTTypeData.identifier
+         ]];
 }
 
 - (UIDropProposal*)dropInteraction:(UIDropInteraction*)__unused interaction
@@ -2129,29 +2131,46 @@ static bool XeJITUsable() {
 - (void)dropInteraction:(UIDropInteraction*)__unused interaction
             performDrop:(id<UIDropSession>)session {
   __unsafe_unretained XeniaViewController* unsafe_self = self;
+  NSMutableArray<NSURL*>* urls = [NSMutableArray array];
+  dispatch_group_t group = dispatch_group_create();
   for (UIDragItem* item in session.items) {
-    if (![item.itemProvider hasItemConformingToTypeIdentifier:UTTypeFolder.identifier]) {
-      continue;
-    }
-    // In place: the folder Finder dragged, linked where it is.
-    NSString* name = [item.itemProvider.suggestedName copy];
+    const BOOL folder =
+        [item.itemProvider hasItemConformingToTypeIdentifier:UTTypeFolder.identifier];
+    NSString* name = item.itemProvider.suggestedName;
+    dispatch_group_enter(group);
+    // In place: what Finder dragged, where it is.
     [item.itemProvider
-        loadInPlaceFileRepresentationForTypeIdentifier:UTTypeFolder.identifier
+        loadInPlaceFileRepresentationForTypeIdentifier:(folder ? UTTypeFolder : UTTypeData)
+                                                           .identifier
                                      completionHandler:^(NSURL* url, BOOL __unused in_place,
                                                          NSError* error) {
                                        // A drive or share that went away, say.
-                                       if (!url) {
-                                         XELOGW("iOS: a dropped folder couldn't be opened: {}",
-                                                error.localizedDescription.UTF8String ?: "");
-                                       }
-                                       [url retain];
                                        dispatch_async(dispatch_get_main_queue(), ^{
-                                         [unsafe_self linkDroppedFolderAtURL:url name:name];
-                                         [url release];
-                                         [name release];
+                                         if (url) {
+                                           [urls addObject:url];
+                                         } else {
+                                           XELOGW("iOS: a dropped item couldn't be opened: {}",
+                                                  error.localizedDescription.UTF8String ?: "");
+                                           [unsafe_self linkDroppedFolderAtURL:nil name:name];
+                                         }
+                                         dispatch_group_leave(group);
                                        });
                                      }];
   }
+  dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+    [unsafe_self.documentImportCoordinator
+        importSavesFromURLs:urls
+                     others:^(NSArray<NSURL*>* rest) {
+                       for (NSURL* url in rest) {
+                         [unsafe_self linkDroppedFolderAtURL:std::filesystem::is_directory(
+                                                                 url.path.UTF8String)
+                                                                 ? url
+                                                                 : nil
+                                                        name:url.lastPathComponent];
+                       }
+                     }];
+  });
+  dispatch_release(group);
 }
 
 // |url| is nil when the dropped folder couldn't be opened.
