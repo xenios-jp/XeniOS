@@ -10,6 +10,7 @@
 #ifndef XENIA_GPU_METAL_METAL_RENDER_TARGET_CACHE_H_
 #define XENIA_GPU_METAL_METAL_RENDER_TARGET_CACHE_H_
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -509,6 +510,11 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   bool HasPendingDrawPassTransfers() const {
     return pending_draw_pass_transfer_mask_ != 0;
   }
+  // How many rows from the top the queued draw pass transfers reach.
+  uint32_t GetPendingDrawPassTransferRows() const {
+    return *std::max_element(pending_draw_pass_transfer_rows_.begin(),
+                             pending_draw_pass_transfer_rows_.end());
+  }
   // What the command processor knows about the draw being updated that the
   // clear quad rule needs: whether it is a rasterized rectangle list with no
   // memexport or tessellation, and its pixel shader.
@@ -840,6 +846,10 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
                                 bool start_component_tracking);
   std::array<RenderTarget*, 1 + xenos::kMaxColorRenderTargets>
       pending_draw_pass_render_targets_ = {};
+  // The rows each target's queued transfers reach, scaled, down to the rows it
+  // owns: their rectangles cover whole tiles, and rows below aren't read.
+  std::array<uint32_t, 1 + xenos::kMaxColorRenderTargets>
+      pending_draw_pass_transfer_rows_ = {};
   uint32_t pending_draw_pass_transfer_mask_ = 0;
   uint32_t pending_draw_pass_full_overwrite_mask_ = 0;
   // The depth destination of the pending transfers already rotated to its

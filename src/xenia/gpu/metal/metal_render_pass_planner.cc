@@ -1530,6 +1530,15 @@ bool MetalRenderTargetCache::QueueOrPerformUpdateTransfers(
     }
     pending_draw_pass_render_targets_[i] = accumulated_targets[i];
     pending_draw_pass_transfers_[i] = transfers;
+    if (accumulated_targets[i]) {
+      const RenderTargetKey key = accumulated_targets[i]->key();
+      uint32_t rows = GetTransfersBottom(transfers, key);
+      if (const uint32_t owned_height = GetRenderTargetOwnedHeight(key)) {
+        rows = std::min(rows, owned_height);
+      }
+      pending_draw_pass_transfer_rows_[i] =
+          rows * (key.scale_native ? 1u : draw_resolution_scale_y());
+    }
     pending_draw_pass_transfer_mask_ |= uint32_t(1) << i;
     if (i == 0) {
       pending_draw_pass_depth_keep_dest_depth_ = update_depth_keep_dest_depth_;
@@ -1758,6 +1767,7 @@ void MetalRenderTargetCache::ClearPendingDrawPassTransfers() {
     transfers.clear();
   }
   pending_draw_pass_render_targets_.fill(nullptr);
+  pending_draw_pass_transfer_rows_.fill(0);
   pending_draw_pass_transfer_mask_ = 0;
   pending_draw_pass_full_overwrite_mask_ = 0;
   pending_draw_pass_rotated_depth_ = nullptr;

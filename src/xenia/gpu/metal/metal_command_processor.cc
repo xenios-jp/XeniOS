@@ -5399,18 +5399,25 @@ void MetalCommandProcessor::BeginCommandBuffer() {
 
   // A draw reaching below the open pass's render area needs a pass covering
   // it. Its vertices may keep it inside, though not with transfers into rows
-  // its scissor claims below the area, which the area would cut off.
+  // its scissor claims below the area, which the area would cut off. Neither
+  // may the transfers queued for it reach below the area.
+  const uint32_t transfer_rows =
+      render_target_cache_
+          ? render_target_cache_->GetPendingDrawPassTransferRows()
+          : 0;
   if (current_render_encoder_ && render_encoder_area_restricted_ &&
-      GetDrawScissorBottom() > render_encoder_height_ &&
-      (!render_target_cache_ ||
-       render_target_cache_->HasPendingDrawPassTransfers() ||
-       GetDrawVertexBottom() > render_encoder_height_)) {
+      (transfer_rows > render_encoder_height_ ||
+       (GetDrawScissorBottom() > render_encoder_height_ &&
+        (!render_target_cache_ ||
+         render_target_cache_->HasPendingDrawPassTransfers() ||
+         GetDrawVertexBottom() > render_encoder_height_)))) {
     if (render_target_cache_) {
       uint32_t bottom = GetDrawScissorBottom();
       if (!render_target_cache_->HasPendingDrawPassTransfers()) {
         bottom = std::min(bottom, GetDrawVertexBottom());
       }
-      render_target_cache_->NoteRenderAreaOverflow(bottom);
+      render_target_cache_->NoteRenderAreaOverflow(
+          std::max(bottom, transfer_rows));
     }
     EndRenderEncoder();
   }
