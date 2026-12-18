@@ -494,6 +494,23 @@ void MetalCommandProcessor::TracePlaybackWillWriteMemory(uint32_t base_ptr,
   }
 }
 
+bool MetalCommandProcessor::TracePlaybackCanSkipUnchangedWrite(
+    uint32_t base_ptr, uint32_t length) {
+  if (!shared_memory_ || !shared_memory_->is_zero_copy()) {
+    return false;
+  }
+  auto* hazards = shared_memory_->hazards();
+  // GPU reads of the range see the same data either way.
+  return hazards &&
+         !(render_target_cache_ &&
+           render_target_cache_->PostPassResolvesWrite(base_ptr, length)) &&
+         !TileResolveWritesOverlap(base_ptr, length) &&
+         !render_encoder_shared_memory_hazards_.HasWriteAccess(base_ptr,
+                                                               length) &&
+         !shared_compute_hazards_.HasWriteAccess(base_ptr, length) &&
+         !hazards->HasPendingWrite(base_ptr, length);
+}
+
 void MetalCommandProcessor::TracePlaybackWroteMemory(uint32_t base_ptr,
                                                      uint32_t length) {
   if (shared_memory_) {

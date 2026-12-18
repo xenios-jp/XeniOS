@@ -119,6 +119,8 @@ class MetalBufferHazards {
   void Retire();
   // Includes ended encoders in command buffers that have not been committed.
   bool HasPendingAccess(uint32_t start, uint32_t length) const;
+  // Writes only, as HasPendingAccess.
+  bool HasPendingWrite(uint32_t start, uint32_t length) const;
   // Writes by ended encoders of command buffers not committed yet. A command
   // buffer committed before them would read the range too early; writes of
   // committed ones are waited for with their fences.

@@ -241,6 +241,12 @@ class CommandProcessor {
   virtual void TracePlaybackWillWriteMemory(uint32_t base_ptr,
                                             uint32_t length) {}
   virtual void TracePlaybackWroteMemory(uint32_t base_ptr, uint32_t length) = 0;
+  // Whether playback may leave guest RAM it would rewrite with the same data
+  // as it is: nothing queued on the GPU writes there.
+  virtual bool TracePlaybackCanSkipUnchangedWrite(uint32_t base_ptr,
+                                                  uint32_t length) {
+    return false;
+  }
 
   // Shadowed by backends that route memory export through guest RAM (see
   // command_processor_memexport.inc). A no-op where export output never

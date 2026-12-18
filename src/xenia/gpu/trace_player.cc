@@ -9,6 +9,8 @@
 
 #include "xenia/gpu/trace_player.h"
 
+#include <cstring>
+
 #include "xenia/gpu/command_processor.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/gpu/registers.h"
@@ -181,12 +183,23 @@ void TracePlayer::PlayTraceOnThread(const uint8_t* trace_data,
       case TraceCommandType::kMemoryRead: {
         auto cmd = reinterpret_cast<const MemoryCommand*>(trace_ptr);
         trace_ptr += sizeof(*cmd);
+        // Every range the GPU read is recorded again each frame, mostly
+        // unchanged. Rewriting unchanged data would still invalidate what was
+        // loaded from it and wait for the GPU, which the recorded run didn't.
+        uint8_t* guest = memory->TranslatePhysical(cmd->base_ptr);
+        memory_read_buffer_.resize(cmd->decoded_length);
+        DecompressMemory(cmd->encoding_format, trace_ptr, cmd->encoded_length,
+                         memory_read_buffer_.data(), cmd->decoded_length);
+        trace_ptr += cmd->encoded_length;
+        if (!std::memcmp(guest, memory_read_buffer_.data(),
+                         cmd->decoded_length) &&
+            command_processor->TracePlaybackCanSkipUnchangedWrite(
+                cmd->base_ptr, cmd->decoded_length)) {
+          break;
+        }
         command_processor->TracePlaybackWillWriteMemory(cmd->base_ptr,
                                                         cmd->decoded_length);
-        DecompressMemory(cmd->encoding_format, trace_ptr, cmd->encoded_length,
-                         memory->TranslatePhysical(cmd->base_ptr),
-                         cmd->decoded_length);
-        trace_ptr += cmd->encoded_length;
+        std::memcpy(guest, memory_read_buffer_.data(), cmd->decoded_length);
         command_processor->TracePlaybackWroteMemory(cmd->base_ptr,
                                                     cmd->decoded_length);
         break;

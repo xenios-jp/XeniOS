@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <string>
+#include <vector>
 
 #include "xenia/base/threading.h"
 #include "xenia/gpu/trace_protocol.h"
@@ -70,6 +71,8 @@ class TracePlayer : public TraceReader {
   bool follow_recorded_edram_ = false;
   std::atomic<uint32_t> playback_percent_ = {0};
   std::unique_ptr<xe::threading::Event> playback_event_;
+  // Recorded memory reads, decompressed for comparison with guest RAM.
+  std::vector<uint8_t> memory_read_buffer_;
 };
 
 }  // namespace gpu

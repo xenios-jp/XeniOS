@@ -312,6 +312,31 @@ bool MetalBufferHazards::HasPendingAccess(uint32_t start,
   return false;
 }
 
+bool MetalBufferHazards::HasPendingWrite(uint32_t start,
+                                         uint32_t length) const {
+  if (!length || start >= buffer_size_) {
+    return false;
+  }
+  uint32_t end =
+      uint32_t(std::min(uint64_t(start) + length, uint64_t(buffer_size_)));
+  if (!AnyBlock(write_blocks_, start, end)) {
+    return false;
+  }
+  for (const auto& group : groups_) {
+    auto status = group->command_buffer->status();
+    if (status == MTL::CommandBufferStatusCompleted ||
+        status == MTL::CommandBufferStatusError) {
+      continue;
+    }
+    for (const Record& record : group->writes) {
+      if (record.start < end && record.end > start) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool MetalBufferHazards::HasUncommittedWrite(uint32_t start,
                                              uint32_t length) const {
   if (!length || start >= buffer_size_) {
