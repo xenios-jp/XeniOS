@@ -1485,7 +1485,8 @@ const char* const kTileResolveKernelNames[] = {"8888",
                                                "RGB10Average4",
                                                "RGB10FloatToRGB10",
                                                "RGB10FloatAsRGB10Average4",
-                                               "8888Average2"};
+                                               "8888Average2",
+                                               "RGB10FloatToRGBA16Float"};
 
 // The largest tile area Metal allows at each sample count (Metal feature set
 // tables) - a 4x pass with 32x32 tiles hung the GPU without validation.
@@ -1627,7 +1628,13 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       IsFull32RGBA8TwoSampleAverage(copy_shader, copy_shader_constants);
   const bool rgb10f_1x =
       IsFull32RGB10FloatOneSample(copy_shader, copy_shader_constants);
-  const bool converts = rgba16_1x || four_samples || average_2x || rgb10f_1x;
+  const bool rgb10f_rgba16f_1x =
+      IsFull64RGB10FloatToRGBA16OneSample(copy_shader, copy_shader_constants) &&
+      xenos::ColorFormat(
+          copy_shader_constants.dest_relative.dest_info.copy_dest_format) ==
+          xenos::ColorFormat::k_16_16_16_16_FLOAT;
+  const bool converts =
+      rgba16_1x || four_samples || average_2x || rgb10f_1x || rgb10f_rgba16f_1x;
   switch (copy_shader) {
     case draw_util::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA:
     case draw_util::ResolveCopyShaderIndex::kFast32bpp4xMSAA:
@@ -1722,7 +1729,8 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       // average of the bits as the guest resolves them, as 2_10_10_10.
       kernel = rgb10_4x    ? TileResolveKernel::kRGB10FloatAsRGB10Average4
                : rgb10f_1x ? TileResolveKernel::kRGB10FloatToRGB10
-                           : TileResolveKernel::kRGB10Float;
+               : rgb10f_rgba16f_1x ? TileResolveKernel::kRGB10FloatToRGBA16Float
+                                   : TileResolveKernel::kRGB10Float;
       source_format = MTL::PixelFormatRGBA16Float;
       break;
     case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
@@ -1758,6 +1766,10 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
     return "kernel";
   }
   const bool is_64bpp = rt_key.Is64bpp();
+  // What the resolve writes, 64bpp from a 32bpp render target for the
+  // conversion into 16_16_16_16_FLOAT.
+  const bool dest_64bpp =
+      is_64bpp || kernel == TileResolveKernel::kRGB10FloatToRGBA16Float;
   // 2x render targets are 4x where the device has no 2x.
   const uint32_t sample_count =
       two_samples && !render_target_cache_.msaa_2x_supported_
@@ -1852,14 +1864,18 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       default:
         break;
     }
+    // The conversion swaps red and blue as 16-bit halves of its 64bpp pixel.
+    if (kernel == TileResolveKernel::kRGB10FloatToRGBA16Float) {
+      constants.swap = 3;
+    }
   }
   xenos::Endian128 endian = dest_info.copy_dest_endian;
   // XeEndianSwap64 exchanges the dwords for 8in64, then swaps as 8in32.
-  if (is_64bpp && endian == xenos::Endian128::k8in64) {
+  if (dest_64bpp && endian == xenos::Endian128::k8in64) {
     constants.exchange_dwords = 1;
     endian = xenos::Endian128::k8in32;
   }
-  constants.bytes_per_block_log2 = 2 + uint32_t(is_64bpp);
+  constants.bytes_per_block_log2 = 2 + uint32_t(dest_64bpp);
   // XeResolveGetInfo's dest_num_format and dest_exp_bias_factor.
   constants.num_format = (dest_info.value >> 13) & 0x7;
   constants.exp_bias_factor_bits =
@@ -1876,6 +1892,16 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   if ((four_samples || average_2x) &&
       constants.exp_bias_factor_bits != 0x3F800000u) {
     return "exp_bias";
+  }
+  if (kernel == TileResolveKernel::kRGB10FloatToRGBA16Float) {
+    // With a bias from -5 to 11, every 7e3 color value (below 32, 8
+    // significant bits) scaled is a normal 16-bit float, and so is alpha's
+    // third, rounded as the compute conversion rounds it. Lower biases give
+    // denormals, which the two conversions aren't shown to round alike.
+    const int32_t exp_bias = int32_t(dest_info.value << 10) >> 26;
+    if (exp_bias < -5 || exp_bias > 11) {
+      return "rgb10f_bias";
+    }
   }
   if (kernel == TileResolveKernel::k16_16_16_16) {
     // An RGBA16Snorm tile no draw of the pass touched may hold 0x8000, which
@@ -1971,7 +1997,7 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       return "refresh_count";
     }
     const MTL::PixelFormat refresh_format =
-        is_64bpp ? MTL::PixelFormatRG32Uint : MTL::PixelFormatR32Uint;
+        dest_64bpp ? MTL::PixelFormatRG32Uint : MTL::PixelFormatR32Uint;
     for (MTL::Texture* refresh_texture : refresh_textures) {
       if (!refresh_texture ||
           refresh_texture->textureType() != MTL::TextureType2DArray ||

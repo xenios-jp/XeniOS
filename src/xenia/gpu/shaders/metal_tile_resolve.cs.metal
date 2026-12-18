@@ -333,24 +333,36 @@ static float XeTileResolve7e3To32(uint f10) {
                                         (mantissa << 16u)
                                   : 0u);
 }
-// resolve_full_32bpp_rgb10f_1x_direct's conversion of one pixel: the dump's
-// packing, XeUnpackR10G10B10A2Float, the exponent bias and XePackR10G10B10A2
-// as an unsigned fraction. The red/blue swap comes after, on the packed
-// fields, which is the same as swapping the floats before packing. The color
-// products are exact; alpha's are exact or above a multiple of 1/3, never at
-// a rounding boundary, so contraction changes none of them.
-static uint XeTileResolvePack_RGB10FloatToRGB10(
+// The rgb10f direct copies' pixel before packing: the dump's packing,
+// XeUnpackR10G10B10A2Float and the exponent bias.
+static float4 XeTileResolveRGB10FloatBiased(
     float4 color, constant XeTileResolveConstants& c) {
   uint packed = XeTileResolvePack_RGB10Float(color, c);
-  float4 pixel = float4(XeTileResolve7e3To32(packed & 0x3FFu),
-                        XeTileResolve7e3To32((packed >> 10u) & 0x3FFu),
-                        XeTileResolve7e3To32((packed >> 20u) & 0x3FFu),
-                        float(packed >> 30u) * (1.0f / 3.0f));
-  pixel *= as_type<float>(c.exp_bias_factor_bits);
+  return float4(XeTileResolve7e3To32(packed & 0x3FFu),
+                XeTileResolve7e3To32((packed >> 10u) & 0x3FFu),
+                XeTileResolve7e3To32((packed >> 20u) & 0x3FFu),
+                float(packed >> 30u) * (1.0f / 3.0f)) *
+         as_type<float>(c.exp_bias_factor_bits);
+}
+// resolve_full_32bpp_rgb10f_1x_direct's conversion of one pixel: that and
+// XePackR10G10B10A2 as an unsigned fraction. The red/blue swap comes after, on
+// the packed fields, which is the same as swapping the floats before packing.
+// The color products are exact; alpha's are exact or above a multiple of 1/3,
+// never at a rounding boundary, so contraction changes none of them.
+static uint XeTileResolvePack_RGB10FloatToRGB10(
+    float4 color, constant XeTileResolveConstants& c) {
+  float4 pixel = XeTileResolveRGB10FloatBiased(color, c);
   uint4 n = uint4(saturate(pixel) * float4(1023.0f, 1023.0f, 1023.0f, 3.0f) +
                   0.5f) &
             uint4(1023u, 1023u, 1023u, 3u);
   return n.x | (n.y << 10u) | (n.z << 20u) | (n.w << 30u);
+}
+// resolve_full_64bpp_rgb10f_rgba16f_1x_direct's conversion into
+// 16_16_16_16_FLOAT: XePack64bpp4Pixels' halves, red and green in the low
+// dword. The red/blue swap comes after, on the packed halves.
+static uint2 XeTileResolvePack_RGB10FloatToRGBA16Float(
+    float4 color, constant XeTileResolveConstants& c) {
+  return as_type<uint2>(half4(XeTileResolveRGB10FloatBiased(color, c)));
 }
 static uint XeTileResolvePack_8888GammaAverage4(
     float4 s0, float4 s1, float4 s2, float4 s3,
@@ -531,3 +543,5 @@ XE_TILE_RESOLVE_ALL_INDICES(RGB10FloatAsRGB10Average4, float4,
                             XE_TILE_RESOLVE_READ_4_SAMPLES)
 XE_TILE_RESOLVE_ALL_INDICES(8888Average2, float4,
                             XE_TILE_RESOLVE_READ_2_SAMPLES)
+XE_TILE_RESOLVE_ALL_INDICES(RGB10FloatToRGBA16Float, float4,
+                            XE_TILE_RESOLVE_READ_PIXEL)

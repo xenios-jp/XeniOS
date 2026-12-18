@@ -139,6 +139,9 @@ class MetalResolveEncoder {
     kRGB10FloatAsRGB10Average4,
     // IsFull32RGBA8TwoSampleAverage's average, of an 8_8_8_8 render target.
     k8888Average2,
+    // IsFull64RGB10FloatToRGBA16OneSample's conversion of a 2_10_10_10_FLOAT
+    // render target into 16_16_16_16_FLOAT.
+    kRGB10FloatToRGBA16Float,
     kCount,
     kFirstConversion = k16_16_16_16,
   };
