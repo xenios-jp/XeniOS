@@ -28,11 +28,12 @@ constexpr uint32_t kFastProbes = 10;
 constexpr uint64_t kFastProbeMs = 1000;
 constexpr uint64_t kSlowProbeMs = 10000;
 // A direct path carrying frames is checked often so a player that moved falls
-// back to the relay before games give up on it.
+// back to the relay before games give up on it. An idle one is checked well
+// inside that window too, so frames starting again never find it stale.
 constexpr uint64_t kActiveMs = 10000;
 constexpr uint64_t kActiveKeepaliveMs = 2000;
 constexpr uint64_t kActiveLostMs = 6000;
-constexpr uint64_t kIdleKeepaliveMs = 10000;
+constexpr uint64_t kIdleKeepaliveMs = 3000;
 constexpr uint64_t kIdleLostMs = 30000;
 // The lobby is waited for this long to open.
 constexpr uint64_t kLobbyOpenMs = 20000;
@@ -641,6 +642,12 @@ bool RelayClient::Send(std::span<const uint8_t> ethernet, uint64_t now_ms,
   if (peer == peers_.end()) {
     return false;
   }
+  if (now_ms - peer->second.sent_ms >= kActiveMs) {
+    // Play starts (or resumes): the direct path is checked now, and counts as
+    // heard until that check could have been answered.
+    peer->second.woke_ms = now_ms;
+    peer->second.next_probe_ms = now_ms;
+  }
   peer->second.sent_ms = now_ms;
   return SendTo(peer->second, fragments, out);
 }
@@ -913,7 +920,8 @@ void RelayClient::TickPeers(uint64_t now_ms, Outbox& out) {
   for (auto& [mac, peer] : peers_) {
     if (peer.direct) {
       const bool active = now_ms - peer.sent_ms < kActiveMs;
-      if (now_ms - peer.heard_ms <= (active ? kActiveLostMs : kIdleLostMs)) {
+      const uint64_t heard_ms = std::max(peer.heard_ms, peer.woke_ms);
+      if (now_ms - heard_ms <= (active ? kActiveLostMs : kIdleLostMs)) {
         if (now_ms >= peer.next_probe_ms) {
           NewProbeRound(peer);
           SendProbe(peer, *peer.direct, out);

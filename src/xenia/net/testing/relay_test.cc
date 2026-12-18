@@ -1489,6 +1489,42 @@ TEST_CASE("Relay takes over when a direct path stops", "[relay]") {
   CHECK(a.client.status().direct == 1);
 }
 
+TEST_CASE("Relay players keep a quiet direct path when play starts",
+          "[relay]") {
+  // Players idle in a lobby, then a game starts sending at any point of the
+  // keepalive cycle: the path that works stays in use, the relay gets nothing.
+  for (uint64_t idle_ms = 6000; idle_ms <= 16000; idle_ms += 500) {
+    Network network;
+    network.direct_delay_ms = 20;
+    auto& a = network.Add(kMacA);
+    network.Add(kMacB);
+    network.Run(3000);
+    REQUIRE(a.client.status().direct == 1);
+    network.Run(idle_ms);
+    network.Stream(a, MakeFrame(kMacA, kMacB, 1264, 1), 8000);
+    CHECK(a.client.status().direct == 1);
+    CHECK(network.turn.relayed_frames == 0);
+  }
+}
+
+TEST_CASE("Relay takes over when play starts on a path that went away",
+          "[relay]") {
+  Network network;
+  auto& a = network.Add(kMacA);
+  auto& b = network.Add(kMacB);
+  network.Run(3000);
+  REQUIRE(a.client.status().direct == 1);
+  network.Run(8000);
+  network.block_direct = true;
+  const auto frame = MakeFrame(kMacA, kMacB, 60, 1);
+  network.Stream(a, frame, 10000);
+  CHECK(a.client.status().direct == 0);
+  CHECK(a.client.status().relayed == 1);
+  b.received.clear();
+  network.Send(a, frame);
+  CHECK(b.received.size() == 1);
+}
+
 TEST_CASE("Relay players on one network meet on it", "[relay]") {
   Network network;
   // The router won't hairpin, so only the LAN addresses work.

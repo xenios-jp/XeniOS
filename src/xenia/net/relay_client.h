@@ -229,6 +229,8 @@ class RelayClient {
     std::optional<Endpoint> quiet;
     uint64_t heard_ms = 0;
     uint64_t sent_ms = 0;
+    // When frames started going to it after a quiet spell (see Send).
+    uint64_t woke_ms = 0;
     uint64_t next_probe_ms = 0;
     uint32_t probes = 0;
     // When the latest keepalive left for the direct path, until it is
