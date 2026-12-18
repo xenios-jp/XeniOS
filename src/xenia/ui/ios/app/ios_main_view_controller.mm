@@ -2944,6 +2944,8 @@ static bool XeJITUsable() {
   [self.inGameMenuOverlay setOverlayVisible:NO
                                    animated:YES
                                  completion:^(__unused BOOL finished) {
+                                   // The game has the keys again.
+                                   [self reclaimFirstResponder];
                                    [self.controllerNavigationCoordinator refreshInGameFocus];
                                    [self updateTouchControlsOverlayVisibilityAnimated:YES];
                                  }];

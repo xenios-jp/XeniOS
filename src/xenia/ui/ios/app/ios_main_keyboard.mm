@@ -121,7 +121,12 @@ uint16_t NavigationButtonForKey(UIKeyboardHIDUsage usage) {
       button = xe::hid::X_INPUT_GAMEPAD_GUIDE;
     }
     if (!button) {
-      [unused addObject:press];
+      // A Mac's open game menu takes every key: the ones it doesn't use do nothing rather than beep.
+      if (!(xe_host_is_mac() && _viewController.gameRunning &&
+            !_viewController.inGameMenuOverlay.hidden &&
+            !_viewController.presentedViewController)) {
+        [unused addObject:press];
+      }
       continue;
     }
     _navigationKeys[key.keyCode] = button;
