@@ -4236,6 +4236,17 @@ bool MetalCommandProcessor::IssueDraw(
     // clear quad are not put back.
     return true;
   }
+  // Textures refreshed by the pass's tile resolves get their texels when it
+  // ends: a draw sampling them, or other memory the resolves wrote, begins a
+  // new one.
+  if (current_render_encoder_ && texture_cache_ &&
+      !render_encoder_tile_resolve_ranges_.empty() &&
+      texture_cache_->ActiveTexturesOverlap(
+          used_texture_mask, [this](uint32_t start, uint32_t length) {
+            return TileResolveWritesOverlap(start, length);
+          })) {
+    EndRenderEncoder();
+  }
   if (texture_cache_) {
     texture_cache_->Load3DAs2DViews(*metal_vertex_shader, bind_pixel_shader);
   }

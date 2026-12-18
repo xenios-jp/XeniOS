@@ -2751,16 +2751,13 @@ bool MetalRenderTargetCache::TryResolveDirectly(
         post_pass_refresh_copies_.push_back(std::move(refresh_copy));
       }
       tile_pass_open = false;
-      // Later draws of the pass would sample refreshed textures without a
-      // pass end between, and a resolve clear needs a pass of its own after
-      // this one, so the pass stays open for further resolves only, and the
-      // clear waits for its end.
+      // A resolve clear needs a pass of its own after this one, so the pass
+      // stays open for further resolves only, and the clear waits for its
+      // end. Otherwise it may take more draws, up to one sampling a texture
+      // refreshed here (IssueDraw).
       const bool clears =
           resolve_info.IsClearingDepth() || resolve_info.IsClearingColor();
-      // Kept open, the pass turns resolve-only below with a refresh or a
-      // clear; otherwise it may take more draws.
-      if (!command_processor_.CanKeepRenderPassAfterTileResolve(
-              !(refresh_target || clears)) ||
+      if (!command_processor_.CanKeepRenderPassAfterTileResolve(!clears) ||
           (clears && !LeaveResolveClearToPassEnd(resolve_info))) {
         end_pass();
       } else {
@@ -2769,7 +2766,7 @@ bool MetalRenderTargetCache::TryResolveDirectly(
             resolve_info.copy_dest_extent_length);
         last_resolve_kept_pass_ = true;
         ++pass_stats_.tile_resolves_kept_pass;
-        if (refresh_target || clears) {
+        if (clears) {
           command_processor_.SetRenderEncoderResolveOnly();
           clear_left_to_pass_end = clears;
         }

@@ -525,6 +525,32 @@ bool MetalTextureCache::ShouldUploadViaBlit() const {
   return ::cvars::metal_texture_upload_via_blit;
 }
 
+bool MetalTextureCache::ActiveTexturesOverlap(
+    uint32_t used_texture_mask,
+    const std::function<bool(uint32_t start, uint32_t length)>& written) const {
+  uint32_t index;
+  while (xe::bit_scan_forward(used_texture_mask, &index)) {
+    used_texture_mask &= ~(UINT32_C(1) << index);
+    const TextureBinding* binding = GetValidTextureBinding(index);
+    if (!binding) {
+      continue;
+    }
+    for (const Texture* texture : {binding->texture, binding->texture_signed}) {
+      if (!texture) {
+        continue;
+      }
+      const TextureKey& key = texture->key();
+      if ((key.base_page &&
+           written(key.base_page << 12, texture->GetGuestBaseSize())) ||
+          (key.mip_page &&
+           written(key.mip_page << 12, texture->GetGuestMipsSize()))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool MetalTextureCache::IsResolveRefreshKey(const TextureKey& key) const {
   // A single level stored outside the packed mip tail has the same layout
   // with or without packed mips.

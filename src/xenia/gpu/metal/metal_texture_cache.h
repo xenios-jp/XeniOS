@@ -13,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -86,6 +87,12 @@ class MetalTextureCache : public TextureCache {
   // while the draw requests its textures: binding would otherwise load them
   // with the draw's render pass open, in a command buffer committed ahead of
   // the submission and its earlier resolves.
+  // Whether written(start, length) holds for the guest memory of any texture
+  // bound for used_texture_mask by the latest RequestTextures.
+  bool ActiveTexturesOverlap(
+      uint32_t used_texture_mask,
+      const std::function<bool(uint32_t start, uint32_t length)>& written)
+      const;
   void Load3DAs2DViews(const SpirvShader& vertex_shader,
                        const SpirvShader* pixel_shader);
   MTL::Texture* GetTextureForBinding(uint32_t fetch_constant,
