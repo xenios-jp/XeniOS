@@ -837,7 +837,8 @@ void MetalSceneUpscale::RunFrameEffects() {
         return;
       }
       MTL::ComputeCommandEncoder* const encoder =
-          command_buffer->computeCommandEncoder();
+          command_processor_.NewComputeEncoder(command_buffer,
+                                               MetalWork::kEffects);
       encoder->setLabel(NS::String::string("Effects", NS::UTF8StringEncoding));
       MetalBufferHazards::Encoder hazards;
       if (command_processor_.shared_memory_->hazards()) {
@@ -908,7 +909,8 @@ void MetalSceneUpscale::RunFrameEffects() {
         attachment->setStoreAction(MTL::StoreActionStore);
       }
       MTL::RenderCommandEncoder* const encoder =
-          command_buffer->renderCommandEncoder(pass);
+          command_processor_.NewRenderEncoder(command_buffer, pass,
+                                              MetalWork::kEffects);
       encoder->setLabel(NS::String::string("Effects", NS::UTF8StringEncoding));
       drawn = frame_effects_->EncodeDraw(encoder, pass,
                                          *command_processor_.register_file_);
@@ -942,7 +944,7 @@ void MetalSceneUpscale::TakeScene() {
     return;
   }
   MTL::ComputeCommandEncoder* const encoder =
-      command_buffer->computeCommandEncoder();
+      command_processor_.NewComputeEncoder(command_buffer, MetalWork::kEffects);
   encoder->setLabel(
       NS::String::string("Scene for upscaling", NS::UTF8StringEncoding));
   MetalBufferHazards::Encoder hazards;
@@ -978,7 +980,8 @@ void MetalSceneUpscale::KeepSceneDepth() {
   if (!scene_depth_ || !command_buffer) {
     return;
   }
-  MTL::BlitCommandEncoder* const encoder = command_buffer->blitCommandEncoder();
+  MTL::BlitCommandEncoder* const encoder =
+      command_processor_.NewBlitEncoder(command_buffer, MetalWork::kEffects);
   encoder->setLabel(
       NS::String::string("Depth for upscaling", NS::UTF8StringEncoding));
   MetalBufferHazards::Encoder hazards;

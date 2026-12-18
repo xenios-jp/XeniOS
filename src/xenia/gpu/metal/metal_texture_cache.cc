@@ -1204,11 +1204,12 @@ bool MetalTextureCache::EncodeLoadCommands(MTL::CommandBuffer* cmd,
     MetalBufferHazards::Encoder own_hazards;
     MetalBufferHazards::Encoder* hazards = &own_hazards;
     MTL::ComputeCommandEncoder* encoder =
-        command_processor_->BeginSharedComputeEncoder(cmd, &hazards);
+        command_processor_->BeginSharedComputeEncoder(cmd, &hazards,
+                                                      MetalWork::kUpload);
     bool shared_encoder = encoder != nullptr;
     if (!shared_encoder) {
       command_processor_->EndEncodersForCommandBuffer(cmd);
-      encoder = cmd->computeCommandEncoder();
+      encoder = command_processor_->NewComputeEncoder(cmd, MetalWork::kUpload);
     }
     if (encoder) {
       MetalSharedMemory& metal_shared_memory =
@@ -1261,7 +1262,8 @@ bool MetalTextureCache::EncodeLoadCommands(MTL::CommandBuffer* cmd,
   }
   if (encoded && !commands.copies.empty()) {
     command_processor_->EndEncodersForCommandBuffer(cmd);
-    MTL::BlitCommandEncoder* blit = cmd->blitCommandEncoder();
+    MTL::BlitCommandEncoder* blit =
+        command_processor_->NewBlitEncoder(cmd, MetalWork::kUpload);
     if (blit) {
       for (const LoadCopy& copy : commands.copies) {
         if (copy.dest_texture) {
@@ -3939,7 +3941,8 @@ bool MetalTextureCache::EnsureScaledResolveBufferRange(uint64_t start_scaled,
     }
 
     command_processor_->EndSharedComputeEncoder(cmd);
-    MTL::BlitCommandEncoder* blit = cmd->blitCommandEncoder();
+    MTL::BlitCommandEncoder* blit =
+        command_processor_->NewBlitEncoder(cmd, MetalWork::kResolve);
     if (!blit) {
       new_buffer->release();
       return false;

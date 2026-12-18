@@ -216,6 +216,7 @@ struct PatchApplyState {
   uint32_t title_id = 0;
   std::string file;
   std::string patch_name;
+  bool bundled = false;  // From one of the app's own files.
   PatchStatus status = PatchStatus::kOff;
   std::string reason;  // For the user; empty when applied or off.
   std::string why;     // For the log.
@@ -251,6 +252,7 @@ struct PatchFileEntry {
   std::string BuildName(std::optional<uint64_t> hash) const;
   std::string title_name;
   std::string filename;
+  bool bundled = false;  // One of the app's own files.
   std::vector<uint64_t> hashes;
   std::vector<uint32_t> title_ids;
   std::map<std::string, std::vector<uint64_t>> builds;

@@ -15,8 +15,8 @@
 #include <vector>
 
 namespace MTL {
+class BlitCommandEncoder;
 class Buffer;
-class CommandBuffer;
 class Device;
 }  // namespace MTL
 
@@ -49,7 +49,10 @@ class MetalZPDVisibilityPool {
 
   // Call after ending every render pass that acquired slots. Without
   // accumulation, preserve its results before the next pass resets them.
-  void EndRenderPass(MTL::CommandBuffer* command_buffer);
+  bool HasRenderPassResults() const { return !render_pass_indices_.empty(); }
+  // Copies this render pass's results with BLIT (null when none could be
+  // made), and ends BLIT.
+  void EndRenderPass(MTL::BlitCommandEncoder* blit);
 
   bool has_free_indices() const { return !free_indices_.empty(); }
 

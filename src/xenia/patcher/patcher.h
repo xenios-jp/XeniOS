@@ -121,6 +121,9 @@ class Patcher {
   // for patches that make it draw a larger frame than the console could.
   bool UsesExtendedEdram();
 
+  // The picture size screen-fill patches that have several draw at now.
+  PatchPictureSize PictureSize();
+
  private:
   // The module being patched.
   struct ModuleInfo {

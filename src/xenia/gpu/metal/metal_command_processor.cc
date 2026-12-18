@@ -352,7 +352,7 @@ void MetalCommandProcessor::UpdateSwapObserver() {
     swap_observer_ = factory(*this, title_id);
   }
   if (swap_observer_) {
-    swap_observer_->OnSwap(gpu_ms_per_frame_);
+    swap_observer_->OnSwap();
   }
 }
 #endif
@@ -766,7 +766,7 @@ void MetalCommandProcessor::EncodeDeferredShaderDoneFences() {
   MTL::BlitCommandEncoder* encoder = nullptr;
   if (AcquireSpirvArgumentBufferSlice(size, 16, &source, &source_offset)) {
     EndSharedComputeEncoder();
-    encoder = current_command_buffer_->blitCommandEncoder();
+    encoder = NewBlitEncoder(current_command_buffer_, MetalWork::kOther);
   }
   if (encoder) {
     std::memcpy(static_cast<uint8_t*>(source->contents()) + source_offset,
@@ -1953,17 +1953,12 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   ProcessCompletedSubmissions();
   LogFrameGpuWaits();
   pipeline_cache_->LogCompileStages();
-#if XE_PLATFORM_IOS
-  UpdateSwapObserver();
-#endif
 
   // Completion handlers land a frame or two behind, which a window this wide
   // absorbs.
   static constexpr uint32_t kGpuTimeWindowFrames = 60;
   if (++gpu_time_window_frames_ >= kGpuTimeWindowFrames) {
     uint64_t now_ns = completed_gpu_time_ns_.load(std::memory_order_relaxed);
-    gpu_ms_per_frame_ = double(now_ns - gpu_time_window_start_ns_) * 1e-6 /
-                        gpu_time_window_frames_;
     COUNT_profile_set("gpu/gpu_busy_us_per_frame",
                       int64_t((now_ns - gpu_time_window_start_ns_) /
                               (uint64_t(1000) * gpu_time_window_frames_)));
@@ -2042,6 +2037,10 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   // submission's pages, which may be recycled once it retires) and the
   // autorelease pool drain.
   EndCommandBuffer();
+#if XE_PLATFORM_IOS
+  // After the frame's last pass and effects, so they're the frame's.
+  UpdateSwapObserver();
+#endif
   NoteResolveFrame();
   EndMemexportWatchFrame();
 
@@ -2293,11 +2292,21 @@ void MetalCommandProcessor::DiscardAccountedCommandBuffer(
       shared_memory_->hazards()->Discard(command_buffer);
     }
     pending_completion_handlers_.fetch_sub(1, std::memory_order_release);
+#if XE_PLATFORM_IOS
+    if (pass_observer_) {
+      pass_observer_->DiscardCommandBuffer(command_buffer);
+    }
+#endif
   }
 }
 
 void MetalCommandProcessor::AddGpuTimeHandler(
     MTL::CommandBuffer* command_buffer) {
+#if XE_PLATFORM_IOS
+  if (pass_observer_) {
+    pass_observer_->AddCommandBuffer(command_buffer);
+  }
+#endif
   pending_completion_handlers_.fetch_add(1, std::memory_order_relaxed);
   command_buffer->addCompletedHandler([this](MTL::CommandBuffer* completed) {
     // Every accounted command buffer gets this handler, so a failure is seen
@@ -3785,7 +3794,7 @@ void MetalCommandProcessor::CommitTessPrepAhead() {
   }
   // Every dispatch writes its own ranges and none reads another's output.
   MTL::ComputeCommandEncoder* encoder =
-      cmd->computeCommandEncoder(MTL::DispatchTypeConcurrent);
+      NewComputeEncoder(cmd, MetalWork::kTessellation, true);
   if (!encoder) {
     XELOGE("Metal: failed to create pre-pass compute encoder for tess prep");
     DiscardAccountedCommandBuffer(cmd, CommandBufferKind::kTessellationPrep);
@@ -3976,8 +3985,8 @@ bool MetalCommandProcessor::PrepareNativeTessellationDraw(
     tess_prep_ahead_.push_back(dispatch);
   } else {
     MetalBufferHazards::Encoder* compute_hazards = nullptr;
-    MTL::ComputeCommandEncoder* compute =
-        BeginSharedComputeEncoder(current_command_buffer_, &compute_hazards);
+    MTL::ComputeCommandEncoder* compute = BeginSharedComputeEncoder(
+        current_command_buffer_, &compute_hazards, MetalWork::kTessellation);
     if (!compute) {
       XELOGE("Metal: failed to open compute encoder for tessellation prep");
       return false;
@@ -4981,14 +4990,14 @@ void MetalCommandProcessor::InvalidateRenderEncoderStateAfterDrawPassTransfers(
 
 MTL::ComputeCommandEncoder* MetalCommandProcessor::BeginSharedComputeEncoder(
     MTL::CommandBuffer* command_buffer,
-    MetalBufferHazards::Encoder** hazards_out) {
+    MetalBufferHazards::Encoder** hazards_out, MetalWork work) {
   DrainEncodeQueue();
   if (!command_buffer || command_buffer != current_command_buffer_) {
     return nullptr;
   }
   if (!shared_compute_encoder_) {
     EndRenderEncoder();
-    shared_compute_encoder_ = command_buffer->computeCommandEncoder();
+    shared_compute_encoder_ = NewComputeEncoder(command_buffer, work);
     if (!shared_compute_encoder_) {
       return nullptr;
     }
@@ -5001,6 +5010,81 @@ MTL::ComputeCommandEncoder* MetalCommandProcessor::BeginSharedComputeEncoder(
   }
   *hazards_out = &shared_compute_hazards_;
   return shared_compute_encoder_;
+}
+
+namespace {
+// With debug labels, encoders of work outside the draw passes are named by it.
+template <typename Encoder>
+Encoder* LabelWork(Encoder* encoder, MetalWork work, bool label) {
+  if (label && encoder) {
+    encoder->setLabel(NS::String::string(kMetalWorkNames[size_t(work)],
+                                         NS::UTF8StringEncoding));
+  }
+  return encoder;
+}
+}  // namespace
+
+MTL::ComputeCommandEncoder* MetalCommandProcessor::NewComputeEncoder(
+    MTL::CommandBuffer* command_buffer, MetalWork work, bool concurrent) {
+  const MTL::DispatchType type =
+      concurrent ? MTL::DispatchTypeConcurrent : MTL::DispatchTypeSerial;
+  uint32_t first;
+  MTL::CounterSampleBuffer* samples = SampleWork(work, 2, first);
+  if (!samples) {
+    return LabelWork(concurrent ? command_buffer->computeCommandEncoder(type)
+                                : command_buffer->computeCommandEncoder(),
+                     work, debug_labels_);
+  }
+  auto* descriptor = MTL::ComputePassDescriptor::alloc()->init();
+  descriptor->setDispatchType(type);
+  auto* attachment = descriptor->sampleBufferAttachments()->object(0);
+  attachment->setSampleBuffer(samples);
+  attachment->setStartOfEncoderSampleIndex(first);
+  attachment->setEndOfEncoderSampleIndex(first + 1);
+  MTL::ComputeCommandEncoder* encoder =
+      command_buffer->computeCommandEncoder(descriptor);
+  descriptor->release();
+  return LabelWork(encoder, work, debug_labels_);
+}
+
+MTL::BlitCommandEncoder* MetalCommandProcessor::NewBlitEncoder(
+    MTL::CommandBuffer* command_buffer, MetalWork work) {
+  uint32_t first;
+  MTL::CounterSampleBuffer* samples = SampleWork(work, 2, first);
+  if (!samples) {
+    return LabelWork(command_buffer->blitCommandEncoder(), work, debug_labels_);
+  }
+  auto* descriptor = MTL::BlitPassDescriptor::alloc()->init();
+  auto* attachment = descriptor->sampleBufferAttachments()->object(0);
+  attachment->setSampleBuffer(samples);
+  attachment->setStartOfEncoderSampleIndex(first);
+  attachment->setEndOfEncoderSampleIndex(first + 1);
+  MTL::BlitCommandEncoder* encoder =
+      command_buffer->blitCommandEncoder(descriptor);
+  descriptor->release();
+  return LabelWork(encoder, work, debug_labels_);
+}
+
+MTL::RenderCommandEncoder* MetalCommandProcessor::NewRenderEncoder(
+    MTL::CommandBuffer* command_buffer, MTL::RenderPassDescriptor* descriptor,
+    MetalWork work) {
+  uint32_t first;
+  MTL::CounterSampleBuffer* samples = SampleWork(work, 4, first);
+  if (!samples) {
+    return LabelWork(command_buffer->renderCommandEncoder(descriptor), work,
+                     debug_labels_);
+  }
+  // The encoder copies the descriptor, which is given back as it was.
+  auto* attachment = descriptor->sampleBufferAttachments()->object(0);
+  attachment->setSampleBuffer(samples);
+  attachment->setStartOfVertexSampleIndex(first);
+  attachment->setEndOfVertexSampleIndex(first + 1);
+  attachment->setStartOfFragmentSampleIndex(first + 2);
+  attachment->setEndOfFragmentSampleIndex(first + 3);
+  MTL::RenderCommandEncoder* encoder =
+      command_buffer->renderCommandEncoder(descriptor);
+  attachment->setSampleBuffer(nullptr);
+  return LabelWork(encoder, work, debug_labels_);
 }
 
 void MetalCommandProcessor::EndSharedComputeEncoder() {
@@ -5156,8 +5240,12 @@ void MetalCommandProcessor::EndRenderEncoder() {
         current_render_encoder_, current_render_pass_descriptor_);
   }
   current_render_encoder_->endEncoding();
-  if (render_encoder_has_zpd_visibility_) {
-    zpd_visibility_pool_->EndRenderPass(current_command_buffer_);
+  if (render_encoder_has_zpd_visibility_ &&
+      zpd_visibility_pool_->HasRenderPassResults()) {
+    zpd_visibility_pool_->EndRenderPass(
+        current_command_buffer_
+            ? NewBlitEncoder(current_command_buffer_, MetalWork::kOther)
+            : nullptr);
   }
   current_render_encoder_->release();
   current_render_encoder_ = nullptr;
@@ -5483,6 +5571,9 @@ void MetalCommandProcessor::BeginCommandBuffer() {
         current_command_buffer_->renderCommandEncoder(pass_descriptor);
     render_encoder_frame_draw_index_ = frame_draw_index_;
     if (!current_render_encoder_) {
+      // Not for a later pass: GPU Lab's timestamps for this one, if any.
+      pass_descriptor->sampleBufferAttachments()->object(0)->setSampleBuffer(
+          nullptr);
       if (clear_quad_dontcare_mask) {
         render_target_cache_->RestoreClearQuadLoadActions(
             clear_quad_dontcare_mask);

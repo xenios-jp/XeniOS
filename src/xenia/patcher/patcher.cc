@@ -245,6 +245,11 @@ bool Patcher::UsesExtendedEdram() {
   return extended_edram_;
 }
 
+PatchPictureSize Patcher::PictureSize() {
+  std::lock_guard lock(mutex_);
+  return picture_size_;
+}
+
 std::vector<PatchApplyState> Patcher::PatchStates() {
   std::lock_guard lock(mutex_);
   return patch_states_;
@@ -478,6 +483,7 @@ std::optional<PatchApplyState> Patcher::CheckPatch(Memory* memory,
   state.title_id = module.title_id;
   state.file = file.filename;
   state.patch_name = patch.patch_name;
+  state.bundled = file.bundled;
   state.wanted = patch.is_enabled || patch.aspect_auto;
   state.module_hash = module.hash.value_or(0);
   state.build = found.build;

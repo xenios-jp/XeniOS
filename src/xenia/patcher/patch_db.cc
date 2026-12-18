@@ -699,6 +699,7 @@ std::vector<PatchFileEntry> PatchDB::GetTitleFiles(const uint32_t title_id) {
   }
   for (auto& file : EnumeratePatchesForTitle(patches_dir_, title_id)) {
     file.entry.filename = std::move(file.filename);
+    file.entry.bundled = !file.in_folder;
     files.push_back(std::move(file.entry));
   }
   return files;

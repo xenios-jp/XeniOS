@@ -2629,7 +2629,8 @@ bool MetalRenderTargetCache::EncodeEdramComputeResolve(
     owns_command_buffer = true;
   }
   command_processor_.EndSharedComputeEncoder(cmd);
-  MTL::ComputeCommandEncoder* encoder = cmd->computeCommandEncoder();
+  MTL::ComputeCommandEncoder* encoder =
+      command_processor_.NewComputeEncoder(cmd, MetalWork::kResolve);
   if (!encoder) {
     XELOGE(
         "MetalRenderTargetCache::Resolve: failed to get compute encoder for "
@@ -3056,7 +3057,8 @@ MetalRenderTargetCache::TryPerformPairedResolveClear(
                          draw_resolution_scale_y());
 
   command_processor_.EndSharedComputeEncoder(cmd);
-  auto* encoder = cmd->renderCommandEncoder(rp);
+  auto* encoder =
+      command_processor_.NewRenderEncoder(cmd, rp, MetalWork::kTransfer);
   if (!encoder) {
     return PairedClearResult::kFailed;
   }
@@ -3258,7 +3260,8 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
   sa->setStoreAction(MTL::StoreActionStore);
   RestrictRenderArea(rp, &key, 1, rectangle.y_pixels + rectangle.height_pixels);
   command_processor_.EndSharedComputeEncoder(cmd);
-  auto* encoder = cmd->renderCommandEncoder(rp);
+  auto* encoder =
+      command_processor_.NewRenderEncoder(cmd, rp, MetalWork::kTransfer);
   if (!encoder) {
     return false;
   }
@@ -3347,7 +3350,8 @@ void MetalRenderTargetCache::PerformDeferredClears(
                   std::max<uint32_t>(1u, draw_resolution_scale_y()),
               UINT32_MAX)));
     }
-    auto* encoder = cmd->renderCommandEncoder(rp);
+    auto* encoder =
+        command_processor_.NewRenderEncoder(cmd, rp, MetalWork::kTransfer);
     if (!encoder) {
       XELOGE(
           "MetalRenderTargetCache::PerformDeferredClears: failed to create "
@@ -3900,7 +3904,8 @@ void MetalRenderTargetCache::EncodePostPassRefreshCopies(
     return;
   }
   command_processor_.EndSharedComputeEncoder(command_buffer);
-  MTL::BlitCommandEncoder* blit = command_buffer->blitCommandEncoder();
+  MTL::BlitCommandEncoder* blit =
+      command_processor_.NewBlitEncoder(command_buffer, MetalWork::kTransfer);
   if (!blit) {
     XELOGE(
         "MetalRenderTargetCache: no blit encoder for the refresh of sampled "

@@ -157,7 +157,25 @@ class MetalCommandProcessor : public CommandProcessor,
   // encoder (hazards->Access returning true) adds a memory barrier.
   MTL::ComputeCommandEncoder* BeginSharedComputeEncoder(
       MTL::CommandBuffer* command_buffer,
-      MetalBufferHazards::Encoder** hazards_out);
+      MetalBufferHazards::Encoder** hazards_out, MetalWork work);
+  // Encoders for work outside the draw passes, which GPU Lab may time.
+  MTL::ComputeCommandEncoder* NewComputeEncoder(
+      MTL::CommandBuffer* command_buffer, MetalWork work,
+      bool concurrent = false);
+  MTL::BlitCommandEncoder* NewBlitEncoder(MTL::CommandBuffer* command_buffer,
+                                          MetalWork work);
+  MTL::RenderCommandEncoder* NewRenderEncoder(
+      MTL::CommandBuffer* command_buffer, MTL::RenderPassDescriptor* descriptor,
+      MetalWork work);
+  MTL::CounterSampleBuffer* SampleWork(MetalWork work, uint32_t count,
+                                       uint32_t& first) {
+#if XE_PLATFORM_IOS
+    if (pass_observer_) {
+      return pass_observer_->SampleWork(work, count, &first);
+    }
+#endif
+    return nullptr;
+  }
   // Also encodes the shader-done fences written since the last pass ended, so
   // they stay ahead of the encoder the caller creates next.
   void EndSharedComputeEncoder();
@@ -169,6 +187,9 @@ class MetalCommandProcessor : public CommandProcessor,
     }
   }
   uint32_t current_draw_index() const { return current_draw_index_; }
+  // The size of the guest's last frame buffer.
+  uint32_t last_swap_width() const { return last_swap_width_; }
+  uint32_t last_swap_height() const { return last_swap_height_; }
   // The draws issued in the current frame, and how many there were when the
   // open render pass began.
   uint32_t frame_draw_index() const { return frame_draw_index_; }
@@ -655,7 +676,6 @@ class MetalCommandProcessor : public CommandProcessor,
   std::unique_ptr<MetalSwapObserver> swap_observer_;
   uint32_t swap_observer_title_id_ = 0;
 #endif
-  double gpu_ms_per_frame_ = -1.0;
   MTL::SharedEvent* wait_shared_event_ = nullptr;
   uint64_t wait_shared_event_value_ = 0;
 

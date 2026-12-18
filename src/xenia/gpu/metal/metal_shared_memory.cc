@@ -184,7 +184,8 @@ bool MetalSharedMemory::CopyToBufferGpuOrdered(uint32_t start, const void* data,
   }
   command_processor_.EndEncodersForCommandBuffer(command_buffer);
   command_processor_.EndSharedComputeEncoder(command_buffer);
-  MTL::BlitCommandEncoder* encoder = command_buffer->blitCommandEncoder();
+  MTL::BlitCommandEncoder* encoder =
+      command_processor_.NewBlitEncoder(command_buffer, MetalWork::kUpload);
   if (!encoder) {
     return false;
   }

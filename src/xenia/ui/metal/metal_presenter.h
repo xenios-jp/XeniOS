@@ -123,6 +123,13 @@ class MetalPresenter : public Presenter {
   // guest's picture on the screen, or 0.
   bool WantsEnlarged() const;
   void GetUpscaleSize(uint32_t& width, uint32_t& height) const;
+  // The size of the guest's picture on the screen, from any thread.
+  void GetDrawnSize(uint32_t& width, uint32_t& height) const {
+    const uint64_t size =
+        guest_output_drawn_size_.load(std::memory_order_relaxed);
+    width = uint32_t(size >> 32);
+    height = uint32_t(size);
+  }
 
   bool CopyTextureToGuestOutput(MTL::Texture* source_texture, id dest_texture,
                                 uint32_t source_width, uint32_t source_height,

@@ -1188,11 +1188,12 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
   MetalBufferHazards::Encoder own_hazards;
   MetalBufferHazards::Encoder* hazards = &own_hazards;
   MTL::ComputeCommandEncoder* encoder =
-      command_processor_.BeginSharedComputeEncoder(cmd, &hazards);
+      command_processor_.BeginSharedComputeEncoder(cmd, &hazards,
+                                                   MetalWork::kResolve);
   bool shared_encoder = encoder != nullptr;
   if (!shared_encoder) {
     command_processor_.EndSharedComputeEncoder(cmd);
-    encoder = cmd->computeCommandEncoder();
+    encoder = command_processor_.NewComputeEncoder(cmd, MetalWork::kResolve);
   }
   if (!encoder) {
     if (owns_command_buffer) {

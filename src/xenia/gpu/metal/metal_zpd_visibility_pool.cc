@@ -138,12 +138,11 @@ bool MetalZPDVisibilityPool::Acquire(uint32_t& index, uint32_t& generation,
   return true;
 }
 
-void MetalZPDVisibilityPool::EndRenderPass(MTL::CommandBuffer* command_buffer) {
+void MetalZPDVisibilityPool::EndRenderPass(MTL::BlitCommandEncoder* blit) {
   if (render_pass_indices_.empty()) {
     return;
   }
   assert_not_null(readback_buffer_);
-  auto* blit = command_buffer ? command_buffer->blitCommandEncoder() : nullptr;
   if (!blit) {
     XELOGE("MetalZPDVisibilityPool: Failed to preserve visibility results");
     for (uint32_t index : render_pass_indices_) {

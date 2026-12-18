@@ -153,7 +153,7 @@ void QueueMetricsForUpload() {
       continue;
     }
     NSDictionary* record = [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
-    if (![record isKindOfClass:[NSDictionary class]] || ![record[@"schema"] isEqual:@1] ||
+    if (![record isKindOfClass:[NSDictionary class]] || ![@[ @1, @2 ] containsObject:record[@"schema"]] ||
         ![record[@"kind"] isEqual:@"passes"]) {
       continue;
     }

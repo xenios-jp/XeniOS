@@ -218,7 +218,8 @@ bool MetalRenderTargetCache::CreateEdramBuffer() {
         MetalCommandProcessor::CommandBufferKind::kRenderTargetOther);
     if (cmd) {
       command_processor_.EndSharedComputeEncoder(cmd);
-      MTL::BlitCommandEncoder* blit = cmd->blitCommandEncoder();
+      MTL::BlitCommandEncoder* blit =
+          command_processor_.NewBlitEncoder(cmd, MetalWork::kTransfer);
       if (blit) {
         blit->fillBuffer(
             edram_buffer_,
@@ -610,7 +611,8 @@ void MetalRenderTargetCache::RestoreEdramSnapshot(const void* snapshot,
   }
 
   command_processor_.EndSharedComputeEncoder(cmd);
-  MTL::BlitCommandEncoder* blit = cmd->blitCommandEncoder();
+  MTL::BlitCommandEncoder* blit =
+      command_processor_.NewBlitEncoder(cmd, MetalWork::kTransfer);
   if (!blit) {
     command_processor_.DiscardAccountedCommandBuffer(
         cmd, MetalCommandProcessor::CommandBufferKind::kRenderTargetOther);
@@ -1552,7 +1554,9 @@ bool MetalRenderTargetCache::BeginEdramSnapshotReadback() {
   MTL::CommandBuffer* cmd = command_processor_.CreateAccountedCommandBuffer(
       MetalCommandProcessor::CommandBufferKind::kRenderTargetOther);
   command_processor_.EndSharedComputeEncoder(cmd);
-  MTL::BlitCommandEncoder* blit = cmd ? cmd->blitCommandEncoder() : nullptr;
+  MTL::BlitCommandEncoder* blit =
+      cmd ? command_processor_.NewBlitEncoder(cmd, MetalWork::kTransfer)
+          : nullptr;
   if (!blit) {
     command_processor_.DiscardAccountedCommandBuffer(
         cmd, MetalCommandProcessor::CommandBufferKind::kRenderTargetOther);

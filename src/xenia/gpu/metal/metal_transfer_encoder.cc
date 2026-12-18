@@ -622,7 +622,8 @@ void MetalTransferEncoder::DumpRenderTargets(
   }
 
   command_processor_.EndSharedComputeEncoder(cmd);
-  MTL::ComputeCommandEncoder* encoder = cmd->computeCommandEncoder();
+  MTL::ComputeCommandEncoder* encoder =
+      command_processor_.NewComputeEncoder(cmd, MetalWork::kTransfer);
   if (!encoder) {
     XELOGE("MetalTransferEncoder::DumpRenderTargets: no compute encoder");
     if (owns_command_buffer) {
@@ -1037,7 +1038,8 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
                     dest_key.pitch_tiles_at_32bpp,
                     render_target_cache_.msaa_2x_supported_);
         command_processor_.EndSharedComputeEncoder(cmd);
-        MTL::ComputeCommandEncoder* encoder = cmd->computeCommandEncoder();
+        MTL::ComputeCommandEncoder* encoder =
+            command_processor_.NewComputeEncoder(cmd, MetalWork::kTransfer);
         if (!encoder) {
           XELOGE(
               "MetalTransferEncoder::PerformTransfersAndResolveClears: "
@@ -1297,14 +1299,17 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
             ca->setStoreAction(MTL::StoreActionStore);
             ca->setClearColor(MTL::ClearColor(0.0, 0.0, 0.0, 0.0));
           }
-          MTL::RenderCommandEncoder* clear = cmd->renderCommandEncoder(rp);
+          MTL::RenderCommandEncoder* clear =
+              command_processor_.NewRenderEncoder(cmd, rp,
+                                                  MetalWork::kTransfer);
           if (!clear) {
             return nullptr;
           }
           clear->endEncoding();
           dest_contents_undefined = false;
         }
-        blit_encoder = cmd->blitCommandEncoder();
+        blit_encoder =
+            command_processor_.NewBlitEncoder(cmd, MetalWork::kTransfer);
       }
       return blit_encoder;
     };
@@ -1696,7 +1701,8 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
       }
       transfer_encoder_area_height = uint32_t(rp->renderTargetHeight());
       command_processor_.EndSharedComputeEncoder(cmd);
-      transfer_encoder = cmd->renderCommandEncoder(rp);
+      transfer_encoder =
+          command_processor_.NewRenderEncoder(cmd, rp, MetalWork::kTransfer);
       return transfer_encoder;
     };
 

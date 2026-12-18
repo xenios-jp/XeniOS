@@ -10,19 +10,36 @@
 #ifndef XENIA_GPU_METAL_METAL_PASS_OBSERVER_H_
 #define XENIA_GPU_METAL_METAL_PASS_OBSERVER_H_
 
-#include "xenia/base/platform.h"
-
-#if XE_PLATFORM_IOS
-
 #include <cstdint>
 
+#include "xenia/base/platform.h"
+
 namespace MTL {
+class CommandBuffer;
+class CounterSampleBuffer;
 class RenderPassDescriptor;
 }  // namespace MTL
 
 namespace xe {
 namespace gpu {
 namespace metal {
+
+// What an encoder of work outside the draw passes is for (see
+// MetalCommandProcessor::NewComputeEncoder).
+enum class MetalWork : uint8_t {
+  kResolve,
+  kTransfer,
+  kUpload,
+  kTessellation,
+  kEffects,
+  kOther,
+  kCount,
+};
+// Their names, for debug labels and GPU Lab's records.
+constexpr const char* kMetalWorkNames[] = {"resolve", "transfer", "upload",
+                                           "tess",    "effects",  "other"};
+
+#if XE_PLATFORM_IOS
 
 // GPU Lab's hooks (ui/ios/gpu_lab), iOS only. Watches the draw passes of a
 // MetalCommandProcessor, for tools that show a replay as it runs (the Trace
@@ -43,6 +60,17 @@ class MetalPassObserver {
   // When the pass ends, right before its undecided store actions are set (see
   // MetalRenderTargetCache::IsStoreDead).
   virtual void EndPass(MTL::RenderPassDescriptor* descriptor) = 0;
+  // Every command buffer of the command processor's queue made while the
+  // observer is installed, before anything is encoded into it.
+  virtual void AddCommandBuffer(MTL::CommandBuffer* command_buffer) {}
+  // One of those, never to be committed.
+  virtual void DiscardCommandBuffer(MTL::CommandBuffer* command_buffer) {}
+  // For an encoder of |work| about to be made: the buffer and first index of
+  // |count| timestamps for its stages' boundaries, or null for none.
+  virtual MTL::CounterSampleBuffer* SampleWork(MetalWork work, uint32_t count,
+                                               uint32_t* first) {
+    return nullptr;
+  }
 };
 
 // Watches the guest frame swaps of a MetalCommandProcessor, one for each title,
@@ -50,15 +78,14 @@ class MetalPassObserver {
 class MetalSwapObserver {
  public:
   virtual ~MetalSwapObserver() = default;
-  // At every guest frame swap, on the command processor's thread, with the GPU
-  // time of a recent frame.
-  virtual void OnSwap(double frame_gpu_ms) = 0;
+  // At every guest frame swap, on the command processor's thread.
+  virtual void OnSwap() = 0;
 };
+
+#endif  // XE_PLATFORM_IOS
 
 }  // namespace metal
 }  // namespace gpu
 }  // namespace xe
-
-#endif  // XE_PLATFORM_IOS
 
 #endif  // XENIA_GPU_METAL_METAL_PASS_OBSERVER_H_
