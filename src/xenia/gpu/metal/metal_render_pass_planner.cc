@@ -2311,7 +2311,9 @@ uint32_t MetalRenderTargetCache::SetClearQuadLoadActions(
   // tile, a DontCare load leaves the tile's samples beyond the area undefined,
   // and the store writes them over what the attachment held there. So the
   // area has to end on tile boundaries, multiples of 32 pixels (the largest
-  // tile edge), or at the edges of the attachments.
+  // tile edge), or at the edges of the attachments, or, for its height, below
+  // every row the target of an attachment not loaded owns: no rows below are
+  // ever read from it.
   const uint64_t pass_width = area_width;
   const uint64_t pass_height = area_height;
   uint64_t attachments_width = 0, attachments_height = 0;
@@ -2329,10 +2331,11 @@ uint32_t MetalRenderTargetCache::SetClearQuadLoadActions(
   extend(pass_descriptor->depthAttachment());
   extend(pass_descriptor->stencilAttachment());
   constexpr uint64_t kTileEdgeAlignment = 32;
-  if ((pass_width % kTileEdgeAlignment && pass_width < attachments_width) ||
-      (pass_height % kTileEdgeAlignment && pass_height < attachments_height)) {
+  if (pass_width % kTileEdgeAlignment && pass_width < attachments_width) {
     return 0;
   }
+  const bool height_in_tile =
+      pass_height % kTileEdgeAlignment && pass_height < attachments_height;
   uint32_t mask = 0;
   for (uint32_t i = 0; i <= xenos::kMaxColorRenderTargets; ++i) {
     if (!(written_mask & (uint32_t(1) << i))) {
@@ -2346,6 +2349,19 @@ uint32_t MetalRenderTargetCache::SetClearQuadLoadActions(
     if (!texture || texture != clear_quad_textures_[i] ||
         attachment->loadAction() != MTL::LoadActionLoad) {
       continue;
+    }
+    if (height_in_tile) {
+      const MetalRenderTarget* target =
+          i ? current_color_targets_[i - 1] : current_depth_target_;
+      if (!target || target->texture() != texture) {
+        continue;
+      }
+      const RenderTargetKey key = target->key();
+      if (uint64_t(GetRenderTargetOwnedHeight(key)) *
+              (key.scale_native ? 1u : draw_resolution_scale_y()) >
+          pass_height) {
+        continue;
+      }
     }
     if (!i) {
       // Stencil, attached along with depth (in its own texture), has to be
