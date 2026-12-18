@@ -3107,10 +3107,12 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   // Pipeline formats can be derived from the cache without opening a render
   // encoder. Pending attachment transfers stay queued for the head of the
   // eventual pass while independent texture and shared-memory uploads are
-  // encoded first. First-use clears still keep the encoder eager. Queries are
-  // opened around guest draws, not around the preceding ownership transfers.
+  // encoded first. First-use clears still keep the encoder eager, except for
+  // clear quads. Queries are opened around guest draws, not around the
+  // preceding ownership transfers.
   if (current_render_encoder_ && render_target_cache_ &&
-      render_target_cache_->PendingDrawPassTransfersPrepareable() &&
+      (render_target_cache_->PendingDrawPassTransfersPrepareable() ||
+       render_target_cache_->clear_quad_written_mask()) &&
       !render_target_cache_->IsRenderPassDescriptorCompatible(
           current_render_pass_descriptor_, 1)) {
     EndRenderEncoder();
@@ -3427,10 +3429,16 @@ bool MetalCommandProcessor::CanDeferEmptyDrawEncoder() {
     return false;
   }
   // This only derives a descriptor. Clear consumption remains in the final
-  // BeginCommandBuffer, and any pending clear keeps the original ordering.
+  // BeginCommandBuffer, and any pending clear keeps the original ordering,
+  // unless the draw is a clear quad: the pass it begins after its uploads may
+  // skip loading what it overwrites, and if it's abandoned the pass is begun
+  // anyway, loading and clearing as it would have before them.
   auto* desc = render_target_cache_->GetRenderPassDescriptor(1, true);
   if (!desc) {
     return false;
+  }
+  if (render_target_cache_->clear_quad_written_mask()) {
+    return true;
   }
   const MetalRenderTargetCache::RenderPassTextures textures =
       render_target_cache_->GetRenderPassTextures(desc);

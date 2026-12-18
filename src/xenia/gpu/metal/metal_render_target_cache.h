@@ -358,6 +358,8 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // Whether the encoder the command processor may create next is for the
   // last update's draw, which it is about to encode with its own shaders.
   void SetClearQuadPassBegin(bool begin) { clear_quad_pass_begin_ = begin; }
+  // The targets the clear quad rule found the current draw to overwrite.
+  uint32_t clear_quad_written_mask() const { return clear_quad_written_mask_; }
   // For an encoder about to be created for the draw from SetClearQuadPassBegin
   // when it is a clear quad overwriting every sample of the render area: sets
   // a DontCare load action instead of Load on the attachments it writes in
