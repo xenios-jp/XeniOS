@@ -1107,6 +1107,9 @@ NSInteger g_private = -1;
 // Title ID to apps running it wherever they play (`playing` in the lobby's counts); empty from a
 // lobby that doesn't say.
 NSDictionary<NSNumber*, NSNumber*>* g_playing = nil;
+// Title ID to its advertised sessions that can be joined now (0 when all are full or in a game),
+// for the titles with any; nil from a lobby that doesn't list sessions.
+NSDictionary<NSNumber*, NSNumber*>* g_sessions = nil;
 // The game this app runs, told to the lobby on the presence socket; 0 in the library.
 uint32_t g_playing_title = 0;
 // The counts include this app: in `playing` for the game it told the lobby, and in that game's
@@ -1256,10 +1259,32 @@ NSArray<NSNumber*>* ParseTitles(id titles) {
   return ParseTitleCounts(keyed).allKeys;
 }
 
-NSDictionary<NSNumber*, NSNumber*>* ParseOnline(NSData* data, NSInteger* here_out,
-                                                NSInteger* private_out,
-                                                NSDictionary<NSNumber*, NSNumber*>** playing_out,
-                                                NSArray<NSNumber*>** self_out = nullptr) {
+// {"4D5307E6": [{"id", "players", "slots", "open", "joinable": true}]} -> @{@0x4D5307E6: @1}, or
+// nil when it isn't a dictionary (a lobby that doesn't list sessions).
+NSDictionary<NSNumber*, NSNumber*>* ParseSessions(id sessions) {
+  if (![sessions isKindOfClass:[NSDictionary class]]) {
+    return nil;
+  }
+  NSMutableDictionary<NSNumber*, NSNumber*>* joinable = [NSMutableDictionary dictionary];
+  for (id key in sessions) {
+    NSNumber* title = ParseTitles(@[ key ]).firstObject;
+    id list = sessions[key];
+    if (!title || ![list isKindOfClass:[NSArray class]] || ![list count]) {
+      continue;
+    }
+    NSInteger open = 0;
+    for (id session in list) {
+      open += [session isKindOfClass:[NSDictionary class]] && [session[@"joinable"] isEqual:@YES];
+    }
+    joinable[title] = @(open);
+  }
+  return joinable;
+}
+
+NSDictionary<NSNumber*, NSNumber*>* ParseOnline(
+    NSData* data, NSInteger* here_out, NSInteger* private_out,
+    NSDictionary<NSNumber*, NSNumber*>** playing_out, NSArray<NSNumber*>** self_out = nullptr,
+    NSDictionary<NSNumber*, NSNumber*>** sessions_out = nullptr) {
   id body = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
   if (![body isKindOfClass:[NSDictionary class]] || ![body[@"v"] isEqual:@1]) {
     return nil;
@@ -1267,6 +1292,9 @@ NSDictionary<NSNumber*, NSNumber*>* ParseOnline(NSData* data, NSInteger* here_ou
   *here_out = CountIn(body, @"here");
   *private_out = CountIn(body, @"private");
   *playing_out = ParseTitleCounts(body[@"playing"]);
+  if (sessions_out) {
+    *sessions_out = ParseSessions(body[@"sessions"]);
+  }
   if (self_out) {
     *self_out = ParseTitles(body[@"self"]);
   }
@@ -1278,12 +1306,14 @@ NSDictionary<NSNumber*, NSNumber*>* ParseOnline(NSData* data, NSInteger* here_ou
 
 void SetOnline(NSDictionary<NSNumber*, NSNumber*>* online, NSInteger here = -1,
                NSInteger in_private = -1, NSDictionary<NSNumber*, NSNumber*>* playing = nil,
-               NSArray<NSNumber*>* self_titles = nil) {
+               NSArray<NSNumber*>* self_titles = nil,
+               NSDictionary<NSNumber*, NSNumber*>* sessions = nil) {
   if (!online) {
     here = -1;
     in_private = -1;
     playing = nil;
     self_titles = nil;
+    sessions = nil;
   }
   const bool self_same =
       self_titles == g_self ||
@@ -1292,13 +1322,15 @@ void SetOnline(NSDictionary<NSNumber*, NSNumber*>* online, NSInteger here = -1,
   g_self = [self_titles copy];
   if ((online == g_online || [online isEqualToDictionary:g_online]) && here == g_here &&
       in_private == g_private && (playing == g_playing || [playing isEqualToDictionary:g_playing]) &&
-      self_same) {
+      (sessions == g_sessions || [sessions isEqualToDictionary:g_sessions]) && self_same) {
     return;
   }
   [g_online release];
   g_online = [online copy];
   [g_playing release];
   g_playing = [playing copy];
+  [g_sessions release];
+  g_sessions = [sessions copy];
   g_here = here;
   g_private = in_private;
   [[NSNotificationCenter defaultCenter]
@@ -1387,9 +1419,10 @@ void ReceivePresence(NSURLSessionWebSocketTask* task) {
     NSInteger in_private = -1;
     NSDictionary<NSNumber*, NSNumber*>* playing = nil;
     NSArray<NSNumber*>* self_titles = nil;
+    NSDictionary<NSNumber*, NSNumber*>* sessions = nil;
     if (!error && message.type == NSURLSessionWebSocketMessageTypeString) {
       online = ParseOnline([message.string dataUsingEncoding:NSUTF8StringEncoding], &here,
-                           &in_private, &playing, &self_titles);
+                           &in_private, &playing, &self_titles, &sessions);
     }
     dispatch_async(dispatch_get_main_queue(), ^{
       if (task != g_presence) {
@@ -1408,7 +1441,7 @@ void ReceivePresence(NSURLSessionWebSocketTask* task) {
         if (Uptime() - g_playing_told >= kPlayingSettled) {
           g_counted_title = g_playing_title;
         }
-        SetOnline(online, here, in_private, playing, self_titles);
+        SetOnline(online, here, in_private, playing, self_titles, sessions);
       }
       ReceivePresence(task);
     });
@@ -1517,9 +1550,10 @@ void AskOnline() {
                     NSInteger here = -1;
                     NSInteger in_private = -1;
                     NSDictionary<NSNumber*, NSNumber*>* playing = nil;
+                    NSDictionary<NSNumber*, NSNumber*>* sessions = nil;
                     if (!error && [response isKindOfClass:[NSHTTPURLResponse class]] &&
                         ((NSHTTPURLResponse*)response).statusCode == 200) {
-                      online = ParseOnline(data, &here, &in_private, &playing);
+                      online = ParseOnline(data, &here, &in_private, &playing, nullptr, &sessions);
                     }
                     dispatch_async(dispatch_get_main_queue(), ^{
                       g_online_asking = false;
@@ -1531,7 +1565,7 @@ void AskOnline() {
                       if (online && OnlineAllowed()) {
                         g_online_answered = Uptime();
                         g_counts_from_socket = false;
-                        SetOnline(online, here, in_private, playing);
+                        SetOnline(online, here, in_private, playing, nil, sessions);
                       }
                     });
                   }] resume];
@@ -1671,6 +1705,10 @@ NSInteger xe_ios_system_link_online_private(void) { return g_online ? g_private 
 
 NSDictionary<NSNumber*, NSNumber*>* xe_ios_system_link_online_playing(void) {
   return g_online ? WithoutSelf(g_playing, false) : nil;
+}
+
+NSDictionary<NSNumber*, NSNumber*>* xe_ios_system_link_online_sessions(void) {
+  return g_online ? g_sessions : nil;
 }
 
 NSInteger xe_ios_system_link_online_playing_count(uint32_t title_id) {

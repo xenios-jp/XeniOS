@@ -124,6 +124,9 @@ NSInteger xe_ios_system_link_online_players(uint32_t title_id);
 // nil while the counts aren't known, empty from a lobby that doesn't count it.
 NSDictionary<NSNumber*, NSNumber*>* xe_ios_system_link_online_playing(void);
 NSInteger xe_ios_system_link_online_playing_count(uint32_t title_id);
+// Title ID to how many of its advertised sessions can be joined now (0 when all are full or in a
+// game), for the titles with any; nil from a lobby that doesn't list sessions.
+NSDictionary<NSNumber*, NSNumber*>* xe_ios_system_link_online_sessions(void);
 // Tells the lobby which game this app runs (0 when it stops), on the presence socket, so the
 // Online sheet can count the players of each game. Main thread.
 void xe_ios_system_link_set_playing(uint32_t title_id);

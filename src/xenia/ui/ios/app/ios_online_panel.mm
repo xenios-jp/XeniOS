@@ -3886,6 +3886,8 @@ NSString* JoinedNames(NSArray<NSString*>* names, NSUInteger shown) {
   if (!counts.count) {
     counts = xe_ios_system_link_online_titles();
   }
+  NSDictionary<NSNumber*, NSNumber*>* lobby = xe_ios_system_link_online_titles();
+  NSDictionary<NSNumber*, NSNumber*>* sessions = xe_ios_system_link_online_sessions();
   NSMutableArray<NSNumber*>* all = [NSMutableArray array];
   // The players the rows show, so the heading never says nobody is on while they list someone.
   NSInteger players_listed = 0;
@@ -4022,6 +4024,12 @@ NSString* JoinedNames(NSArray<NSString*>* names, NSUInteger shown) {
   for (NSNumber* number in games) {
     const uint32_t title_id = number.unsignedIntValue;
     const BOOL in_library = _library[number] != nil;
+    // Joinable when the lobby lists a session of it that takes players now. A game with none
+    // listed (plain System Link, or an older lobby) is joinable only through a public lobby with
+    // players in it; the rest are just playing it (alone or in a private room).
+    NSNumber* open = sessions[number];
+    const BOOL joinable =
+        in_library && (open ? open.integerValue > 0 : lobby[number].integerValue > 0);
     NSString* detail = PlayersText(counts[number].integerValue);
     if (!library_only && !in_library) {
       detail = [NSString stringWithFormat:@"%@ · %@", detail,
@@ -4029,13 +4037,13 @@ NSString* JoinedNames(NSArray<NSString*>* names, NSUInteger shown) {
                                                             @"Public Games: row detail")];
     }
     void (^tapped)(void) = nil;
-    if (in_library) {
+    if (joinable) {
       tapped = ^{
         [unsafe_self openTitle:title_id];
       };
     }
     UIView* row = Row([self coverForTitle:title_id], [self nameForTitle:title_id], detail, NO,
-                      in_library ? @[ Chevron() ] : @[], tapped);
+                      joinable ? @[ Chevron() ] : @[], tapped);
     [rows addObject:row];
   }
   [_list addArrangedSubview:SectionLabel(library_only
