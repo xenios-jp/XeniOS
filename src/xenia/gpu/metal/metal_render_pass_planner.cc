@@ -1706,6 +1706,8 @@ bool MetalRenderTargetCache::Update(
             .stencilwritemask));
   draw_color_write_mask_ = normalized_color_mask;
   clear_quad_written_mask_ = 0;
+  draw_tests_depth_stencil_ = normalized_depth_control.z_enable ||
+                              normalized_depth_control.stencil_enable;
 
   if (!PrepareUpdateQuadHoldAndTransfers(is_rasterization_done,
                                          normalized_depth_control,
@@ -2481,6 +2483,92 @@ void MetalRenderTargetCache::RestoreClearQuadLoadActions(
       clear_quad_saved_area_height_);
 }
 
+bool MetalRenderTargetCache::SetDepthStencilStandIn(
+    MTL::RenderPassDescriptor* pass_descriptor) {
+  // What the depth target holds matters only to draws that test it and to
+  // transfers into it, neither of which the pass will take.
+  if (!clear_quad_pass_begin_ || DepthStencilNeeded() || !pass_descriptor ||
+      pass_descriptor != cached_render_pass_descriptor_ ||
+      !device_->supportsFamily(MTL::GPUFamilyApple1)) {
+    return false;
+  }
+  MTL::Texture* depth = cached_render_pass_textures_.depth;
+  MTL::Texture* stencil = cached_render_pass_textures_.stencil;
+  MTL::RenderPassDepthAttachmentDescriptor* depth_attachment =
+      pass_descriptor->depthAttachment();
+  MTL::RenderPassStencilAttachmentDescriptor* stencil_attachment =
+      pass_descriptor->stencilAttachment();
+  // Pending first-use clears are kept.
+  if (!depth || depth_attachment->loadAction() != MTL::LoadActionLoad ||
+      (stencil && stencil_attachment->loadAction() != MTL::LoadActionLoad)) {
+    return false;
+  }
+  auto stand_in = [this](MTL::Texture* like) -> MTL::Texture* {
+    for (MTL::Texture* texture : depth_stencil_stand_ins_) {
+      if (texture->pixelFormat() == like->pixelFormat() &&
+          texture->width() == like->width() &&
+          texture->height() == like->height() &&
+          texture->sampleCount() == like->sampleCount()) {
+        return texture;
+      }
+    }
+    MTL::TextureDescriptor* desc = MTL::TextureDescriptor::alloc()->init();
+    desc->setTextureType(like->textureType());
+    desc->setPixelFormat(like->pixelFormat());
+    desc->setWidth(like->width());
+    desc->setHeight(like->height());
+    desc->setSampleCount(like->sampleCount());
+    desc->setUsage(MTL::TextureUsageRenderTarget);
+    desc->setStorageMode(MTL::StorageModeMemoryless);
+    MTL::Texture* texture = device_->newTexture(desc);
+    desc->release();
+    if (texture) {
+      if (depth_stencil_stand_ins_.size() >= 8) {
+        depth_stencil_stand_ins_.front()->release();
+        depth_stencil_stand_ins_.erase(depth_stencil_stand_ins_.begin());
+      }
+      depth_stencil_stand_ins_.push_back(texture);
+    }
+    return texture;
+  };
+  MTL::Texture* depth_stand_in = stand_in(depth);
+  MTL::Texture* stencil_stand_in = !stencil           ? nullptr
+                                   : stencil == depth ? depth_stand_in
+                                                      : stand_in(stencil);
+  if (!depth_stand_in || (stencil && !stencil_stand_in)) {
+    return false;
+  }
+  depth_stand_in_saved_store_ = depth_attachment->storeAction();
+  depth_attachment->setTexture(depth_stand_in);
+  depth_attachment->setLoadAction(MTL::LoadActionDontCare);
+  depth_attachment->setStoreAction(MTL::StoreActionDontCare);
+  if (stencil) {
+    stencil_stand_in_saved_store_ = stencil_attachment->storeAction();
+    stencil_attachment->setTexture(stencil_stand_in);
+    stencil_attachment->setLoadAction(MTL::LoadActionDontCare);
+    stencil_attachment->setStoreAction(MTL::StoreActionDontCare);
+  }
+  return true;
+}
+
+void MetalRenderTargetCache::RestoreDepthStencil() {
+  if (!cached_render_pass_descriptor_) {
+    return;
+  }
+  MTL::RenderPassDepthAttachmentDescriptor* depth_attachment =
+      cached_render_pass_descriptor_->depthAttachment();
+  depth_attachment->setTexture(cached_render_pass_textures_.depth);
+  depth_attachment->setLoadAction(MTL::LoadActionLoad);
+  depth_attachment->setStoreAction(depth_stand_in_saved_store_);
+  if (cached_render_pass_textures_.stencil) {
+    MTL::RenderPassStencilAttachmentDescriptor* stencil_attachment =
+        cached_render_pass_descriptor_->stencilAttachment();
+    stencil_attachment->setTexture(cached_render_pass_textures_.stencil);
+    stencil_attachment->setLoadAction(MTL::LoadActionLoad);
+    stencil_attachment->setStoreAction(stencil_stand_in_saved_store_);
+  }
+}
+
 bool MetalRenderTargetCache::Resolve(Memory& memory, uint32_t& written_address,
                                      uint32_t& written_length,
                                      MTL::CommandBuffer* command_buffer) {
@@ -2875,6 +2963,13 @@ bool MetalRenderTargetCache::ResolveWithInfo(
   // pass has to have been applied to them first.
   if (HasPendingDrawPassTransfers()) {
     end_tile_pass("pending_transfers");
+  }
+  // A resolve reading or clearing the depth target in a pass with stand-ins
+  // for it (SetDepthStencilStandIn) would read or clear the stand-ins.
+  if (tile_pass_open &&
+      (resolve_info.IsCopyingDepth() || resolve_info.IsClearingDepth()) &&
+      command_processor_.EndsRenderPassForDepth()) {
+    end_tile_pass("depth_stand_in");
   }
   if (!FlushPendingDrawPassTransfers()) {
     end_tile_pass("error");

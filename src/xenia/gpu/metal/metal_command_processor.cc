@@ -4264,13 +4264,20 @@ bool MetalCommandProcessor::IssueDraw(
   if (render_target_cache_) {
     render_target_cache_->SetClearQuadPassBegin(!bound_placeholder);
   }
+  draw_pass_history_key_ =
+      vertex_shader->ucode_data_hash() * 31 +
+      (pixel_shader ? pixel_shader->ucode_data_hash() : 0) + 1;
   BeginCommandBuffer();
+  draw_pass_history_key_ = 0;
   if (render_target_cache_) {
     render_target_cache_->SetClearQuadPassBegin(false);
   }
   if (!current_render_encoder_) {
     XELOGE("Metal: failed to resume render encoder after uploads");
     return false;
+  }
+  if (render_target_cache_ && render_target_cache_->DepthStencilNeeded()) {
+    render_pass_needs_depth_ = true;
   }
 
   draw_util::ViewportInfo viewport_info;
@@ -5205,6 +5212,14 @@ bool MetalCommandProcessor::EncodeHeldDrawPassTransfers() {
 
 void MetalCommandProcessor::EndRenderEncoder() {
   SCOPE_profile_cpu_f("gpu");
+  if (current_render_encoder_ && render_pass_history_key_) {
+    if (render_pass_depth_history_.size() >= 4096) {
+      render_pass_depth_history_.clear();
+    }
+    render_pass_depth_history_[render_pass_history_key_] =
+        render_pass_needs_depth_;
+    render_pass_history_key_ = 0;
+  }
   // Transfers held behind clear quads in this pass belong to it.
   if (current_render_encoder_ && render_target_cache_ &&
       render_target_cache_->DrawPassTransfersHeldInPass()) {
@@ -5567,7 +5582,10 @@ void MetalCommandProcessor::BeginCommandBuffer() {
   // encoder was created (e.g. dummy RT0 -> real RTs, depth/stencil binding),
   // restart the render encoder with the updated descriptor.
   if (current_render_encoder_ &&
-      current_render_pass_descriptor_ != pass_descriptor) {
+      (current_render_pass_descriptor_ != pass_descriptor ||
+       (current_render_pass_depth_stand_in_ &&
+        render_target_cache_->DepthStencilNeeded()))) {
+    render_pass_needs_depth_ |= current_render_pass_depth_stand_in_;
     EndRenderEncoder();
   }
 
@@ -5586,6 +5604,24 @@ void MetalCommandProcessor::BeginCommandBuffer() {
         render_target_cache_ && !clear_quad_pass_retry_
             ? render_target_cache_->SetClearQuadLoadActions(pass_descriptor)
             : 0;
+    // Stand-ins only for a pass that last time had no draw needing them.
+    render_pass_history_key_ = 0;
+    render_pass_needs_depth_ = false;
+    current_render_pass_depth_stand_in_ = false;
+    if (render_target_cache_ && draw_pass_history_key_) {
+      const MetalRenderTargetCache::RenderPassTextures textures =
+          render_target_cache_->GetRenderPassTextures(pass_descriptor);
+      uint64_t key = draw_pass_history_key_;
+      for (MTL::Texture* texture : textures.color) {
+        key = key * 0x9E3779B97F4A7C15ull + uintptr_t(texture);
+      }
+      render_pass_history_key_ =
+          key * 0x9E3779B97F4A7C15ull + uintptr_t(textures.depth);
+      auto it = render_pass_depth_history_.find(render_pass_history_key_);
+      current_render_pass_depth_stand_in_ =
+          it != render_pass_depth_history_.end() && !it->second &&
+          render_target_cache_->SetDepthStencilStandIn(pass_descriptor);
+    }
     EndSharedComputeEncoder();
     // If some path cleared the encoder without going through EndRenderEncoder,
     // avoid leaking cached binding state into the new encoder.
@@ -5602,6 +5638,9 @@ void MetalCommandProcessor::BeginCommandBuffer() {
     current_render_encoder_ =
         current_command_buffer_->renderCommandEncoder(pass_descriptor);
     render_encoder_frame_draw_index_ = frame_draw_index_;
+    if (current_render_pass_depth_stand_in_) {
+      render_target_cache_->RestoreDepthStencil();
+    }
     if (!current_render_encoder_) {
       // Not for a later pass: GPU Lab's timestamps for this one, if any.
       pass_descriptor->sampleBufferAttachments()->object(0)->setSampleBuffer(

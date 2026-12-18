@@ -272,6 +272,10 @@ void MetalRenderTargetCache::Shutdown(bool from_destructor) {
   // Clean up dummy target
   dummy_color_targets_.clear();
   dummy_color_target_ = nullptr;
+  for (MTL::Texture* texture : depth_stencil_stand_ins_) {
+    texture->release();
+  }
+  depth_stencil_stand_ins_.clear();
   if (cached_render_pass_descriptor_) {
     cached_render_pass_descriptor_->release();
     cached_render_pass_descriptor_ = nullptr;
@@ -343,6 +347,10 @@ void MetalRenderTargetCache::ClearCache() {
   cleared_render_targets_this_frame_.clear();
   dummy_color_targets_.clear();
   dummy_color_target_ = nullptr;
+  for (MTL::Texture* texture : depth_stencil_stand_ins_) {
+    texture->release();
+  }
+  depth_stencil_stand_ins_.clear();
   render_target_map_.clear();
 
   // Call base implementation

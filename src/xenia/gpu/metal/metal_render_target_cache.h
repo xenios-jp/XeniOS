@@ -379,6 +379,19 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   }
   uint32_t SetClearQuadLoadActions(MTL::RenderPassDescriptor* pass_descriptor);
   void RestoreClearQuadLoadActions(uint32_t attachment_mask);
+  // For an encoder about to be created for the draw from SetClearQuadPassBegin
+  // when that draw tests neither depth nor stencil: attaches memoryless
+  // textures of the same formats in place of the depth target's, so the pass
+  // neither loads nor stores it. Returns whether it did; RestoreDepthStencil
+  // puts the target back once the encoder exists. The pass then must end
+  // before anything that needs the target (DepthStencilNeeded).
+  bool SetDepthStencilStandIn(MTL::RenderPassDescriptor* pass_descriptor);
+  void RestoreDepthStencil();
+  // Whether the current draw tests depth or stencil, or depth transfers are
+  // queued for the head of its pass.
+  bool DepthStencilNeeded() const {
+    return draw_tests_depth_stencil_ || (pending_draw_pass_transfer_mask_ & 1);
+  }
   // The textures a render pass descriptor attaches. Descriptors here attach
   // only mip level 0, slice 0, to color slots below kMaxColorRenderTargets.
   struct RenderPassTextures {
@@ -755,6 +768,12 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   std::array<MTL::Texture*, 1 + xenos::kMaxColorRenderTargets>
       clear_quad_textures_ = {};
   bool clear_quad_pass_begin_ = false;
+  bool draw_tests_depth_stencil_ = false;
+  // Memoryless stand-ins for depth and stencil textures, by format, size and
+  // sample count.
+  std::vector<MTL::Texture*> depth_stencil_stand_ins_;
+  MTL::StoreAction depth_stand_in_saved_store_ = MTL::StoreActionStore;
+  MTL::StoreAction stencil_stand_in_saved_store_ = MTL::StoreActionStore;
   // Whether the Update in progress changed the render targets.
   bool update_targets_changed_ = false;
   // Whether the last Update took the draw for a quad that overwrites its

@@ -310,6 +310,16 @@ class MetalCommandProcessor : public CommandProcessor,
   bool RenderEncoderResolveOnly() const {
     return current_render_encoder_ && render_encoder_resolve_only_;
   }
+  // Whether the open pass has memoryless stand-ins in place of its depth
+  // target (SetDepthStencilStandIn), so it must end before anything reads or
+  // clears the target. If so, the pass is remembered as needing the target.
+  bool EndsRenderPassForDepth() {
+    if (!current_render_encoder_ || !current_render_pass_depth_stand_in_) {
+      return false;
+    }
+    render_pass_needs_depth_ = true;
+    return true;
+  }
   // The imageblock member type every tile dispatch of the open pass declares,
   // which Metal requires to be the same: 0 before the first one.
   uint32_t GetRenderEncoderTileMemberClass() const {
@@ -706,6 +716,17 @@ class MetalCommandProcessor : public CommandProcessor,
   // Set while BeginCommandBuffer begins a pass again for a clear quad whose
   // first pass was dropped; that pass loads every attachment.
   bool clear_quad_pass_retry_ = false;
+  // Whether the current render encoder's pass attaches memoryless stand-ins
+  // for the depth target (SetDepthStencilStandIn).
+  bool current_render_pass_depth_stand_in_ = false;
+  // Whether passes, by their attachments and the shaders of the draw that
+  // began them, needed the depth target when last drawn; a pass that didn't
+  // may begin with stand-ins for it.
+  std::unordered_map<uint64_t, bool> render_pass_depth_history_;
+  // Of the draw beginning a pass, and of the current pass.
+  uint64_t draw_pass_history_key_ = 0;
+  uint64_t render_pass_history_key_ = 0;
+  bool render_pass_needs_depth_ = false;
   // The clear depth and visibility buffer BeginCommandBuffer last set on a
   // pass descriptor; nothing else sets them on the descriptors it uses after
   // they're built, so an equal value needs no call.
