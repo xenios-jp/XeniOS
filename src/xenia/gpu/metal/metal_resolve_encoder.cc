@@ -1484,7 +1484,8 @@ const char* const kTileResolveKernelNames[] = {"8888",
                                                "8888GammaAverage4",
                                                "RGB10Average4",
                                                "RGB10FloatToRGB10",
-                                               "RGB10FloatAsRGB10Average4"};
+                                               "RGB10FloatAsRGB10Average4",
+                                               "8888Average2"};
 
 // The largest tile area Metal allows at each sample count (Metal feature set
 // tables) - a 4x pass with 32x32 tiles hung the GPU without validation.
@@ -1611,10 +1612,10 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
           .fill_half_pixel_offset) {
     return "half_pixel_fill";
   }
-  // The dump shader's bit copies and 8_8_8_8 four-sample average, the
-  // 16_16_16_16 conversion, the rgb10-4x direct copy's 2_10_10_10 four-sample
-  // average and the rgb10f-1x one's 2_10_10_10_FLOAT to 2_10_10_10
-  // conversion have tile variants.
+  // The dump shader's bit copies and 8_8_8_8 averages, the 16_16_16_16
+  // conversion, the rgb10-4x direct copy's 2_10_10_10 four-sample average and
+  // the rgb10f-1x one's 2_10_10_10_FLOAT to 2_10_10_10 conversion have tile
+  // variants.
   const bool rgba16_1x =
       IsFull64RGBA16OneSample(copy_shader, copy_shader_constants);
   const bool average_4x =
@@ -1622,9 +1623,11 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   const bool rgb10_4x =
       IsFull32RGB10FourSampleAverage(copy_shader, copy_shader_constants);
   const bool four_samples = average_4x || rgb10_4x;
+  const bool average_2x =
+      IsFull32RGBA8TwoSampleAverage(copy_shader, copy_shader_constants);
   const bool rgb10f_1x =
       IsFull32RGB10FloatOneSample(copy_shader, copy_shader_constants);
-  const bool converts = rgba16_1x || four_samples || rgb10f_1x;
+  const bool converts = rgba16_1x || four_samples || average_2x || rgb10f_1x;
   switch (copy_shader) {
     case draw_util::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA:
     case draw_util::ResolveCopyShaderIndex::kFast32bpp4xMSAA:
@@ -1668,10 +1671,13 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   const bool two_samples = fast_copy && !rgba16_1x && !rgb10f_1x &&
                            rt_key.msaa_samples == xenos::MsaaSamples::k2X;
   const xenos::MsaaSamples msaa_samples = four_samples ? xenos::MsaaSamples::k4X
-                                          : two_samples
+                                          : two_samples || average_2x
                                               ? xenos::MsaaSamples::k2X
                                               : xenos::MsaaSamples::k1X;
-  if (rt_key.msaa_samples != msaa_samples) {
+  // The two-sample average reads both host samples, which are the guest's two
+  // only where the device has 2x.
+  if (rt_key.msaa_samples != msaa_samples ||
+      (average_2x && !render_target_cache_.msaa_2x_supported_)) {
     return "msaa";
   }
   uint32_t host_sample = 0;
@@ -1691,8 +1697,9 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   MTL::PixelFormat source_format;
   switch (rt_key.GetColorFormat()) {
     case xenos::ColorRenderTargetFormat::k_8_8_8_8:
-      kernel = average_4x ? TileResolveKernel::k8888Average4
-                          : TileResolveKernel::k8888;
+      kernel = average_4x   ? TileResolveKernel::k8888Average4
+               : average_2x ? TileResolveKernel::k8888Average2
+                            : TileResolveKernel::k8888;
       source_format = MTL::PixelFormatRGBA8Unorm;
       break;
     case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
@@ -1866,7 +1873,8 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   // The average kernels sum and shift the bits alone, as the copies they stand
   // in for do into an unsigned destination (all their predicates admit)
   // without exponent bias (XeResolveAveragesUnorm8Exactly).
-  if (four_samples && constants.exp_bias_factor_bits != 0x3F800000u) {
+  if ((four_samples || average_2x) &&
+      constants.exp_bias_factor_bits != 0x3F800000u) {
     return "exp_bias";
   }
   if (kernel == TileResolveKernel::k16_16_16_16) {

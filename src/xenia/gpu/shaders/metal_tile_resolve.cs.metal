@@ -221,6 +221,15 @@ static uint XeTileResolvePack_8888Average4(float4 s0, float4 s1, float4 s2,
       XeTileResolveWiden8(XeTileResolveBytes(s2)) +
       XeTileResolveWiden8(XeTileResolveBytes(s3)));
 }
+// The same average of two samples: the sum divided by 2, then truncated to 8
+// bits.
+static uint XeTileResolvePack_8888Average2(float4 s0, float4 s1,
+                                           constant XeTileResolveConstants& c) {
+  uint4 n = (XeTileResolveWiden8(XeTileResolveBytes(s0)) +
+             XeTileResolveWiden8(XeTileResolveBytes(s1))) >>
+            3u;
+  return n.x | (n.y << 8u) | (n.z << 16u) | (n.w << 24u);
+}
 // Uncontracted multiply/add helpers matching NoContraction semantics.
 static float XeTileResolveNoContractionMul(float l, float r) {
   return fma(l, r, 0.0f);
@@ -436,6 +445,11 @@ static uint XeTileResolvePack_RGB10FloatAsRGB10Average4(
       pixels.read(pixel_in_tile, 2, imageblock_data_rate::sample).color,      \
       pixels.read(pixel_in_tile, 3, imageblock_data_rate::sample).color,      \
       constants)
+#define XE_TILE_RESOLVE_READ_2_SAMPLES(kernel_name)                           \
+  XeTileResolvePack_##kernel_name(                                            \
+      pixels.read(pixel_in_tile, 0, imageblock_data_rate::sample).color,      \
+      pixels.read(pixel_in_tile, 1, imageblock_data_rate::sample).color,      \
+      constants)
 
 // How many texture-cache textures the resolve refreshes, 0 to 4: the first
 // and its aliases, R32Uint (32bpp) or RG32Uint (64bpp) 2D array views.
@@ -515,3 +529,5 @@ XE_TILE_RESOLVE_ALL_INDICES(RGB10FloatToRGB10, float4,
                             XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(RGB10FloatAsRGB10Average4, float4,
                             XE_TILE_RESOLVE_READ_4_SAMPLES)
+XE_TILE_RESOLVE_ALL_INDICES(8888Average2, float4,
+                            XE_TILE_RESOLVE_READ_2_SAMPLES)

@@ -137,6 +137,8 @@ class MetalResolveEncoder {
     // target (RGBA16Float) resolved as 2_10_10_10: each sample's 7e3 bits, as
     // the dump packs them, read as unsigned fractions.
     kRGB10FloatAsRGB10Average4,
+    // IsFull32RGBA8TwoSampleAverage's average, of an 8_8_8_8 render target.
+    k8888Average2,
     kCount,
     kFirstConversion = k16_16_16_16,
   };
