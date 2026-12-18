@@ -1539,6 +1539,43 @@ bool EmulatorAppIOS::OnInitialize() {
     return emulator_->input_system()->GetStateForUI(user_index, 1, out_state) == X_ERROR_SUCCESS;
   });
 
+  ios_context.set_input_devices_callbacks(
+      [this]() {
+        std::vector<ui::IOSInputDevice> out;
+        std::lock_guard<std::mutex> lock(launch_mutex_);
+        hid::InputSystem* input = emulator_ ? emulator_->input_system() : nullptr;
+        if (!input) {
+          return out;
+        }
+        auto input_lock = input->lock();
+        for (const auto& device : input->EnumerateDevices()) {
+          out.push_back({device.driver, device.info.driver_slot, device.info.stable_id,
+                         device.info.display_name, device.bound_slot});
+        }
+        return out;
+      },
+      [this](const ui::IOSInputDevice& device, int player) {
+        std::lock_guard<std::mutex> lock(launch_mutex_);
+        hid::InputSystem* input = emulator_ ? emulator_->input_system() : nullptr;
+        if (!input) {
+          return;
+        }
+        auto input_lock = input->lock();
+        // The same device, still listed: another one may have taken its driver slot meanwhile.
+        for (const auto& listed : input->EnumerateDevices()) {
+          if (listed.driver != device.driver || listed.info.stable_id != device.stable_id) {
+            continue;
+          }
+          if (player < 0) {
+            input->UnbindDevice(listed.driver, listed.info.driver_slot);
+          } else {
+            input->BindSlot(uint32_t(player), listed.driver, listed.info.driver_slot,
+                            listed.info.stable_id, listed.info.display_name);
+          }
+          break;
+        }
+      });
+
   ios_context.set_gameplay_input_blocked_callback([this](bool blocked) {
     std::lock_guard<std::mutex> lock(launch_mutex_);
     gameplay_input_blocked_.store(blocked, std::memory_order_release);

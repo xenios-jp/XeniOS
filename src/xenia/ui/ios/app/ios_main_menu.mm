@@ -16,6 +16,7 @@
 
 #import "xenia/ui/ios/app/ios_app_delegate.h"
 #import "xenia/ui/ios/app/ios_main_view_controller_private.h"
+#include "xenia/ui/ios/app/windowed_app_context_ios.h"
 #import "xenia/ui/ios/launcher/ios_game_library_store.h"
 
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
@@ -236,6 +237,9 @@ void XeniaBuildMainMenu(id<UIMenuBuilder> builder) {
                XeniaMenuCommand(
                    NSLocalizedString(@"Graphics…", @"Main menu: the game's graphics settings"),
                    @selector(graphicsCommand:)),
+               [UIMenu menuWithTitle:NSLocalizedString(@"Controllers",
+                                                       @"Main menu: who plays with which controller")
+                            children:@[ XeniaControllersMenuElement() ]],
                microphone,
              ]),
              XeniaMenuSection(@[
@@ -266,6 +270,77 @@ void XeniaBuildMainMenu(id<UIMenuBuilder> builder) {
 }
 
 }  // namespace
+
+UIMenu* XeniaControllersMenu() {
+  return [UIMenu menuWithTitle:NSLocalizedString(@"Controllers",
+                                                 @"Main menu: who plays with which controller")
+                      children:XeniaControllersMenuChildren()];
+}
+
+UIMenuElement* XeniaControllersMenuElement() {
+  return [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(
+                                                                  NSArray<UIMenuElement*>*)) {
+    completion(XeniaControllersMenuChildren());
+  }];
+}
+
+NSArray<UIMenuElement*>* XeniaControllersMenuChildren() {
+  XeniaViewController* view_controller = XeniaMenuViewController();
+  xe::ui::IOSWindowedAppContext* app_context = view_controller.appContext;
+  if (!view_controller.gameRunning || !app_context) {
+    UIAction* idle = [UIAction
+        actionWithTitle:NSLocalizedString(@"Players Are Chosen in a Game",
+                                          @"Main menu: Controllers with no game running")
+                  image:nil
+             identifier:nil
+                handler:^(__unused UIAction* action){
+                }];
+    idle.attributes = UIMenuElementAttributesDisabled;
+    return @[ idle ];
+  }
+  const std::vector<xe::ui::IOSInputDevice> devices = app_context->InputDevices();
+  NSMutableArray<UIMenuElement*>* players = [NSMutableArray array];
+  for (int player = 0; player < 4; ++player) {
+    NSMutableArray<NSString*>* names = [NSMutableArray array];
+    NSMutableArray<UIMenuElement*>* choices = [NSMutableArray array];
+    for (const xe::ui::IOSInputDevice& device : devices) {
+      NSString* name = [NSString stringWithUTF8String:device.name.c_str()] ?: @"";
+      const bool here = device.player == player;
+      if (here) {
+        [names addObject:name];
+      }
+      // Choosing a device moves it to this player; choosing it again disconnects it.
+      UIAction* choice = [UIAction actionWithTitle:name
+                                             image:nil
+                                        identifier:nil
+                                           handler:^(__unused UIAction* action) {
+                                             XeniaMenuViewController().appContext
+                                                 ->SetInputDevicePlayer(device,
+                                                                        here ? -1 : player);
+                                           }];
+      choice.state = here ? UIMenuElementStateOn : UIMenuElementStateOff;
+      [choices addObject:choice];
+    }
+    if (!choices.count) {
+      UIAction* none = [UIAction
+          actionWithTitle:NSLocalizedString(@"No Controllers", @"Main menu: no input devices")
+                    image:nil
+               identifier:nil
+                  handler:^(__unused UIAction* action){
+                  }];
+      none.attributes = UIMenuElementAttributesDisabled;
+      [choices addObject:none];
+    }
+    NSString* title = [NSString
+        stringWithFormat:NSLocalizedString(@"Player %d", @"Main menu: a controller slot"),
+                         player + 1];
+    UIMenu* menu = [UIMenu menuWithTitle:title children:choices];
+    menu.subtitle = names.count ? [names componentsJoinedByString:@", "]
+                                : NSLocalizedString(@"None", @"Main menu: no controller");
+    [players addObject:menu];
+  }
+  return players;
+}
 
 void XeniaInstallMainMenu() {
   UIMainMenuSystemConfiguration* configuration =

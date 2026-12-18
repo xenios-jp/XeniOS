@@ -31,6 +31,7 @@ typedef struct objc_object UIViewController;
 
 namespace xe {
 namespace hid {
+class InputDriver;
 struct X_INPUT_STATE;
 namespace touch {
 class IOSTouchRuntimeModel;
@@ -124,6 +125,16 @@ struct IOSPatchDiscoverySummary {
   size_t files = 0;
 };
 
+// A device a player can play with: a controller or the keyboard.
+struct IOSInputDevice {
+  hid::InputDriver* driver = nullptr;
+  uint8_t driver_slot = 0;
+  std::string stable_id;
+  std::string name;
+  // The player it plays as, 0 to 3, or -1 for none.
+  int player = -1;
+};
+
 class IOSWindowedAppContext final : public WindowedAppContext {
  public:
   IOSWindowedAppContext();
@@ -180,6 +191,8 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   using PatchSetEnabledCallback =
       std::function<bool(uint32_t, const std::string&, size_t, bool, std::string*)>;
   using ControllerStateCallback = std::function<bool(uint32_t, hid::X_INPUT_STATE*)>;
+  using InputDevicesCallback = std::function<std::vector<IOSInputDevice>()>;
+  using SetInputDevicePlayerCallback = std::function<void(const IOSInputDevice&, int)>;
   using MessageBoxPromptCallback =
       std::function<bool(const std::string&, const std::string&, const std::vector<std::string>&,
                          uint32_t, uint32_t*)>;
@@ -438,6 +451,22 @@ class IOSWindowedAppContext final : public WindowedAppContext {
       return false;
     }
     return controller_state_callback_(user_index, out_state);
+  }
+
+  // The running game's input devices, and which player each one is.
+  void set_input_devices_callbacks(InputDevicesCallback devices,
+                                   SetInputDevicePlayerCallback set_player) {
+    input_devices_callback_ = std::move(devices);
+    set_input_device_player_callback_ = std::move(set_player);
+  }
+  std::vector<IOSInputDevice> InputDevices() const {
+    return input_devices_callback_ ? input_devices_callback_() : std::vector<IOSInputDevice>();
+  }
+  // Player -1 disconnects the device from its player.
+  void SetInputDevicePlayer(const IOSInputDevice& device, int player) const {
+    if (set_input_device_player_callback_) {
+      set_input_device_player_callback_(device, player);
+    }
   }
 
   void set_message_box_prompt_callback(MessageBoxPromptCallback callback) {
@@ -731,6 +760,8 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   PatchDiscoverySummaryCallback patch_discovery_summary_callback_;
   PatchSetEnabledCallback patch_set_enabled_callback_;
   ControllerStateCallback controller_state_callback_;
+  InputDevicesCallback input_devices_callback_;
+  SetInputDevicePlayerCallback set_input_device_player_callback_;
   mutable std::atomic<bool> profile_services_ready_{false};
   ProfileServicesReadyCallback profile_services_ready_callback_;
   ProfileServicesPrepareCallback profile_services_prepare_callback_;

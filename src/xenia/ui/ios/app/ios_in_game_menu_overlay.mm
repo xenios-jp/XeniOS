@@ -17,6 +17,7 @@
 #import "xenia/ui/ios/shared/ios_alert_actions.h"
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_live_social_bridge.h"
+#import "xenia/ui/ios/app/ios_main_menu.h"
 #import "xenia/ui/ios/shared/ios_microphone.h"
 #import "xenia/ui/ios/shared/ios_system_link.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
@@ -259,13 +260,19 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
                                  imageName:@"play.fill"
                                 menuAction:XeniaIOSInGameMenuActionResume
                                     action:@selector(resumePressed:)];
-  _editControlsButton =
-      [self newButtonWithTitle:NSLocalizedString(@"Controls", @"In-game menu button")
-                     imageName:@"hand.raised"
-                    menuAction:XeniaIOSInGameMenuActionEditControls
-                        action:@selector(editControlsPressed:)];
-  // The touch controls' editor: nothing to edit on a screen without touch.
-  _editControlsButton.hidden = !xe_host_has_touch_screen();
+  // The touch controls' editor; without a touch screen, which player plays with which
+  // controller (Game ▸ Controllers).
+  const BOOL touch = xe_host_has_touch_screen();
+  _editControlsButton = [self
+      newButtonWithTitle:touch ? NSLocalizedString(@"Controls", @"In-game menu button")
+                               : NSLocalizedString(@"Controllers", @"In-game menu button")
+               imageName:touch ? @"hand.raised" : @"gamecontroller"
+              menuAction:XeniaIOSInGameMenuActionEditControls
+                  action:@selector(editControlsPressed:)];
+  if (!touch) {
+    _editControlsButton.menu = [UIMenu menuWithChildren:@[ XeniaControllersMenuElement() ]];
+    _editControlsButton.showsMenuAsPrimaryAction = YES;
+  }
   _settingsButton = [self newButtonWithTitle:NSLocalizedString(@"Settings", @"In-game menu button")
                                    imageName:@"slider.horizontal.3"
                                   menuAction:XeniaIOSInGameMenuActionSettings
@@ -604,8 +611,12 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
           NSLocalizedString(@"Returns to the game.", @"VoiceOver hint for the Resume button");
       break;
     case XeniaIOSInGameMenuActionEditControls:
-      button.accessibilityHint = NSLocalizedString(@"Opens the touch control editor.",
-                                                   @"VoiceOver hint for the Edit Controls button");
+      button.accessibilityHint =
+          xe_host_has_touch_screen()
+              ? NSLocalizedString(@"Opens the touch control editor.",
+                                  @"VoiceOver hint for the Edit Controls button")
+              : NSLocalizedString(@"Chooses which controller each player uses.",
+                                  @"VoiceOver hint for the in-game Controllers button");
       break;
     case XeniaIOSInGameMenuActionAchievements:
       button.accessibilityHint = NSLocalizedString(@"Shows achievements for the current game.",
@@ -1415,6 +1426,10 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   // A controller can't move through a menu (on a Mac it is an AppKit menu), but it answers
   // alerts: a button whose click opens a menu (Mic, Quit Game from the dashboard) shows its
   // choices as one. Display opens its page through its action, menu or not.
+  if (button == _editControlsButton && !xe_host_has_touch_screen()) {
+    XeniaPresentMenuAsAlert(XeniaControllersMenu(), nil, [self presentingController], button);
+    return;
+  }
   if (button.showsMenuAsPrimaryAction && button.menu) {
     NSString* title = button == _exitButton
                           ? NSLocalizedString(@"Quit Game", @"In-game menu: exit choice title")
