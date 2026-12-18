@@ -950,7 +950,8 @@ dword_result_t NetDll_XNetQosServiceLookup_entry(dword_t caller, dword_t flags,
     if (AnyUserSignedInToLive()) {
       qos->count = 1;
       auto& info = qos->info[0];
-      // A finished service lookup keeps the partial flag, which titles test for.
+      // A finished service lookup keeps the partial flag, which titles test
+      // for.
       info.flags = XNET_XNQOSINFO_COMPLETE | XNET_XNQOSINFO_TARGET_CONTACTED |
                    XNET_XNQOSINFO_PARTIAL_COMPLETE;
       info.probes_xmit = info.probes_recv = 8;
