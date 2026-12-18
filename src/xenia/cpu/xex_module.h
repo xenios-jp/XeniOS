@@ -247,6 +247,12 @@ class XexModule : public xe::cpu::Module {
                            bool dev_kit);
   bool Load(const std::string_view name, const std::string_view path,
             const void* xex_addr, size_t xex_length);
+  // Whether the loaded image matches its page digests, as the console checks
+  // on load. A modified executable doesn't, and still runs.
+  bool image_digests_match() const { return image_digests_match_; }
+  // Decodes the image again from another read of the same file, with the key
+  // Load found. False if it can't be decoded.
+  bool RereadImage(const void* xex_addr, size_t xex_length);
   bool LoadContinue();
   bool Unload();
 
@@ -330,6 +336,8 @@ class XexModule : public xe::cpu::Module {
 
   uint8_t session_key_[0x10];
   bool is_dev_kit_ = false;
+  const uint8_t* image_key_ = nullptr;
+  bool image_digests_match_ = true;
   bool image_allocated_ = false;  // Image memory at base_address_ is ours?
 
   bool loaded_ = false;         // Loaded into memory?

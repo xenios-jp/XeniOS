@@ -9,6 +9,8 @@
 
 #include "xenia/kernel/user_module.h"
 
+#include <cstdlib>
+
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
@@ -18,6 +20,14 @@
 #include "xenia/base/xxhash.h"
 #include "xenia/cpu/elf_module.h"
 #include "xenia/emulator.h"
+#include "xenia/vfs/devices/disc_image_device.h"
+#include "xenia/vfs/devices/disc_image_entry.h"
+#include "xenia/vfs/devices/host_path_entry.h"
+
+#if XE_PLATFORM_APPLE
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 DECLARE_bool(dump_xex);
 
@@ -92,6 +102,43 @@ bool UserModule::is_multi_disc_title() const {
   return false;
 }
 
+// Reads |buffer.size()| bytes at |offset| of a host file past the OS file
+// cache, so data the cache holds wrong isn't handed back again: page-aligned
+// reads with F_NOCACHE go to the file system. False where that isn't possible.
+static bool ReadHostFileUncached(const std::filesystem::path& path,
+                                 size_t offset, std::vector<uint8_t>& buffer) {
+#if XE_PLATFORM_APPLE
+  const int fd = open(path.c_str(), O_RDONLY);
+  if (fd < 0) {
+    return false;
+  }
+  fcntl(fd, F_NOCACHE, 1);
+  fcntl(fd, F_RDAHEAD, 0);
+  const size_t page = size_t(getpagesize());
+  const size_t start = offset & ~(page - 1);
+  const size_t span = (offset - start + buffer.size() + page - 1) & ~(page - 1);
+  auto* aligned = static_cast<uint8_t*>(std::aligned_alloc(page, span));
+  size_t done = 0;
+  while (aligned && done < span) {
+    const ssize_t n =
+        pread(fd, aligned + done, span - done, off_t(start + done));
+    if (n <= 0) {
+      break;
+    }
+    done += size_t(n);
+  }
+  close(fd);
+  const bool ok = aligned && done >= offset - start + buffer.size();
+  if (ok) {
+    std::memcpy(buffer.data(), aligned + (offset - start), buffer.size());
+  }
+  std::free(aligned);
+  return ok;
+#else
+  return false;
+#endif
+}
+
 X_STATUS UserModule::LoadFromFile(const std::string_view path) {
   X_STATUS result = X_STATUS_UNSUCCESSFUL;
 
@@ -106,6 +153,42 @@ X_STATUS UserModule::LoadFromFile(const std::string_view path) {
   path_ = fs_entry->absolute_path();
   name_ = utf8::find_base_name_from_guest_path(path_);
 
+  // Reads the whole file into |buffer|.
+  // With |uncached|, past the file cache where the host allows; says whether
+  // it was.
+  auto read_file = [&fs_entry](std::vector<uint8_t>& buffer,
+                               bool* uncached = nullptr) -> X_STATUS {
+    buffer.resize(fs_entry->size());
+    if (uncached) {
+      // A folder's file, or a file's extent in a disc image.
+      auto host_entry = dynamic_cast<vfs::HostPathEntry*>(fs_entry);
+      auto disc_entry = dynamic_cast<vfs::DiscImageEntry*>(fs_entry);
+      auto disc =
+          disc_entry ? dynamic_cast<vfs::DiscImageDevice*>(disc_entry->device())
+                     : nullptr;
+      *uncached =
+          host_entry
+              ? ReadHostFileUncached(host_entry->host_path(), 0, buffer)
+              : disc && ReadHostFileUncached(disc->host_path(),
+                                             disc_entry->data_offset(), buffer);
+      if (*uncached) {
+        return X_STATUS_SUCCESS;
+      }
+    }
+    buffer.resize(fs_entry->size());
+    vfs::File* file = nullptr;
+    X_STATUS status = fs_entry->Open(vfs::FileAccess::kGenericRead, &file);
+    if (XFAILED(status)) {
+      return status;
+    }
+    size_t bytes_read = 0;
+    status = file->ReadSync(std::span<uint8_t>(buffer.data(), buffer.size()), 0,
+                            &bytes_read);
+    file->Destroy();
+    buffer.resize(bytes_read);
+    return status;
+  };
+
   // If the FS supports mapping, map the file in and load from that.
   if (fs_entry->can_map()) {
     // Map.
@@ -116,30 +199,36 @@ X_STATUS UserModule::LoadFromFile(const std::string_view path) {
 
     // Load the module.
     result = LoadFromMemory(mmap->data(), mmap->size());
-  } else {
-    std::vector<uint8_t> buffer(fs_entry->size());
 
-    // Open file for reading.
-    vfs::File* file = nullptr;
-    result = fs_entry->Open(vfs::FileAccess::kGenericRead, &file);
-    if (XFAILED(result)) {
-      return result;
+    // A file on a network share can map with the wrong data: over iOS's SMB
+    // client one 512 KB stretch of Infernal's executable held the stretch
+    // before it, and the game ran data as code. Read it once more past the
+    // file cache and decode the image from that, unless it was the file
+    // itself (a modified one).
+    if (result == X_STATUS_PENDING && !xex_module()->image_digests_match()) {
+      std::vector<uint8_t> buffer;
+      bool uncached = false;
+      if (XSUCCEEDED(read_file(buffer, &uncached)) &&
+          std::memcmp(buffer.data(), mmap->data(),
+                      std::min(buffer.size(), mmap->size())) &&
+          !xex_module()->RereadImage(buffer.data(), buffer.size())) {
+        return X_STATUS_UNSUCCESSFUL;
+      }
+      XELOGW(
+          "{}: the mapped image doesn't match its page digests; read again "
+          "{}, it {}",
+          path_, uncached ? "past the file cache" : "through it",
+          xex_module()->image_digests_match() ? "matches" : "doesn't either");
     }
-
-    // Read entire file into memory.
-    // Ugh.
-    size_t bytes_read = 0;
-    result = file->ReadSync(std::span<uint8_t>(buffer.data(), buffer.size()), 0,
-                            &bytes_read);
+  } else {
+    std::vector<uint8_t> buffer;
+    result = read_file(buffer);
     if (XFAILED(result)) {
       return result;
     }
 
     // Load the module.
-    result = LoadFromMemory(buffer.data(), bytes_read);
-
-    // Close the file.
-    file->Destroy();
+    result = LoadFromMemory(buffer.data(), buffer.size());
   }
   return result;
 }

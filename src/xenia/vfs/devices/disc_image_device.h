@@ -33,6 +33,8 @@ class DiscImageDevice : public Device {
   void Dump(StringBuffer* string_buffer) override;
   Entry* ResolvePath(const std::string_view path) override;
 
+  const std::filesystem::path& host_path() const { return host_path_; }
+
   bool supports_concurrent_io() const override { return true; }
 
   const std::string& name() const override { return name_; }

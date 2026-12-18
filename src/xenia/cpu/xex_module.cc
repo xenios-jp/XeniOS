@@ -700,6 +700,7 @@ int XexModule::ReadImage(const void* xex_addr, size_t xex_length,
   }
 
   is_dev_kit_ = key[0] == 0x00;
+  image_key_ = key;
 
   if (is_patch()) {
     // Make a copy of patch data for other XEX's to use with ApplyPatch()
@@ -1228,8 +1229,22 @@ bool XexModule::Load(const std::string_view name, const std::string_view path,
     }
   }
 
+  image_digests_match_ = is_patch() || PageDigestsMatch();
+  if (!image_digests_match_) {
+    XELOGW("XEX image doesn't match its page digests: modified, or read wrong");
+  }
+
   // Note: caller will have to call LoadContinue once it's determined whether a
   // patch file exists or not!
+  return true;
+}
+
+bool XexModule::RereadImage(const void* xex_addr, size_t xex_length) {
+  if (is_patch() || !image_key_ ||
+      ReadImage(xex_addr, xex_length, image_key_)) {
+    return false;
+  }
+  image_digests_match_ = PageDigestsMatch();
   return true;
 }
 
