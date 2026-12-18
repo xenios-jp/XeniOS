@@ -451,12 +451,18 @@ class MetalTextureCache : public TextureCache {
     uint64_t loads_ahead_generation_ = 0;
     // Loaded by LoadPassSplittingTexturesBeforePass and not bound since.
     bool loaded_before_pass_unused_ = false;
+    // In pass_splitting_textures_, under pass_splitting_draw_index_.
+    bool pass_splitting_ = false;
+    uint32_t pass_splitting_draw_index_ = 0;
   };
+  void SetPassSplittingTexture(MetalTexture* texture, uint32_t draw_index);
+  void ErasePassSplittingTexture(MetalTexture* texture);
   // Textures whose load ended an open render pass, for
-  // LoadPassSplittingTexturesBeforePass, with the draw of the frame that began
+  // LoadPassSplittingTexturesBeforePass, by the draw of the frame that began
   // the pass: the same pass in a later frame begins at the same draw, unlike
-  // passes later in the frame, which fewer pass ends shift.
-  std::unordered_map<MetalTexture*, uint32_t> pass_splitting_textures_;
+  // passes later in the frame, which fewer pass ends shift. Keyed by the draw
+  // so that a pass begin visits only its own textures.
+  std::unordered_multimap<uint32_t, MetalTexture*> pass_splitting_textures_;
   bool loading_pass_splitting_textures_ = false;
 
  private:

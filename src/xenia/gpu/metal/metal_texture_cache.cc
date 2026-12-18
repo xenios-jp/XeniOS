@@ -820,7 +820,7 @@ void MetalTextureCache::PrepareDirectResolveTextureRefresh(
         // not needed.
         if (texture->loaded_before_pass_unused_) {
           texture->loaded_before_pass_unused_ = false;
-          pass_splitting_textures_.erase(texture);
+          ErasePassSplittingTexture(texture);
         }
         texture->MarkAsUsed();
         texture->used_submission_ = command_processor_->GetCurrentSubmission();
@@ -1407,24 +1407,49 @@ void MetalTextureCache::EncodeLoadCommandsAlone(LoadCommands& commands) {
   }
 }
 
+void MetalTextureCache::SetPassSplittingTexture(MetalTexture* texture,
+                                                uint32_t draw_index) {
+  if (texture->pass_splitting_) {
+    if (texture->pass_splitting_draw_index_ == draw_index) {
+      return;
+    }
+    ErasePassSplittingTexture(texture);
+  }
+  pass_splitting_textures_.emplace(draw_index, texture);
+  texture->pass_splitting_ = true;
+  texture->pass_splitting_draw_index_ = draw_index;
+}
+
+void MetalTextureCache::ErasePassSplittingTexture(MetalTexture* texture) {
+  if (!texture->pass_splitting_) {
+    return;
+  }
+  texture->pass_splitting_ = false;
+  auto range =
+      pass_splitting_textures_.equal_range(texture->pass_splitting_draw_index_);
+  for (auto it = range.first; it != range.second; ++it) {
+    if (it->second == texture) {
+      pass_splitting_textures_.erase(it);
+      return;
+    }
+  }
+}
+
 void MetalTextureCache::LoadPassSplittingTexturesBeforePass() {
   if (pass_splitting_textures_.empty() || !command_processor_ ||
       command_processor_->HasActiveRenderEncoder()) {
     return;
   }
-  const uint32_t pass_draw_index = command_processor_->frame_draw_index();
   Texture* outdated[64];
   uint32_t outdated_count = 0;
-  for (auto it = pass_splitting_textures_.begin();
-       it != pass_splitting_textures_.end();) {
-    MetalTexture* texture = it->first;
-    if (it->second != pass_draw_index) {
-      ++it;
-      continue;
-    }
+  auto range = pass_splitting_textures_.equal_range(
+      command_processor_->frame_draw_index());
+  for (auto it = range.first; it != range.second;) {
+    MetalTexture* texture = it->second;
     // Not bound since its last load here: the pass doesn't read it anymore.
     if (texture->loaded_before_pass_unused_) {
       texture->loaded_before_pass_unused_ = false;
+      texture->pass_splitting_ = false;
       it = pass_splitting_textures_.erase(it);
       continue;
     }
@@ -1432,6 +1457,7 @@ void MetalTextureCache::LoadPassSplittingTexturesBeforePass() {
       XELOGE(
           "MetalTextureCache: dropping pass-splitting texture without a "
           "Metal texture");
+      texture->pass_splitting_ = false;
       it = pass_splitting_textures_.erase(it);
       continue;
     }
@@ -2135,11 +2161,11 @@ bool MetalTextureCache::TryGpuLoadTexture(Texture& texture, bool load_base,
       command_processor_->HasActiveRenderEncoder()) {
     if ((load_base && !snapshot_length[0]) ||
         (load_mips && !snapshot_length[1])) {
-      pass_splitting_textures_[metal_texture] =
-          command_processor_->render_encoder_frame_draw_index();
+      SetPassSplittingTexture(
+          metal_texture, command_processor_->render_encoder_frame_draw_index());
     }
   } else if (!loading_pass_splitting_textures_) {
-    pass_splitting_textures_.erase(metal_texture);
+    ErasePassSplittingTexture(metal_texture);
   }
   if (load_ahead) {
     metal_texture->loads_ahead_generation_ = loads_ahead_generation_;
@@ -4248,7 +4274,7 @@ void MetalTextureCache::MetalTexture::DropResolveRefreshCover(
 }
 
 MetalTextureCache::MetalTexture::~MetalTexture() {
-  texture_cache_.pass_splitting_textures_.erase(this);
+  texture_cache_.ErasePassSplittingTexture(this);
   DropResolveRefreshCover(xe::global_critical_region::Acquire());
   if (resolve_refresh_registered_) {
     if (resolve_refresh_previous_) {
