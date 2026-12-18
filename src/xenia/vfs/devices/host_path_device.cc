@@ -164,6 +164,10 @@ uint32_t HostPathDevice::total_allocation_units() const {
 }
 
 uint32_t HostPathDevice::available_allocation_units() const {
+  // Read-only media has no free space, as discs and read-only packages report.
+  if (read_only_) {
+    return 0;
+  }
   return BytesToUnits(QueryHostSpace(host_path_).available, *this);
 }
 
