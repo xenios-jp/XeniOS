@@ -70,6 +70,8 @@ uint64_t XeniaPatchFilesVersion(const std::vector<xe::ui::IOSPatchFileSummary>& 
 @property(nonatomic, assign) BOOL fillsScreen;
 @property(nonatomic, copy) NSString* frameRate;
 @property(nonatomic, assign) BOOL highResolution;
+// The copy's game file doesn't match its signature (its patch check): damaged or modified.
+@property(nonatomic, assign) BOOL copyDamaged;
 @property(nonatomic, readonly) BOOL empty;
 // |titleUpdateInstalled|: whether the game has a title update in storage. Without one, a game
 // that hasn't run yet is its disc's version, so the disc builds' patches count.

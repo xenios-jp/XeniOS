@@ -2083,9 +2083,12 @@ static bool XeJITUsable() {
     for (const IOSInstalledContentEntry& entry : xe_list_installed_content(titleId)) {
       title_update |= entry.kind == IOSInstalledContentKind::kTitleUpdate;
     }
-    return [XeniaPatchChips chipsForFiles:app_context->ListPatchFiles(
-                                              titleId, [unsafe_self copyPathForTitleId:titleId])
-                     titleUpdateInstalled:title_update];
+    const std::string copy = [unsafe_self copyPathForTitleId:titleId];
+    XeniaPatchChips* chips =
+        [XeniaPatchChips chipsForFiles:app_context->ListPatchFiles(titleId, copy)
+                  titleUpdateInstalled:title_update];
+    chips.copyDamaged = app_context->CopyPatchFailure(copy) == "executable_damaged";
+    return chips;
   };
   self.launcherOverlayView.tilePickedHandler = ^(NSInteger item) {
     [unsafe_self.controllerNavigationCoordinator focusLibraryGameAtIndex:item];

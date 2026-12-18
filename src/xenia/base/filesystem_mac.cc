@@ -16,6 +16,8 @@
 #include <unistd.h>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
 
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
@@ -62,6 +64,37 @@ void LogFailedRead(const std::filesystem::path& path, size_t offset,
 
 void SetLostFileHandler(LostFileHandler handler) {
   lost_file_handler = handler;
+}
+
+bool ReadFileUncached(const std::filesystem::path& path, uint64_t offset,
+                      std::span<uint8_t> buffer) {
+  const int fd = open(path.c_str(), O_RDONLY);
+  if (fd < 0) {
+    return false;
+  }
+  fcntl(fd, F_NOCACHE, 1);
+  fcntl(fd, F_RDAHEAD, 0);
+  const uint64_t page = uint64_t(getpagesize());
+  const uint64_t start = offset & ~(page - 1);
+  const size_t span =
+      size_t((offset - start + buffer.size() + page - 1) & ~(page - 1));
+  auto* aligned = static_cast<uint8_t*>(std::aligned_alloc(page, span));
+  size_t done = 0;
+  while (aligned && done < span) {
+    const ssize_t n =
+        pread(fd, aligned + done, span - done, off_t(start + done));
+    if (n <= 0) {
+      break;
+    }
+    done += size_t(n);
+  }
+  close(fd);
+  const bool ok = aligned && done >= offset - start + buffer.size();
+  if (ok) {
+    std::memcpy(buffer.data(), aligned + (offset - start), buffer.size());
+  }
+  std::free(aligned);
+  return ok;
 }
 
 namespace internal {

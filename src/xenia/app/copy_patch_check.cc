@@ -17,12 +17,16 @@
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/byte_order.h"
 #include "xenia/base/filesystem.h"
+#if XE_PLATFORM_APPLE
+#include "xenia/base/filesystem_mac.h"
+#endif
 #include "xenia/base/string.h"
 #include "xenia/base/utf8.h"
 #include "xenia/cpu/xex_module.h"
 #include "xenia/kernel/util/xex2_info.h"
 #include "xenia/patcher/patcher.h"
 #include "xenia/vfs/devices/disc_image_device.h"
+#include "xenia/vfs/devices/disc_image_entry.h"
 #include "xenia/vfs/devices/disc_zarchive_device.h"
 #include "xenia/vfs/devices/xcontent_container_device.h"
 #include "xenia/vfs/entry.h"
@@ -147,15 +151,40 @@ class CopyFiles {
     if (device_) {
       return ReadEntry(device_->ResolvePath(path));
     }
-    std::filesystem::path at = folder_;
-    for (std::string_view part : xe::utf8::split(path, "/\\")) {
-      const auto child = ChildOf(at, part);
-      if (!child) {
-        return {};
+    const auto at = HostPath(path);
+    return at ? ReadHostFile(*at) : std::vector<uint8_t>();
+  }
+
+  // The file at |path| read again past the host's file cache, where it can be
+  // (a folder's file or a disc image's, on Apple hosts); empty otherwise.
+  std::vector<uint8_t> ReadUncached(std::string_view path) const {
+    std::vector<uint8_t> data;
+#if XE_PLATFORM_APPLE
+    std::filesystem::path file;
+    uint64_t offset = 0;
+    if (device_) {
+      auto* disc = dynamic_cast<vfs::DiscImageDevice*>(device_.get());
+      auto* entry =
+          dynamic_cast<vfs::DiscImageEntry*>(device_->ResolvePath(path));
+      if (!disc || !entry || entry->size() > kMaxExecutableSize) {
+        return data;
       }
-      at = *child;
+      file = disc->host_path();
+      offset = entry->data_offset();
+      data.resize(entry->size());
+    } else if (const auto at = HostPath(path)) {
+      const auto info = xe::filesystem::GetInfo(*at);
+      if (!info || info->total_size > kMaxExecutableSize) {
+        return data;
+      }
+      file = *at;
+      data.resize(info->total_size);
     }
-    return ReadHostFile(at);
+    if (data.empty() || !xe::filesystem::ReadFileUncached(file, offset, data)) {
+      data.clear();
+    }
+#endif
+    return data;
   }
 
   // The first |size| bytes of the file at |path|, or fewer if it's shorter;
@@ -180,15 +209,8 @@ class CopyFiles {
       file->Destroy();
       return data;
     }
-    std::filesystem::path at = folder_;
-    for (std::string_view part : xe::utf8::split(path, "/\\")) {
-      const auto child = ChildOf(at, part);
-      if (!child) {
-        return data;
-      }
-      at = *child;
-    }
-    FILE* file = xe::filesystem::OpenFile(at, "rb");
+    const auto at = HostPath(path);
+    FILE* file = at ? xe::filesystem::OpenFile(*at, "rb") : nullptr;
     if (!file) {
       return data;
     }
@@ -230,6 +252,19 @@ class CopyFiles {
   }
 
  private:
+  // The host file at |path| in the folder, by its parts in any case.
+  std::optional<std::filesystem::path> HostPath(std::string_view path) const {
+    std::filesystem::path at = folder_;
+    for (std::string_view part : xe::utf8::split(path, "/\\")) {
+      const auto child = ChildOf(at, part);
+      if (!child) {
+        return std::nullopt;
+      }
+      at = *child;
+    }
+    return at;
+  }
+
   std::filesystem::path folder_;
   std::unique_ptr<vfs::Device> device_;
 };
@@ -376,6 +411,16 @@ bool KnowsHash(patcher::Patcher& patcher, uint32_t title_id, uint64_t hash) {
   return false;
 }
 
+// Whether the image's pages match the digests in its headers: not cut short,
+// changed, or read wrong.
+bool PagesMatch(const cpu::XexHostImage& image) {
+  const xex2_security_info* security = cpu::FindXexSecurityInfo(image.headers);
+  const auto heap = cpu::GetXexImageHeap(image.base_address);
+  return security && heap &&
+         cpu::XexModule::PageDigestsMatch(*security, image.data,
+                                          heap->page_size);
+}
+
 // CheckExecutablePatches on the executable's image.
 CopyPatchCheck CheckImagePatches(patcher::Patcher& patcher,
                                  std::string_view module,
@@ -388,16 +433,6 @@ CopyPatchCheck CheckImagePatches(patcher::Patcher& patcher,
     check.failure = CopyCheckFailure::kExecutableUnreadable;
     return check;
   }
-  // Not cut short or changed: an image other than the headers' has a hash
-  // no patch file names for a reason other than its version.
-  const xex2_security_info* security = cpu::FindXexSecurityInfo(image->headers);
-  const auto heap = cpu::GetXexImageHeap(image->base_address);
-  if (!security || !heap ||
-      !cpu::XexModule::PageDigestsMatch(*security, image->data,
-                                        heap->page_size)) {
-    check.failure = CopyCheckFailure::kExecutableDamaged;
-    return check;
-  }
   const auto info = ReadExecutableInfo(image->headers);
   if (!info) {
     check.failure = CopyCheckFailure::kExecutableUnreadable;
@@ -406,6 +441,12 @@ CopyPatchCheck CheckImagePatches(patcher::Patcher& patcher,
   check.title_id = info->title_id;
   check.version = info->version;
   check.is_title_module = !info->is_dll;
+  // Not cut short or changed: an image other than the headers' has a hash
+  // no patch file names for a reason other than its version.
+  if (!PagesMatch(*image)) {
+    check.failure = CopyCheckFailure::kExecutableDamaged;
+    return check;
+  }
 
   // The update, as KernelState::ApplyTitleUpdate picks it.
   std::vector<cpu::TitleUpdateCandidate> candidates;
@@ -529,6 +570,17 @@ CopyPatchCheck CheckCopyPatches(patcher::Patcher& patcher,
       return failed;
     }
     auto image = cpu::ReadXexHostImage(xex);
+    // A file on a network share can read wrong, as UserModule::LoadFromFile
+    // finds: an image whose pages don't match is read once more past the
+    // file cache, so only a copy that is itself damaged says so.
+    if (image && !PagesMatch(*image)) {
+      const std::vector<uint8_t> again = files->ReadUncached(name);
+      if (!again.empty() && again != xex) {
+        if (auto reread = cpu::ReadXexHostImage(again)) {
+          image = std::move(reread);
+        }
+      }
+    }
     xex = {};
     // The title's updates for this module.
     std::vector<TitleUpdateData> updates;

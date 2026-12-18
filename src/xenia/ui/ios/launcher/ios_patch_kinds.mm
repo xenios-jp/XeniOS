@@ -205,7 +205,7 @@ struct ChipGives {
 }
 
 - (BOOL)empty {
-  return !_fillsScreen && !_frameRate && !_highResolution;
+  return !_fillsScreen && !_frameRate && !_highResolution && !_copyDamaged;
 }
 
 + (XeniaPatchChips*)chipsForFiles:(const std::vector<xe::ui::IOSPatchFileSummary>&)files

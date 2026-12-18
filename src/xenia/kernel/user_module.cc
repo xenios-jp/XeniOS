@@ -9,8 +9,6 @@
 
 #include "xenia/kernel/user_module.h"
 
-#include <cstdlib>
-
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
@@ -24,8 +22,7 @@
 #include "xenia/vfs/devices/host_path_entry.h"
 
 #if XE_PLATFORM_APPLE
-#include <fcntl.h>
-#include <unistd.h>
+#include "xenia/base/filesystem_mac.h"
 #endif
 
 DECLARE_bool(dump_xex);
@@ -101,38 +98,12 @@ bool UserModule::is_multi_disc_title() const {
   return false;
 }
 
-// Reads |buffer.size()| bytes at |offset| of a host file past the OS file
-// cache, so data the cache holds wrong isn't handed back again: page-aligned
-// reads with F_NOCACHE go to the file system. False where that isn't possible.
+// Reads the bytes at |offset| of a host file past its file cache, where the
+// host can.
 static bool ReadHostFileUncached(const std::filesystem::path& path,
                                  size_t offset, std::vector<uint8_t>& buffer) {
 #if XE_PLATFORM_APPLE
-  const int fd = open(path.c_str(), O_RDONLY);
-  if (fd < 0) {
-    return false;
-  }
-  fcntl(fd, F_NOCACHE, 1);
-  fcntl(fd, F_RDAHEAD, 0);
-  const size_t page = size_t(getpagesize());
-  const size_t start = offset & ~(page - 1);
-  const size_t span = (offset - start + buffer.size() + page - 1) & ~(page - 1);
-  auto* aligned = static_cast<uint8_t*>(std::aligned_alloc(page, span));
-  size_t done = 0;
-  while (aligned && done < span) {
-    const ssize_t n =
-        pread(fd, aligned + done, span - done, off_t(start + done));
-    if (n <= 0) {
-      break;
-    }
-    done += size_t(n);
-  }
-  close(fd);
-  const bool ok = aligned && done >= offset - start + buffer.size();
-  if (ok) {
-    std::memcpy(buffer.data(), aligned + (offset - start), buffer.size());
-  }
-  std::free(aligned);
-  return ok;
+  return xe::filesystem::ReadFileUncached(path, offset, buffer);
 #else
   return false;
 #endif

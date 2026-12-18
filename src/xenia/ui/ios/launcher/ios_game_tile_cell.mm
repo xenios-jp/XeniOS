@@ -112,7 +112,8 @@ UIView* NewPatchChip(UIColor* color, NSString* text, NSString* symbol) {
   return _patchChips;
 }
 
-// Fill screen, the frame rate a patch unlocks, and HD, in that order; nothing for no patches.
+// Fill screen, the frame rate a patch unlocks, and HD, in that order, or a damaged copy's warning
+// alone; nothing for none.
 - (void)setPatchChips:(XeniaPatchChips*)chips {
   if (chips == _patchChips) {
     return;
@@ -149,6 +150,16 @@ UIView* NewPatchChip(UIColor* color, NSString* text, NSString* symbol) {
   }
   _chipStack.hidden = NO;
   NSMutableArray<NSString*>* spoken = [NSMutableArray array];
+  if (chips.copyDamaged) {
+    [_chipStack addArrangedSubview:NewPatchChip([UIColor systemYellowColor], nil,
+                                                @"exclamationmark.triangle.fill")];
+    [spoken addObject:NSLocalizedString(@"Game file may be damaged",
+                                        @"Library cover chip: the copy's game file doesn't "
+                                        @"match its signature")];
+    // Alone: the copy's patches can't be checked.
+    _chipStack.accessibilityLabel = spoken.firstObject;
+    return;
+  }
   if (chips.fillsScreen) {
     [_chipStack addArrangedSubview:NewPatchChip(XeniaPatchKindColor(XeniaPatchKindScreen), nil,
                                                 @"viewfinder")];

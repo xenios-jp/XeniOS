@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <span>
 #include <string>
 
 #include <sys/stat.h>
@@ -29,6 +30,13 @@ namespace filesystem {
 using LostFileHandler = bool (*)(std::filesystem::path* path, int error,
                                  int attempt);
 void SetLostFileHandler(LostFileHandler handler);
+
+// Reads |buffer.size()| bytes at |offset| of the file past the OS file cache,
+// so data the cache holds wrong isn't handed back again (a file on a network
+// share can map or read with the wrong data): page-aligned reads with
+// F_NOCACHE go to the file system. False if it can't be read whole.
+bool ReadFileUncached(const std::filesystem::path& path, uint64_t offset,
+                      std::span<uint8_t> buffer);
 
 namespace internal {
 // The Apple parts of filesystem_posix.cc.

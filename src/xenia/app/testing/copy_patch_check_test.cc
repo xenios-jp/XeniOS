@@ -286,6 +286,27 @@ TEST_CASE("A copy that can't be read is not checked, never a crash",
   }
 }
 
+TEST_CASE("A copy whose pages don't match its headers is damaged",
+          "[app][patch_check]") {
+  Game game;
+  TempDir patches("xenia-copy-patch-check-damaged-patches");
+  WritePatches(patches.path, game.stock, *HashOf(game.updated));
+  patcher::Patcher patcher(patches.path);
+  auto xex = game.stock.Build();
+  xex.back() ^= 0xFF;
+
+  // As bytes, and as a folder's file, which is read once more past the file
+  // cache: the same bytes, so still damaged. Its title is known.
+  TempDir copy("xenia-copy-patch-check-damaged");
+  WriteFile(copy.path / "default.xex", xex);
+  for (const CopyPatchCheck& check :
+       {CheckExecutablePatches(patcher, "default.xex", xex, {}, nullptr),
+        CheckCopyPatches(patcher, copy.path, {}, nullptr)}) {
+    CHECK(check.failure == app::CopyCheckFailure::kExecutableDamaged);
+    CHECK(check.title_id == kTitleId);
+  }
+}
+
 TEST_CASE("A copy whose default.xex is a launcher is checked by its game",
           "[app][patch_check]") {
   Game game;

@@ -1355,6 +1355,9 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
         [self loadPatches];
       }
       if (patches_.empty()) {
+        if (XeniaGameRowChild* damaged = [self newDamagedCopyChild]) {
+          [children addObject:damaged];
+        }
         [children
             addObject:[self
                           newChild:XeniaGameRowChildKindInfo
@@ -1516,6 +1519,27 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
 
 #pragma mark - A Mac panel's Patches tab
 
+// Over the patches when the copy's game file doesn't match its signature (its patch check); nil
+// otherwise.
+- (XeniaGameRowChild*)newDamagedCopyChild {
+  if (copy_failure_ != "executable_damaged") {
+    return nil;
+  }
+  XeniaGameRowChild* child = [self
+      newChild:XeniaGameRowChildKindInfo
+         title:NSLocalizedString(@"Game file may be damaged",
+                                 @"game page: Patches; the copy's game file doesn't match its "
+                                 @"signature")
+        detail:NSLocalizedString(@"This copy's game file doesn't match its signature, so it may "
+                                 @"be damaged or modified. Its patches can't be checked, and the "
+                                 @"game may not run correctly.",
+                                 @"game page: Patches; under \"Game file may be damaged\"")];
+  child.image = [[UIImage systemImageNamed:@"exclamationmark.triangle.fill"]
+      imageWithTintColor:[UIColor systemYellowColor]
+           renderingMode:UIImageRenderingModeAlwaysOriginal];
+  return child;
+}
+
 // The builds a patch is for, as the file names them ("tu10, tu26"), or nil for every build.
 // The note over the patches while the copy's version isn't known: why, from its patch check's
 // reason (a CopyCheckFailure name; empty while it hasn't been checked).
@@ -1525,8 +1549,7 @@ static NSString* XeniaCopyNotCheckedNote(const std::string& failure) {
                              @"starts.",
                              @"game panel: Patches tab; the game's file is gone");
   }
-  if (failure == "unreadable" || failure == "executable_unreadable" ||
-      failure == "executable_damaged") {
+  if (failure == "unreadable" || failure == "executable_unreadable") {
     return NSLocalizedString(@"Your copy couldn't be read here. Its patches are checked when the "
                              @"game starts.",
                              @"game panel: Patches tab; the game's file couldn't be read");
@@ -1583,7 +1606,9 @@ static NSString* XeniaPatchBuildsText(const xe::ui::IOSPatchEntrySummary& patch)
   const layout_ns::Layout layout =
       XeniaPatchLayoutForFiles(patch_files_, title_update_installed_, nullptr);
   __unsafe_unretained XeniaIOSGameActionsViewController* unsafe_self = self;
-  if (!module_hash_) {
+  if (XeniaGameRowChild* damaged = [self newDamagedCopyChild]) {
+    [sections addObject:@{@"rows" : @[ damaged ]}];
+  } else if (!module_hash_) {
     [sections addObject:@{
       @"rows" : @[ [self newChild:XeniaGameRowChildKindInfo
                             title:XeniaCopyNotCheckedNote(copy_failure_)
