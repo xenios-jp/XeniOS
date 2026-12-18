@@ -3879,19 +3879,21 @@ NSString* JoinedNames(NSArray<NSString*>* names, NSUInteger shown) {
     [row removeFromSuperview];
   }
   const BOOL connected = xe_ios_system_link_online_connected();
-  const NSInteger others = xe_ios_system_link_players_elsewhere();
 
   NSDictionary<NSNumber*, NSNumber*>* counts = xe_ios_system_link_online_playing();
   if (!counts.count) {
     counts = xe_ios_system_link_online_titles();
   }
   NSMutableArray<NSNumber*>* all = [NSMutableArray array];
+  // The players the rows show, so the heading never says nobody is on while they list someone.
+  NSInteger players_listed = 0;
   NSMutableArray<NSNumber*>* mine = [NSMutableArray array];
   for (NSNumber* title_id in counts) {
     if (counts[title_id].integerValue <= 0) {
       continue;
     }
     [all addObject:title_id];
+    players_listed += counts[title_id].integerValue;
     if (_library[title_id]) {
       [mine addObject:title_id];
     }
@@ -3911,17 +3913,18 @@ NSString* JoinedNames(NSArray<NSString*>* names, NSUInteger shown) {
   const BOOL library_only = _filter.selectedSegmentIndex == 0;
   NSArray<NSNumber*>* games = library_only ? mine : all;
 
-  _dot.hidden = !connected || others <= 0;
+  _dot.hidden = !connected || players_listed <= 0;
   if (!connected) {
     _subtitle.text = NSLocalizedString(@"Not connected", @"Public Games: subtitle");
   } else {
     NSString* players =
-        others <= 0 ? NSLocalizedString(@"Nobody else online", @"Public Games: subtitle")
-                    : [NSString localizedStringWithFormat:NSLocalizedString(
-                                                              @"%@ on XeniOS",
-                                                              @"Public Games: subtitle; %@ is "
-                                                              @"\"1,284 players\""),
-                                                          PlayersText(others)];
+        players_listed <= 0
+            ? NSLocalizedString(@"Nobody else online", @"Public Games: subtitle")
+            : [NSString localizedStringWithFormat:NSLocalizedString(
+                                                      @"%@ online",
+                                                      @"Public Games: subtitle; %@ is "
+                                                      @"\"1,284 players\""),
+                                                  PlayersText(players_listed)];
     _subtitle.text =
         all.count == 0 ? players
         : all.count == 1

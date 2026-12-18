@@ -165,7 +165,7 @@
 "%@ of copies Metal left while saving shaders, temporary files older than a day, and files you deleted in the Files app that are still in Recently Deleted. Nothing uses them, and the deleted files can no longer be recovered." = "%@ of copies Metal left while saving shaders, temporary files older than a day, and files you deleted in the Files app that are still in Recently Deleted. Nothing uses them, and the deleted files can no longer be recovered.";
 
 /* Public Games: subtitle; %@ is \"1,284 players\" */
-"%@ on XeniOS" = "%@ on XeniOS";
+"%@ online" = "%@ online";
 
 /* Friends toast: a player who takes friend requests only by code; %@ is their gamertag */
 "%@ only takes requests by friend code." = "%@ only takes requests by friend code.";
