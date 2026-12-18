@@ -109,12 +109,19 @@ class MetalResolveEncoder {
 
  private:
   enum class TileResolveKernel : uint32_t {
+    // Bit copies of one sample, as the dump shader packs them, last of
+    // 8_8_8_8_GAMMA (RGBA16Unorm), 2_10_10_10 (RGB10A2Unorm) and
+    // 2_10_10_10_FLOAT (RGBA16Float) render targets.
     k8888,
     k16_16Float,
     k32Float,
     k16_16_16_16Float,
     k32_32Float,
-    // IsFull64RGBA16OneSample's conversion, not a bit copy.
+    k8888Gamma,
+    kRGB10,
+    kRGB10Float,
+    // The conversions, from kFirstConversion, each for one copy only.
+    // IsFull64RGBA16OneSample's.
     k16_16_16_16,
     // IsFull32RGBA8FourSampleAverage's average, of an 8_8_8_8 or an
     // 8_8_8_8_GAMMA (RGBA16Unorm) render target.
@@ -123,20 +130,15 @@ class MetalResolveEncoder {
     // IsFull32RGB10FourSampleAverage's average, of a 2_10_10_10 render target
     // (RGB10A2Unorm).
     kRGB10Average4,
-    // The bit copies of one-sample 8_8_8_8_GAMMA (RGBA16Unorm) and 2_10_10_10
-    // (RGB10A2Unorm) render targets, as the dump shader packs them.
-    k8888Gamma,
-    kRGB10,
-    // The bit copy of a one-sample 2_10_10_10_FLOAT render target
-    // (RGBA16Float) as the dump shader packs it, and
-    // IsFull32RGB10FloatOneSample's conversion of it into 2_10_10_10.
-    kRGB10Float,
+    // IsFull32RGB10FloatOneSample's, of a 2_10_10_10_FLOAT render target into
+    // 2_10_10_10.
     kRGB10FloatToRGB10,
     // IsFull32RGB10FourSampleAverage's average of a 2_10_10_10_FLOAT render
     // target (RGBA16Float) resolved as 2_10_10_10: each sample's 7e3 bits, as
     // the dump packs them, read as unsigned fractions.
     kRGB10FloatAsRGB10Average4,
     kCount,
+    kFirstConversion = k16_16_16_16,
   };
 
   enum class DirectResolveKind : uint32_t {

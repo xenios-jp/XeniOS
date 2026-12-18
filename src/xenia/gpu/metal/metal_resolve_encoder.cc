@@ -1476,13 +1476,13 @@ const char* const kTileResolveKernelNames[] = {"8888",
                                                "32Float",
                                                "16_16_16_16Float",
                                                "32_32Float",
+                                               "8888Gamma",
+                                               "RGB10",
+                                               "RGB10Float",
                                                "16_16_16_16",
                                                "8888Average4",
                                                "8888GammaAverage4",
                                                "RGB10Average4",
-                                               "8888Gamma",
-                                               "RGB10",
-                                               "RGB10Float",
                                                "RGB10FloatToRGB10",
                                                "RGB10FloatAsRGB10Average4"};
 
@@ -1521,6 +1521,7 @@ MTL::RenderPipelineState* MetalResolveEncoder::GetOrCreateTileResolvePipeline(
     }
     key |= uint64_t(formats[i]) << (10 * i);
   }
+  static_assert(uint32_t(TileResolveKernel::kCount) <= 16);
   key |= uint64_t(color_index) << 40 | uint64_t(kernel) << 42 |
          uint64_t(sample_count) << 46 | uint64_t(refresh_count) << 50;
   auto it = tile_resolve_pipelines_.find(key);
@@ -1623,6 +1624,7 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   const bool four_samples = average_4x || rgb10_4x;
   const bool rgb10f_1x =
       IsFull32RGB10FloatOneSample(copy_shader, copy_shader_constants);
+  const bool converts = rgba16_1x || four_samples || rgb10f_1x;
   switch (copy_shader) {
     case draw_util::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA:
     case draw_util::ResolveCopyShaderIndex::kFast32bpp4xMSAA:
@@ -1630,7 +1632,7 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
     case draw_util::ResolveCopyShaderIndex::kFast64bpp4xMSAA:
       break;
     default:
-      if (!rgba16_1x && !four_samples && !rgb10f_1x) {
+      if (!converts) {
         return "kernel";
       }
       break;
@@ -1743,12 +1745,9 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
     default:
       return "format";
   }
-  if ((rgba16_1x && kernel != TileResolveKernel::k16_16_16_16) ||
-      (average_4x && kernel != TileResolveKernel::k8888Average4 &&
-       kernel != TileResolveKernel::k8888GammaAverage4) ||
-      (rgb10_4x && kernel != TileResolveKernel::kRGB10Average4 &&
-       kernel != TileResolveKernel::kRGB10FloatAsRGB10Average4) ||
-      (rgb10f_1x && kernel != TileResolveKernel::kRGB10FloatToRGB10)) {
+  // Each conversion kernel is chosen above only for its own copy, and a copy
+  // that converts can't be a bit copy.
+  if (converts != (kernel >= TileResolveKernel::kFirstConversion)) {
     return "kernel";
   }
   const bool is_64bpp = rt_key.Is64bpp();
