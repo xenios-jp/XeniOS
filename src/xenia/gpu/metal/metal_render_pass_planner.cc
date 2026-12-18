@@ -2383,17 +2383,20 @@ uint32_t MetalRenderTargetCache::SetClearQuadLoadActions(
   // render area: an attachment that is not loaded may be discarded whole
   // (MTLLoadActionDontCare), and constraining the render target to the
   // rectangle keeps nothing, as the GPU stores the tiles the rectangle
-  // touches with arbitrary data in their pixels outside it.
-  if (covered_width < area_width || covered_height < area_height) {
+  // touches with arbitrary data in their pixels outside it. Rows below it are
+  // left out only of a target that holds no data in them (below).
+  if (covered_width < area_width) {
     return 0;
   }
+  const bool covered_short = covered_height < area_height;
   // Apple GPUs load and store whole tiles. Where the render area ends inside a
   // tile, a DontCare load leaves the tile's samples beyond the area undefined,
   // and the store writes them over what the attachment held there. So the
   // area has to end on tile boundaries, multiples of 32 pixels (the largest
   // tile edge), or at the edges of the attachments, or, for its height, below
   // every row the target of an attachment not loaded owns: no rows below are
-  // ever read from it.
+  // ever read from it. The same holds for the rows of the area below a
+  // rectangle that covers less than all of it.
   const uint64_t pass_width = area_width;
   const uint64_t pass_height = area_height;
   uint64_t attachments_width = 0, attachments_height = 0;
@@ -2430,7 +2433,7 @@ uint32_t MetalRenderTargetCache::SetClearQuadLoadActions(
         attachment->loadAction() != MTL::LoadActionLoad) {
       continue;
     }
-    if (height_in_tile) {
+    if (height_in_tile || covered_short) {
       const MetalRenderTarget* target =
           i ? current_color_targets_[i - 1] : current_depth_target_;
       if (!target || target->texture() != texture) {
@@ -2439,7 +2442,7 @@ uint32_t MetalRenderTargetCache::SetClearQuadLoadActions(
       const RenderTargetKey key = target->key();
       if (uint64_t(GetRenderTargetOwnedHeight(key)) *
               (key.scale_native ? 1u : draw_resolution_scale_y()) >
-          pass_height) {
+          (covered_short ? covered_height : pass_height)) {
         continue;
       }
     }
