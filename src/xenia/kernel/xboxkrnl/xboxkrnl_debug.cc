@@ -1320,7 +1320,8 @@ uint32_t DispatchCodeFetchFault(PPCContext* context, uint32_t address) {
       false, address, "Code fetch fault");
   if (!resume_address) {
     kernel_state()->emulator()->HaltCrashedGuestThread(
-        address, fmt::format("Access Violation: fetch at 0x{:08X}", address));
+        address,
+        fmt::format("the game jumped to 0x{:08X}, which isn't code", address));
   }
   return resume_address;
 }
@@ -1612,8 +1613,9 @@ static void UnwindGuestFrames(PPCContext* ctx, uint32_t target_frame,
   }
   if (failure != X_STATUS_SUCCESS) {
     kernel_state()->emulator()->HaltCrashedGuestThread(
-        control_pc, fmt::format("Unwind to {:08X} at {:08X} failed: {:08X}",
-                                target_frame, target_ip, failure));
+        control_pc,
+        fmt::format("unwinding to {:08X} at {:08X} failed with {:08X}",
+                    target_frame, target_ip, failure));
   }
   PopDispatches(&dispatches, index);
   c.set_gpr(3, return_value);
@@ -1801,11 +1803,11 @@ void RtlRaiseException_entry(pointer_t<X_EXCEPTION_RECORD> record,
     XELOGE("{} at {:08X}: no handler in {} frames continued it", fault, iar,
            searched);
   }
-  std::string crash = fmt::format("Unhandled exception 0x{:08X}", code);
+  std::string crash = fmt::format("nothing handled exception 0x{:08X}", code);
   if (code == kCppExceptionCode) {
     std::string type;
     DescribeCppException(record, &type);
-    crash = fmt::format("Unhandled C++ exception {}", type);
+    crash = fmt::format("nothing caught the C++ exception {}", type);
     const uint32_t sp = static_cast<uint32_t>(context->r[1]);
     XELOGD(
         "Guest backtrace at the throw:{}\nGuest stack at the throw:{}\n"

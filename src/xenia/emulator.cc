@@ -12,6 +12,7 @@
 #include "xenia/emulator.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <thread>
@@ -32,13 +33,16 @@
 #include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/string.h"
+#include "xenia/base/string_buffer.h"
 #include "xenia/base/system.h"
 #include "xenia/base/utf8.h"
 #include "xenia/cpu/backend/code_cache.h"
 #include "xenia/cpu/backend/null_backend.h"
 #include "xenia/cpu/cpu_flags.h"
+#include "xenia/cpu/ppc/ppc_opcode_info.h"
 #include "xenia/cpu/raw_module.h"
 #include "xenia/cpu/thread_state.h"
+#include "xenia/cpu/xex_module.h"
 #include "xenia/gpu/command_processor.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/graphics_system.h"
@@ -2414,48 +2418,141 @@ bool Emulator::ExceptionCallbackThunk(Exception* ex, void* data) {
 }
 
 // The crash dump of a guest thread, with the registers in its context.
-static std::string FormatGuestCrashDump(kernel::XThread* thread,
-                                        std::string_view pc,
-                                        std::string_view fault) {
-  auto context = thread->thread_state()->context();
-  std::string crash_msg;
-  crash_msg.append("==== CRASH DUMP ====\n");
-  // Fiber-backed guest threads have no host thread, so report 0 for the host id
-  // and avoid null-dereferencing thread() inside the crash handler.
-  crash_msg.append(
-      fmt::format("Thread ID (Host: 0x{:08X} / Guest: 0x{:08X})\n",
-                  thread->thread() ? thread->thread()->system_id() : 0,
-                  thread->thread_id()));
-  crash_msg.append(fmt::format("Thread Handle: 0x{:08X}\n", thread->handle()));
-  crash_msg.append(fmt::format("PC: {}\n", pc));
-  // Usually the caller, which a crash in a shared stub needs.
-  crash_msg.append(fmt::format("LR: 0x{:08X}\n", uint32_t(context->lr)));
-  if (!fault.empty()) {
-    crash_msg.append(fmt::format("{}\n", fault));
+// A guest address as "0x825C0A30 (default.xex+0x5C0A30)": module offsets stay
+// put between runs and builds of the emulator.
+static std::string DescribeGuestCode(cpu::Processor* processor,
+                                     uint32_t address) {
+  auto* module = processor->LookupModule(address);
+  auto* xex = dynamic_cast<cpu::XexModule*>(module);
+  if (xex && address >= xex->base_address()) {
+    return fmt::format("0x{:08X} ({}+0x{:X})", address, module->name(),
+                       address - xex->base_address());
   }
-  crash_msg.append("Registers:\n");
-  for (int i = 0; i < 32; i++) {
-    crash_msg.append(fmt::format(" r{:<3} = {:016X}\n", i, context->r[i]));
-  }
-  for (int i = 0; i < 32; i++) {
-    crash_msg.append(fmt::format(" f{:<3} = {:016X} = (double){} = (float){}\n",
-                                 i,
-                                 *reinterpret_cast<uint64_t*>(&context->f[i]),
-                                 context->f[i], *(float*)&context->f[i]));
-  }
-  for (int i = 0; i < 128; i++) {
-    crash_msg.append(
-        fmt::format(" v{:<3} = [0x{:08X}, 0x{:08X}, 0x{:08X}, 0x{:08X}]\n", i,
-                    context->v[i].u32[0], context->v[i].u32[1],
-                    context->v[i].u32[2], context->v[i].u32[3]));
-  }
-  return crash_msg;
+  return module ? fmt::format("0x{:08X} ({})", address, module->name())
+                : fmt::format("0x{:08X}", address);
 }
 
-void Emulator::HaltCrashedGuestThread(uint32_t pc, std::string_view fault) {
+static bool IsGuestWordReadable(Memory* memory, uint32_t address) {
+  auto* heap = memory->LookupHeap(address);
+  uint32_t protect = 0;
+  return address && !(address & 3) && heap &&
+         heap->QueryProtect(address, &protect) &&
+         (protect & kMemoryProtectRead);
+}
+
+// What a guest load or store that faulted did, in plain words.
+static std::string DescribeGuestAccess(Memory* memory, bool is_store,
+                                       uint32_t address) {
+  auto* heap = memory->LookupHeap(address);
+  uint32_t protect = 0;
+  const bool mapped = heap && heap->QueryProtect(address, &protect) && protect;
+  return fmt::format("the game {} memory at 0x{:08X}, which {}{}",
+                     is_store ? "wrote to" : "read", address,
+                     !mapped    ? "isn't mapped"
+                     : is_store ? "is read-only"
+                                : "isn't readable",
+                     address < 0x10000 ? " (a null pointer)" : "");
+}
+
+// The report of a guest thread that crashed at pc (0 if unknown): a sentence
+// saying what happened and where, then the thread's state. Only nonzero
+// floating-point and vector registers are listed.
+static std::string FormatGuestCrashDump(Emulator* emulator,
+                                        kernel::XThread* thread, uint32_t pc,
+                                        std::string_view what) {
+  auto* processor = emulator->processor();
+  auto* memory = emulator->memory();
+  auto* context = thread->thread_state()->context();
+  std::string game = emulator->title_name().empty() ? std::string("The game")
+                                                    : emulator->title_name();
+  if (emulator->title_id()) {
+    game += fmt::format(" ({:08X}", emulator->title_id());
+    auto module = emulator->kernel_state()->GetExecutableModule();
+    const auto* info = module && module->xex_module()
+                           ? module->xex_module()->opt_execution_info()
+                           : nullptr;
+    if (info) {
+      game += fmt::format(", media {:08X}", uint32_t(info->media_id));
+    }
+    if (!emulator->title_version().empty()) {
+      game += ", version " + emulator->title_version();
+    }
+    game += ")";
+  }
+  std::string report =
+      fmt::format("{} crashed: {}, {}.\n\n", game, what,
+                  pc ? "in guest code at " + DescribeGuestCode(processor, pc)
+                     : std::string("in code that maps to no guest address"));
+
+  report += fmt::format("Guest thread {}{}ID 0x{:08X}, handle 0x{:08X}\n",
+                        thread->name(), thread->name().empty() ? "" : ", ",
+                        thread->thread_id(), thread->handle());
+  if (pc) {
+    report += "PC  " + DescribeGuestCode(processor, pc);
+    for (auto* function : processor->FindFunctionsWithAddress(pc)) {
+      report += fmt::format(", in function 0x{:08X}+0x{:X}",
+                            function->address(), pc - function->address());
+      break;
+    }
+    if (IsGuestWordReadable(memory, pc)) {
+      StringBuffer instruction;
+      cpu::ppc::DisasmPPC(
+          pc, xe::load_and_swap<uint32_t>(memory->TranslateVirtual(pc)),
+          &instruction);
+      // The mnemonic comes padded to a column.
+      std::string text = instruction.to_string();
+      if (auto space = text.find(' '); space != std::string::npos) {
+        text.erase(space + 1, text.find_first_not_of(' ', space) - space - 1);
+      }
+      report += ": " + text;
+    }
+    report += "\n";
+  }
+  report += "LR  " + DescribeGuestCode(processor, uint32_t(context->lr)) + "\n";
+  // The back chain: r1 holds the caller's stack pointer, and a function saves
+  // its link register 8 bytes below its caller's frame.
+  report += "Stack:\n";
+  uint32_t sp = uint32_t(context->r[1]);
+  for (int depth = 0; depth < 16 && IsGuestWordReadable(memory, sp); ++depth) {
+    const uint32_t caller =
+        xe::load_and_swap<uint32_t>(memory->TranslateVirtual(sp));
+    if (caller <= sp || !IsGuestWordReadable(memory, caller - 8)) {
+      break;
+    }
+    report +=
+        "  " +
+        DescribeGuestCode(
+            processor,
+            xe::load_and_swap<uint32_t>(memory->TranslateVirtual(caller - 8))) +
+        "\n";
+    sp = caller;
+  }
+  report += "Registers:";
+  for (int i = 0; i < 32; i++) {
+    report +=
+        fmt::format("{}r{:<2} {:016X}", i % 4 ? "  " : "\n ", i, context->r[i]);
+  }
+  report +=
+      fmt::format("\n cr  {:08X}  ctr {:016X}\n", context->cr(), context->ctr);
+  for (int i = 0; i < 32; i++) {
+    if (context->f[i] != 0.0 || std::signbit(context->f[i])) {
+      report += fmt::format(" f{:<2} {} ({:016X})\n", i, context->f[i],
+                            *reinterpret_cast<uint64_t*>(&context->f[i]));
+    }
+  }
+  for (int i = 0; i < 128; i++) {
+    const auto& v = context->v[i];
+    if (v.u32[0] | v.u32[1] | v.u32[2] | v.u32[3]) {
+      report += fmt::format(" v{:<3} {:08X} {:08X} {:08X} {:08X}\n", i,
+                            v.u32[0], v.u32[1], v.u32[2], v.u32[3]);
+    }
+  }
+  return report;
+}
+
+void Emulator::HaltCrashedGuestThread(uint32_t pc, std::string_view what) {
   auto* thread = kernel::XThread::GetCurrentThread();
-  ReportGuestCrash(
-      FormatGuestCrashDump(thread, fmt::format("0x{:08X}", pc), fault));
+  ReportGuestCrash(FormatGuestCrashDump(this, thread, pc, what));
   if (thread->fiber()) {
     HaltCrashedFiberThunk();
   }
@@ -2472,7 +2569,6 @@ struct PendingDataFault {
   uint32_t pc;
   bool is_store;
   uint32_t address;
-  uint64_t host_address;
 };
 static thread_local PendingDataFault pending_data_fault;
 
@@ -2500,9 +2596,8 @@ static thread_local PendingDataFault pending_data_fault;
         fault.pc, resume_address);
   }
   fault.emulator->HaltCrashedGuestThread(
-      fault.pc,
-      fmt::format("Access Violation: {} at 0x{:016X}",
-                  fault.is_store ? "write" : "read", fault.host_address));
+      fault.pc, DescribeGuestAccess(fault.emulator->memory(), fault.is_store,
+                                    fault.address));
 }
 
 bool Emulator::ExceptionCallback(Exception* ex) {
@@ -2627,36 +2722,32 @@ bool Emulator::ExceptionCallback(Exception* ex) {
                           Exception::AccessViolationOperation::kWrite;
     XELOGW("Guest {} at {:08X} faulted at {:08X}, delivering it to the guest",
            is_store ? "store" : "load", pc, uint32_t(fault_offset));
-    pending_data_fault = {this, pc, is_store, uint32_t(fault_offset),
-                          ex->fault_address()};
+    pending_data_fault = {this, pc, is_store, uint32_t(fault_offset)};
     DivertToThunk(ex, &GuestDataFaultThunk);
     return true;
   }
 
-  std::string pc;
-  if (guest_function) {
-    pc = fmt::format("0x{:08X}",
-                     guest_function->MapMachineCodeToGuestAddress(ex->pc()));
-  } else {
-    pc = fmt::format("unavailable (unmapped host JIT address 0x{:016X})",
-                     ex->pc());
-  }
-  std::string fault;
+  const uint32_t pc =
+      guest_function ? guest_function->MapMachineCodeToGuestAddress(ex->pc())
+                     : 0;
+  std::string what;
   if (ex->code() == Exception::Code::kAccessViolation) {
-    const char* op_str = "unknown";
-    if (ex->access_violation_operation() ==
-        Exception::AccessViolationOperation::kRead) {
-      op_str = "read";
-    } else if (ex->access_violation_operation() ==
-               Exception::AccessViolationOperation::kWrite) {
-      op_str = "write";
-    }
-    fault = fmt::format("Access Violation: {} at 0x{:016X}", op_str,
-                        ex->fault_address());
+    const bool is_store = ex->access_violation_operation() ==
+                          Exception::AccessViolationOperation::kWrite;
+    what =
+        fault_offset <= UINT32_MAX
+            ? DescribeGuestAccess(memory(), is_store, uint32_t(fault_offset))
+            : fmt::format("the game's code {} host memory at 0x{:016X}",
+                          is_store ? "wrote to" : "read", ex->fault_address());
   } else if (ex->code() == Exception::Code::kIllegalInstruction) {
-    fault = "Illegal Instruction";
+    what = "the game's code hit an illegal instruction";
+  } else {
+    what = "the game's code raised an exception";
   }
-  ReportGuestCrash(FormatGuestCrashDump(current_thread, pc, fault));
+  if (!guest_function) {
+    what += fmt::format(" (host JIT address 0x{:016X})", ex->pc());
+  }
+  ReportGuestCrash(FormatGuestCrashDump(this, current_thread, pc, what));
 
   // Halt the crashed thread without unwinding the rest of the emulator. Host
   // mode suspends self. Fiber mode diverts the resume PC to a halt thunk, since
