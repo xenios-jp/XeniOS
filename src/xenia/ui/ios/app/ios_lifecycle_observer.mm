@@ -16,6 +16,7 @@
 #include "xenia/ui/ios/app/windowed_app_context_ios.h"
 #import "xenia/ui/ios/shared/ios_background_refresh.h"
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
+#import "xenia/ui/ios/shared/ios_system_link.h"
 
 namespace {
 
@@ -104,9 +105,12 @@ constexpr int64_t kSettleTimeoutNs = 4 * NSEC_PER_SEC;
     return;
   }
   const BOOL visible = [self macAppVisible];
-  XELOGI("Mac lifecycle: {} ({})", visible ? "visible" : "out of sight",
-         notification.name.UTF8String);
-  _context->SetEmulationPaused(Reason::kBackground, !visible);
+  // A game playing System Link with others keeps running out of sight: paused, it stops answering
+  // them, and their games drop it (Halo: Reach while readying a map).
+  const BOOL linked = !visible && xe_ios_system_link_snapshot().others > 0;
+  XELOGI("Mac lifecycle: {} ({}){}", visible ? "visible" : "out of sight",
+         notification.name.UTF8String, linked ? ", kept running for System Link" : "");
+  _context->SetEmulationPaused(Reason::kBackground, !visible && !linked);
 }
 
 - (void)stop {
