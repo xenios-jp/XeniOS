@@ -482,6 +482,7 @@ void MetalPipelineCache::Shutdown() {
   }
   async_pipeline_cache_.clear();
   last_built_pipeline_ = nullptr;
+  last_pipeline_lookup_ = {};
   {
     std::lock_guard<std::mutex> lock(specialized_functions_mutex_);
     for (auto& [key, function] : specialized_functions_) {
@@ -2951,12 +2952,77 @@ uint64_t MetalPipelineCache::PopulatePipelineCompileRequest(
   return request.pipeline_key;
 }
 
+bool MetalPipelineCache::LastPipelineLookupMatches(
+    const Shader::Translation* vertex_translation,
+    const Shader::Translation* pixel_translation, const RegisterFile& regs) {
+  LastPipelineLookup& last = last_pipeline_lookup_;
+  const MetalCommandProcessor& cp = command_processor_;
+  const auto& formats = cp.current_render_pass_pipeline_formats_;
+  auto same_formats = [&]() {
+    return std::equal(std::begin(formats.color), std::end(formats.color),
+                      std::begin(last.formats.color)) &&
+           formats.depth == last.formats.depth &&
+           formats.stencil == last.formats.stencil &&
+           formats.sample_count == last.formats.sample_count;
+  };
+  // Everything PopulatePipelineCompileRequest reads, other than the
+  // translations, is the register file, the attachment formats of the open
+  // pass, the draw's exactness flags and the shader storage.
+  if (!last.pipeline || vertex_translation != last.vertex_translation ||
+      pixel_translation != last.pixel_translation ||
+      &regs != cp.register_file_ || !cp.current_render_pass_descriptor_ ||
+      cp.state_register_changes_ != last.state_register_changes ||
+      !same_formats() || storage_writer_.is_active() != last.storage_active ||
+      (last.storage_active &&
+       storage_writer_.storage_index() != last.storage_index)) {
+    return false;
+  }
+  // A lookup with proven exactness flags takes another route; such a lookup is
+  // never kept.
+  if (vertex_translation &&
+      draw_exact_shader_ == &vertex_translation->shader() &&
+      draw_exact_key_flags_) {
+    return false;
+  }
+  if (cp.float_constant_writes_ != last.float_constant_writes) {
+    // Of the float constants, the pipeline only depends on which of those the
+    // shaders use are not finite.
+    if (spirv_translator_features_.optimize_finite_multiplication) {
+      uint32_t vertex_state[2] = {};
+      uint32_t pixel_state[2] = {};
+      if (last.vertex_fetch_states_specialized) {
+        GetFiniteMultiplyState(vertex_translation, regs, vertex_state);
+        vertex_state[1] &= 1;
+      }
+      if (last.fragment_fetch_states_specialized) {
+        GetFiniteMultiplyState(pixel_translation, regs, pixel_state);
+      }
+      if (std::memcmp(vertex_state, last.vertex_finite_multiply_state,
+                      sizeof(vertex_state)) ||
+          std::memcmp(pixel_state, last.pixel_finite_multiply_state,
+                      sizeof(pixel_state))) {
+        return false;
+      }
+    }
+    last.float_constant_writes = cp.float_constant_writes_;
+  }
+  return true;
+}
+
 MTL::RenderPipelineState* MetalPipelineCache::GetOrCreatePipelineState(
     const Shader::Translation* vertex_translation,
     const Shader::Translation* pixel_translation, const RegisterFile& regs,
     PipelineCompileStatus* compile_status_out) {
   if (compile_status_out) {
     *compile_status_out = PipelineCompileStatus::kFailed;
+  }
+  // Same inputs as the last lookup that found a built pipeline: the same
+  // description, the same key, and the pipeline is still built.
+  if (LastPipelineLookupMatches(vertex_translation, pixel_translation, regs)) {
+    if (compile_status_out) {
+      *compile_status_out = PipelineCompileStatus::kReady;
+    }
+    return last_pipeline_lookup_.pipeline;
   }
   if (!IsHostShaderReady(vertex_translation)) {
     XELOGE("Metal: no valid vertex shader function");
@@ -3079,10 +3145,41 @@ MTL::RenderPipelineState* MetalPipelineCache::GetOrCreatePipelineState(
   }
   // A pipeline with no pixel shader is quick to link and is what a placeholder
   // draw waits on, so it is built here rather than queued.
-  auto* result = AcquirePipelineState(request, pixel_translation != nullptr,
-                                      compile_status_out);
+  PipelineCompileStatus status = PipelineCompileStatus::kFailed;
+  auto* result =
+      AcquirePipelineState(request, pixel_translation != nullptr, &status);
+  if (compile_status_out) {
+    *compile_status_out = status;
+  }
   if (exact_depth_function) {
     exact_depth_function->release();
+  } else if (result && status == PipelineCompileStatus::kReady &&
+             command_processor_.current_render_pass_descriptor_ &&
+             &regs == command_processor_.register_file_ &&
+             !(request.description.vertex_finite_multiply_state[1] &
+               ~UINT32_C(1)) &&
+             !(vertex_translation &&
+               draw_exact_shader_ == &vertex_translation->shader() &&
+               draw_exact_key_flags_)) {
+    LastPipelineLookup& last = last_pipeline_lookup_;
+    last.vertex_translation = vertex_translation;
+    last.pixel_translation = pixel_translation;
+    last.state_register_changes = command_processor_.state_register_changes_;
+    last.float_constant_writes = command_processor_.float_constant_writes_;
+    last.formats = command_processor_.current_render_pass_pipeline_formats_;
+    std::memcpy(last.vertex_finite_multiply_state,
+                request.description.vertex_finite_multiply_state,
+                sizeof(last.vertex_finite_multiply_state));
+    std::memcpy(last.pixel_finite_multiply_state,
+                request.description.pixel_finite_multiply_state,
+                sizeof(last.pixel_finite_multiply_state));
+    last.vertex_fetch_states_specialized =
+        request.vertex_fetch_states_specialized;
+    last.fragment_fetch_states_specialized =
+        request.fragment_fetch_states_specialized;
+    last.storage_active = storage_writer_.is_active();
+    last.storage_index = storage_writer_.storage_index();
+    last.pipeline = result;
   }
   return result;
 }

@@ -4771,6 +4771,24 @@ MetalCommandProcessor::ClassifyRegisterRange(uint32_t start_index,
   return RegisterRangeClass::kOrdinary;
 }
 
+namespace {
+// Registers that change from draw to draw without changing the draw's
+// pipeline: the index range and offset (the draw's own analysis reads them,
+// and the pipeline lookup compares what it made of them), and the event,
+// coherency, scratch and fetch flush registers.
+bool IsPerDrawRegister(uint32_t index) {
+  return (index >= XE_GPU_REG_VGT_MAX_VTX_INDX &&
+          index <= XE_GPU_REG_VGT_INDX_OFFSET) ||
+         (index >= XE_GPU_REG_COHER_DEST_BASE_0 &&
+          index <= XE_GPU_REG_COHER_DEST_BASE_7) ||
+         (index >= XE_GPU_REG_COHER_SIZE_HOST &&
+          index <= XE_GPU_REG_COHER_STATUS_HOST) ||
+         (index >= XE_GPU_REG_SCRATCH_REG0 &&
+          index <= XE_GPU_REG_SCRATCH_REG7) ||
+         index >= XE_GPU_REG_SHADER_CONSTANT_FLUSH_FETCH_0;
+}
+}  // namespace
+
 void MetalCommandProcessor::WriteRegistersFromMem(uint32_t start_index,
                                                   uint32_t* base,
                                                   uint32_t num_registers) {
@@ -4815,6 +4833,18 @@ void MetalCommandProcessor::WriteRegisterRangeFromMem(
     uint32_t num_registers) {
   if (!num_registers) {
     return;
+  }
+  if (range_class == RegisterRangeClass::kFloatConstants) {
+    ++float_constant_writes_;
+  } else {
+    for (uint32_t i = 0; i < num_registers; ++i) {
+      if (register_file_->values[start_index + i] !=
+              xe::load_and_swap<uint32_t>(base + i) &&
+          !IsPerDrawRegister(start_index + i)) {
+        ++state_register_changes_;
+        break;
+      }
+    }
   }
   xe::copy_and_swap_32_unaligned(&register_file_->values[start_index], base,
                                  num_registers);
@@ -4881,6 +4911,14 @@ void MetalCommandProcessor::WriteRegisterRangeFromMem(
 }
 
 void MetalCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
+  if (index >= XE_GPU_REG_SHADER_CONSTANT_000_X &&
+      index <= XE_GPU_REG_SHADER_CONSTANT_511_W) {
+    ++float_constant_writes_;
+  } else if (index < RegisterFile::kRegisterCount &&
+             register_file_->values[index] != value &&
+             !IsPerDrawRegister(index)) {
+    ++state_register_changes_;
+  }
   CommandProcessor::WriteRegister(index, value);
 
   if (index >= XE_GPU_REG_SHADER_CONSTANT_000_X &&

@@ -599,6 +599,28 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
     last_built_pipeline_ = pipeline;
   }
   MTL::Library* exact_float_depth_bias_library_ = nullptr;
+
+  // The last GetOrCreatePipelineState that found a built pipeline through the
+  // plain lookup, with an open pass, and what it was made of. Command thread
+  // only.
+  struct LastPipelineLookup {
+    const Shader::Translation* vertex_translation;
+    const Shader::Translation* pixel_translation;
+    uint64_t state_register_changes;
+    uint64_t float_constant_writes;
+    MetalCommandProcessor::RenderPassPipelineFormats formats;
+    uint32_t vertex_finite_multiply_state[2];
+    uint32_t pixel_finite_multiply_state[2];
+    bool vertex_fetch_states_specialized;
+    bool fragment_fetch_states_specialized;
+    bool storage_active;
+    uint32_t storage_index;
+    MTL::RenderPipelineState* pipeline;
+  };
+  LastPipelineLookup last_pipeline_lookup_ = {};
+  bool LastPipelineLookupMatches(const Shader::Translation* vertex_translation,
+                                 const Shader::Translation* pixel_translation,
+                                 const RegisterFile& regs);
 };
 
 }  // namespace metal

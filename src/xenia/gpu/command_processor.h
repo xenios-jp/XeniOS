@@ -371,6 +371,9 @@ class CommandProcessor {
   void HandleSpecialRegisterWrite(uint32_t index, uint32_t value);
 
   virtual void WriteRegister(uint32_t index, uint32_t value);
+  // After register values were replaced without WriteRegister (a trace's
+  // register snapshot restored without callbacks).
+  virtual void OnRegistersReplaced() {}
 
   // mem has big-endian register values
   XE_FORCEINLINE

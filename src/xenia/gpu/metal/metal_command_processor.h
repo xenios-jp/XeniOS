@@ -492,6 +492,10 @@ class MetalCommandProcessor : public CommandProcessor,
   // ApplyViewportAndScissor.
   void DrawStripMergeBands(const std::function<void()>& draw);
   void WriteRegister(uint32_t index, uint32_t value) override;
+  void OnRegistersReplaced() override {
+    ++state_register_changes_;
+    ++float_constant_writes_;
+  }
   void WriteRegistersFromMem(uint32_t start_index, uint32_t* base,
                              uint32_t num_registers) override;
   void WriteRegisterRangeFromRing(xe::RingBuffer* ring, uint32_t base,
@@ -968,6 +972,12 @@ class MetalCommandProcessor : public CommandProcessor,
   // D3D12-style SPIRV constant cache state.
   std::array<uint64_t, 4> msl_current_float_constant_map_vertex_{};
   std::array<uint64_t, 4> msl_current_float_constant_map_pixel_{};
+  // Counts the writes that may change what MetalPipelineCache picks for a draw,
+  // which reuses its last lookup while neither count moves: changed values of
+  // the registers other than the float constants and the per-draw ones
+  // (StateRegisterChanged), and writes of float constants, whatever the value.
+  uint64_t state_register_changes_ = 0;
+  uint64_t float_constant_writes_ = 0;
   bool msl_float_constants_dirty_vertex_ = true;
   bool msl_float_constants_dirty_pixel_ = true;
   bool msl_bool_loop_constants_dirty_ = true;
