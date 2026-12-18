@@ -221,12 +221,13 @@ class MetalTextureCache : public TextureCache {
   // Other interpretations may join only with matching write format, size,
   // conversion and offset; unmatched textures retain the normal reload. A
   // depth refresh also takes raw 32bpb interpretations of matching size and
-  // offset, after the depth ones.
+  // offset, after the depth ones. The rectangle starts at offset_x, offset_y
+  // from base_address.
   void PrepareDirectResolveTextureRefresh(
       xenos::ColorFormat dest_format, uint32_t address, uint32_t length,
-      uint32_t base_address, uint32_t width, uint32_t height, uint32_t pitch,
-      xenos::Endian endianness, bool depth,
-      ResolveTextureRefreshTarget& target_out);
+      uint32_t base_address, uint32_t offset_x, uint32_t offset_y,
+      uint32_t width, uint32_t height, uint32_t pitch, xenos::Endian endianness,
+      bool depth, ResolveTextureRefreshTarget& target_out);
   void PublishDirectResolveTextureRefresh(
       const ResolveTextureRefreshTarget& target);
 

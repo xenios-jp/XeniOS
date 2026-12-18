@@ -2712,12 +2712,12 @@ bool MetalRenderTargetCache::TryResolveDirectly(
        command_processor_.primitive_fragment_helpers_enabled()) &&
       (!dest_info.copy_dest_exp_bias || refresh_exp_bias) &&
       uint32_t(dest_info.copy_dest_endian) <=
-          uint32_t(xenos::Endian::k16in32) &&
-      !dest_coordinates.offset_x_div_8 && !dest_coordinates.offset_y_div_8) {
+          uint32_t(xenos::Endian::k16in32)) {
     texture_cache->PrepareDirectResolveTextureRefresh(
         dest_info.copy_dest_format, resolve_info.copy_dest_extent_start,
         resolve_info.copy_dest_extent_length, resolve_info.copy_dest_base,
-        resolve_width, resolve_height,
+        dest_coordinates.offset_x_div_8 * 8,
+        dest_coordinates.offset_y_div_8 * 8, resolve_width, resolve_height,
         dest_coordinates.pitch_aligned_div_32 << 5,
         xenos::Endian(dest_info.copy_dest_endian), is_depth, refresh_target);
   }
@@ -2778,6 +2778,10 @@ bool MetalRenderTargetCache::TryResolveDirectly(
     }
   }
   if (!resolved_directly) {
+    // The compute resolve places refreshed texels in 32-column steps.
+    if (refresh_target.destinations[0].offset_x & 31) {
+      refresh_target = {};
+    }
     resolved_directly = resolve_encoder_.DirectResolveRenderTargets(
         resolve_info, copy_shader, copy_constants, dump_base,
         dump_row_length_used, dump_rows, dump_pitch, group_count_x,

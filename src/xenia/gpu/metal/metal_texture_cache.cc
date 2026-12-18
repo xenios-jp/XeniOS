@@ -588,14 +588,15 @@ bool ResolveRefreshCoverUnion(uint32_t ax0, uint32_t ay0, uint32_t ax1,
 
 void MetalTextureCache::PrepareDirectResolveTextureRefresh(
     xenos::ColorFormat dest_format, uint32_t address, uint32_t length,
-    uint32_t base_address, uint32_t width, uint32_t height, uint32_t pitch,
-    xenos::Endian endianness, bool depth,
-    ResolveTextureRefreshTarget& target_out) {
+    uint32_t base_address, uint32_t dest_offset_x, uint32_t dest_offset_y,
+    uint32_t width, uint32_t height, uint32_t pitch, xenos::Endian endianness,
+    bool depth, ResolveTextureRefreshTarget& target_out) {
   target_out = {};
   const auto& primary = target_out.destinations[0];
   const xenos::TextureFormat format = ColorFormatToTextureFormat(dest_format);
-  if (IsDrawResolutionScaled() || !length || address != base_address ||
-      !width || !height || !pitch) {
+  if (IsDrawResolutionScaled() || !length || address < base_address ||
+      (address != base_address && !dest_offset_x && !dest_offset_y) || !width ||
+      !height || !pitch) {
     return;
   }
 
@@ -644,7 +645,8 @@ void MetalTextureCache::PrepareDirectResolveTextureRefresh(
     const uint32_t texture_length =
         xe::align(texture->GetGuestBaseSize(), UINT32_C(16));
     ResolveTextureRefreshTarget::Alias current;
-    if (texture_base != base_address || width != aligned_width ||
+    if (texture_base != base_address || dest_offset_x || dest_offset_y ||
+        width != aligned_width ||
         xe::align(key.GetHeight(), uint32_t(8)) != height ||
         texture_length != length) {
       // The tiled layout stores whole 32x32 tiles one after another, row by
@@ -659,11 +661,12 @@ void MetalTextureCache::PrepareDirectResolveTextureRefresh(
       if (!row_bytes || (pitch & 31) || delta % tile_bytes) {
         continue;
       }
-      const uint64_t offset_x = delta / tile_bytes % (pitch >> 5) * 32;
-      const uint64_t offset_y = delta / (row_bytes * 32) * 32;
+      const uint64_t offset_x =
+          delta / tile_bytes % (pitch >> 5) * 32 + dest_offset_x;
+      const uint64_t offset_y = delta / (row_bytes * 32) * 32 + dest_offset_y;
       if (offset_y > UINT16_MAX || offset_x + width > aligned_width ||
           offset_y + height > key.GetHeight() ||
-          delta + length > texture_length) {
+          address - texture_base + uint64_t(length) > texture_length) {
         continue;
       }
       current.partial = true;
