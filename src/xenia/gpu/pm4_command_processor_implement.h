@@ -908,6 +908,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_XE_SWAP(uint32_t packet,
   COMMAND_PROCESSOR::ThrottlePresentation();
   COMMAND_PROCESSOR::IssueScalerSwap();
   swap_representable_ = true;
+  graphics_system_->NoteSwapSize(frontbuffer_width, frontbuffer_height);
   graphics_system_->OnGuestSwap();
   strip_merge_.OnSwap();
 

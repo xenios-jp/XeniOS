@@ -189,6 +189,16 @@ class GraphicsSystem {
   }
   // The command processor reached a swap; in the same order.
   void NoteSwapProcessed() { ++swaps_processed_; }
+  // The size of the frame the title swapped last, as drawn: what the app shows
+  // as the picture's size.
+  void NoteSwapSize(uint32_t width, uint32_t height) {
+    swap_size_.store(width << 16 | (height & 0xFFFF),
+                     std::memory_order_relaxed);
+  }
+  std::pair<uint32_t, uint32_t> GetSwapSize() const {
+    const uint32_t size = swap_size_.load(std::memory_order_relaxed);
+    return {size >> 16, size & 0xFFFF};
+  }
   // Whether the frame being swapped is to be shown (command processor, after
   // NoteSwapProcessed, and after GetScaledAspectRatio for the same frame, so
   // that no old frame gets the new ratio). Not shown after the screen-fill
@@ -297,6 +307,7 @@ class GraphicsSystem {
 
   std::atomic<uint64_t> frame_rate_last_swap_ticks_{0};
   std::atomic<float> frame_rate_frames_per_second_{0.0f};
+  std::atomic<uint32_t> swap_size_{0};
 
   std::unique_ptr<ui::Presenter> presenter_;
 
