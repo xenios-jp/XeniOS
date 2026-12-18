@@ -215,6 +215,14 @@ double g_low_power_seconds = 0;
 // guest as fast as it goes, so its frame pacing is read apart.
 double g_capped_seconds = 0;
 double g_uncapped_seconds = 0;
+// Time at each frame rate limit: the setting can change during play.
+struct LimitSeconds {
+  uint32_t limit;
+  double seconds;
+};
+constexpr size_t kMaxLimits = 4;
+LimitSeconds g_limit_seconds[kMaxLimits];
+size_t g_limit_count = 0;
 uint64_t g_peak_footprint = 0;
 uint64_t g_min_available = UINT64_MAX;
 uint32_t g_memory_warnings = 0;
@@ -446,7 +454,25 @@ NSMutableDictionary* RecordLocked(NSString* end) {
   record[@"guestRefreshCap"] = g_capped_seconds > 0 && g_uncapped_seconds > 0
                                    ? @"mixed"
                                    : (capped ? @"capped" : @"uncapped");
-  record[@"framerateLimit"] = @(cvars::framerate_limit);
+  // The limit most of the session ran at, and the seconds at each when it
+  // changed.
+  uint32_t framerate_limit = cvars::framerate_limit;
+  double framerate_limit_seconds = 0;
+  for (size_t i = 0; i < g_limit_count; ++i) {
+    if (g_limit_seconds[i].seconds > framerate_limit_seconds) {
+      framerate_limit = g_limit_seconds[i].limit;
+      framerate_limit_seconds = g_limit_seconds[i].seconds;
+    }
+  }
+  record[@"framerateLimit"] = @(framerate_limit);
+  if (g_limit_count > 1) {
+    NSMutableDictionary* limit_seconds = [NSMutableDictionary dictionary];
+    for (size_t i = 0; i < g_limit_count; ++i) {
+      limit_seconds[[@(g_limit_seconds[i].limit) stringValue]] =
+          @(lround(g_limit_seconds[i].seconds));
+    }
+    record[@"framerateLimitS"] = limit_seconds;
+  }
   record[@"peakFootprintMB"] = @(g_peak_footprint >> 20);
   if (g_min_available != UINT64_MAX) {
     record[@"minAvailableMB"] = @(g_min_available >> 20);
@@ -497,6 +523,20 @@ void SampleLocked(bool checkpoint) {
     g_low_power_seconds += seconds;
   }
   (IsGuestDisplayRefreshCapped() ? g_capped_seconds : g_uncapped_seconds) += seconds;
+  // Limits past kMaxLimits count towards the last one kept.
+  const uint32_t limit = cvars::framerate_limit;
+  size_t limit_index = 0;
+  while (limit_index < g_limit_count && g_limit_seconds[limit_index].limit != limit) {
+    ++limit_index;
+  }
+  if (limit_index == g_limit_count) {
+    if (g_limit_count < kMaxLimits) {
+      g_limit_seconds[g_limit_count++] = {limit, 0};
+    } else {
+      limit_index = kMaxLimits - 1;
+    }
+  }
+  g_limit_seconds[limit_index].seconds += seconds;
   const Footprint footprint = ReadFootprint();
   g_peak_footprint = std::max(g_peak_footprint, footprint.current);
   // Once this session has set the process's peak, the kernel's figure also
@@ -570,6 +610,7 @@ void xe_ios_session_stats_begin(void) {
     g_low_power_seconds = 0;
     g_capped_seconds = 0;
     g_uncapped_seconds = 0;
+    g_limit_count = 0;
     g_peak_footprint = 0;
     g_min_available = UINT64_MAX;
     g_memory_warnings = 0;
