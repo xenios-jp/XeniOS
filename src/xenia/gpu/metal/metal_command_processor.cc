@@ -5563,6 +5563,7 @@ void MetalCommandProcessor::BeginCommandBuffer() {
     EndRenderEncoder();
   }
 
+  uint32_t clear_quad_dontcare_mask = 0;
   if (!current_render_encoder_) {
     if (texture_cache_) {
       texture_cache_->LoadPassSplittingTexturesBeforePass();
@@ -5573,8 +5574,8 @@ void MetalCommandProcessor::BeginCommandBuffer() {
           [this]() { return GetDrawVertexBottom(); });
     }
     // A clear quad beginning the pass may overwrite all it would load.
-    const uint32_t clear_quad_dontcare_mask =
-        render_target_cache_
+    clear_quad_dontcare_mask =
+        render_target_cache_ && !clear_quad_pass_retry_
             ? render_target_cache_->SetClearQuadLoadActions(pass_descriptor)
             : 0;
     EndSharedComputeEncoder();
@@ -5689,8 +5690,8 @@ void MetalCommandProcessor::BeginCommandBuffer() {
     InvalidateRenderEncoderStateAfterDrawPassTransfers(mutations);
     if (!transfers_encoded) {
       // Preflight passed, so this is a resource failure part way in. Drop the
-      // pass and run the queue standalone: every attachment loaded DontCare is
-      // one the transfers rewrite in full, so the flush restores it.
+      // pass and run the queue standalone, which rewrites the transfer
+      // destinations in full.
       static bool draw_pass_transfer_encode_failed_logged = false;
       if (!draw_pass_transfer_encode_failed_logged) {
         draw_pass_transfer_encode_failed_logged = true;
@@ -5703,6 +5704,14 @@ void MetalCommandProcessor::BeginCommandBuffer() {
         XELOGE(
             "BeginCommandBuffer: failed to perform the queued render target "
             "ownership transfers");
+      }
+      // The dropped pass stored a clear quad's attachments unloaded. The quad
+      // covers all of them, so it still has to be drawn, in a pass that loads
+      // every attachment.
+      if (clear_quad_dontcare_mask) {
+        clear_quad_pass_retry_ = true;
+        BeginCommandBuffer();
+        clear_quad_pass_retry_ = false;
       }
       return;
     }

@@ -703,6 +703,9 @@ class MetalCommandProcessor : public CommandProcessor,
   // A descriptor's attachments are set only while it is built.
   bool current_render_pass_has_depth_ = false;
   bool current_render_pass_has_stencil_ = false;
+  // Set while BeginCommandBuffer begins a pass again for a clear quad whose
+  // first pass was dropped; that pass loads every attachment.
+  bool clear_quad_pass_retry_ = false;
   // The clear depth and visibility buffer BeginCommandBuffer last set on a
   // pass descriptor; nothing else sets them on the descriptors it uses after
   // they're built, so an equal value needs no call.

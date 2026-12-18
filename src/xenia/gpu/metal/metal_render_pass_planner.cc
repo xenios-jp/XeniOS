@@ -2311,13 +2311,19 @@ std::array<uint32_t, 9> MetalRenderTargetCache::GetQuadHoldState(
 uint32_t MetalRenderTargetCache::SetClearQuadLoadActions(
     MTL::RenderPassDescriptor* pass_descriptor) {
   const uint32_t written_mask = clear_quad_written_mask_;
-  // Queued transfers encoded into the pass may fail and drop it before the
-  // quad is drawn, unless they are held until after the quad
-  // (HoldDrawPassTransfersForQuad).
   if (!clear_quad_pass_begin_ || !written_mask || !pass_descriptor ||
-      pass_descriptor != cached_render_pass_descriptor_ ||
-      (HasPendingDrawPassTransfers() &&
-       (quad_hold_slot_ == UINT32_MAX || !quad_hold_candidate_valid_))) {
+      pass_descriptor != cached_render_pass_descriptor_) {
+    return 0;
+  }
+  // Queued transfers are encoded into the pass ahead of the quad, unless they
+  // are held until after it (HoldDrawPassTransfersForQuad). Encoded ahead,
+  // they must be ready to encode (their pipelines created); if they still fail
+  // part way in, the command processor ends the pass and begins another for
+  // the quad, which then overwrites what the dropped pass left unloaded.
+  if (HasPendingDrawPassTransfers() &&
+      (quad_hold_slot_ == UINT32_MAX
+           ? !PreflightPendingDrawPassTransfers(pass_descriptor)
+           : !quad_hold_candidate_valid_)) {
     return 0;
   }
   const Transfer::Rectangle& rectangle = clear_quad_rectangle_;
