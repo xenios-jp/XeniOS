@@ -229,6 +229,8 @@ target_sources(xenia-ui-ios PRIVATE
   shared/ios_host_capabilities.mm
   shared/ios_idle_timer.h
   shared/ios_idle_timer.mm
+  shared/ios_marquee_view.h
+  shared/ios_marquee_view.mm
   shared/ios_resource_pressure.h
   shared/ios_resource_pressure.mm
   shared/ios_session_stats.h

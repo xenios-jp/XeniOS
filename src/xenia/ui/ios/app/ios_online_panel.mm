@@ -20,6 +20,7 @@
 #import "xenia/ui/ios/shared/ios_alert_actions.h"
 #import "xenia/ui/ios/shared/ios_art_wash.h"
 #import "xenia/ui/ios/shared/ios_live_social_bridge.h"
+#import "xenia/ui/ios/shared/ios_marquee_view.h"
 #import "xenia/ui/ios/shared/ios_party_voice.h"
 #import "xenia/ui/ios/shared/ios_glass_card.h"
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
@@ -242,8 +243,9 @@ UIView* Row(UIView* leading, NSString* name, NSString* detail, BOOL leader,
             NSArray<UIView*>* accessories, void (^tapped)(void)) {
   UILabel* name_label =
       NewLabel(name, UIFontTextStyleBody, 16.0, UIFontWeightMedium, [XeniaTheme textPrimary]);
-  name_label.lineBreakMode = NSLineBreakByTruncatingTail;
-  NSMutableArray<UIView*>* text = [NSMutableArray arrayWithObject:name_label];
+  // A name too long for the row scrolls rather than ending in "...".
+  XeniaMarqueeView* name_view = [[[XeniaMarqueeView alloc] initWithLabel:name_label] autorelease];
+  NSMutableArray<UIView*>* text = [NSMutableArray arrayWithObject:name_view];
   if (detail.length) {
     UILabel* detail_label = NewLabel(detail, UIFontTextStyleFootnote, 13.0, UIFontWeightRegular,
                                      [XeniaTheme textSecondary]);
