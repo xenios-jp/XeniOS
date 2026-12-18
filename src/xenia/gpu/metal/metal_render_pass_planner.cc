@@ -518,11 +518,36 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
   // is at least 1/8 of a pixel inside it, so a pixel whose edges are within
   // 1/16 of the box still has all of its samples in it.
   const float box_margin = through_viewport ? 1.0f / 16.0f : 0.0f;
-  const float box_left =
-      std::max(std::ceil(x_lo + offset_x - box_margin), 0.0f);
-  const float box_top = std::max(std::ceil(y_lo + offset_y - box_margin), 0.0f);
-  const float box_right = std::floor(x_hi + offset_x + box_margin);
-  const float box_bottom = std::floor(y_hi + offset_y + box_margin);
+  float box_left = std::max(std::ceil(x_lo + offset_x - box_margin), 0.0f);
+  float box_top = std::max(std::ceil(y_lo + offset_y - box_margin), 0.0f);
+  float box_right = std::floor(x_hi + offset_x + box_margin);
+  float box_bottom = std::floor(y_hi + offset_y + box_margin);
+  // With one sample, at the pixel center, a pixel is drawn when its center is
+  // inside the quad, or on its left or top edge (the top-left rule), which
+  // takes in the first row and column of a quad offset by half a pixel. The
+  // rasterizer snaps the corners to a subpixel grid finer than 1/256 of a
+  // pixel, and 1/4096 off a center, which the float rounding stays within,
+  // still snaps onto it.
+  const uint32_t box_written_mask = slot == 0 ? uint32_t(1) : written_slots;
+  bool single_sample = draw_resolution_scale_x() == 1 &&
+                       draw_resolution_scale_y() == 1 && box_written_mask;
+  for (uint32_t i = 0; i <= xenos::kMaxColorRenderTargets; ++i) {
+    if (box_written_mask & (uint32_t(1) << i)) {
+      single_sample &=
+          render_targets[i]->key().msaa_samples == xenos::MsaaSamples::k1X;
+    }
+  }
+  if (single_sample) {
+    constexpr float kOnEdge = 1.0f / 4096.0f, kInside = 1.0f / 256.0f;
+    box_left = std::min(
+        box_left, std::max(std::ceil(x_lo + offset_x - 0.5f - kOnEdge), 0.0f));
+    box_top = std::min(
+        box_top, std::max(std::ceil(y_lo + offset_y - 0.5f - kOnEdge), 0.0f));
+    box_right = std::max(box_right,
+                         std::floor(x_hi + offset_x - 0.5f - kInside) + 1.0f);
+    box_bottom = std::max(box_bottom,
+                          std::floor(y_hi + offset_y - 0.5f - kInside) + 1.0f);
+  }
   int64_t left = std::max(int64_t(box_left), int64_t(scissor.offset[0]));
   int64_t top = std::max(int64_t(box_top), int64_t(scissor.offset[1]));
   int64_t right = std::min(int64_t(box_right), int64_t(scissor.offset[0]) +
