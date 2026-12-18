@@ -526,10 +526,13 @@ bool MetalTextureCache::ShouldUploadViaBlit() const {
 }
 
 bool MetalTextureCache::IsResolveRefreshKey(const TextureKey& key) const {
+  // A single level stored outside the packed mip tail has the same layout
+  // with or without packed mips.
   if (key.dimension != xenos::DataDimension::k2DOrStacked ||
-      key.GetDepthOrArraySize() != 1 || !key.tiled || key.packed_mips ||
-      key.mip_page || key.mip_max_level || key.signed_separate ||
-      key.scaled_resolve) {
+      key.GetDepthOrArraySize() != 1 || !key.tiled || key.mip_page ||
+      key.mip_max_level || key.signed_separate || key.scaled_resolve ||
+      (key.packed_mips &&
+       !texture_util::GetPackedMipLevel(key.GetWidth(), key.GetHeight()))) {
     return false;
   }
   // The resolve writes its texels as raw dwords, so only loaders that copy
