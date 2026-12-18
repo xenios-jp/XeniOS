@@ -118,16 +118,29 @@ std::vector<uint32_t> FindPattern(const PatchImage& image,
   if (!n || n > image.size) {
     return matches;
   }
-  // memchr for the first byte (always fixed), then compare the rest.
-  const uint8_t* p = image.data;
-  const uint8_t* const last = image.data + (image.size - n);
-  while (p <= last) {
-    p = static_cast<const uint8_t*>(
-        std::memchr(p, bytes[0], size_t(last - p) + 1));
-    if (!p) {
+  // memchr for a fixed byte that is rare in PowerPC code, then compare the
+  // rest. Opcode, register and zero bytes are in most words, so searching for
+  // one of them stops at nearly every word.
+  static constexpr uint8_t kCommon[] = {
+      0x00, 0x7C, 0x38, 0x4E, 0x80, 0x60, 0x48, 0x4B, 0x39, 0x3D, 0x81, 0x91,
+      0x90, 0x41, 0x40, 0x2C, 0x7D, 0x7F, 0xFF, 0x94, 0x21, 0x20, 0x01};
+  size_t anchor = 0;
+  for (size_t i = 0; i < n; ++i) {
+    if (mask[i] == 0xFF && !std::ranges::count(kCommon, bytes[i])) {
+      anchor = i;
       break;
     }
-    size_t i = 1;
+  }
+  const uint8_t* q = image.data + anchor;
+  const uint8_t* const last = image.data + (image.size - n) + anchor;
+  while (q <= last) {
+    q = static_cast<const uint8_t*>(
+        std::memchr(q, bytes[anchor], size_t(last - q) + 1));
+    if (!q) {
+      break;
+    }
+    const uint8_t* p = q - anchor;
+    size_t i = 0;
     while (i < n && (p[i] & mask[i]) == bytes[i]) {
       ++i;
     }
@@ -137,7 +150,7 @@ std::vector<uint32_t> FindPattern(const PatchImage& image,
         break;
       }
     }
-    ++p;
+    ++q;
   }
   return matches;
 }

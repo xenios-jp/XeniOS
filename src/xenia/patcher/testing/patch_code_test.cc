@@ -77,6 +77,40 @@ TEST_CASE("Patch patterns", "[patcher]") {
         std::vector<uint32_t>{0x82000000, 0x82000010});
 }
 
+TEST_CASE("A pattern is found where every byte of it matches", "[patcher]") {
+  // Every place a byte-by-byte comparison finds, in order, for patterns with
+  // their fixed run anywhere and overlapping matches.
+  std::vector<uint8_t> image_bytes(4096);
+  uint32_t seed = 1;
+  for (uint8_t& b : image_bytes) {
+    seed = seed * 1103515245 + 12345;
+    b = uint8_t((seed >> 16) % 4);
+  }
+  const PatchImage image{image_bytes.data(), 0x82000000,
+                         uint32_t(image_bytes.size())};
+  for (const char* text :
+       {"01", "01 02", "01 ?? 02", "01 ?? ?? 02 03 00", "00 00 ?? 00 00 00",
+        "03 ?? ?? ?? ?? 03", "02 02 02"}) {
+    std::vector<uint8_t> bytes, mask;
+    REQUIRE(ParsePattern(text, bytes, mask));
+    std::vector<uint32_t> each;
+    for (size_t at = 0; at + bytes.size() <= image_bytes.size(); ++at) {
+      bool same = true;
+      for (size_t i = 0; same && i < bytes.size(); ++i) {
+        same = (image_bytes[at + i] & mask[i]) == bytes[i];
+      }
+      if (same) {
+        each.push_back(0x82000000 + uint32_t(at));
+      }
+    }
+    CHECK(FindPattern(image, bytes, mask, 1 << 20) == each);
+    if (each.size() > 2) {
+      CHECK(FindPattern(image, bytes, mask, 2) ==
+            std::vector<uint32_t>(each.begin(), each.begin() + 2));
+    }
+  }
+}
+
 TEST_CASE("Patch instruction targets", "[patcher]") {
   const std::vector<uint8_t> image_bytes = Words({
       0x3D208201,  // 0x82000000 lis r9, 0x8201
