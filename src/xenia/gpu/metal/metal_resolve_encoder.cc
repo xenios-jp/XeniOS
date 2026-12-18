@@ -1864,13 +1864,11 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       rt_key.strip_merged) {
     return "strip_merged";
   }
-  if (kernel == TileResolveKernel::kRGB10Average4 ||
-      kernel == TileResolveKernel::kRGB10FloatAsRGB10Average4) {
-    // The kernel's average is times 1/4 alone, and its pack the unsigned
-    // fraction's.
-    if (constants.exp_bias_factor_bits != 0x3F800000u || constants.num_format) {
-      return "rgb10_bias";
-    }
+  // The average kernels sum and shift the bits alone, as the copies they stand
+  // in for do into an unsigned destination (all their predicates admit)
+  // without exponent bias (XeResolveAveragesUnorm8Exactly).
+  if (four_samples && constants.exp_bias_factor_bits != 0x3F800000u) {
+    return "exp_bias";
   }
   if (kernel == TileResolveKernel::k16_16_16_16) {
     // An RGBA16Snorm tile no draw of the pass touched may hold 0x8000, which
