@@ -2764,8 +2764,15 @@ static bool XeJITUsable() {
     }
   }
 
+  // A Mac's click on the game is the game's, as in any Mac window: it never opens the menu (a
+  // right-click, Esc or Game ▸ Show Game Menu does) but closes it and gives the keyboard back.
+  const BOOL opens = !xe_host_is_mac() || recognizer.buttonMaskRequired == UIEventButtonMaskSecondary;
   if (self.inGameMenuOverlay.hidden) {
-    [self showInGameMenuOverlayAnimated:YES];
+    if (opens) {
+      [self showInGameMenuOverlayAnimated:YES];
+    } else {
+      [self reclaimFirstResponder];
+    }
   } else {
     [self hideInGameMenuOverlay];
   }
@@ -7917,7 +7924,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 }
 
 - (BOOL)shouldShowTouchControlsOverlay {
-  // No touch controls without a touch screen; a click on the game then opens its menu.
+  // No touch controls without a touch screen.
   if (!xe_host_has_touch_screen()) {
     return NO;
   }
