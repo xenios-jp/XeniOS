@@ -143,6 +143,10 @@ struct IOSSaveImport {
 bool xe_has_saves(const std::filesystem::path& path);
 // Blocking. Installs every save in |path| for profile |xuid|, each for the game it names.
 void xe_import_saves(const std::filesystem::path& path, uint64_t xuid, IOSSaveImport* result);
+// "<name> saves.zip" of every profile's saves of |title_id| (0: every game), made off the main
+// thread and offered in a Mac's save panel or the share sheet. It imports back as it is.
+void xe_present_saves_export(UIViewController* presenter, uint32_t title_id, NSString* name,
+                             id<UIPopoverPresentationControllerSourceItem> source);
 
 // Enumerators.
 void xe_collect_installed_content(const std::filesystem::path& root, IOSInstalledContentKind kind,

@@ -3292,6 +3292,10 @@ static bool XeJITUsable() {
     case XeniaSettingsHubActionClearAllShaderCaches:
       [self confirmClearAllShaderCaches];
       break;
+    case XeniaSettingsHubActionExportAllSaves: {
+      UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
+      xe_present_saves_export(presenter, 0, @"XeniOS", presenter.view);
+    } break;
     case XeniaSettingsHubActionNone:
     default:
       break;

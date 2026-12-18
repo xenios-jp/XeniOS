@@ -1088,3 +1088,62 @@ void xe_import_saves(const std::filesystem::path& path, uint64_t xuid, IOSSaveIm
     fs::remove_all(root, ec);
   }
 }
+
+// "<name>.zip" of every profile's saves of |title_id| (0: every game), or nil.
+static NSURL* ZipSaves(uint32_t title_id, NSString* name) {
+  std::error_code ec;
+  const fs::path folder = fs::temp_directory_path(ec) / "saves-export";
+  const fs::path stage =
+      folder / [name stringByReplacingOccurrencesOfString:@"/" withString:@"-"].UTF8String;
+  fs::remove_all(folder, ec);  // The last export's.
+  bool any = false;
+  // Every profile's, merged: of two with one name, the newer.
+  ForEachSave(xe_get_ios_storage_root() / "content", [&](const fs::path& save, uint32_t title) {
+    const fs::path copy = stage / fmt::format("{:08X}", title) / "00000001" / save.filename();
+    if ((!title_id || title == title_id) &&
+        (!fs::exists(copy, ec) || Newest(save) > Newest(copy))) {
+      fs::remove_all(copy, ec);
+      any |= Copy(save, copy) && Copy(Header(save), Header(copy));
+    }
+  });
+  __block NSURL* zip = nil;
+  NSURL* out = [NSURL fileURLWithPath:@((stage.string() + ".zip").c_str())];
+  [[[[NSFileCoordinator alloc] initWithFilePresenter:nil] autorelease]
+      coordinateReadingItemAtURL:[NSURL fileURLWithPath:@(stage.c_str())]
+                         options:NSFileCoordinatorReadingForUploading
+                           error:nil
+                      byAccessor:^(NSURL* zipped) {
+                        if (any && [NSFileManager.defaultManager copyItemAtURL:zipped
+                                                                         toURL:out
+                                                                         error:nil]) {
+                          zip = out;
+                        }
+                      }];
+  fs::remove_all(stage, ec);
+  return zip;
+}
+
+void xe_present_saves_export(UIViewController* presenter, uint32_t title_id, NSString* name,
+                             id<UIPopoverPresentationControllerSourceItem> source) {
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    NSURL* zip = [ZipSaves(title_id, [NSString stringWithFormat:@"%@ saves", name]) retain];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (!zip) {
+        XEPresentOKAlert(
+            presenter, NSLocalizedString(@"No Saves", @"saves export: alert title"),
+            NSLocalizedString(@"There are no saves to export.", @"saves export: alert message"));
+        return;
+      }
+      // A Mac's save panel, or the share sheet.
+      UIViewController* sheet =
+          xe_host_is_mac()
+              ? [[UIDocumentPickerViewController alloc] initForExportingURLs:@[ zip ] asCopy:YES]
+              : [[UIActivityViewController alloc] initWithActivityItems:@[ zip ]
+                                                  applicationActivities:nil];
+      sheet.popoverPresentationController.sourceItem = source;
+      [presenter presentViewController:sheet animated:YES completion:nil];
+      [sheet release];
+      [zip release];
+    });
+  });
+}

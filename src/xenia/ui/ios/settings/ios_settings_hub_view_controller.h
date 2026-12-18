@@ -44,6 +44,7 @@ typedef NS_ENUM(NSInteger, XeniaSettingsHubAction) {
   XeniaSettingsHubActionClearAllShaderCaches,
   XeniaSettingsHubActionConvertLibraryToZar,
   XeniaSettingsHubActionManageStorage,  // Handled by the Library & Storage page.
+  XeniaSettingsHubActionExportAllSaves,
 };
 
 typedef void (^XeniaSettingsHubActionHandler)(XeniaSettingsHubAction action);

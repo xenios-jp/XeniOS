@@ -1380,6 +1380,19 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
         [unsafe_self addContent];
       };
       [children addObject:add];
+      // Saves import back through Add, here or on another device.
+      if (xe_title_has_saves(title_id_)) {
+        XeniaGameRowChild* export_saves = [self
+            newChild:XeniaGameRowChildKindButton
+               title:NSLocalizedString(@"Export Saves…", @"game page: under Updates & Add-ons")
+              detail:nil];
+        const uint32_t title_id = title_id_;
+        NSString* name = game_title_.length ? game_title_ : @"Game";
+        export_saves.handler = ^(XeniaGameRowChild* __unused tapped, UIView* source) {
+          xe_present_saves_export(unsafe_self, title_id, name, source);
+        };
+        [children addObject:export_saves];
+      }
     } break;
     case XeniaIOSGameActionSystemLink:
       [self addSystemLinkChildrenTo:children];

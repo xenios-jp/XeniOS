@@ -3012,6 +3012,17 @@ static NSInteger XeniaSettingsInitialKind(XeniaSettingsInitialSection section) {
                                            @"settings hub view controller: title")
                             symbolName:@"internaldrive.fill"
                              tintColor:[XeniaTheme accent]]];
+      [storage
+          addObject:[XeniaSettingsActionListItem
+                        itemWithAction:XeniaSettingsHubActionExportAllSaves
+                                 title:NSLocalizedString(@"Export All Saves",
+                                                         @"settings hub view controller: title")
+                              subtitle:NSLocalizedString(
+                                           @"One zip of every game’s saves. Adding the "
+                                           @"zip puts them back, here or on another device.",
+                                           @"settings hub view controller: title")
+                            symbolName:@"square.and.arrow.up"
+                             tintColor:nil]];
       [storage addObject:[XeniaSettingsActionListItem
                              itemWithAction:XeniaSettingsHubActionConvertLibraryToZar
                                       title:NSLocalizedString(
