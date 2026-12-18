@@ -689,6 +689,12 @@ void XThread::RestoreInterruptedUserCr() {
 }
 
 X_STATUS XThread::Terminate(int exit_code) {
+  // Create() failed before giving it a host thread or fiber. It stays in the
+  // object table, so terminating all threads reaches it, but nothing runs it.
+  if (!thread_ && !fiber_) {
+    return X_STATUS_SUCCESS;
+  }
+
   // TODO(benvanik): inform the profiler that this thread is exiting.
 
   // Set exit code.
