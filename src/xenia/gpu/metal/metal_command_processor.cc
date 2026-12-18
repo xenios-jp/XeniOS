@@ -2976,9 +2976,14 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     {
       MetalRenderTargetCache::ClearQuadDraw clear_quad_draw;
       clear_quad_draw.window_offset_in_edram = draw_window_offset_tiles_ != 0;
+      // A rectangle, or a quad of four vertices or two triangles that may
+      // form one (ApplyClearQuadRule).
+      const uint32_t quad_vertices =
+          MetalRenderTargetCache::ClearQuadVertexCount(primitive_type);
       clear_quad_draw.candidate =
-          is_rasterization_done && !memexport_used &&
-          primitive_type == xenos::PrimitiveType::kRectangleList &&
+          is_rasterization_done && !memexport_used && quad_vertices &&
+          (primitive_type == xenos::PrimitiveType::kRectangleList ||
+           regs.Get<reg::VGT_DRAW_INITIATOR>().num_indices == quad_vertices) &&
           !primitive_processing_result.IsTessellated();
       clear_quad_draw.pass_begin =
           !current_render_encoder_ || RenderEncoderResolveOnly();
@@ -2997,8 +3002,10 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       }
       render_target_cache_->SetClearQuadDraw(clear_quad_draw);
       render_target_cache_->SetDepthClearRetargetCandidate(
-          clear_quad_draw.candidate && !pixel_shader &&
-          !strip_merge_replicate_draw_ && !draw_util::IsVIZSurveyDraw(regs));
+          clear_quad_draw.candidate &&
+          primitive_type == xenos::PrimitiveType::kRectangleList &&
+          !pixel_shader && !strip_merge_replicate_draw_ &&
+          !draw_util::IsVIZSurveyDraw(regs));
     }
     // A draw that writes no color, depth or stencil, exports nothing to
     // memory and is counted by no query has no effect; issuing it would only

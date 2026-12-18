@@ -334,7 +334,14 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
       positions = draw_extent_estimator().last_vertex_positions();
     }
   }
-  if (!positions.valid || positions.count != 3) {
+  // A rectangle list gives three corners of its rectangle. A triangle strip,
+  // fan or quad list of four vertices, or a triangle list of six, covers one
+  // only if its triangles split it along a diagonal (checked below), as the
+  // host draws a rectangle.
+  const xenos::PrimitiveType primitive_type =
+      regs.Get<reg::VGT_DRAW_INITIATOR>().prim_type;
+  const uint32_t vertex_count = ClearQuadVertexCount(primitive_type);
+  if (!positions.valid || positions.count != vertex_count) {
     return;
   }
   // The guest viewport, applied to quads that come through it.
@@ -355,41 +362,60 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
     // clipping, Z must be inside the clip volume; X and Y are clipped at the
     // host viewport, which the covered rectangle is cut to below.
     const float z_near = clip_cntl.dx_clip_space_def ? 0.0f : -1.0f;
-    // The fourth corner is not given, so its Z is only known when all three
-    // are equal.
+    // The fourth corner of a rectangle is not given, so its Z is only known
+    // when those of all vertices are equal.
     const float z = positions.z[0];
-    if (!clip_cntl.clip_disable &&
-        !(z >= z_near && z <= 1.0f && positions.z[1] == z &&
-          positions.z[2] == z)) {
+    if (!clip_cntl.clip_disable && !(z >= z_near && z <= 1.0f)) {
       return;
     }
-    for (uint32_t i = 0; i < 3; ++i) {
-      if (!(positions.w[i] == 1.0f)) {
+    for (uint32_t i = 0; i < vertex_count; ++i) {
+      if (!(positions.w[i] == 1.0f) ||
+          (!clip_cntl.clip_disable && positions.z[i] != z)) {
         return;
       }
       positions.x[i] = positions.x[i] * viewport_x_scale + viewport_x_offset;
       positions.y[i] = positions.y[i] * viewport_y_scale + viewport_y_offset;
     }
   }
-  const float x_lo = std::min({positions.x[0], positions.x[1], positions.x[2]});
-  const float x_hi = std::max({positions.x[0], positions.x[1], positions.x[2]});
-  const float y_lo = std::min({positions.y[0], positions.y[1], positions.y[2]});
-  const float y_hi = std::max({positions.y[0], positions.y[1], positions.y[2]});
+  float x_lo = positions.x[0], x_hi = positions.x[0];
+  float y_lo = positions.y[0], y_hi = positions.y[0];
+  for (uint32_t i = 1; i < vertex_count; ++i) {
+    x_lo = std::min(x_lo, positions.x[i]);
+    x_hi = std::max(x_hi, positions.x[i]);
+    y_lo = std::min(y_lo, positions.y[i]);
+    y_hi = std::max(y_hi, positions.y[i]);
+  }
   if (!(x_lo < x_hi) || !(y_lo < y_hi)) {
     return;
   }
-  // Three distinct corners of an axis-aligned box: the rectangle is the box.
-  bool corners[4] = {};
-  for (uint32_t i = 0; i < 3; ++i) {
+  // Every vertex is a corner of the axis-aligned box: bit 0 for the top left,
+  // 1 top right, 2 bottom left, 3 bottom right, so opposite pairs are 9 and 6.
+  uint32_t corners[DrawExtentEstimator::kMaxLastVertices];
+  uint32_t seen[2] = {};
+  for (uint32_t i = 0; i < vertex_count; ++i) {
     const float x = positions.x[i], y = positions.y[i];
     if ((x != x_lo && x != x_hi) || (y != y_lo && y != y_hi)) {
       return;
     }
-    const uint32_t corner = uint32_t(x == x_hi) | (uint32_t(y == y_hi) << 1);
-    if (corners[corner]) {
-      return;
-    }
-    corners[corner] = true;
+    corners[i] = uint32_t(1)
+                 << (uint32_t(x == x_hi) | (uint32_t(y == y_hi) << 1));
+    seen[i / 3] |= corners[i];
+  }
+  // Three distinct corners of a rectangle list: the rectangle is the box. Two
+  // triangles cover it when they share the edge between opposite corners: 1 2
+  // of a strip, 0 2 of a fan or quad list (a quad with its corners in order
+  // around it is split along either diagonal), or the two corners both
+  // triangles of a list have, each leaving out a different one.
+  const uint32_t edge = vertex_count == 6 ? seen[0] & seen[1]
+                        : primitive_type == xenos::PrimitiveType::kTriangleStrip
+                            ? corners[1] | corners[2]
+                            : corners[0] | corners[2];
+  const bool distinct = vertex_count == 4 ? (seen[0] | seen[1]) == 0xF
+                                          : xe::bit_count(seen[0]) == 3 &&
+                                                (vertex_count == 3 ||
+                                                 xe::bit_count(seen[1]) == 3);
+  if (!distinct || (vertex_count != 3 && edge != 9 && edge != 6)) {
+    return;
   }
 
   // The render targets the quad writes, all of every sample it covers. More
@@ -525,6 +551,27 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
   }
   if (right <= left || bottom <= top || right > 16384 || bottom > 16384) {
     return;
+  }
+  // Quads other than rectangles are taken only where a pass they begin may
+  // skip its loads (SetClearQuadLoadActions): over the whole width and every
+  // owned row of the targets they write. Others, such as full-screen passes a
+  // pixel off the edge or into a part of a target, stay draws, so the
+  // transfers keep their whole rectangles.
+  if (primitive_type != xenos::PrimitiveType::kRectangleList) {
+    if (left || top) {
+      return;
+    }
+    const uint32_t quad_written_mask = slot == 0 ? uint32_t(1) : written_slots;
+    for (uint32_t i = 0; i <= xenos::kMaxColorRenderTargets; ++i) {
+      if (!(quad_written_mask & (uint32_t(1) << i))) {
+        continue;
+      }
+      const RenderTargetKey key = render_targets[i]->key();
+      if (right < int64_t(key.GetWidth()) ||
+          bottom < int64_t(GetRenderTargetOwnedHeight(key))) {
+        return;
+      }
+    }
   }
   if (draw.band_count) {
     // Drawn in every band of strip-merged render targets, each copy clamped
@@ -679,20 +726,20 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
   // Depth 0 and 1 are exact in both depth formats, and kept by every
   // transfer conversion.
   if (constant_depth_candidate) {
-    const bool z_zero = positions.z[0] <= 0.0f && positions.z[1] <= 0.0f &&
-                        positions.z[2] <= 0.0f;
-    const bool z_one = positions.z[0] == 1.0f && positions.z[1] == 1.0f &&
-                       positions.z[2] == 1.0f;
+    bool z_zero = true, z_one = true, z_same = true, w_one = true;
+    for (uint32_t i = 0; i < vertex_count; ++i) {
+      z_zero &= positions.z[i] <= 0.0f;
+      z_one &= positions.z[i] == 1.0f;
+      z_same &= positions.z[i] == positions.z[0];
+      w_one &= positions.w[i] == 1.0f;
+    }
     // Any constant Z in D24S8: with W 1, the host depth is Z itself (Z * W
     // / W, scale 1, offset 0, depth range 0...1), which a transfer converts
     // with round-to-nearest-even of Z * 0xFFFFFF in float32.
     const bool d24s8 =
         key.GetDepthFormat() == xenos::DepthRenderTargetFormat::kD24S8;
-    const bool z_d24s8 = d24s8 && positions.z[0] == positions.z[1] &&
-                         positions.z[1] == positions.z[2] &&
-                         positions.z[0] >= 0.0f && positions.z[0] <= 1.0f &&
-                         positions.w[0] == 1.0f && positions.w[1] == 1.0f &&
-                         positions.w[2] == 1.0f;
+    const bool z_d24s8 = d24s8 && z_same && positions.z[0] >= 0.0f &&
+                         positions.z[0] <= 1.0f && w_one;
     if ((z_zero || z_one || z_d24s8) && draw_resolution_scale_x() == 1 &&
         draw_resolution_scale_y() == 1) {
       uint32_t guest_depth = 0;

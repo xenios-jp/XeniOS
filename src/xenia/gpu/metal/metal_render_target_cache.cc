@@ -1382,7 +1382,7 @@ uint32_t MetalRenderTargetCache::GetDrawVertexBottom(
   if (!cvars::metal_render_area_draws_only ||
       !regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable ||
       regs.Get<reg::VGT_DRAW_INITIATOR>().num_indices >
-          DrawExtentEstimator::kMaxLastVertices ||
+          kMaxVertexBottomVertices ||
       draw_resolution_scale_x() != 1 || draw_resolution_scale_y() != 1) {
     return UINT32_MAX;
   }

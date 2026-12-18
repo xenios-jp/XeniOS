@@ -348,10 +348,11 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   }
   void NoteRenderAreaReach(uint32_t bottom);
   // Below every row the current draw can touch, from its vertices run on the
-  // CPU, for a draw without clipping of at most
-  // DrawExtentEstimator::kMaxLastVertices vertices, whose viewport bounds
-  // nothing. UINT32_MAX when not known for certain. For the render area only:
-  // what the draw claims of the EDRAM still comes from its scissor.
+  // CPU, for a draw without clipping of at most kMaxVertexBottomVertices
+  // vertices, whose viewport bounds nothing. UINT32_MAX when not known for
+  // certain. For the render area only: what the draw claims of the EDRAM
+  // still comes from its scissor.
+  static constexpr uint32_t kMaxVertexBottomVertices = 4;
   uint32_t GetDrawVertexBottom(const Shader& vertex_shader,
                                bool window_offset_in_edram);
   // Whether the encoder the command processor may create next is for the
@@ -522,9 +523,22 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     return *std::max_element(pending_draw_pass_transfer_rows_.begin(),
                              pending_draw_pass_transfer_rows_.end());
   }
+  // The vertices of a quad the clear quad rule may take: three corners of a
+  // rectangle list, four of a triangle strip, fan or quad list, six of a
+  // triangle list. 0 for other primitive types.
+  static uint32_t ClearQuadVertexCount(xenos::PrimitiveType type) {
+    using xenos::PrimitiveType;
+    return type == PrimitiveType::kRectangleList  ? 3
+           : type == PrimitiveType::kTriangleList ? 6
+           : type == PrimitiveType::kTriangleStrip ||
+                   type == PrimitiveType::kTriangleFan ||
+                   type == PrimitiveType::kQuadList
+               ? 4
+               : 0;
+  }
   // What the command processor knows about the draw being updated that the
-  // clear quad rule needs: whether it is a rasterized rectangle list with no
-  // memexport or tessellation, and its pixel shader.
+  // clear quad rule needs: whether it is a rasterized quad with no memexport
+  // or tessellation, and its pixel shader.
   struct ClearQuadDraw {
     bool candidate = false;
     bool has_pixel_shader = false;

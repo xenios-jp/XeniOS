@@ -59,7 +59,8 @@ class DrawExtentEstimator {
   // For the clear quad rule: the exported positions of the last draw whose
   // vertex shader ran on the CPU, when it had at most kMaxLastVertices
   // vertices and every one of them exported x, y and z without being killed.
-  static constexpr uint32_t kMaxLastVertices = 4;
+  // Six for a rectangle drawn as a list of two triangles.
+  static constexpr uint32_t kMaxLastVertices = 6;
   struct LastVertexPositions {
     bool valid = false;
     uint32_t count = 0;
