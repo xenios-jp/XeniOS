@@ -449,13 +449,19 @@ class MetalTextureCache : public TextureCache {
     uint64_t used_submission_ = 0;
     // The loads_ahead_generation_ in which a load ahead was recorded.
     uint64_t loads_ahead_generation_ = 0;
-    // Loaded by LoadPassSplittingTexturesBeforePass and not bound since.
+    // Loaded by LoadPassSplittingTexturesBeforePass, under
+    // loaded_before_pass_draw_index_, and not bound since.
     bool loaded_before_pass_unused_ = false;
-    // In pass_splitting_textures_, under pass_splitting_draw_index_.
-    bool pass_splitting_ = false;
-    uint32_t pass_splitting_draw_index_ = 0;
+    uint32_t loaded_before_pass_draw_index_ = 0;
+    // Its keys in pass_splitting_textures_, the latest last.
+    std::vector<uint32_t> pass_splitting_draw_indices_;
   };
+  // A texture may end several passes of a frame, as one written again between
+  // them does: up to 13 in the trace corpus. Bounded, as passes that move from
+  // frame to frame leave entries behind.
+  static constexpr size_t kMaxPassSplittingDrawIndices = 16;
   void SetPassSplittingTexture(MetalTexture* texture, uint32_t draw_index);
+  void ErasePassSplittingTexture(MetalTexture* texture, uint32_t draw_index);
   void ErasePassSplittingTexture(MetalTexture* texture);
   // Textures whose load ended an open render pass, for
   // LoadPassSplittingTexturesBeforePass, by the draw of the frame that began
@@ -463,6 +469,7 @@ class MetalTextureCache : public TextureCache {
   // passes later in the frame, which fewer pass ends shift. Keyed by the draw
   // so that a pass begin visits only its own textures.
   std::unordered_multimap<uint32_t, MetalTexture*> pass_splitting_textures_;
+  std::vector<MetalTexture*> pass_splitting_candidates_;
   bool loading_pass_splitting_textures_ = false;
 
  private:
