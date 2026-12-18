@@ -1601,6 +1601,22 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
       resolve_clear_color = MTL::ClearColor(0.0, 0.0, 0.0, 0.0);
     }
 
+    // The rows a pass that loads the destination draws into: the transfers'
+    // rectangles and the resolve clear's. The pass keeps the contents outside
+    // its render area, so loading and storing back the other rows the
+    // destination owns would leave them as they are.
+    uint32_t loaded_pass_drawn_rows = 0;
+    if (transfer_load_action == MTL::LoadActionLoad) {
+      loaded_pass_drawn_rows = render_target_cache_.GetTransfersBottom(
+          transfers_for_shaders, dest_key, transfer_cutout);
+      if (resolve_clear_needed) {
+        loaded_pass_drawn_rows = std::max(
+            loaded_pass_drawn_rows, resolve_clear_rectangle->y_pixels +
+                                        resolve_clear_rectangle->height_pixels);
+      }
+      loaded_pass_drawn_rows *= scale_y;
+    }
+
     // A clear the load action performs, with nothing else to draw into the
     // destination, needs no pass of its own: the next pass that binds it
     // performs it as its clear load action, and that pass doesn't load the old
@@ -1690,7 +1706,10 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
         }
       }
       // The transfers and the clear are inside what the destination owns.
-      if (!dest_contents_undefined) {
+      if (loaded_pass_drawn_rows) {
+        render_target_cache_.RestrictRenderAreaToRows(rp,
+                                                      loaded_pass_drawn_rows);
+      } else if (!dest_contents_undefined) {
         render_target_cache_.RestrictRenderArea(
             rp, &dest_key, 1,
             resolve_clear_needed

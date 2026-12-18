@@ -596,6 +596,15 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   void RestrictRenderArea(MTL::RenderPassDescriptor* pass_descriptor,
                           const RenderTargetKey* keys, uint32_t key_count,
                           uint32_t min_height) const;
+  // Sets the render area of a pass to its top rows, or to all of its
+  // attachments if they are no taller.
+  void RestrictRenderAreaToRows(MTL::RenderPassDescriptor* pass_descriptor,
+                                uint32_t height) const;
+  // The rows from the top of the render target with the key, unscaled, that
+  // the rectangles of the transfers into it reach, without the cutout.
+  uint32_t GetTransfersBottom(
+      const std::vector<Transfer>& transfers, RenderTargetKey key,
+      const Transfer::Rectangle* cutout = nullptr) const;
   void RecordRenderTargetViewCreated();
 
   MetalCommandProcessor& command_processor_;

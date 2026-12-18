@@ -1365,6 +1365,24 @@ void MetalRenderTargetCache::RestrictRenderArea(
   if (!key_count) {
     return;
   }
+  const uint32_t draw_scale_y =
+      std::max<uint32_t>(1u, draw_resolution_scale_y());
+  uint32_t height = min_height;
+  for (uint32_t i = 0; i < key_count; ++i) {
+    uint32_t owned_height = GetRenderTargetOwnedHeight(keys[i]);
+    if (!owned_height) {
+      return;
+    }
+    const uint32_t scale_y = keys[i].scale_native ? 1u : draw_scale_y;
+    height = std::max(height, owned_height * scale_y);
+  }
+  RestrictRenderAreaToRows(pass_descriptor, height);
+}
+
+void MetalRenderTargetCache::RestrictRenderAreaToRows(
+    MTL::RenderPassDescriptor* pass_descriptor, uint32_t height) const {
+  pass_descriptor->setRenderTargetWidth(0);
+  pass_descriptor->setRenderTargetHeight(0);
   // The render area can't exceed any attachment, a dummy color one too.
   uint32_t width = UINT32_MAX;
   uint32_t full_height = UINT32_MAX;
@@ -1380,25 +1398,27 @@ void MetalRenderTargetCache::RestrictRenderArea(
   }
   constrain(textures.depth);
   constrain(textures.stencil);
-  if (width == UINT32_MAX) {
-    return;
-  }
-  const uint32_t draw_scale_y =
-      std::max<uint32_t>(1u, draw_resolution_scale_y());
-  uint32_t height = min_height;
-  for (uint32_t i = 0; i < key_count; ++i) {
-    uint32_t owned_height = GetRenderTargetOwnedHeight(keys[i]);
-    if (!owned_height) {
-      return;
-    }
-    const uint32_t scale_y = keys[i].scale_native ? 1u : draw_scale_y;
-    height = std::max(height, owned_height * scale_y);
-  }
-  if (height >= full_height) {
+  if (width == UINT32_MAX || !height || height >= full_height) {
     return;
   }
   pass_descriptor->setRenderTargetWidth(width);
   pass_descriptor->setRenderTargetHeight(height);
+}
+
+uint32_t MetalRenderTargetCache::GetTransfersBottom(
+    const std::vector<Transfer>& transfers, RenderTargetKey key,
+    const Transfer::Rectangle* cutout) const {
+  uint32_t bottom = 0;
+  Transfer::Rectangle rectangles[kMaxBandedRectanglesWithCutout];
+  for (const Transfer& transfer : transfers) {
+    const uint32_t count =
+        GetTransferRectangles(transfer, key, key.Is64bpp(), rectangles, cutout);
+    for (uint32_t i = 0; i < count; ++i) {
+      bottom = std::max(bottom,
+                        rectangles[i].y_pixels + rectangles[i].height_pixels);
+    }
+  }
+  return bottom;
 }
 
 bool MetalRenderTargetCache::IsRenderPassDescriptorCompatible(
