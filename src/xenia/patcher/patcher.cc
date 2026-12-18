@@ -112,10 +112,15 @@ std::atomic<double> picture_pixel_budget = 0.0;
 }  // namespace
 
 PatchPictureSize Patcher::AutomaticPictureSize(PictureState::Why* why) const {
+  return AutomaticPictureSize(picture_ ? &*picture_ : nullptr, why);
+}
+
+PatchPictureSize Patcher::AutomaticPictureSize(const PatchPicture* picture,
+                                               PictureState::Why* why) const {
   PictureState::Why reason = PictureState::Why::kDevice;
   PatchPictureSize size = picture_automatic;
   // High's pixels: the console's 1280x720 at High, widened with the screen.
-  const double high = (picture_ ? picture_->pixels[0] : 0.0) * 1280 * 720 *
+  const double high = (picture ? picture->pixels[0] : 0.0) * 1280 * 720 *
                       std::max(1.0, TargetAspect() * 9.0 / 16.0);
   if (size == PatchPictureSize::kHigh && picture_pixel_budget > 0.0 &&
       high > picture_pixel_budget) {
@@ -134,8 +139,12 @@ PatchPictureSize Patcher::AutomaticPictureSize(PictureState::Why* why) const {
 }
 
 PatchPictureSize Patcher::ChosenPictureSize() const {
+  return ChosenPictureSize(picture_ ? &*picture_ : nullptr);
+}
+
+PatchPictureSize Patcher::ChosenPictureSize(const PatchPicture* picture) const {
   const std::string& size = cvars::screen_fill_detail;
-  return size == "auto"       ? AutomaticPictureSize()
+  return size == "auto"       ? AutomaticPictureSize(picture, nullptr)
          : size == "medium"   ? PatchPictureSize::kMedium
          : size == "original" ? PatchPictureSize::kOriginal
                               : PatchPictureSize::kHigh;
@@ -363,14 +372,11 @@ void ClearPatch(PatchInfoEntry& patch) {
 
 // Whether the game has what |patch| expects at each of its places, before
 // anything is written. Returns how many places differ, the first in |first|.
-uint32_t CountMismatches(Memory* memory, const PatchInfoEntry& patch,
-                         std::string& first) {
+uint32_t CountMismatches(const Patcher::ReadBytes& read,
+                         const PatchInfoEntry& patch, std::string& first) {
   uint32_t mismatched = 0;
-  auto game_bytes = [memory](uint32_t address, size_t size) -> const uint8_t* {
-    const bool is_there = memory->LookupHeap(address) != nullptr &&
-                          memory->QueryRangeAccess(address, uint32_t(size)) !=
-                              xe::memory::PageAccess::kNoAccess;
-    return is_there ? memory->TranslateVirtual(address) : nullptr;
+  auto game_bytes = [&read](uint32_t address, size_t size) {
+    return read(address, uint32_t(size));
   };
   for (const PatchDataEntry& entry : patch.patch_data) {
     const std::vector<uint8_t>& expect = entry.expect;
@@ -482,25 +488,17 @@ void Patcher::NotifyTitleStart(uint32_t title_id,
            kLevels[int(picture_size_)], cvars::screen_fill_detail,
            kLevels[int(AutomaticPictureSize())], picture_->pixels[0]);
   }
-  bool needs_extended_edram = false;
   for (const PatchFileEntry& file : all_files) {
-    const PatchPicture* picture = file.picture ? &*file.picture : nullptr;
     for (const PatchInfoEntry& patch : file.patch_info) {
-      if (picture && patch.is_enabled &&
-          std::ranges::count(picture->alternatives, patch.patch_name)) {
+      if (file.picture && patch.is_enabled &&
+          std::ranges::count(file.picture->alternatives, patch.patch_name)) {
         picture_alternative_ = patch.patch_name;
       }
-      // The Picture setting's screen patch needs it at some levels only.
-      const bool screen = picture && patch.patch_name == picture->screen;
-      needs_extended_edram |=
-          patch.extended_edram &&
-          (!screen ||
-           picture->edram & PictureBit(picture->Effective(picture_size_))) &&
-          (patch.is_enabled || (patch.aspect_auto && TargetAspect() > 0.0));
     }
   }
   extended_edram_ =
-      delegate_ && delegate_->SetUpExtendedEdram(needs_extended_edram);
+      delegate_ && delegate_->SetUpExtendedEdram(
+                       NeedsExtendedEdram(all_files, picture_size_));
   if (!delegate_) {
     return;
   }
@@ -551,7 +549,37 @@ void Patcher::NotifyOptions(const std::vector<PatchFileEntry>& files,
   }
 }
 
-std::optional<PatchApplyState> Patcher::CheckPatch(Memory* memory,
+bool Patcher::NeedsExtendedEdram(const std::vector<PatchFileEntry>& all_files,
+                                 PatchPictureSize size) const {
+  bool needed = false;
+  for (const PatchFileEntry& file : all_files) {
+    const PatchPicture* picture = file.picture ? &*file.picture : nullptr;
+    for (const PatchInfoEntry& patch : file.patch_info) {
+      // The Picture setting's screen patch needs it at some levels only.
+      const bool screen = picture && patch.patch_name == picture->screen;
+      needed |=
+          patch.extended_edram &&
+          (!screen || picture->edram & PictureBit(picture->Effective(size))) &&
+          (patch.is_enabled || (patch.aspect_auto && TargetAspect() > 0.0));
+    }
+  }
+  return needed;
+}
+
+bool Patcher::NeedsExtendedEdram(uint32_t title_id) {
+  const std::vector<PatchFileEntry> all_files =
+      patch_db_->GetTitleFiles(title_id);
+  std::lock_guard lock(mutex_);
+  const PatchPicture* picture = nullptr;
+  for (const PatchFileEntry& file : all_files) {
+    if (file.picture && !picture) {
+      picture = &*file.picture;
+    }
+  }
+  return NeedsExtendedEdram(all_files, ChosenPictureSize(picture));
+}
+
+std::optional<PatchApplyState> Patcher::CheckPatch(const ReadBytes& read,
                                                    const PatchFileEntry& file,
                                                    PatchInfoEntry& patch,
                                                    const FileSymbols& found,
@@ -602,7 +630,7 @@ std::optional<PatchApplyState> Patcher::CheckPatch(Memory* memory,
   }
   if (!module.image_size) {
     if (HasSymbolicAddresses(patch) || !patch.code.empty()) {
-      if (state.wanted) {
+      if (state.wanted && !module.quiet) {
         XELOGW("Patcher: {} not applied: the module's image is unknown",
                patch.patch_name);
       }
@@ -639,10 +667,11 @@ std::optional<PatchApplyState> Patcher::CheckPatch(Memory* memory,
                 "an entry is outside its code");
   }
   std::string mismatch;
-  if (const uint32_t mismatched = CountMismatches(memory, patch, mismatch)) {
+  if (const uint32_t mismatched = CountMismatches(read, patch, mismatch)) {
     return fail(PatchFailure::kExpect, UserReason(mismatched), mismatch);
   }
-  if (state.wanted && module.is_title_module && !patch.code.empty()) {
+  if (state.wanted && module.is_title_module && !patch.code.empty() &&
+      !module.quiet) {
     patch = PatchInfoEntry(unplaced);
     symbols = found.symbols;
     why = AddCode(
@@ -724,37 +753,25 @@ void Patcher::WritePatches(Memory* memory,
   }
 }
 
-void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
-                                   const std::optional<uint64_t> hash,
-                                   bool is_title_module, uint32_t image_base,
-                                   uint32_t image_size) {
-  auto files = patch_db_->GetTitlePatches(title_id, hash);
-  std::lock_guard lock(mutex_);
-  const ModuleInfo module{title_id, hash, is_title_module, image_base,
-                          image_size};
-  if (is_title_module) {
-    NotifyTitleStart(title_id, files);
-  }
-  NotifyOptions(files, is_title_module);
+std::vector<PatchApplyState> Patcher::CheckFiles(
+    std::vector<PatchFileEntry>& files, const ModuleInfo& module,
+    const PatchImage& image, const ReadBytes& read, bool extended_edram,
+    std::vector<FileSymbols>& found, std::vector<std::vector<int>>& state_of) {
   for (PatchFileEntry& file : files) {
     for (PatchInfoEntry& patch : file.patch_info) {
-      DropEntriesForOtherEdram(patch, extended_edram_);
+      DropEntriesForOtherEdram(patch, extended_edram);
     }
   }
-  memory_ = memory;
-
   // A module other than the executable (a DLL) is found by its hash, as a
   // build of the file; its patches' symbols are found in it as it loaded.
-  std::vector<FileSymbols> found(files.size());
+  found.assign(files.size(), {});
   for (size_t i = 0; i < files.size(); ++i) {
-    found[i].build = files[i].BuildName(hash);
-    found[i].unlisted =
-        is_title_module && found[i].build.empty() &&
-        std::ranges::find(files[i].hashes, hash) == files[i].hashes.end();
-    if (image_size && !files[i].symbols.empty() &&
-        (is_title_module || !found[i].build.empty())) {
-      const PatchImage image{memory->TranslateVirtual(image_base), image_base,
-                             image_size};
+    found[i].build = files[i].BuildName(module.hash);
+    found[i].unlisted = module.is_title_module && found[i].build.empty() &&
+                        std::ranges::find(files[i].hashes, module.hash) ==
+                            files[i].hashes.end();
+    if (module.image_size && !files[i].symbols.empty() &&
+        (module.is_title_module || !found[i].build.empty())) {
       found[i].failures = ResolveSymbols(image, files[i].symbols,
                                          found[i].symbols, found[i].build);
     }
@@ -765,14 +782,13 @@ void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
   // A patch applies whole or not at all. The user is told, by state, which
   // didn't.
   std::vector<PatchApplyState> states;
-  // Index in |states| of each patch of each file, or -1.
-  std::vector<std::vector<int>> state_of(files.size());
+  state_of.assign(files.size(), {});
   for (size_t i = 0; i < files.size(); ++i) {
     PatchFileEntry& file = files[i];
     state_of[i].assign(file.patch_info.size(), -1);
     std::vector<std::optional<PatchApplyState>> checked;
     for (PatchInfoEntry& patch : file.patch_info) {
-      checked.push_back(CheckPatch(memory, file, patch, found[i], module));
+      checked.push_back(CheckPatch(read, file, patch, found[i], module));
     }
     // The variants of a name are one patch: the first that fits is applied,
     // the others are silent. If none fits, one says why, a variant that was
@@ -793,7 +809,7 @@ void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
                 : chosen;
       }
       if (chosen != j) {
-        if (rank(j) == 0) {
+        if (rank(j) == 0 && !module.quiet) {
           XELOGI(
               "Patcher: {} - {}: more than one variant fits this version; "
               "the first is applied",
@@ -805,7 +821,7 @@ void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
       if (!checked[j]) {
         continue;
       }
-      if (checked[j]->wanted && rank(j) > 0) {
+      if (checked[j]->wanted && rank(j) > 0 && !module.quiet) {
         XELOGW("Patcher: {}({:08X}) - {} isn't applied to this version: {}",
                file.title_name, file.title_id, checked[j]->patch_name,
                checked[j]->why);
@@ -813,21 +829,21 @@ void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
       states.push_back(*checked[j]);
       state_of[i][j] = int(states.size()) - 1;
     }
-    if (!is_title_module) {
+    if (!module.is_title_module) {
       continue;
     }
     // What the file had no patch for on this module.
     for (const PatchUnavailable& gone : file.unavailable) {
       PatchApplyState& state = states.emplace_back();
-      state.title_id = title_id;
+      state.title_id = module.title_id;
       state.file = file.filename;
       state.patch_name = gone.name;
       state.wanted = gone.wanted;
-      state.module_hash = hash.value_or(0);
+      state.module_hash = module.hash.value_or(0);
       state.status = PatchStatus::kNeedsUpdate;
       state.failure = PatchFailure::kBuild;
       state.reason = "game code changed";
-      if (gone.wanted) {
+      if (gone.wanted && !module.quiet) {
         XELOGW(
             "Patcher: {}({:08X}) - {} isn't applied: this version of the "
             "game isn't one the file knows",
@@ -835,6 +851,56 @@ void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
       }
     }
   }
+
+  return states;
+}
+
+std::vector<PatchApplyState> Patcher::CheckPatches(uint32_t title_id,
+                                                   std::optional<uint64_t> hash,
+                                                   const PatchImage& image,
+                                                   bool is_title_module,
+                                                   bool extended_edram) {
+  auto files = patch_db_->GetTitlePatches(title_id, hash);
+  const ModuleInfo module{title_id,   hash,       is_title_module,
+                          image.base, image.size, true};
+  const ReadBytes read = [&image](uint32_t address, uint32_t size) {
+    return image.Contains(address, size) ? image.data + (address - image.base)
+                                         : nullptr;
+  };
+  std::vector<FileSymbols> found;
+  std::vector<std::vector<int>> state_of;
+  return CheckFiles(files, module, image, read, extended_edram, found,
+                    state_of);
+}
+
+void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
+                                   const std::optional<uint64_t> hash,
+                                   bool is_title_module, uint32_t image_base,
+                                   uint32_t image_size) {
+  auto files = patch_db_->GetTitlePatches(title_id, hash);
+  std::lock_guard lock(mutex_);
+  const ModuleInfo module{title_id, hash, is_title_module, image_base,
+                          image_size};
+  if (is_title_module) {
+    NotifyTitleStart(title_id, files);
+  }
+  NotifyOptions(files, is_title_module);
+  memory_ = memory;
+
+  const PatchImage image{
+      image_size ? memory->TranslateVirtual(image_base) : nullptr, image_base,
+      image_size};
+  const ReadBytes read = [memory](uint32_t address, uint32_t size) {
+    const bool is_there = memory->LookupHeap(address) != nullptr &&
+                          memory->QueryRangeAccess(address, size) !=
+                              xe::memory::PageAccess::kNoAccess;
+    return is_there ? memory->TranslateVirtual<const uint8_t*>(address)
+                    : nullptr;
+  };
+  std::vector<FileSymbols> found;
+  std::vector<std::vector<int>> state_of;
+  std::vector<PatchApplyState> states =
+      CheckFiles(files, module, image, read, extended_edram_, found, state_of);
 
   WritePatches(memory, files, found, module, state_of, states);
   if (is_title_module) {

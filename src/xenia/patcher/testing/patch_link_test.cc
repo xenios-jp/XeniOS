@@ -14,6 +14,7 @@
 #include <fstream>
 #include <span>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "third_party/fmt/include/fmt/format.h"
@@ -25,6 +26,8 @@
 #include "xenia/patcher/patcher.h"
 
 #include "third_party/catch/include/catch.hpp"
+
+DECLARE_string(screen_fill_detail);
 
 namespace {
 
@@ -140,11 +143,15 @@ struct Game {
   std::vector<uint32_t> words;  // The image after patching, by word.
   std::vector<uint32_t> code;   // The code memory, by word.
   int options_sent = 0;         // SetOptions calls.
+  bool edram_asked = false;     // What SetUpExtendedEdram was asked.
 };
 
 class CodeDelegate : public Patcher::Delegate {
  public:
-  bool SetUpExtendedEdram(bool) override { return false; }
+  bool SetUpExtendedEdram(bool wanted) override {
+    edram_asked = wanted;
+    return false;
+  }
   void SetScene(std::string_view) override {}
   void SetHud(const PatchHud&) override {}
   void SetEffects(std::string_view, const std::vector<std::string>&) override {}
@@ -158,6 +165,7 @@ class CodeDelegate : public Patcher::Delegate {
   static constexpr uint32_t kCode = 0x90011000;
   uint32_t code_at = kCode;  // Where the code is given room.
   int options_sent = 0;
+  bool edram_asked = false;
 };
 
 // hook_entry: li r3, 7; blr, as the repository's tools write the code file.
@@ -216,6 +224,8 @@ Game Run(std::string_view text, double aspect = 0.0, bool dll = false,
         xe::kMemoryAllocationReserve | xe::kMemoryAllocationCommit,
         xe::kMemoryProtectRead | xe::kMemoryProtectWrite));
   }
+  // The image as it loads, for the same checks on a game that isn't running.
+  const std::vector<uint8_t> copy(image, image + 0x1000);
   CodeDelegate delegate;
   delegate.code_at = code_at;
   Patcher patcher(dir);
@@ -232,6 +242,30 @@ Game Run(std::string_view text, double aspect = 0.0, bool dll = false,
   Game game;
   game.states = patcher.PatchStates();
   game.options_sent = delegate.options_sent;
+  game.edram_asked = delegate.edram_asked;
+  // A copy of the game that isn't running gets the same answers, from the
+  // same checks: each patch's state, and whether the title needs the 40 MB
+  // EDRAM (the delegate gave the standard one). Where the code gets memory
+  // is the running game's, so a copy is checked with it right after the image,
+  // where the game gives it.
+  Patcher offline(dir);
+  if (aspect > 0.0) {
+    offline.SetDisplayAspect(aspect);
+  }
+  CHECK(offline.NeedsExtendedEdram(0xABCD0001) == delegate.edram_asked);
+  const std::vector<PatchApplyState> checked =
+      offline.CheckPatches(0xABCD0001, 0x0123456789ABCDEFull,
+                           PatchImage{copy.data(), base, 0x1000}, true, false);
+  REQUIRE(checked.size() == game.states.size());
+  for (size_t i = 0; i < checked.size() && code_at == CodeDelegate::kCode;
+       ++i) {
+    const PatchApplyState& a = checked[i];
+    const PatchApplyState& b = game.states[i];
+    CHECK(std::tie(a.title_id, a.file, a.patch_name, a.status, a.reason,
+                   a.failure, a.wanted, a.module_hash, a.build) ==
+          std::tie(b.title_id, b.file, b.patch_name, b.status, b.reason,
+                   b.failure, b.wanted, b.module_hash, b.build));
+  }
   for (uint32_t offset = 0; offset < 0x2000; offset += 4) {
     (offset < 0x1000 ? game.words : game.code)
         .push_back(xe::load_and_swap<uint32_t>(image + offset));
@@ -574,6 +608,32 @@ TEST_CASE("A branch to code out of its reach isn't written", "[patcher][asm]") {
   // In reach, as a control.
   CHECK(StateOf(Run(HookPatch(kHeader, "")), "Hook").status ==
         PatchStatus::kApplied);
+}
+
+TEST_CASE("A copy's check takes the Picture setting as the game would",
+          "[patcher][asm]") {
+  const std::string text = std::string(kHeader) + R"(
+[picture_setting]
+screen = "Fill Screen"
+levels = ["high"]
+edram = ["high"]
+[[patch]]
+name = "Fill Screen"
+is_enabled = true
+    [[patch.be32]]
+    address = "start"
+    value = 0x60000000
+    expect = 0x7C0802A6
+)";
+  // Run compares the copy's check with the game's at each size.
+  const std::string before = cvars::screen_fill_detail;
+  cvars::screen_fill_detail = "high";
+  const Game high = Run(text, 2.0);
+  CHECK(high.edram_asked);
+  CHECK(StateOf(high, "Fill Screen").status == PatchStatus::kApplied);
+  cvars::screen_fill_detail = "original";
+  CHECK_FALSE(Run(text, 2.0).edram_asked);
+  cvars::screen_fill_detail = before;
 }
 
 }  // namespace

@@ -14,6 +14,7 @@
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "xenia/memory.h"
@@ -210,6 +211,20 @@ TEST_CASE("Patch symbols with an address per build", "[patcher]") {
         "no address for this build");
 }
 
+// The offline check gives what the running game's check gave.
+void CheckSameStates(const std::vector<PatchApplyState>& checked,
+                     const std::vector<PatchApplyState>& ran) {
+  REQUIRE(checked.size() == ran.size());
+  for (size_t i = 0; i < checked.size(); ++i) {
+    const PatchApplyState& a = checked[i];
+    const PatchApplyState& b = ran[i];
+    CHECK(std::tie(a.title_id, a.file, a.patch_name, a.status, a.reason,
+                   a.failure, a.wanted, a.module_hash, a.build) ==
+          std::tie(b.title_id, b.file, b.patch_name, b.status, b.reason,
+                   b.failure, b.wanted, b.module_hash, b.build));
+  }
+}
+
 struct Run {
   std::vector<PatchApplyState> states;
   std::vector<uint32_t> words;  // The image after patching, by word.
@@ -248,11 +263,19 @@ Run Start(std::string_view text, uint64_t hash, bool title_module = true) {
       image[offset + i] = uint8_t(word >> (24 - i * 8));
     }
   }
+  // The image as it loads, for the same checks on a game that isn't running.
+  const std::vector<uint8_t> copy(image, image + 0x100);
   Patcher patcher(dir);
   patcher.ApplyPatchesForTitle(&memory, 0xABCD0002, hash, title_module, base,
                                0x100);
   Run run;
   run.states = patcher.PatchStates();
+  if (title_module) {
+    CheckSameStates(Patcher(dir).CheckPatches(
+                        0xABCD0002, hash, PatchImage{copy.data(), base, 0x100},
+                        true, false),
+                    run.states);
+  }
   for (uint32_t offset = 0; offset < 0x100; offset += 4) {
     run.words.push_back(uint32_t(image[offset]) << 24 |
                         image[offset + 1] << 16 | image[offset + 2] << 8 |

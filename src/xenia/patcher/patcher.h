@@ -85,6 +85,27 @@ class Patcher {
                             bool is_title_module = true,
                             uint32_t image_base = 0, uint32_t image_size = 0);
 
+  // Reads the guest bytes at an address that patch checks compare, or gives
+  // null where there are none.
+  using ReadBytes =
+      std::function<const uint8_t*(uint32_t address, uint32_t size)>;
+
+  // The checks ApplyPatchesForTitle makes on a module before it writes
+  // anything, on |image| (the module as it loads) and without writing or
+  // logging: how each patch of the title would fare. |extended_edram| is
+  // whether the title gets the extended EDRAM. For a copy of a game that isn't
+  // running. A patch with code counts as placed: where its code gets memory
+  // is known only when the game runs.
+  std::vector<PatchApplyState> CheckPatches(uint32_t title_id,
+                                            std::optional<uint64_t> hash,
+                                            const PatchImage& image,
+                                            bool is_title_module,
+                                            bool extended_edram);
+
+  // Whether one of the title's patches in use asks for the extended EDRAM, at
+  // the title's Picture setting: what NotifyTitleStart asks the delegate for.
+  bool NeedsExtendedEdram(uint32_t title_id);
+
   bool IsAnyPatchApplied() { return is_any_patch_applied_; }
 
   // Width / height of the area the game is shown in (window or screen), for
@@ -153,6 +174,8 @@ class Patcher {
     bool is_title_module;
     uint32_t image_base;
     uint32_t image_size;
+    // Checks only: nothing is logged, and code isn't given memory.
+    bool quiet = false;
   };
   // A file's symbols found in the module, and its build's name in the file.
   struct FileSymbols {
@@ -172,11 +195,23 @@ class Patcher {
   // Whether |patch| can apply to the module, all of it, before anything is
   // written; clears it if not. Its state, or none for a patch that isn't the
   // module's.
-  std::optional<PatchApplyState> CheckPatch(Memory* memory,
+  std::optional<PatchApplyState> CheckPatch(const ReadBytes& read,
                                             const PatchFileEntry& file,
                                             PatchInfoEntry& patch,
                                             const FileSymbols& found,
                                             const ModuleInfo& module);
+  // CheckPatch for each patch of |files| on |image|, which |read| reads,
+  // after dropping their entries for the other EDRAM size, keeping one
+  // variant of each name. Gives each file's symbols in |found|, and in
+  // |state_of| the index in the result of each patch's state, or -1.
+  std::vector<PatchApplyState> CheckFiles(
+      std::vector<PatchFileEntry>& files, const ModuleInfo& module,
+      const PatchImage& image, const ReadBytes& read, bool extended_edram,
+      std::vector<FileSymbols>& found, std::vector<std::vector<int>>& state_of);
+  // Whether a patch in use of |all_files| asks for the extended EDRAM at the
+  // picture |size|. Needs mutex_.
+  bool NeedsExtendedEdram(const std::vector<PatchFileEntry>& all_files,
+                          PatchPictureSize size) const;
   // Writes the patches that passed CheckPatch, and keeps the screen-fill ones
   // for UpdateFill. Needs mutex_.
   void WritePatches(Memory* memory, const std::vector<PatchFileEntry>& files,
@@ -192,8 +227,12 @@ class Patcher {
   // The list of |patch|'s values at the current picture size, for its
   // size_request: a guest address, or 0. Made once for each size. Needs mutex_.
   uint32_t PictureSizeList(const PatchInfoEntry& patch);
+  // For the running title's Picture setting, or |picture|'s.
   PatchPictureSize ChosenPictureSize() const;
+  PatchPictureSize ChosenPictureSize(const PatchPicture* picture) const;
   PatchPictureSize AutomaticPictureSize(PictureState::Why* why = nullptr) const;
+  PatchPictureSize AutomaticPictureSize(const PatchPicture* picture,
+                                        PictureState::Why* why) const;
   // UpdatePictureSize. Needs mutex_.
   void SendPictureSize();
 
