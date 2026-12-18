@@ -62,6 +62,8 @@ typedef NS_ENUM(NSInteger, XeniaIOSDisplayPageInput) {
 // takes one tap, a controller and VoiceOver; nothing needs a touch and hold.
 @interface XeniaIOSDisplayPage : UIView
 @property(nonatomic, copy) void (^backHandler)(void);
+// Display, or Picture.
+@property(nonatomic, copy) NSString* pageTitle;
 // Setting the rows rebuilds the page, keeping the scroll position and the controller's row.
 @property(nonatomic, copy) NSArray<XeniaIOSDisplayRow*>* rows;
 // Shows the controller's row while a controller is the way the menu is used.

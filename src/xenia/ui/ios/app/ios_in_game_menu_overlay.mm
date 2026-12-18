@@ -37,6 +37,7 @@ DECLARE_uint32(volume);
 @interface XeniaIOSInGameMenuOverlay ()
 - (UIStackView*)newRowWithButtons:(NSArray<UIButton*>*)buttons;
 - (void)applyMetricsCompact:(BOOL)compact;
+- (void)openDisplayPage;
 - (UIStackView*)newGridStack;
 - (UIStackView*)newPaneStack;
 - (NSArray<UIButton*>*)tileButtons;
@@ -143,6 +144,8 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   NSLayoutConstraint* _displayPageMinHeightConstraint;
   NSArray<XeniaIOSDisplayRow*>* _displayRows;
   void (^_displayHandler)(void);
+  UIButton* _pictureButton;
+  BOOL _picturePageVisible;
   UIButton* _resumeButton;
   UIButton* _editControlsButton;
   UIButton* _achievementsButton;
@@ -262,6 +265,13 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
                                            selector:@selector(thermalStateChanged:)
                                                name:NSProcessInfoThermalStateDidChangeNotification
                                              object:nil];
+
+  // The Picture row: the symbol, what is chosen, and a line of what it gives (setPictureTitle).
+  _pictureButton = [self newButtonWithTitle:nil
+                                  imageName:@"photo.tv"
+                                 menuAction:XeniaIOSInGameMenuActionPicture
+                                     action:@selector(picturePressed:)];
+  _pictureButton.hidden = YES;
 
   _resumeButton = [self newButtonWithTitle:NSLocalizedString(@"Resume", @"In-game menu button")
                                  imageName:@"play.fill"
@@ -551,6 +561,8 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   [_titleLabel release];
   [_subtitleLabel release];
   [_panel release];
+  [_pictureButton release];
+  [_pictureHandler release];
   [_resumeButton release];
   [_editControlsButton release];
   [_achievementsButton release];
@@ -619,6 +631,12 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
     config.contentInsets = NSDirectionalEdgeInsetsMake(8, 4, 8, 4);
     config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration
         configurationWithFont:[UIFont systemFontOfSize:20.0 weight:UIFontWeightMedium]];
+    if (menuAction == XeniaIOSInGameMenuActionPicture) {  // A wide row: the symbol leading.
+      config.imagePlacement = NSDirectionalRectEdgeLeading;
+      config.titleAlignment = UIButtonConfigurationTitleAlignmentLeading;
+      config.imagePadding = 10.0;
+      config.contentInsets = NSDirectionalEdgeInsetsMake(9, 12, 9, 12);
+    }
   }
   UIButton* button = [xe_make_custom_button(config, nil) retain];
   button.translatesAutoresizingMaskIntoConstraints = NO;
@@ -640,6 +658,11 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
     case XeniaIOSInGameMenuActionResume:
       button.accessibilityHint =
           NSLocalizedString(@"Returns to the game.", @"VoiceOver hint for the Resume button");
+      break;
+    case XeniaIOSInGameMenuActionPicture:
+      button.accessibilityHint = NSLocalizedString(@"Opens the picture choices for this game.",
+                                                   @"VoiceOver hint for the Picture row");
+      button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
       break;
     case XeniaIOSInGameMenuActionEditControls:
       button.accessibilityHint =
@@ -768,7 +791,7 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
     // The name and cover on top, level with the first row of tiles; Resume and Quit together at
     // the bottom, level with the last row of small items.
     for (UIView* view in
-         @[ _headerStack, _thermalLabel, _paneSpacer, _resumeButton, _exitButton ]) {
+         @[ _headerStack, _thermalLabel, _pictureButton, _paneSpacer, _resumeButton, _exitButton ]) {
       [_leftStack addArrangedSubview:view];
     }
     [_rightStack addArrangedSubview:_tileGrid];
@@ -781,8 +804,8 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
     _leftWidthConstraint.active = NO;
     _contentStack.axis = UILayoutConstraintAxisVertical;
     for (UIView* view in
-         @[ _headerStack, _thermalLabel, _resumeButton, _tileGrid, _secondaryGrid, _volumeRow,
-            _exitButton ]) {
+         @[ _headerStack, _thermalLabel, _pictureButton, _resumeButton, _tileGrid, _secondaryGrid,
+            _volumeRow, _exitButton ]) {
       [_contentStack addArrangedSubview:view];
     }
   }
@@ -1411,6 +1434,8 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
       return _friendsButton;
     case XeniaIOSInGameMenuActionMicrophone:
       return _microphoneButton;
+    case XeniaIOSInGameMenuActionPicture:
+      return _pictureButton;
     case XeniaIOSInGameMenuActionNone:
     default:
       return nil;
@@ -1418,7 +1443,8 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
 }
 
 - (NSArray<NSDictionary*>*)focusItems {
-  NSMutableArray<UIButton*>* buttons = [NSMutableArray arrayWithObject:_resumeButton];
+  NSMutableArray<UIButton*>* buttons = [NSMutableArray arrayWithObjects:_pictureButton,
+                                                                       _resumeButton, nil];
   [buttons addObjectsFromArray:[self tileButtons]];
   [buttons addObjectsFromArray:[self secondaryButtons]];
   [buttons addObject:_exitButton];
@@ -1953,6 +1979,39 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
   [self showDisplayPage];
 }
 
+- (void)picturePressed:(UIButton*)__unused sender {
+  [self showPicturePage];
+}
+
+- (void)setPictureTitle:(NSString*)title subtitle:(NSString*)subtitle {
+  _pictureButton.hidden = title.length == 0;
+  UIButtonConfiguration* config = [[_pictureButton.configuration copy] autorelease];
+  if (title.length && (![config.title isEqualToString:title] ||
+                       ![config.subtitle isEqualToString:subtitle])) {  // Else no new layout.
+    config.title = title;
+    config.subtitle = subtitle;
+    config.subtitleTextAttributesTransformer = ^NSDictionary*(NSDictionary* attributes) {
+      NSMutableDictionary* out = [[attributes mutableCopy] autorelease];
+      out[NSForegroundColorAttributeName] = [XeniaTheme textSecondary];
+      return out;
+    };
+    _pictureButton.configuration = config;
+    _pictureButton.accessibilityLabel = [NSString stringWithFormat:@"%@. %@", title, subtitle];
+  }
+}
+
+- (void)showPicturePage {
+  if (_displayPageVisible) {
+    return;
+  }
+  _picturePageVisible = YES;
+  _displayPage.pageTitle = NSLocalizedString(@"Picture", @"Title of the Picture page");
+  if (_pictureHandler) {
+    _pictureHandler();
+  }
+  [self openDisplayPage];
+}
+
 - (NSArray<XeniaIOSDisplayRow*>*)displayRows {
   return _displayRows;
 }
@@ -1980,10 +2039,16 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
   if (_displayPageVisible) {
     return;
   }
+  _picturePageVisible = NO;
+  _displayPage.pageTitle = NSLocalizedString(@"Display", @"Title of the Display page");
   if (_displayHandler) {
     // The rows are built as the page opens, so they show what is set now.
     _displayHandler();
   }
+  [self openDisplayPage];
+}
+
+- (void)openDisplayPage {
   _displayPageVisible = YES;
   _displayPage.hidden = NO;
   _scroll.alpha = 0.0;
@@ -2008,7 +2073,9 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
   _scroll.accessibilityElementsHidden = NO;
   _displayPageMinHeightConstraint.active = NO;
   [self setNeedsLayout];
-  UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, _displayButton);
+  UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,
+                                  _picturePageVisible ? _pictureButton : _displayButton);
+  _picturePageVisible = NO;
 }
 
 - (void)handleDisplayPageInput:(XeniaIOSDisplayPageInput)input {

@@ -381,14 +381,15 @@ static std::vector<IOSConfigSection> BuildDisplaySections() {
                      0, std::move(limits), "FPS");
   }
   AddStringChoiceSetting(
-      display.items, "screen_fill_detail", "Picture Size",
-      "For games whose Fill Screen patch draws a larger picture. Smaller ones "
-      "run faster. Also in the pause menu.",
+      display.items, "screen_fill_detail", "Picture Quality",
+      "For games with a Picture setting: how much sharper than the console they draw. "
+      "Sharper costs more battery and heat. Automatic: Original on an iPhone, Medium on an "
+      "iPad, High on a Mac that holds it. Also in the game's menu, under Picture.",
       "auto",
-      {{"Automatic", "auto"}, {"High", "high"}, {"Medium", "medium"}, {"Original", "original"}});
+      {{"Automatic", "auto"}, {"Original", "original"}, {"Medium", "medium"}, {"High", "high"}});
   AddBoolSetting(
       display.items, "metal_presenter_use_metalfx", "MetalFX Upscaling",
-      "Sharpens a picture smaller than the screen, such as Picture Size Medium, in every "
+      "Sharpens a picture smaller than the screen, such as Picture Quality Medium, in every "
       "game.",
       false);
   AddBoolSetting(

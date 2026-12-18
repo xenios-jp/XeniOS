@@ -11,6 +11,8 @@ target_sources(xenia-ui-ios PRIVATE
   app/ios_display_page.mm
   app/ios_online_panel.h
   app/ios_online_panel.mm
+  app/ios_picture.h
+  app/ios_picture.mm
   app/ios_landscape_navigation_controller.h
   app/ios_landscape_navigation_controller.mm
   app/ios_lifecycle_audio_session.h
@@ -278,6 +280,11 @@ target_sources(xenia-ui-ios PRIVATE
 target_compile_options(xenia-ui-ios PRIVATE
   $<$<COMPILE_LANGUAGE:OBJCXX>:-Wno-nullability-completeness>
 )
+
+# A Mac's GPU core count (ios_picture.mm).
+if(XE_IOS_CATALYST)
+  target_link_libraries(xenia-ui-ios PUBLIC "-framework IOKit")
+endif()
 
 # StateReporting (ios_state_reporting.mm) is new in iOS 27; the app runs on 26.
 target_link_options(xenia-ui-ios PUBLIC

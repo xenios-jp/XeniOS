@@ -59,6 +59,7 @@
 #import "xenia/ui/ios/app/ios_in_game_menu_overlay.h"
 #import "xenia/ui/ios/app/ios_landscape_navigation_controller.h"
 #import "xenia/ui/ios/app/ios_online_panel.h"
+#import "xenia/ui/ios/app/ios_picture.h"
 #import "xenia/ui/ios/app/ios_main_window.h"
 #import "xenia/ui/ios/app/ios_window_layout.h"
 #import "xenia/ui/ios/app/ios_window_position_overlay.h"
@@ -345,6 +346,15 @@ static bool XeJITUsable();
 
 @implementation XeniaViewController {
   std::vector<IOSDiscoveredGame> discovered_games_;
+  // The Picture setting's banners: a second's tick while a game runs, the level last told, when
+  // the view last changed size (a level change is told once that settles), and the slow watch.
+  NSTimer* picture_timer_;
+  int picture_told_level_;
+  NSUInteger picture_ticks_;
+  CFTimeInterval picture_resized_at_;
+  CGSize picture_view_size_;
+  XeniaIOSPictureSlowWatch picture_slow_;
+  uint32_t picture_suggested_;
   // The page in the Mac Library's game panel: a tab of the game page, or its settings.
   UIViewController* mac_inspector_controller_;
   // The next page, made out of sight until its rows are in, then swapped in for the shown one;
@@ -2439,6 +2449,9 @@ static bool XeJITUsable() {
   self.inGameMenuOverlay.displayHandler = ^{
     [unsafe_self refreshInGameDisplayMenu];
   };
+  self.inGameMenuOverlay.pictureHandler = ^{
+    [unsafe_self refreshInGameDisplayMenu];
+  };
   self.inGameMenuOverlay.pauseEmulatorHandler = ^{
     [unsafe_self setEmulationPausedByUser:!unsafe_self.inGameMenuOverlay.emulatorPaused];
   };
@@ -2455,7 +2468,140 @@ static bool XeJITUsable() {
 }
 
 - (void)refreshInGameDisplayMenu {
-  self.inGameMenuOverlay.displayRows = [self buildDisplayRows];
+  XeniaIOSInGameMenuOverlay* menu = self.inGameMenuOverlay;
+  menu.displayRows = menu.picturePageVisible ? [self buildPictureRows] : [self buildDisplayRows];
+  const XeniaIOSPicture picture = self.appContext ? self.appContext->GetPicture() : XeniaIOSPicture();
+  const BOOL shown = [self hasPictureSetting:picture];
+  [menu setPictureTitle:shown ? XeniaIOSPictureRowTitle(picture, [self pictureFill:picture] > 0,
+                                                        [self pictureMetalFX:picture] > 0)
+                              : nil
+               subtitle:shown ? XeniaIOSPictureRowLine(picture) : nil];
+}
+
+#pragma mark - Picture
+
+// The game has a Picture setting: its [picture_setting], or at least a Fill Screen.
+- (BOOL)hasPictureSetting:(const XeniaIOSPicture&)picture {
+  return picture.available || [self pictureFill:picture] >= 0;
+}
+
+// The game's Screen: -1 without a Fill Screen, else whether it fills now.
+- (int)pictureFill:(const XeniaIOSPicture&)picture {
+  if (!self.appContext || !self.appContext->IsScreenFillAvailable()) {
+    return -1;
+  }
+  return picture.alternative.empty() && XeniaIOSScreenFillEnabled([self isGameAreaPortrait]);
+}
+
+// MetalFX: -1 where the game's setting or the device doesn't offer it, else whether it is on.
+- (int)pictureMetalFX:(const XeniaIOSPicture&)picture {
+  if (!picture.metalfx || !self.appContext || !self.appContext->IsUpscalingAvailable()) {
+    return -1;
+  }
+  return self.appContext->GetUpscalingMode() != 0;
+}
+
+// The Picture page (XeniaIOSPictureRows), each choice applied at once.
+- (NSArray<XeniaIOSDisplayRow*>*)buildPictureRows {
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  const XeniaIOSPicture picture = self.appContext ? self.appContext->GetPicture() : XeniaIOSPicture();
+  const BOOL temporal = self.appContext && self.appContext->IsTemporalUpscalingAvailable();
+  return XeniaIOSPictureRows(
+      picture, [self pictureFill:picture], [self pictureMetalFX:picture],
+      ^(BOOL fill) {
+        if (fill != XeniaIOSScreenFillEnabled([unsafe_self isGameAreaPortrait])) {
+          [unsafe_self toggleScreenFill];
+        }
+        [unsafe_self refreshInGameDisplayMenu];
+      },
+      ^(const char* quality) {
+        [unsafe_self setPictureQuality:quality];
+      },
+      ^(BOOL on) {
+        if (unsafe_self.appContext) {
+          unsafe_self.appContext->SetUpscalingMode(on ? (temporal ? 2 : 1) : 0);
+        }
+        [unsafe_self applyMetalViewLayout];
+        [unsafe_self refreshInGameDisplayMenu];
+      });
+}
+
+- (void)setPictureQuality:(const char*)quality {
+  if (self.appContext) {
+    self.appContext->SetPictureQuality(quality);
+  }
+  [self refreshInGameDisplayMenu];
+}
+
+- (void)openPicturePage {
+  if (!self.inGameMenuOverlay.isOverlayVisible) {
+    [self showInGameMenuOverlayAnimated:YES];
+  }
+  [self.inGameMenuOverlay showPicturePage];
+}
+
+// A second's tick while a game runs: a 2 s banner when the game starts above Original, when its
+// level changed once a resize, turn or fold settled, and when a lower level would provably run
+// smoother. None over the menu.
+- (void)pictureTick {
+  if (!self.gameRunning || !self.appContext || emulation_paused_by_user_) {
+    return;
+  }
+  const XeniaIOSPicture picture = self.appContext->GetPicture();
+  if (!picture.available || !picture.width) {
+    return;  // Nothing drawn yet.
+  }
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  const BOOL menu = self.inGameMenuOverlay.isOverlayVisible;
+  const BOOL fill = [self pictureFill:picture] > 0;
+  auto banner = ^(XeniaIOSPictureBannerKind kind, void (^tap)(void)) {
+    if (!menu) {
+      [unsafe_self.statusToastPresenter presentMessage:XeniaIOSPictureBanner(picture, kind, fill)
+                                                 style:XeniaIOSStatusToastStyleInfo
+                                                inView:unsafe_self.view
+                                              duration:2.0
+                                                   tap:tap];
+    }
+  };
+  const BOOL start = picture_told_level_ < 0;
+  if (start || (picture.level != picture_told_level_ &&
+                CACurrentMediaTime() - picture_resized_at_ >= 1.0)) {
+    picture_told_level_ = picture.level;
+    if (!start || picture.level < 2) {
+      banner(start ? XeniaIOSPictureBannerKind::kStart : XeniaIOSPictureBannerKind::kChange, ^{
+        [unsafe_self openPicturePage];
+      });
+    }
+  }
+  if (++picture_ticks_ % 5 || menu) {
+    return;
+  }
+  if (picture_slow_.Sample(picture.frames_per_second, picture.gpu_busy_ns, 5.0) &&
+      picture.level < 2 && picture.live && !(picture_suggested_ & (1u << picture.level))) {
+    picture_suggested_ |= 1u << picture.level;
+    static const char* const kQuality[] = {"high", "medium", "original"};
+    const char* lower = kQuality[XeniaIOSPictureLower(picture)];
+    banner(XeniaIOSPictureBannerKind::kSlow, ^{
+      [unsafe_self setPictureQuality:lower];
+    });
+  }
+}
+
+- (void)setPictureWatchRunning:(BOOL)running {
+  [picture_timer_ invalidate];
+  [picture_timer_ release];
+  picture_timer_ = nil;
+  picture_told_level_ = -1;
+  picture_ticks_ = picture_suggested_ = 0;
+  picture_slow_ = {};
+  if (running) {
+    __unsafe_unretained XeniaViewController* unsafe_self = self;
+    picture_timer_ = [[NSTimer scheduledTimerWithTimeInterval:1.0
+                                                      repeats:YES
+                                                        block:^(__unused NSTimer* timer) {
+                                                          [unsafe_self pictureTick];
+                                                        }] retain];
+  }
 }
 
 // The rows of the in-game menu's Display page, in the order they are shown. Each applies at once
@@ -2468,10 +2614,17 @@ static bool XeJITUsable() {
   NSMutableArray<XeniaIOSDisplayRow*>* rows = [NSMutableArray array];
   const BOOL fill_available = self.appContext && self.appContext->IsScreenFillAvailable();
   const XeniaIOSWindowScalingMode mode = [self currentWindowScalingMode];
+  // A game with a Picture setting has its screen, quality and MetalFX there, on their own page.
+  const BOOL picture_setting =
+      self.appContext && [self hasPictureSetting:self.appContext->GetPicture()];
 
-  [rows addObject:[XeniaIOSDisplayRow
-                      headingWithTitle:NSLocalizedString(@"Picture", @"Display page")]];
-  if (fill_available) {
+  if (!picture_setting) {
+    [rows addObject:[XeniaIOSDisplayRow
+                        headingWithTitle:NSLocalizedString(@"Picture", @"Display page")]];
+  }
+  if (picture_setting) {
+    // On the Picture page.
+  } else if (fill_available) {
     // A game that fills the screen by itself: its own 16:9 picture, or the whole screen.
     const BOOL fill = XeniaIOSScreenFillEnabled([self isGameAreaPortrait]);
     [rows
@@ -2506,33 +2659,6 @@ static bool XeJITUsable() {
                                                    index == 0   ? XeniaIOSWindowScalingModeFit
                                                    : index == 1 ? XeniaIOSWindowScalingModeStretch
                                                                 : XeniaIOSWindowScalingModeZoom];
-                                  refresh();
-                                }]];
-  }
-
-  if (self.appContext && self.appContext->IsPictureSizeAvailable()) {
-    static const char* const kSizes[] = {"auto", "high", "medium", "original"};
-    const std::string current = self.appContext->GetPictureSize();
-    NSInteger selected = 0;
-    for (NSInteger i = 0; i < 4; ++i) {
-      if (current == kSizes[i]) {
-        selected = i;
-      }
-    }
-    [rows addObject:[XeniaIOSDisplayRow
-                        choiceWithTitle:NSLocalizedString(@"Picture Size", @"Display page row")
-                                 symbol:@"square.resize"
-                                options:@[
-                                  NSLocalizedString(@"Auto", @"Picture size"),
-                                  NSLocalizedString(@"High", @"Picture size"),
-                                  NSLocalizedString(@"Medium", @"Picture size"),
-                                  NSLocalizedString(@"Original", @"Picture size")
-                                ]
-                               selected:selected
-                                handler:^(NSInteger index) {
-                                  if (unsafe_self.appContext) {
-                                    unsafe_self.appContext->SetPictureSize(kSizes[index]);
-                                  }
                                   refresh();
                                 }]];
   }
@@ -2649,7 +2775,7 @@ static bool XeJITUsable() {
                                 }]];
   }
 
-  if (self.appContext && self.appContext->IsUpscalingAvailable()) {
+  if (self.appContext && self.appContext->IsUpscalingAvailable() && !picture_setting) {
     // Off, MetalFX (one picture at a time) and, where the game's patch supports it, MetalFX
     // Temporal (over several frames). Each sets its own settings, for this game.
     const BOOL temporal = self.appContext->IsTemporalUpscalingAvailable();
@@ -6753,6 +6879,10 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
     self.launcherOverlayView.gamesCollectionView.scrollIndicatorInsets = indicator;
   }
   [self applyMetalViewLayout];
+  if (!CGSizeEqualToSize(self.view.bounds.size, picture_view_size_)) {
+    picture_view_size_ = self.view.bounds.size;
+    picture_resized_at_ = CACurrentMediaTime();
+  }
   // Notify the app context that the layout changed, so the window and
   // presenter can update for rotation, split-view, or safe-area changes.
   if (self.appContext) {
@@ -7648,6 +7778,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
     [self setEmulationPausedByUser:NO];
   }
   self.shaderCompileIndicator.active = gameRunning;
+  [self setPictureWatchRunning:gameRunning];
   self.launchStatusView.active = gameRunning;
   if (gameRunning) {
     xe_ios_resource_pressure_game_started();
@@ -7799,6 +7930,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 }
 
 - (void)dealloc {
+  [self setPictureWatchRunning:NO];
   [self.jitPollTimer invalidate];
   [self.frameRateCounter stop];
   [_builtInJITStatusText release];

@@ -1447,6 +1447,16 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
   if (state) {
     detail = detail ? [NSString stringWithFormat:@"%@\n%@", state, detail] : state;
   }
+  if (patch.picture_screen) {
+    // Not a switch: the game's Picture setting, set in the game's menu.
+    return [self newChild:XeniaGameRowChildKindInfo
+                    title:NSLocalizedString(@"Picture", @"Patches: the game's Picture setting")
+                   detail:XeniaPicturePatchLine(patch)];
+  }
+  if (patch.picture_alternative) {
+    detail = [NSString stringWithFormat:@"%@%@%@", XeniaPicturePatchLine(patch),
+                                        detail ? @"\n" : @"", detail ?: @""];
+  }
   XeniaGameRowChild* child = [self newChild:XeniaGameRowChildKindSwitch
                                       title:XeniaPatchDisplayName(patch)
                                      detail:detail];

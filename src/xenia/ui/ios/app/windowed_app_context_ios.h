@@ -98,6 +98,10 @@ struct IOSPatchEntrySummary {
   bool fills_screen = false;
   bool lifts_refresh_cap = false;
   bool extended_edram = false;
+  // Part of the game's Picture setting ([picture_setting]): its Screen (no switch of its own), or
+  // an alternative that sets the size itself, never on with it.
+  bool picture_screen = false;
+  bool picture_alternative = false;
   // The file's builds ([builds]) the patch is for; empty: every build.
   std::vector<std::string> builds;
 };
@@ -577,26 +581,34 @@ class IOSWindowedAppContext final : public WindowedAppContext {
       frame_rate_limit_setter_(limit);
     }
   }
-  // How large a picture the running game draws, where its patch has a choice (screen_fill_detail:
-  // high, medium or original).
-  void set_picture_size_callbacks(std::function<bool()> available,
-                                  std::function<std::string()> getter,
-                                  std::function<void(const std::string&)> setter) {
-    picture_size_available_ = std::move(available);
-    picture_size_getter_ = std::move(getter);
-    picture_size_setter_ = std::move(setter);
+  // The running game's Picture setting (patcher::Patcher::PictureState), with the size of the
+  // frame it drew last. Levels are 0 High, 1 Medium, 2 Original.
+  struct Picture {
+    bool available = false;
+    uint8_t levels = 0, edram = 0;  // Bits 1 << level.
+    bool metalfx = false, live = false, extended_edram = false;
+    std::string alternative;  // A size patch on in its place.
+    int level = 2, automatic = 2, memory_max = 0;
+    int why = 0;  // Of "auto": 0 the device's own, 1 its GPU, 2 its memory.
+    bool chosen_auto = true;
+    float pixels[3] = {};
+    uint32_t width = 0, height = 0;  // Drawn now.
+    double frames_per_second = 0.0;  // The game's own, now.
+    uint64_t gpu_busy_ns = 0;        // The GPU's busy time so far.
+  };
+  void set_picture_callbacks(std::function<Picture()> getter,
+                             std::function<void(const std::string&)> quality_setter) {
+    picture_getter_ = std::move(getter);
+    picture_quality_setter_ = std::move(quality_setter);
   }
-  bool IsPictureSizeAvailable() const {
-    return picture_size_available_ && picture_size_available_();
-  }
-  std::string GetPictureSize() const {
-    return picture_size_getter_ ? picture_size_getter_() : std::string();
-  }
-  void SetPictureSize(const std::string& size) const {
-    if (picture_size_setter_) {
-      picture_size_setter_(size);
+  Picture GetPicture() const { return picture_getter_ ? picture_getter_() : Picture(); }
+  // high, medium, original or auto, saved for this game.
+  void SetPictureQuality(const std::string& quality) const {
+    if (picture_quality_setter_) {
+      picture_quality_setter_(quality);
     }
   }
+
   // Whether MetalFX enlarges the running game's picture to the screen.
   // Builds with the GPU trace writer only: traces the next frame into the
   // directory it returns.
@@ -775,9 +787,8 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   GuestDisplayAspectRatioCallback guest_display_aspect_ratio_callback_;
   DisplayAspectCallback display_aspect_callback_;
   std::function<bool()> screen_fill_available_callback_;
-  std::function<bool()> picture_size_available_;
-  std::function<std::string()> picture_size_getter_;
-  std::function<void(const std::string&)> picture_size_setter_;
+  std::function<Picture()> picture_getter_;
+  std::function<void(const std::string&)> picture_quality_setter_;
   std::function<uint32_t()> frame_rate_limit_getter_;
   std::function<void(uint32_t)> frame_rate_limit_setter_;
   std::function<std::string()> frame_trace_;

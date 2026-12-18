@@ -209,6 +209,14 @@ constexpr CGFloat kRowMinHeight = 48.0;
   _scroll.contentInset = insets;
 }
 
+- (NSString*)pageTitle {
+  return _titleLabel.text;
+}
+
+- (void)setPageTitle:(NSString*)title {
+  _titleLabel.text = title;
+}
+
 - (void (^)(void))backHandler {
   return _backHandler;
 }

@@ -25,6 +25,8 @@ struct IOSPatchEntrySummary;
 
 // A patch's name as written for people: trimmed, capitalised, "Patch 3" when it has none.
 NSString* XeniaPatchDisplayName(const xe::ui::IOSPatchEntrySummary& patch);
+// What a patch of the game's Picture setting is, in place of its own description.
+NSString* XeniaPicturePatchLine(const xe::ui::IOSPatchEntrySummary& patch);
 // What became of the patch the last time the game ran ("Applied", "Not for your version of
 // the game", ...), or nil when it was off or the game has not run.
 NSString* XeniaPatchStateText(const xe::ui::IOSPatchEntrySummary& patch);

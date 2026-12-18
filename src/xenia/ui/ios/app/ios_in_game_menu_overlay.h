@@ -32,6 +32,8 @@ typedef NS_ENUM(NSInteger, XeniaIOSInGameMenuAction) {
   XeniaIOSInGameMenuActionMicrophone,
   // Not a button: a controller going right from the menu into the Online panel beside it.
   XeniaIOSInGameMenuActionOnlinePanel,
+  // The game's Picture setting: the row at the top, which opens its page.
+  XeniaIOSInGameMenuActionPicture,
 };
 
 @class XeniaIOSDisplayRow;
@@ -64,6 +66,13 @@ typedef NS_ENUM(NSInteger, XeniaIOSInGameMenuAction) {
 // closes it.
 @property(nonatomic, readonly) BOOL controllerPageActive;
 - (void)handleControllerPageInput:(XeniaIOSDisplayPageInput)input;
+// The row at the top for the game's Picture setting: what is chosen and one plain line of what
+// it gives and costs. No title hides it. The page opens with the rows of pictureHandler, which
+// sets displayRows while picturePageVisible.
+- (void)setPictureTitle:(NSString*)title subtitle:(NSString*)subtitle;
+@property(nonatomic, copy) void (^pictureHandler)(void);
+@property(nonatomic, readonly) BOOL picturePageVisible;
+- (void)showPicturePage;
 @property(nonatomic, copy) void (^pauseEmulatorHandler)(void);
 // Game invites and friend requests waiting; shown beside "Friends".
 @property(nonatomic) NSInteger friendsAttentionCount;

@@ -53,7 +53,22 @@ NSString* XeniaPatchStateText(const xe::ui::IOSPatchEntrySummary& patch) {
   return nil;
 }
 
+NSString* XeniaPicturePatchLine(const xe::ui::IOSPatchEntrySummary& patch) {
+  if (patch.picture_screen) {
+    return NSLocalizedString(@"Fills any screen shape, sharper than the console where this device "
+                             @"holds it. Screen, Quality and MetalFX are in the game's menu, under "
+                             @"Picture.",
+                             @"Patches: the Picture row in place of Fill Screen");
+  }
+  return NSLocalizedString(@"Sets the picture's size itself: while it is on, Fill and Quality are "
+                           @"off.",
+                           @"Patches: a size patch that is an alternative to the Picture setting");
+}
+
 NSString* XeniaPatchDisplayName(const xe::ui::IOSPatchEntrySummary& patch) {
+  if (patch.picture_screen) {
+    return NSLocalizedString(@"Picture", @"Patches: the game's Picture setting");
+  }
   if (patch.name.empty()) {
     return [NSString
         stringWithFormat:NSLocalizedString(@"Patch %zu",
@@ -68,6 +83,18 @@ namespace {
 // The description in secondary text, the author quieter under it.
 NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
   NSMutableAttributedString* text = [[[NSMutableAttributedString alloc] init] autorelease];
+  if (patch.picture_alternative) {
+    [text appendAttributedString:[[[NSAttributedString alloc]
+                                     initWithString:[XeniaPicturePatchLine(patch)
+                                                        stringByAppendingString:@"\n"]
+                                         attributes:@{
+                                           NSFontAttributeName : xe_form_font(
+                                               UIFontTextStyleSubheadline, 14.0,
+                                               UIFontWeightRegular),
+                                           NSForegroundColorAttributeName :
+                                               [XeniaTheme textSecondary],
+                                         }] autorelease]];
+  }
   if (!patch.description.empty()) {
     [text
         appendAttributedString:[[[NSAttributedString alloc]
@@ -258,6 +285,15 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
   cell.textLabel.textColor = [XeniaTheme textPrimary];
   cell.detailTextLabel.attributedText = PatchDetailText(patch);
   cell.selectionStyle = UITableViewCellSelectionStyleNone;
+  if (patch.picture_screen) {
+    // The game's Picture setting: no switch here, it is set in the game's menu.
+    cell.detailTextLabel.text = XeniaPicturePatchLine(patch);
+    cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
+    cell.accessoryView = nil;
+    cell.accessibilityLabel = cell.textLabel.text;
+    cell.accessibilityValue = nil;
+    return cell;
+  }
 
   UISwitch* toggle = xe_make_switch();
   toggle.on = patch.is_enabled;

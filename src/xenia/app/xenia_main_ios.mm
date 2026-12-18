@@ -53,6 +53,7 @@
 #include "xenia/gpu/trace_writer.h"
 #include "xenia/ui/ios/app/ios_lifecycle_audio_session.h"
 #include "xenia/ui/ios/app/ios_main_view_controller.h"
+#include "xenia/ui/ios/app/ios_picture.h"
 #include "xenia/ui/ios/app/ios_window_layout.h"
 #include "xenia/ui/ios/app/windowed_app_context_ios.h"
 #include "xenia/ui/ios/game/ios_launch_status.h"
@@ -82,6 +83,7 @@
 #include "xenia/ui/windowed_app.h"
 
 // Graphics system.
+#include "xenia/gpu/metal/metal_compile_activity.h"
 #include "xenia/gpu/metal/metal_graphics_system.h"
 #if defined(XE_IOS_MOLTENVK_ENABLED)
 #include "xenia/gpu/vulkan/vulkan_graphics_system.h"
@@ -355,6 +357,8 @@ ui::IOSPatchFileSummary BuildIOSPatchFileSummary(const patcher::PatchSourceFile&
   if (!patches) {
     return summary;
   }
+  const std::string picture_screen = root["picture_setting"]["screen"].value_or(std::string());
+  const toml::array* picture_alternatives = root["picture_setting"]["alternatives"].as_array();
 
   size_t patch_index = 0;
   for (const auto& node : *patches) {
@@ -380,6 +384,14 @@ ui::IOSPatchFileSummary BuildIOSPatchFileSummary(const patcher::PatchSourceFile&
     patch.fills_screen = (*table)["aspect_auto"].is_boolean();
     patch.lifts_refresh_cap = !(*table)["refresh_cap"].value_or(true);
     patch.extended_edram = (*table)["edram"].value_or(std::string()) == "extended";
+    patch.picture_screen = !picture_screen.empty() && patch.name == picture_screen;
+    patch.picture_alternative =
+        picture_alternatives &&
+        std::ranges::any_of(*picture_alternatives, [&](const toml::node& name) {
+          return name.value<std::string>() == patch.name;
+        });
+    patch.extended_edram |= patch.picture_screen && root["picture_setting"]["edram"].as_array() &&
+                            !root["picture_setting"]["edram"].as_array()->empty();
     if (const toml::array* builds = (*table)["builds"].as_array()) {
       for (const toml::node& build : *builds) {
         if (auto name = build.value<std::string>()) {
@@ -407,6 +419,8 @@ void JoinIOSPatchesOfSameName(std::vector<ui::IOSPatchFileSummary>* files) {
           patch.fills_screen |= other.fills_screen;
           patch.lifts_refresh_cap |= other.lifts_refresh_cap;
           patch.extended_edram |= other.extended_edram;
+          patch.picture_screen |= other.picture_screen;
+          patch.picture_alternative |= other.picture_alternative;
           return true;
         });
       }
@@ -1238,14 +1252,46 @@ bool EmulatorAppIOS::OnInitialize() {
   ios_context.set_frame_rate_limit_callbacks(
       []() { return uint32_t(cvars::framerate_limit); },
       [this](uint32_t limit) { SetForThisGame("GPU", "framerate_limit", limit); });
-  ios_context.set_picture_size_callbacks(
+  {  // What "auto" draws at on this device.
+    const XeniaIOSPictureLimits limits = XeniaIOSPictureLimitsHere();
+    patcher::Patcher::SetPictureLimits(patcher::PatchPictureSize(limits.automatic),
+                                       patcher::PatchPictureSize(limits.memory_max),
+                                       limits.high_pixel_budget);
+  }
+  ios_context.set_picture_callbacks(
       [this]() {
+        ui::IOSWindowedAppContext::Picture picture;
         auto* patcher = emulator_ ? emulator_->patcher() : nullptr;
-        return patcher && patcher->HasPictureSizes();
+        if (!patcher) {
+          return picture;
+        }
+        const patcher::Patcher::PictureState state = patcher->Picture();
+        if (!state.setting) {
+          return picture;
+        }
+        picture.available = true;
+        picture.levels = state.setting->levels;
+        picture.edram = state.setting->edram;
+        picture.metalfx = state.setting->metalfx;
+        std::copy_n(state.setting->pixels, 3, picture.pixels);
+        picture.live = state.live;
+        picture.extended_edram = state.extended_edram;
+        picture.alternative = state.alternative;
+        picture.level = int(state.level);
+        picture.automatic = int(state.automatic);
+        picture.memory_max = int(state.memory_max);
+        picture.why = int(state.why);
+        picture.chosen_auto = cvars::screen_fill_detail == "auto";
+        // What is drawn, as the GPU got it: not what the patch file says.
+        if (auto* graphics = emulator_->graphics_system()) {
+          std::tie(picture.width, picture.height) = graphics->GetSwapSize();
+          picture.frames_per_second = graphics->GetFramesPerSecond();
+        }
+        picture.gpu_busy_ns = gpu::metal::gpu_timing.busy_ns.load(std::memory_order_relaxed);
+        return picture;
       },
-      []() { return cvars::screen_fill_detail; },
-      [this](const std::string& size) {
-        SetForThisGame("General", "screen_fill_detail", size);
+      [this](const std::string& quality) {
+        SetForThisGame("General", "screen_fill_detail", quality);
         if (auto* patcher = emulator_ ? emulator_->patcher() : nullptr) {
           patcher->UpdatePictureSize();
         }
@@ -2621,7 +2667,7 @@ void EmulatorAppIOS::OnDestroy() {
   ios_context.set_guest_display_aspect_ratio_callback({});
   ios_context.set_screen_fill_available_callback({});
   ios_context.set_frame_rate_limit_callbacks({}, {});
-  ios_context.set_picture_size_callbacks({}, {}, {});
+  ios_context.set_picture_callbacks({}, {});
   ios_context.set_upscaling_callbacks({}, {}, {}, {});
   ios_context.set_frame_trace_callback({});
   SetGpuLabReplayRunner({});
