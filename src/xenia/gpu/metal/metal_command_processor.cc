@@ -1584,6 +1584,13 @@ bool MetalCommandProcessor::AdaptiveResolveSubmitsEarly(uint64_t resolve_key) {
 }
 
 void MetalCommandProcessor::OnResolveGuestSync() {
+  constexpr size_t kMaxGuestSyncPasses = 64;
+  if (current_render_encoder_ &&
+      guest_sync_pass_draws_.size() < kMaxGuestSyncPasses &&
+      (guest_sync_pass_draws_.empty() ||
+       guest_sync_pass_draws_.back() != render_encoder_frame_draw_index_)) {
+    guest_sync_pass_draws_.push_back(render_encoder_frame_draw_index_);
+  }
   if (adaptive_awaiting_sync_.empty()) {
     return;
   }
@@ -2067,6 +2074,8 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     ++frame_current_;
     frame_draw_index_ = 0;
     frame_open_ = false;
+    guest_sync_pass_draws_last_frame_.swap(guest_sync_pass_draws_);
+    guest_sync_pass_draws_.clear();
   }
   if (shared_memory_ && ::cvars::clear_memory_page_state) {
     shared_memory_->SetSystemPageBlocksValidWithGpuDataWritten();
@@ -2273,6 +2282,12 @@ void MetalCommandProcessor::CommitBetweenRenderPasses() {
     // Committed submissions run in order, so the GPU is idle once the one
     // before the open submission has completed.
     EndCommandBuffer(CommandBufferKind::kSubmissionAfterDrain);
+  } else if (resolve_unsubmitted_owner_ && !strip_merge_.recording() &&
+             std::find(guest_sync_pass_draws_last_frame_.begin(),
+                       guest_sync_pass_draws_last_frame_.end(),
+                       frame_draw_index_) !=
+                 guest_sync_pass_draws_last_frame_.end()) {
+    EndResolveSubmission();
   }
 }
 

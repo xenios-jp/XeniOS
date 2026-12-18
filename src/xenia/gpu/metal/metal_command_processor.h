@@ -1059,6 +1059,12 @@ class MetalCommandProcessor : public CommandProcessor,
   // to the end of that pass, which a draw beginning another pass performs.
   // Any commit clears it.
   bool primary_end_commit_at_pass_end_ = false;
+  // The draws of the frame that began render passes a guest sync point came
+  // in, this frame and the last. A sync point submits the resolves recorded
+  // so far, ending the open pass, so with any recorded before such a pass
+  // begins, they are submitted then instead.
+  std::vector<uint32_t> guest_sync_pass_draws_;
+  std::vector<uint32_t> guest_sync_pass_draws_last_frame_;
   // The command processor waited, so the GPU may have run out of work: the
   // first render pass end afterwards that finds it with everything submitted
   // done commits what has been encoded since. A commit for anything but a
