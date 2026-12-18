@@ -1240,13 +1240,12 @@ void MetalRenderTargetCache::SetRenderPassArea(
     return;
   }
   // Rows the pass leaves alone keep their contents outside the render area, so
-  // it only has to reach what the pass draws, unless it also clears at its
-  // load or rebuilds its targets with transfers at its head. A later draw
-  // reaching lower ends the pass (IssueDraw).
-  if (!cvars::metal_render_area_draws_only || !min_height ||
-      HasPendingDrawPassTransfers() || clear_deferred) {
-    // The area of the rows the targets own grows the same way, unless a clear
-    // at its load would then reach rows they don't own.
+  // it only has to reach what the pass draws and the rectangles of the
+  // transfers at its head, unless it also clears at its load. A later draw or
+  // transfer reaching lower ends the pass (IssueDraw).
+  // The area of the rows the targets own grows the same way, unless a clear at
+  // its load would then reach rows they don't own.
+  auto grow_owned_area = [&, min_height]() {
     const uint32_t owned_area_height =
         uint32_t(pass_descriptor->renderTargetHeight());
     if (!owned_area_height || clear_deferred) {
@@ -1265,6 +1264,11 @@ void MetalRenderTargetCache::SetRenderPassArea(
       pass_descriptor->setRenderTargetHeight(grown_height);
     }
     restricted_render_area_key_ = area_key;
+  };
+  const uint32_t transfer_rows = GetPendingDrawPassTransferRows();
+  if (!cvars::metal_render_area_draws_only || !min_height ||
+      transfer_rows >= full_height || clear_deferred) {
+    grow_owned_area();
     return;
   }
   // A scissor open to the bottom, as for screen-space draws, bounds nothing.
@@ -1276,6 +1280,7 @@ void MetalRenderTargetCache::SetRenderPassArea(
       from_vertices = true;
     }
   }
+  min_height = std::max(min_height, transfer_rows);
   // Resolves cover whole 8x8 blocks. A tile resolve of the pass's targets has
   // to lie inside its area, so the area ends on a block row, or a resolve of
   // the rows drawn would end the pass to resolve outside it.
@@ -1286,6 +1291,11 @@ void MetalRenderTargetCache::SetRenderPassArea(
   min_height = std::max(min_height, get_grown_height(area_key));
   const uint32_t owned_height = uint32_t(pass_descriptor->renderTargetHeight());
   if (owned_height ? min_height >= owned_height : !key_count) {
+    // With transfers at its head, the pass grows as if it had no rows drawn to
+    // bound it by.
+    if (transfer_rows) {
+      grow_owned_area();
+    }
     return;
   }
   if (min_height >= full_height) {
