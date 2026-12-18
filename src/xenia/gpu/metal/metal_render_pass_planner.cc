@@ -340,7 +340,12 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
   // host draws a rectangle.
   const xenos::PrimitiveType primitive_type =
       regs.Get<reg::VGT_DRAW_INITIATOR>().prim_type;
-  const uint32_t vertex_count = ClearQuadVertexCount(primitive_type);
+  // A triangle list of one triangle, as full-screen passes draw, is taken
+  // where it contains the scissor (checked below).
+  const bool triangle = primitive_type == xenos::PrimitiveType::kTriangleList &&
+                        positions.count == 3;
+  const uint32_t vertex_count =
+      triangle ? 3 : ClearQuadVertexCount(primitive_type);
   if (!positions.valid || positions.count != vertex_count) {
     return;
   }
@@ -388,34 +393,38 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
   if (!(x_lo < x_hi) || !(y_lo < y_hi)) {
     return;
   }
-  // Every vertex is a corner of the axis-aligned box: bit 0 for the top left,
-  // 1 top right, 2 bottom left, 3 bottom right, so opposite pairs are 9 and 6.
-  uint32_t corners[DrawExtentEstimator::kMaxLastVertices];
-  uint32_t seen[2] = {};
-  for (uint32_t i = 0; i < vertex_count; ++i) {
-    const float x = positions.x[i], y = positions.y[i];
-    if ((x != x_lo && x != x_hi) || (y != y_lo && y != y_hi)) {
+  if (!triangle) {
+    // Every vertex is a corner of the axis-aligned box: bit 0 for the top
+    // left, 1 top right, 2 bottom left, 3 bottom right, so opposite pairs are 9
+    // and 6.
+    uint32_t corners[DrawExtentEstimator::kMaxLastVertices];
+    uint32_t seen[2] = {};
+    for (uint32_t i = 0; i < vertex_count; ++i) {
+      const float x = positions.x[i], y = positions.y[i];
+      if ((x != x_lo && x != x_hi) || (y != y_lo && y != y_hi)) {
+        return;
+      }
+      corners[i] = uint32_t(1)
+                   << (uint32_t(x == x_hi) | (uint32_t(y == y_hi) << 1));
+      seen[i / 3] |= corners[i];
+    }
+    // Three distinct corners of a rectangle list: the rectangle is the box. Two
+    // triangles cover it when they share the edge between opposite corners: 1 2
+    // of a strip, 0 2 of a fan or quad list (a quad with its corners in order
+    // around it is split along either diagonal), or the two corners both
+    // triangles of a list have, each leaving out a different one.
+    const uint32_t edge =
+        vertex_count == 6 ? seen[0] & seen[1]
+        : primitive_type == xenos::PrimitiveType::kTriangleStrip
+            ? corners[1] | corners[2]
+            : corners[0] | corners[2];
+    const bool distinct = vertex_count == 4 ? (seen[0] | seen[1]) == 0xF
+                                            : xe::bit_count(seen[0]) == 3 &&
+                                                  (vertex_count == 3 ||
+                                                   xe::bit_count(seen[1]) == 3);
+    if (!distinct || (vertex_count != 3 && edge != 9 && edge != 6)) {
       return;
     }
-    corners[i] = uint32_t(1)
-                 << (uint32_t(x == x_hi) | (uint32_t(y == y_hi) << 1));
-    seen[i / 3] |= corners[i];
-  }
-  // Three distinct corners of a rectangle list: the rectangle is the box. Two
-  // triangles cover it when they share the edge between opposite corners: 1 2
-  // of a strip, 0 2 of a fan or quad list (a quad with its corners in order
-  // around it is split along either diagonal), or the two corners both
-  // triangles of a list have, each leaving out a different one.
-  const uint32_t edge = vertex_count == 6 ? seen[0] & seen[1]
-                        : primitive_type == xenos::PrimitiveType::kTriangleStrip
-                            ? corners[1] | corners[2]
-                            : corners[0] | corners[2];
-  const bool distinct = vertex_count == 4 ? (seen[0] | seen[1]) == 0xF
-                                          : xe::bit_count(seen[0]) == 3 &&
-                                                (vertex_count == 3 ||
-                                                 xe::bit_count(seen[1]) == 3);
-  if (!distinct || (vertex_count != 3 && edge != 9 && edge != 6)) {
-    return;
   }
 
   // The render targets the quad writes, all of every sample it covers. More
@@ -514,6 +523,58 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
   }
   draw_util::Scissor scissor;
   draw_util::GetScissor(regs, scissor, true, draw.window_offset_in_edram);
+  if (triangle) {
+    // The part of the scissor, and of the host viewport, that the triangle
+    // covers whole. Every sample of a pixel in the box (with its margin) is at
+    // least 1/16 of a pixel inside it, so the box is covered if its corners,
+    // that far in, are inside the triangle, 1/64 of a pixel from its edges for
+    // the float and subpixel rounding.
+    x_lo = std::max(x_lo, float(scissor.offset[0]) - offset_x);
+    y_lo = std::max(y_lo, float(scissor.offset[1]) - offset_y);
+    x_hi =
+        std::min(x_hi, float(scissor.offset[0] + scissor.extent[0]) - offset_x);
+    y_hi =
+        std::min(y_hi, float(scissor.offset[1] + scissor.extent[1]) - offset_y);
+    if (through_viewport && !clip_cntl.clip_disable) {
+      // The host viewport, snapped as below, without the offsets.
+      const float viewport_x = viewport_x_offset + offset_x;
+      const float viewport_y = viewport_y_offset + offset_y;
+      const float viewport_x_extent = std::abs(viewport_x_scale);
+      const float viewport_y_extent = std::abs(viewport_y_scale);
+      x_lo =
+          std::max(x_lo, std::floor(viewport_x - viewport_x_extent) - offset_x);
+      y_lo =
+          std::max(y_lo, std::floor(viewport_y - viewport_y_extent) - offset_y);
+      x_hi =
+          std::min(x_hi, std::floor(viewport_x + viewport_x_extent) - offset_x);
+      y_hi =
+          std::min(y_hi, std::floor(viewport_y + viewport_y_extent) - offset_y);
+    }
+    if (!(x_lo < x_hi) || !(y_lo < y_hi)) {
+      return;
+    }
+    const double area = (double(positions.x[1]) - positions.x[0]) *
+                            (double(positions.y[2]) - positions.y[0]) -
+                        (double(positions.y[1]) - positions.y[0]) *
+                            (double(positions.x[2]) - positions.x[0]);
+    if (!area) {
+      return;
+    }
+    for (uint32_t i = 0; i < 3; ++i) {
+      const double ux = positions.x[i], uy = positions.y[i];
+      const double dx = positions.x[(i + 1) % 3] - ux;
+      const double dy = positions.y[(i + 1) % 3] - uy;
+      const double min_distance = std::sqrt(dx * dx + dy * dy) / 64.0;
+      for (uint32_t corner = 0; corner < 4; ++corner) {
+        const double px = (corner & 1) ? x_hi - 1.0 / 16.0 : x_lo + 1.0 / 16.0;
+        const double py = (corner & 2) ? y_hi - 1.0 / 16.0 : y_lo + 1.0 / 16.0;
+        if (std::copysign(1.0, area) * (dx * (py - uy) - dy * (px - ux)) <
+            min_distance) {
+          return;
+        }
+      }
+    }
+  }
   // Through the viewport, the corners carry its float rounding. Every sample
   // is at least 1/8 of a pixel inside it, so a pixel whose edges are within
   // 1/16 of the box still has all of its samples in it.
@@ -529,7 +590,7 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
   // pixel, and 1/4096 off a center, which the float rounding stays within,
   // still snaps onto it.
   const uint32_t box_written_mask = slot == 0 ? uint32_t(1) : written_slots;
-  bool single_sample = draw_resolution_scale_x() == 1 &&
+  bool single_sample = !triangle && draw_resolution_scale_x() == 1 &&
                        draw_resolution_scale_y() == 1 && box_written_mask;
   for (uint32_t i = 0; i <= xenos::kMaxColorRenderTargets; ++i) {
     if (box_written_mask & (uint32_t(1) << i)) {

@@ -2976,14 +2976,16 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     {
       MetalRenderTargetCache::ClearQuadDraw clear_quad_draw;
       clear_quad_draw.window_offset_in_edram = draw_window_offset_tiles_ != 0;
-      // A rectangle, or a quad of four vertices or two triangles that may
-      // form one (ApplyClearQuadRule).
+      // A rectangle, a quad of four vertices or two triangles that may form
+      // one, or a single triangle (ApplyClearQuadRule).
       const uint32_t quad_vertices =
           MetalRenderTargetCache::ClearQuadVertexCount(primitive_type);
       clear_quad_draw.candidate =
           is_rasterization_done && !memexport_used && quad_vertices &&
           (primitive_type == xenos::PrimitiveType::kRectangleList ||
-           regs.Get<reg::VGT_DRAW_INITIATOR>().num_indices == quad_vertices) &&
+           regs.Get<reg::VGT_DRAW_INITIATOR>().num_indices == quad_vertices ||
+           (primitive_type == xenos::PrimitiveType::kTriangleList &&
+            regs.Get<reg::VGT_DRAW_INITIATOR>().num_indices == 3)) &&
           !primitive_processing_result.IsTessellated();
       clear_quad_draw.pass_begin =
           !current_render_encoder_ || RenderEncoderResolveOnly();
