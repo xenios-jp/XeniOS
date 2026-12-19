@@ -14,6 +14,12 @@
 #include "third_party/catch/include/catch.hpp"
 
 #include "xenia/base/cvar.h"
+#include "xenia/base/memory.h"
+#include "xenia/base/platform.h"
+
+#if XE_PLATFORM_APPLE
+#include <sys/mman.h>
+#endif
 
 DECLARE_bool(scribble_heap);
 DECLARE_int32(scribble_heap_value);
@@ -219,6 +225,32 @@ TEST_CASE("Scribbling a commit leaves pages already committed alone",
     CHECK(second[page_size - 1] == 0x5A);
   }
 }
+
+#if XE_PLATFORM_APPLE
+// The granule after the physical view is reserved with the guest layout, which
+// keeps other mappings (the iOS JIT region's write view landed there) off the
+// physical view's end.
+TEST_CASE("Memory holds the granule after the physical view", "[memory]") {
+  const size_t granularity = xe::memory::allocation_granularity();
+  uint8_t* slack = nullptr;
+  {
+    Memory memory;
+    REQUIRE(memory.Initialize());
+    slack = memory.physical_membase() + 0x20000000;
+    void* probe =
+        mmap(slack, granularity, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    REQUIRE(probe != MAP_FAILED);
+    CHECK(probe != static_cast<void*>(slack));
+    munmap(probe, granularity);
+  }
+  // And lets it go with the views.
+  void* probe =
+      mmap(slack, granularity, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  REQUIRE(probe != MAP_FAILED);
+  CHECK(probe == static_cast<void*>(slack));
+  munmap(probe, granularity);
+}
+#endif  // XE_PLATFORM_APPLE
 
 }  // namespace test
 }  // namespace xe

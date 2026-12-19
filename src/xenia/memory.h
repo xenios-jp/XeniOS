@@ -1078,6 +1078,14 @@ class Memory {
   xe::memory::FileMappingHandle mapping_ =
       xe::memory::kFileMappingHandleInvalid;
   uint8_t* mapping_base_ = nullptr;
+#if XE_PLATFORM_APPLE
+  // The allocation granule after the physical view: the mapping has it as
+  // slack for the 0xE0000000 4 KB offset on 16 KB host pages, and the user
+  // mode window search counts it as part of the layout. Reserved with the
+  // views, which keeps other mappings (the JIT code region's write view, say)
+  // off the physical view's end.
+  uint8_t* mapping_slack_ = nullptr;
+#endif
   union {
     struct {
       uint8_t* v00000000;

@@ -461,9 +461,11 @@ int Memory::MapViewsMac(uint8_t* mapping_base) {
   // macOS does not guarantee that a non-MAP_FIXED mmap will honor the requested
   // address. Reserve a contiguous address range first, then MAP_FIXED each view
   // within that reserved range to keep the guest layout identical to Windows.
-  const size_t total_size =
+  const size_t views_size =
       map_info[xe::countof(map_info) - 1].virtual_address_end -
       map_info[0].virtual_address_start + 1;
+  // The views and the slack granule after them (see mapping_slack_).
+  const size_t total_size = views_size + system_allocation_granularity_;
 
   void* reserved_base = mmap(mapping_base, total_size, PROT_NONE,
                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -503,6 +505,7 @@ int Memory::MapViewsMac(uint8_t* mapping_base) {
     }
     views_.all_views[n] = reinterpret_cast<uint8_t*>(result);
   }
+  mapping_slack_ = mapping_base + views_size;
 
   return 0;
 }
@@ -536,6 +539,12 @@ void Memory::UnmapViews() {
       xe::memory::UnmapFileView(mapping_, views_.all_views[n], length);
     }
   }
+#if XE_PLATFORM_APPLE
+  if (mapping_slack_) {
+    munmap(mapping_slack_, system_allocation_granularity_);
+    mapping_slack_ = nullptr;
+  }
+#endif  // XE_PLATFORM_APPLE
 }
 
 uint64_t Memory::UserViewFileOffset(uint32_t user_address) const {
