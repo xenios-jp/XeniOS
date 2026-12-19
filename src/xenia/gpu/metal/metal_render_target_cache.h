@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <span>
@@ -206,6 +207,14 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     MTL::ClearColor clear_color() const {
       return MTL::ClearColor(clear_color_[0], clear_color_[1], clear_color_[2],
                              clear_color_[3]);
+    }
+    // Bit for bit, as the clear load action writes them.
+    bool HasSameClearValues(const MetalRenderTarget& other) const {
+      return clear_stencil_ == other.clear_stencil_ &&
+             !std::memcmp(&clear_depth_, &other.clear_depth_,
+                          sizeof(clear_depth_)) &&
+             !std::memcmp(clear_color_, other.clear_color_,
+                          sizeof(clear_color_));
     }
     // Changes whenever the backing's content may have changed: draws that may
     // write it, clears, transfers into it, backing swaps. Values come from one
@@ -885,6 +894,12 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // from a constant render target that isn't strip-merged, when the others
   // overwrite the rest of its bands whole. Returns whether it replaced them.
   bool ReplaceConstantBandTransfers(uint32_t slot, MetalRenderTarget* dest);
+  // Transfers that would only copy a deferred clear between render targets of
+  // the same format, pitch and sample count at other bases (a strip drawn at
+  // the other half of the EDRAM) become the same deferred clear of the
+  // destination, when they fill all it holds. The sources' clears stay
+  // deferred.
+  void ReplaceDeferredClearSourceTransfers(RenderTarget* const* render_targets);
   // Color formats whose transfer of a constant guest dword a clear can stand
   // in for.
   bool IsConstantClearColorFormat(RenderTargetKey key) const;
@@ -896,6 +911,14 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   bool GetDeferredClearTransferDword(const Transfer& transfer,
                                      RenderTargetKey dest_key,
                                      uint32_t& value_out) const;
+  // Whether the source's deferred clear covers every row the transfer may read
+  // of it.
+  bool IsTransferReadInDeferredClear(const Transfer& transfer) const;
+  // The rows of the render target with the key that the transfers fill, if
+  // they are contiguous whole rows of it.
+  bool GetTransfersRowsRectangle(const std::vector<Transfer>& transfers,
+                                 RenderTargetKey key, bool is_64bpp,
+                                 Transfer::Rectangle& rows_out) const;
   // Accounts for dest being written by these transfers (or a clear).
   void RecordPerformedTransfers(MetalRenderTarget* dest,
                                 const std::vector<Transfer>& transfers,

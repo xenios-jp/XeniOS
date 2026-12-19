@@ -921,6 +921,13 @@ bool MetalRenderTargetCache::GetDeferredClearTransferDword(
       !source->GetDeferredClearDword(value_out)) {
     return false;
   }
+  return IsTransferReadInDeferredClear(transfer);
+}
+
+bool MetalRenderTargetCache::IsTransferReadInDeferredClear(
+    const Transfer& transfer) const {
+  auto* source = static_cast<const MetalRenderTarget*>(transfer.source);
+  const RenderTargetKey source_key = source->key();
   // The rows the transfer may read: of every band of a strip-merged source.
   uint32_t bottom = 0;
   Transfer::Rectangle rectangles[kMaxBandedRectanglesWithoutCutout];
@@ -994,7 +1001,6 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
   // are all it holds.
   const ConstantContent* constant = nullptr;
   Transfer::Rectangle constant_rectangle = {};
-  uint32_t start_tiles = UINT32_MAX, end_tiles = 0, tile_count = 0;
   for (const Transfer& transfer : transfers) {
     auto* source = static_cast<MetalRenderTarget*>(transfer.source);
     const ConstantContent* source_constant =
@@ -1037,28 +1043,11 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
       return;
     }
     constant = source_constant;
-    start_tiles = std::min(start_tiles, transfer.start_tiles);
-    end_tiles = std::max(end_tiles, transfer.end_tiles);
-    tile_count += transfer.end_tiles - transfer.start_tiles;
   }
-  const uint32_t pitch_tiles = dest_key.GetPitchTiles();
-  if (!pitch_tiles || tile_count != end_tiles - start_tiles ||
-      start_tiles < dest_key.base_tiles ||
-      (start_tiles - dest_key.base_tiles) % pitch_tiles ||
-      (end_tiles - start_tiles) % pitch_tiles) {
+  Transfer::Rectangle rows;
+  if (!GetTransfersRowsRectangle(transfers, dest_key, false, rows)) {
     return;
   }
-  const uint32_t tile_width =
-      xenos::kEdramTileWidthSamples >>
-      uint32_t(dest_key.msaa_samples >= xenos::MsaaSamples::k4X);
-  const uint32_t tile_height =
-      xenos::kEdramTileHeightSamples >>
-      uint32_t(dest_key.msaa_samples >= xenos::MsaaSamples::k2X);
-  Transfer::Rectangle rows = {};
-  rows.y_pixels =
-      (start_tiles - dest_key.base_tiles) / pitch_tiles * tile_height;
-  rows.width_pixels = pitch_tiles * tile_width;
-  rows.height_pixels = (end_tiles - start_tiles) / pitch_tiles * tile_height;
   if (dest_key.strip_merged) {
     // Every band's rows, so whole bands only, to be one rectangle.
     const uint32_t band_rows = GetStripMergeBandRows(dest_key);
@@ -1090,6 +1079,103 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
   if (!last_update_transfers()[slot].empty()) {
     update_cutout_mask_ |= uint32_t(1) << slot;
     update_cutouts_[slot] = constant_rectangle;
+  }
+}
+
+bool MetalRenderTargetCache::GetTransfersRowsRectangle(
+    const std::vector<Transfer>& transfers, RenderTargetKey key, bool is_64bpp,
+    Transfer::Rectangle& rows_out) const {
+  // In tiles from the base, past the end of the EDRAM where it wraps.
+  uint32_t start_tiles = UINT32_MAX, end_tiles = 0, tile_count = 0;
+  for (const Transfer& transfer : transfers) {
+    const uint32_t length_tiles = transfer.end_tiles - transfer.start_tiles;
+    const uint32_t local_start_tiles =
+        key.GetNonWrappedTileIndex(transfer.start_tiles, edram_tile_count()) -
+        key.base_tiles;
+    start_tiles = std::min(start_tiles, local_start_tiles);
+    end_tiles = std::max(end_tiles, local_start_tiles + length_tiles);
+    tile_count += length_tiles;
+  }
+  const uint32_t pitch_tiles = key.GetPitchTiles();
+  if (!pitch_tiles || !tile_count || tile_count != end_tiles - start_tiles ||
+      start_tiles % pitch_tiles || end_tiles % pitch_tiles) {
+    return false;
+  }
+  const uint32_t tile_width =
+      xenos::kEdramTileWidthSamples >>
+      (uint32_t(is_64bpp) +
+       uint32_t(key.msaa_samples >= xenos::MsaaSamples::k4X));
+  const uint32_t tile_height =
+      xenos::kEdramTileHeightSamples >>
+      uint32_t(key.msaa_samples >= xenos::MsaaSamples::k2X);
+  rows_out = {};
+  rows_out.y_pixels = start_tiles / pitch_tiles * tile_height;
+  rows_out.width_pixels = pitch_tiles * tile_width;
+  rows_out.height_pixels =
+      (end_tiles - start_tiles) / pitch_tiles * tile_height;
+  return true;
+}
+
+void MetalRenderTargetCache::ReplaceDeferredClearSourceTransfers(
+    RenderTarget* const* render_targets) {
+  if (IsDrawResolutionScaled()) {
+    return;
+  }
+  for (uint32_t slot = 0; slot <= xenos::kMaxColorRenderTargets; ++slot) {
+    std::vector<Transfer>& transfers = last_update_transfers()[slot];
+    auto* dest = static_cast<MetalRenderTarget*>(render_targets[slot]);
+    if (transfers.empty() || !dest || dest->clear_deferred() ||
+        dest->key().strip_merged ||
+        (update_cutout_mask_ & (uint32_t(1) << slot))) {
+      continue;
+    }
+    // Every transfer from a source alike but for the base, whose deferred
+    // clear covers what the transfer reads, all with the same clear values.
+    const RenderTargetKey dest_key = dest->key();
+    const MetalRenderTarget* clear_source = nullptr;
+    bool replaceable = true;
+    for (const Transfer& transfer : transfers) {
+      auto* source = static_cast<const MetalRenderTarget*>(transfer.source);
+      RenderTargetKey source_key = source ? source->key() : RenderTargetKey();
+      source_key.base_tiles = dest_key.base_tiles;
+      if (!source || transfer.host_depth_source || !source->clear_deferred() ||
+          source_key != dest_key || !IsTransferReadInDeferredClear(transfer) ||
+          (clear_source && !clear_source->HasSameClearValues(*source))) {
+        replaceable = false;
+        break;
+      }
+      clear_source = source;
+    }
+    // The clear load action rewrites all of the destination, which may hold
+    // data only where the transfers write.
+    Transfer::Rectangle rows;
+    if (!replaceable ||
+        !GetTransfersRowsRectangle(transfers, dest_key, dest_key.Is64bpp(),
+                                   rows) ||
+        !IsRenderTargetDataOnlyInRectangle(dest_key, dest_key.Is64bpp(),
+                                           rows)) {
+      continue;
+    }
+    if (dest_key.is_depth) {
+      dest->DeferDepthClear(clear_source->clear_depth(),
+                            clear_source->clear_stencil());
+    } else {
+      const MTL::ClearColor color = clear_source->clear_color();
+      const float color_floats[4] = {float(color.red), float(color.green),
+                                     float(color.blue), float(color.alpha)};
+      dest->DeferColorClear(color_floats);
+      uint32_t dword;
+      if (clear_source->GetDeferredClearDword(dword)) {
+        dest->SetDeferredClearDword(dword);
+      }
+    }
+    dest->NoteDeferredClearRows(GetRenderTargetOwnedHeight(dest_key));
+    deferred_clear_targets_.push_back(dest_key);
+    MarkContentChanged(dest);
+    ForgetConstantContent(dest);
+    render_pass_descriptor_dirty_ = true;
+    ++pass_stats_.transfers_elided;
+    transfers.clear();
   }
 }
 
@@ -1620,6 +1706,7 @@ bool MetalRenderTargetCache::OptimizeUpdateTransfers(
     }
   }
   ReplaceConstantSourceTransfers(accumulated_targets);
+  ReplaceDeferredClearSourceTransfers(accumulated_targets);
   clear_quad_draw_ = ClearQuadDraw();
   return true;
 }
