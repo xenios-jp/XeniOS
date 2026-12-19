@@ -468,6 +468,8 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
     [self loadPatches];
     [self refreshChildrenForAction:XeniaIOSGameActionPatches];
   }
+  // A ZAR estimate may have answered while the page was covered.
+  [self refreshChildrenForAction:XeniaIOSGameActionConvertToZar];
 }
 
 - (UIMenu*)moreMenu {
@@ -2189,14 +2191,25 @@ static NSString* XeniaPatchBuildsText(const xe::ui::IOSPatchEntrySummary& patch)
     if (action == XeniaIOSGameActionConvertToZar && conversion_choices_loader_ &&
         !conversion_loading_) {
       conversion_loading_ = YES;
+      // The estimate answers again after it reads the game, seconds later and maybe after the
+      // page has closed: the page is kept until then, and let go on the main queue.
+      std::shared_ptr<void> keep([self retain], [](void* owner) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          [static_cast<id>(owner) release];
+        });
+      });
       __unsafe_unretained XeniaIOSGameActionsViewController* unsafe_self = self;
       conversion_choices_loader_(^(NSString* summary, BOOL __unused estimating,
                                    NSArray<XeniaIOSZarConversionChoice*>* choices) {
+        (void)keep;
         [unsafe_self->conversion_summary_ release];
         unsafe_self->conversion_summary_ = [summary copy];
         [unsafe_self->conversion_choices_ release];
         unsafe_self->conversion_choices_ = [choices copy];
-        [unsafe_self refreshChildrenForAction:XeniaIOSGameActionConvertToZar];
+        // A closed or covered page shows the answer when it next appears.
+        if (unsafe_self.viewIfLoaded.window) {
+          [unsafe_self refreshChildrenForAction:XeniaIOSGameActionConvertToZar];
+        }
       });
     }
   }
