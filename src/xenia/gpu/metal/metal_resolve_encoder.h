@@ -209,6 +209,8 @@ class MetalResolveEncoder {
     kRGB10FloatAverage4,
     kRGBA16FloatToFixed,
     kRGB10Average2,
+    kFloatToHalf2,
+    kFloatToHalf4,
     kCount,
     kFirstConversion = k16_16_16_16,
   };

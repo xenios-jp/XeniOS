@@ -379,6 +379,21 @@ static uint2 XeTileResolvePack_RGB10FloatToRGBA16Float(
     float4 color, constant XeTileResolveConstants& c) {
   return as_type<uint2>(half4(XeTileResolveRGB10FloatBiased(color, c)));
 }
+// Unpack each emulated 7e3 sample before averaging. Pack to half once.
+static uint2 XeTileResolvePack_FloatToHalf2(
+    float4 a, float4 b, constant XeTileResolveConstants& c) {
+  float4 sum = XeTileResolveRGB10FloatUnpacked(a, c) +
+               XeTileResolveRGB10FloatUnpacked(b, c);
+  return as_type<uint2>(half4(sum * (as_type<float>(c.exp_bias_factor_bits) * 0.5f)));
+}
+static uint2 XeTileResolvePack_FloatToHalf4(
+    float4 a, float4 b, float4 d, float4 e, constant XeTileResolveConstants& c) {
+  float4 sum = XeTileResolveRGB10FloatUnpacked(a, c) +
+               XeTileResolveRGB10FloatUnpacked(b, c) +
+               XeTileResolveRGB10FloatUnpacked(d, c) +
+               XeTileResolveRGB10FloatUnpacked(e, c);
+  return as_type<uint2>(half4(sum * (as_type<float>(c.exp_bias_factor_bits) * 0.25f)));
+}
 static uint XeTileResolvePack_8888GammaAverage4(
     float4 s0, float4 s1, float4 s2, float4 s3,
     constant XeTileResolveConstants& c) {
@@ -583,6 +598,8 @@ XE_TILE_RESOLVE_ALL_INDICES(32_32Float, float4, XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(16_16_16_16, float4, XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(RGB10Average2, float4,
                             XE_TILE_RESOLVE_READ_2_SAMPLES)
+XE_TILE_RESOLVE_ALL_INDICES(FloatToHalf2, float4, XE_TILE_RESOLVE_READ_2_SAMPLES)
+XE_TILE_RESOLVE_ALL_INDICES(FloatToHalf4, float4, XE_TILE_RESOLVE_READ_4_SAMPLES)
 XE_TILE_RESOLVE_ALL_INDICES(8888Average4, float4,
                             XE_TILE_RESOLVE_READ_4_SAMPLES)
 XE_TILE_RESOLVE_ALL_INDICES(8888GammaAverage4, float4,
