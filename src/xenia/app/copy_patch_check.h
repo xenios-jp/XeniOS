@@ -57,7 +57,7 @@ CopyCheckFailure CopyCheckFailureFromName(std::string_view name);
 // launch would log.
 struct CopyPatchCheck {
   CopyCheckFailure failure = CopyCheckFailure::kNone;
-  // The executable the states are for, at the copy's root: default.xex, or
+  // The executable the states are for, relative to the copy: default.xex, or
   // the module the patch files know when default.xex is a launcher or loads
   // the game as a DLL.
   std::string module;
@@ -85,7 +85,7 @@ struct TitleUpdateData {
 // ask for it (Patcher::Delegate::SetUpExtendedEdram).
 using ExtendedEdramFn = std::function<bool(bool needed)>;
 
-// The check of one executable, |xex|, named |module| at the copy's root, with
+// The check of one executable, |xex|, named |module| relative to the copy, with
 // the title's installed updates for it in the order they're listed. Picks and
 // applies the update as the launch does.
 CopyPatchCheck CheckExecutablePatches(patcher::Patcher& patcher,
@@ -103,8 +103,8 @@ struct FileStamp {
 // What a copy's check depends on, read without reading any executable whole:
 // what the key its result is kept under is made of (copy_patch_store.h).
 struct CopyCheckInputs {
-  // The copy: a folder's executables at its root, or the image or package
-  // file and the files of its .data folder.
+  // The copy: a folder's executables and declared modules, or the image or
+  // package file and the files of its .data folder.
   std::vector<FileStamp> copy;
   // A digest of the executable's security info (the digests of its headers
   // and of each of its pages); 0 if it can't be read.
@@ -125,7 +125,8 @@ struct CopyCheckInputs {
 // Reads the inputs of |copy|'s check: listings, and the executable's headers
 // only. Blocks; never fails (what can't be read is left empty).
 CopyCheckInputs ReadCopyCheckInputs(const std::filesystem::path& copy,
-                                    const std::filesystem::path& content_root);
+                                    const std::filesystem::path& content_root,
+                                    patcher::Patcher* patcher = nullptr);
 
 // The check of a copy: a game's folder or its default.xex, a disc image or a
 // package. |content_root| is the profile-less content folder updates are

@@ -39,6 +39,9 @@ class UserModule : public XModule {
   ~UserModule() override;
 
   const std::string& path() const override { return path_; }
+  const std::string& loaded_path() const {
+    return path_.empty() ? memory_load_name_ : path_;
+  }
   const std::string& name() const override { return name_; }
   std::optional<uint64_t> hash() const { return hash_; }
 

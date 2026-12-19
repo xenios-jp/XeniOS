@@ -270,7 +270,22 @@ PatchFileEntry PatchDB::ReadPatchFromString(
         patch_file.hashes.push_back(hash);
       }
       if (const auto module = build->get_as<std::string>("module")) {
-        patch_file.build_modules[std::string(name.str())] = module->get();
+        // These names are also used to look up files in a game folder.
+        std::string path = module->get();
+        std::ranges::replace(path, '\\', '/');
+        std::string_view rest(path);
+        for (;;) {
+          const size_t slash = rest.find('/');
+          if (!IsPlainFileName(rest.substr(0, slash))) {
+            XELOGW("PatchDB: invalid module path in {}", filename);
+            return invalid();
+          }
+          if (slash == std::string_view::npos) {
+            break;
+          }
+          rest.remove_prefix(slash + 1);
+        }
+        patch_file.build_modules[std::string(name.str())] = std::move(path);
       }
       patch_file.builds[std::string(name.str())] = std::move(holder.hashes);
     }

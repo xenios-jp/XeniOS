@@ -43,8 +43,9 @@ namespace {
 constexpr uint64_t kMaxExecutableSize = 512ull * 1024 * 1024;
 // Headers past this are broken (the largest known are a few hundred KB).
 constexpr uint32_t kMaxHeaderSize = 16 * 1024 * 1024;
-// The executables tried at a copy's root when default.xex isn't the game's.
-constexpr size_t kMaxModules = 8;
+// Bound the search when default.xex is a launcher. The Orange Box alone
+// has eleven secondary modules spread across five directories.
+constexpr size_t kMaxModules = 16;
 
 bool IsXexName(std::string_view name) {
   return name.size() > 4 &&
@@ -224,7 +225,22 @@ class CopyFiles {
     if (device_) {
       return device_->ResolvePath(path) != nullptr;
     }
-    return ChildOf(folder_, path).has_value();
+    return HostPath(path).has_value();
+  }
+
+  // The enclosing file already covers disc images and packages. Folder
+  // copies also need the stamps of explicitly named secondary modules.
+  void StampModule(std::string_view name,
+                   std::vector<FileStamp>& stamps) const {
+    if (device_ || (IsXexName(name) && name.find('/') == name.npos)) {
+      return;
+    }
+    if (const auto path = HostPath(name)) {
+      if (const auto info = xe::filesystem::GetInfo(*path)) {
+        stamps.push_back(
+            {std::string(name), info->total_size, info->write_timestamp});
+      }
+    }
   }
 
   // The names of the executables at the root.
@@ -490,7 +506,7 @@ CopyPatchCheck CheckImagePatches(patcher::Patcher& patcher,
   check.patches = patcher.CheckPatches(
       check.title_id, check.module_hash,
       patcher::PatchImage{image->data.data(), image->base_address, size},
-      check.is_title_module, extended);
+      check.is_title_module, extended, module);
   for (const auto& file : patcher.patch_db().GetTitleFiles(check.title_id)) {
     check.build = file.BuildName(check.module_hash);
     if (!check.build.empty()) {
@@ -595,13 +611,14 @@ CopyPatchCheck CheckCopyPatches(patcher::Patcher& patcher,
 
   check = check_module(default_name);
   if (!check.checked() ||
-      KnowsHash(patcher, check.title_id, check.module_hash) ||
+      (KnowsHash(patcher, check.title_id, check.module_hash) &&
+       !check.patches.empty()) ||
       patcher.patch_db().GetTitleFiles(check.title_id).empty()) {
     return check;
   }
 
   // default.xex can be a launcher, or load the game as a DLL: then the module
-  // the title's files know is another executable at the root. Those the files
+  // the title's files know may be in a subdirectory. Those the files
   // name for a build first.
   std::vector<std::string> names;
   for (const auto& file : patcher.patch_db().GetTitleFiles(check.title_id)) {
@@ -614,14 +631,15 @@ CopyPatchCheck CheckCopyPatches(patcher::Patcher& patcher,
   for (std::string& name : files->RootExecutables()) {
     names.push_back(std::move(name));
   }
-  // Of those the files know, the one with the most patches for its build: a
+  // Prefer a known build, then the module with the most matching patches. A
   // game with a splash module and a main one is told by the main one.
-  auto patches_for_build = [](const CopyPatchCheck& c) {
+  auto matches = [](const CopyPatchCheck& c) {
     return std::ranges::count_if(c.patches, [](const auto& state) {
-      return state.failure != patcher::PatchFailure::kBuild;
+      return state.failure == patcher::PatchFailure::kNone;
     });
   };
   std::optional<CopyPatchCheck> best;
+  bool best_known = false;
   std::vector<std::string> tried = {default_name};
   for (const std::string& name : names) {
     if (std::ranges::any_of(tried, [&](const std::string& t) {
@@ -634,9 +652,16 @@ CopyPatchCheck CheckCopyPatches(patcher::Patcher& patcher,
     }
     tried.push_back(name);
     CopyPatchCheck other = check_module(name);
-    if (other.checked() && other.title_id == check.title_id &&
-        KnowsHash(patcher, other.title_id, other.module_hash) &&
-        (!best || patches_for_build(other) > patches_for_build(*best))) {
+    if (!other.checked() || other.title_id != check.title_id) {
+      continue;
+    }
+    const bool known = KnowsHash(patcher, other.title_id, other.module_hash);
+    if (!known && (other.is_title_module || !matches(other))) {
+      continue;
+    }
+    if (!best || (known && !best_known) ||
+        (known == best_known && matches(other) > matches(*best))) {
+      best_known = known;
       best = std::move(other);
     }
   }
@@ -647,7 +672,8 @@ CopyPatchCheck CheckCopyPatches(patcher::Patcher& patcher,
 }
 
 CopyCheckInputs ReadCopyCheckInputs(const std::filesystem::path& copy,
-                                    const std::filesystem::path& content_root) {
+                                    const std::filesystem::path& content_root,
+                                    patcher::Patcher* patcher) {
   CopyCheckInputs inputs;
   bool is_folder_xex = false;
   const auto found = xe::filesystem::GetInfo(copy);
@@ -703,6 +729,16 @@ CopyCheckInputs ReadCopyCheckInputs(const std::filesystem::path& copy,
   inputs.title_id = info->title_id;
   inputs.disc_number = info->disc_number;
   inputs.disc_count = info->disc_count;
+  if (patcher && (is_folder_xex ||
+                  found->type == xe::filesystem::FileInfo::Type::kDirectory)) {
+    for (const auto& file :
+         patcher->patch_db().GetTitleFiles(inputs.title_id)) {
+      for (const auto& [build, module] : file.build_modules) {
+        files->StampModule(module, inputs.copy);
+      }
+    }
+    std::ranges::sort(inputs.copy, {}, &FileStamp::name);
+  }
   if (!content_root.empty() && inputs.title_id) {
     inputs.updates = StampsUnder(
         content_root / fmt::format("{:08X}", inputs.title_id) / "000B0000",

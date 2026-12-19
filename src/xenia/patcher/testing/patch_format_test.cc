@@ -233,7 +233,8 @@ struct Run {
 // Writes the game's file into a folder, starts "Test Game" with the module
 // of |hash| (the title's executable, or another of its modules) and gives what
 // the patcher did.
-Run Start(std::string_view text, uint64_t hash, bool title_module = true) {
+Run Start(std::string_view text, uint64_t hash, bool title_module = true,
+          std::string_view module_path = {}) {
   const std::filesystem::path dir =
       std::filesystem::temp_directory_path() / "xenia-patch-format-test";
   std::filesystem::remove_all(dir);
@@ -267,14 +268,16 @@ Run Start(std::string_view text, uint64_t hash, bool title_module = true) {
   const std::vector<uint8_t> copy(image, image + 0x100);
   Patcher patcher(dir);
   patcher.ApplyPatchesForTitle(&memory, 0xABCD0002, hash, title_module, base,
-                               0x100);
+                               0x100, module_path);
   Run run;
   run.states = patcher.PatchStates();
+  auto checked = Patcher(dir).CheckPatches(0xABCD0002, hash,
+                                           PatchImage{copy.data(), base, 0x100},
+                                           title_module, false, module_path);
   if (title_module) {
-    CheckSameStates(Patcher(dir).CheckPatches(
-                        0xABCD0002, hash, PatchImage{copy.data(), base, 0x100},
-                        true, false),
-                    run.states);
+    CheckSameStates(checked, run.states);
+  } else {
+    run.states = std::move(checked);
   }
   for (uint32_t offset = 0; offset < 0x100; offset += 4) {
     run.words.push_back(uint32_t(image[offset]) << 24 |
@@ -619,6 +622,11 @@ builds = ["dll"]
   CHECK(dll.words[0x44 / 4] == 0x44444444u);
   CHECK(dll.words[0x40 / 4] == 0u);
   CHECK(dll.words[0x14 / 4] == 0u);
+  const Run unknown = Start(kModules, 1, false, "bin/THING.dll");
+  CHECK(unknown.words[0x34 / 4] == 0x22222222u);
+  CHECK(unknown.words[0x38 / 4] == 0u);
+  CHECK(unknown.words[0x44 / 4] == 0u);
+  CHECK(unknown.words[0x14 / 4] == 0u);
   const Run exe = Start(kModules, 0x0123456789ABCDEFull);
   CHECK(exe.words[0x40 / 4] == 0x11111111u);
   CHECK(exe.words[0x14 / 4] == 0x55555555u);
@@ -633,6 +641,162 @@ builds = ["dll"]
   const Run other = Start(kModules, 0x1111111111111111ull);
   for (const PatchApplyState& state : other.states) {
     CHECK(state.patch_name.rfind("Dll", 0) != 0);
+  }
+}
+
+TEST_CASE("Module declarations stay inside the game folder",
+          "[patcher][format]") {
+  const std::string prefix = R"(
+title_name = "Test Game"
+title_ids = ["ABCD0002"]
+[builds]
+client = { hash = "1111111111111111", module = ')";
+  for (auto bad : {"", "/bin/a.dll", "bin/../a.dll", "a//b", "c:/a.dll", "bin/",
+                   "bin/NUL.dll", R"(bin\..\a.dll)"}) {
+    CHECK(Read(prefix + bad + "' }").title_ids.empty());
+  }
+  const auto file = Read(prefix + R"(bin\Client.dll' })");
+  REQUIRE(!file.title_ids.empty());
+  CHECK(file.build_modules.at("client") == "bin/Client.dll");
+}
+
+TEST_CASE("An unlisted secondary module needs a unique checked match",
+          "[patcher][format]") {
+  constexpr std::string_view file = R"(
+title_name = "Test Game"
+title_ids = ["ABCD0002"]
+[builds]
+title = { hash = "1111111111111111" }
+a = { hash = "2222222222222222", module = "one/bin/client.dll" }
+b = { hash = "3333333333333333", module = "two/bin/client.dll" }
+c = { hash = "4444444444444444", module = "one/bin/client.dll" }
+[symbols]
+entry = { pattern = "7C 08 02 A6", a = 0x90010050 }
+many = { pattern = "00 00 00 00" }
+[[patch]]
+name = "Switch"
+builds = ["a"]
+is_enabled = true
+    [[patch.be32]]
+    address = "entry"
+    expect = 0x7C0802A6
+    value = 1
+[[patch]]
+name = "Switch"
+builds = ["b"]
+is_enabled = true
+    [[patch.be32]]
+    address = "entry"
+    expect = 0x7C0802A6
+    value = 2
+[[patch]]
+name = "Twice"
+builds = ["a"]
+is_enabled = true
+    [[patch.be32]]
+    address = "entry+4"
+    expect = 0
+    value = 3
+[[patch]]
+name = "Twice"
+builds = ["c"]
+is_enabled = true
+    [[patch.be32]]
+    address = "entry+4"
+    expect = 0
+    value = 4
+[[patch]]
+name = "Wrong bytes"
+builds = ["a"]
+is_enabled = true
+    [[patch.be32]]
+    address = "entry+8"
+    expect = 0
+    value = 5
+    [[patch.be32]]
+    address = "entry+12"
+    expect = 1
+    value = 6
+[[patch]]
+name = "Repeated"
+builds = ["a"]
+is_enabled = true
+    [[patch.be32]]
+    address = "many"
+    expect = 0
+    value = 7
+[[patch]]
+name = "Unchecked"
+builds = ["a"]
+is_enabled = true
+    [[patch.be32]]
+    address = "entry+12"
+    value = 8
+[[patch]]
+name = "Wrong module"
+builds = ["title"]
+is_enabled = true
+    [[patch.be32]]
+    address = "entry+16"
+    expect = 0x60000000
+    value = 9
+[[patch]]
+name = "Outside"
+builds = ["a"]
+is_enabled = true
+    [[patch.be32]]
+    address = "entry+0x100"
+    expect = 0
+    value = 10
+[[patch]]
+name = "Extended only"
+builds = ["a"]
+is_enabled = true
+    [[patch.be32]]
+    address = "entry+20"
+    edram = "extended"
+    expect = 0
+    value = 11
+[[patch]]
+name = "Fixed"
+builds = ["a"]
+is_enabled = true
+    [[patch.be32]]
+    address = 0x90010028
+    expect = 0
+    value = 12
+[[patch]]
+name = "Occupied"
+builds = ["a"]
+is_enabled = true
+size_request = "entry+16"
+    [[patch.be32]]
+    address = "entry+28"
+    expect = 0
+    value = 13
+)";
+  const auto one = Start(file, 5, false, R"(game:\ONE\bin\Client.dll)");
+  CHECK(one.words[4] == 1);
+  CHECK(one.words[5] == 0);
+  CHECK(one.words[6] == 0);
+  CHECK(one.words[7] == 0);
+  CHECK(one.words[8] == 0x60000000);
+  CHECK(one.words[9] == 0);
+  CHECK(one.words[10] == 0);
+  CHECK(one.words[11] == 0);
+  CHECK(StateOf(one, "Extended only").status == PatchStatus::kOff);
+  CHECK(StateOf(one, "Occupied").failure == PatchFailure::kExpect);
+  CHECK(StateOf(one, "Switch").build.empty());
+  CHECK(StateOf(one, "Twice").failure == PatchFailure::kAmbiguous);
+  CHECK(StateOf(one, "Repeated").failure == PatchFailure::kAmbiguous);
+  CHECK(StateOf(one, "Wrong bytes").failure == PatchFailure::kExpect);
+  CHECK(StateOf(one, "Outside").failure == PatchFailure::kEntry);
+  CHECK(Start(file, 5, false, "two/bin/client.dll").words[4] == 2);
+  for (auto path :
+       {"", "client.dll", "someone/bin/client.dll", "one/bin/other.dll"}) {
+    const auto other = Start(file, 5, false, path);
+    CHECK(other.states.empty());
+    CHECK(other.words[4] == 0x7C0802A6);
   }
 }
 

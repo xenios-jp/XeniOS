@@ -346,3 +346,52 @@ TEST_CASE("A copy whose default.xex is a launcher is checked by its game",
       CheckCopyPatches(patcher, copy.path / "junk.iso", {}, nullptr).failure ==
       app::CopyCheckFailure::kUnreadable);
 }
+
+TEST_CASE("A launcher can select a checked unlisted DLL by relative path",
+          "[app][patch_check]") {
+  TempDir patches("xenia-copy-patch-modules");
+  TempDir copy("xenia-copy-module-game");
+  const std::string text = R"(
+title_name = "Test Game"
+title_ids = ["ABCD07E6"]
+[builds]
+client = { hash = "1111111111111111", module = "a/bin/Client.dll" }
+[symbols]
+site = { pattern = "7C 08 02 A6 94 21 FF 90" }
+[[patch]]
+name = "Client"
+is_enabled = true
+builds = ["client"]
+    [[patch.be32]]
+    address = "site"
+    expect = 0x7C0802A6
+    value = 0x60000000
+)";
+  WriteFile(patches.path / "test.patch.toml",
+            std::vector<uint8_t>(text.begin(), text.end()));
+  patcher::Patcher loader(patches.path);
+  XexFixture exe;
+  exe.title_id = kTitleId;
+  WriteFile(copy.path / "default.xex", exe.Build());
+  XexFixture client = exe;
+  client.module_flags |= XEX_MODULE_DLL_MODULE;
+  xe::store_and_swap<uint32_t>(client.image.data() + 0x10000, 0x7C0802A6);
+  xe::store_and_swap<uint32_t>(client.image.data() + 0x10004, 0x9421FF90);
+  const auto bytes = client.Build();
+  const auto wrong =
+      CheckExecutablePatches(loader, "b/bin/Client.dll", bytes, {}, nullptr);
+  REQUIRE(wrong.checked());
+  CHECK(wrong.patches.empty());
+  WriteFile(copy.path / "a" / "bin" / "client.dll", bytes);
+  const auto inputs = app::ReadCopyCheckInputs(copy.path, {}, &loader);
+  CHECK(inputs.copy.size() == 2);
+  const auto check = CheckCopyPatches(loader, copy.path, {}, nullptr, &inputs);
+  REQUIRE(check.checked());
+  CHECK(check.module == "a/bin/Client.dll");
+  CHECK(check.build.empty());
+  REQUIRE(check.patches.size() == 1);
+  CHECK(check.patches.front().status == PatchStatus::kApplied);
+  std::filesystem::remove(copy.path / "a" / "bin" / "client.dll");
+  const auto removed = app::ReadCopyCheckInputs(copy.path, {}, &loader);
+  CHECK(removed.copy.size() == 1);
+}

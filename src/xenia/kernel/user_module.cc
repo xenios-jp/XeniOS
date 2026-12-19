@@ -350,7 +350,7 @@ X_STATUS UserModule::LoadContinue() {
   // FullDllName is the module's path, or the name it was loaded from memory
   // with. BaseDllName is the file name at its end. The dashboard names its
   // language packs after it.
-  const std::string& dll_path = path_.empty() ? memory_load_name_ : path_;
+  const std::string& dll_path = loaded_path();
   const std::u16string full_name = xe::to_utf16(dll_path);
   const std::u16string base_name =
       xe::to_utf16(utf8::find_name_from_guest_path(dll_path));

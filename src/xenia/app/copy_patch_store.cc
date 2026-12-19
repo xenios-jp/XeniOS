@@ -28,7 +28,9 @@ namespace app {
 
 namespace {
 
-constexpr int kFileVersion = 1;
+// Version 2 includes checks of unlisted secondary modules, even when
+// the copy and its patch files have not changed since the previous check.
+constexpr int kFileVersion = 2;
 
 void HashString(XXH3_state_t* state, std::string_view text) {
   const uint64_t size = text.size();
@@ -307,7 +309,7 @@ CopyPatchCheck CheckCopyThroughStore(CopyPatchStore& store,
                                      const ExtendedEdramFn& extended_edram,
                                      bool* ran, bool* changed) {
   const std::string name = copy.string();
-  CopyCheckInputs inputs = ReadCopyCheckInputs(copy, content_root);
+  CopyCheckInputs inputs = ReadCopyCheckInputs(copy, content_root, &patcher);
   if (inputs.title_id) {
     inputs.patch_files = PatchFilesDigest(patcher, inputs.title_id);
   }

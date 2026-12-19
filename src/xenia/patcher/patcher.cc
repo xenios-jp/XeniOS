@@ -19,6 +19,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
+#include "xenia/base/utf8.h"
 
 DEFINE_string(screen_fill_detail, "auto",
               "The size of the picture a game draws with a screen-fill patch "
@@ -85,7 +86,11 @@ std::vector<uint8_t> AspectBytes(const PatchDataEntry& entry, double aspect,
   return bytes;
 }
 
-void DropEntriesForOtherEdram(PatchInfoEntry& patch, bool extended_edram) {
+// On an unknown DLL even a patch used only at the other EDRAM size
+// must match before it can be reported as available. In that case
+// leave its entries for the check and return false to suppress all writes.
+bool SelectEdramEntries(PatchInfoEntry& patch, bool extended_edram,
+                        bool unlisted_module) {
   const PatchEdram other =
       extended_edram ? PatchEdram::kStandard : PatchEdram::kExtended;
   // The entries can't be assigned (const members), so the kept ones are copied.
@@ -95,7 +100,11 @@ void DropEntriesForOtherEdram(PatchInfoEntry& patch, bool extended_edram) {
       kept.push_back(entry);
     }
   }
+  if (unlisted_module && kept.empty()) {
+    return false;
+  }
   patch.patch_data.swap(kept);
+  return true;
 }
 
 // The ratio from which the native side of a patch with sides is used.
@@ -606,7 +615,7 @@ std::optional<PatchApplyState> Patcher::CheckPatch(const ReadBytes& read,
   };
   const bool other_build = !patch.builds.empty() && !found.unlisted &&
                            (found.build.empty() || !IsFor(patch, found.build));
-  if (!module.is_title_module &&
+  if (!module.is_title_module && !found.unlisted &&
       ((patch.builds.empty() && found.build.empty()) || other_build)) {
     // A module of the title's other than its executable, such as a DLL, is a
     // build of the game's file too: another build's patches aren't for it,
@@ -683,6 +692,32 @@ std::optional<PatchApplyState> Patcher::CheckPatch(const ReadBytes& read,
                             reason != found.failures.end()
                                 ? reason->second.why
                                 : std::string("can't be worked out")));
+  }
+  if (found.unlisted && !module.is_title_module) {
+    // Bound both the explicit writes and the optional live-size word to
+    // this image. A symbol plus an offset could otherwise reach another DLL.
+    const PatchImage bounds{nullptr, module.image_base, module.image_size};
+    for (const auto& entry : patch.patch_data) {
+      if (!bounds.Contains(entry.address, entry.data.alloc_size)) {
+        return fail(PatchFailure::kEntry, UserReason(1),
+                    "write outside module");
+      }
+    }
+    for (const auto& hash : patch.expect_hashes) {
+      if (!bounds.Contains(hash.address, hash.size)) {
+        return fail(PatchFailure::kEntry, UserReason(1),
+                    "check outside module");
+      }
+    }
+    if (patch.size_request) {
+      const auto* word = bounds.Contains(patch.size_request, 4)
+                             ? read(patch.size_request, 4)
+                             : nullptr;
+      if (!word || patch.size_request % 4 || std::memcmp(word, "\0\0\0\0", 4)) {
+        return fail(PatchFailure::kExpect, UserReason(1),
+                    "no empty size request word in module");
+      }
+    }
   }
   if (!InsideCode(file, patch, symbols)) {
     return fail(PatchFailure::kEntry, "the patch can't be read",
@@ -775,25 +810,66 @@ void Patcher::WritePatches(Memory* memory,
   }
 }
 
+namespace {
+
+// A bare name matches a leaf, a relative path matches complete trailing
+// components. Game paths may use either slash and have a device prefix.
+bool MatchesModule(std::string_view path, std::string_view declared) {
+  if (declared.empty() || path.size() < declared.size()) {
+    return false;
+  }
+  const size_t start = path.size() - declared.size();
+  if (start && path[start - 1] != '/' && path[start - 1] != '\\') {
+    return false;
+  }
+  std::string suffix(path.substr(start));
+  std::ranges::replace(suffix, '\\', '/');
+  return xe::utf8::equal_case(suffix, declared);
+}
+
+// GetTitlePatches already excludes fixed and unchecked image writes. A name
+// limits which variants to try, never supplying a build's pinned addresses.
+bool CanTryModule(const PatchFileEntry& file, const PatchInfoEntry& patch,
+                  std::string_view path) {
+  if (patch.patch_data.empty() || !patch.code.empty() ||
+      std::ranges::any_of(patch.expect_hashes, [](const auto& hash) {
+        return hash.symbol.empty() || !hash.builds.empty();
+      })) {
+    return false;
+  }
+  if (patch.builds.empty()) {
+    // A single-module file may leave the build implicit.
+    return file.builds.size() == 1 && file.build_modules.size() == 1 &&
+           MatchesModule(path, file.build_modules.begin()->second);
+  }
+  return std::ranges::any_of(patch.builds, [&](const auto& build) {
+    auto it = file.build_modules.find(build);
+    return it != file.build_modules.end() && MatchesModule(path, it->second);
+  });
+}
+
+}  // namespace
+
 std::vector<PatchApplyState> Patcher::CheckFiles(
     std::vector<PatchFileEntry>& files, const ModuleInfo& module,
     const PatchImage& image, const ReadBytes& read, bool extended_edram,
     std::vector<FileSymbols>& found, std::vector<std::vector<int>>& state_of) {
-  for (PatchFileEntry& file : files) {
-    for (PatchInfoEntry& patch : file.patch_info) {
-      DropEntriesForOtherEdram(patch, extended_edram);
-    }
-  }
-  // A module other than the executable (a DLL) is found by its hash, as a
-  // build of the file; its patches' symbols are found in it as it loaded.
+  // Preserve the known-build path. On an unknown DLL, only consider
+  // variants explicitly for this module, before scanning its image.
   found.assign(files.size(), {});
   for (size_t i = 0; i < files.size(); ++i) {
     found[i].build = files[i].BuildName(module.hash);
-    found[i].unlisted = module.is_title_module && found[i].build.empty() &&
+    found[i].unlisted = found[i].build.empty() &&
                         std::ranges::find(files[i].hashes, module.hash) ==
                             files[i].hashes.end();
+    if (found[i].unlisted && !module.is_title_module) {
+      auto& file = files[i];
+      std::erase_if(file.patch_info, [&](const PatchInfoEntry& patch) {
+        return !module.image_size || !CanTryModule(file, patch, module.path);
+      });
+    }
     if (module.image_size && !files[i].symbols.empty() &&
-        (module.is_title_module || !found[i].build.empty())) {
+        !files[i].patch_info.empty()) {
       found[i].failures = ResolveSymbols(image, files[i].symbols,
                                          found[i].symbols, found[i].build);
     }
@@ -809,8 +885,37 @@ std::vector<PatchApplyState> Patcher::CheckFiles(
     PatchFileEntry& file = files[i];
     state_of[i].assign(file.patch_info.size(), -1);
     std::vector<std::optional<PatchApplyState>> checked;
+    const bool unlisted_module = found[i].unlisted && !module.is_title_module;
     for (PatchInfoEntry& patch : file.patch_info) {
+      const bool active =
+          SelectEdramEntries(patch, extended_edram, unlisted_module);
       checked.push_back(CheckPatch(read, file, patch, found[i], module));
+      auto& state = checked.back();
+      if (!active && state && state->failure == PatchFailure::kNone) {
+        ClearPatch(patch);
+        state->wanted = false;
+        state->status = PatchStatus::kOff;
+      }
+    }
+    // Several revisions may share a DLL name. Without a known build,
+    // never let file order select between two successful variants.
+    if (unlisted_module) {
+      std::map<std::string, size_t> matches;
+      for (const auto& state : checked) {
+        if (state && state->failure == PatchFailure::kNone) {
+          ++matches[state->patch_name];
+        }
+      }
+      for (size_t j = 0; j < checked.size(); ++j) {
+        auto& state = checked[j];
+        if (state && matches[state->patch_name] > 1) {
+          ClearPatch(file.patch_info[j]);
+          state->status = PatchStatus::kNeedsUpdate;
+          state->failure = PatchFailure::kAmbiguous;
+          state->reason = "more than one patch variant matches";
+          state->why = state->reason;
+        }
+      }
     }
     // The variants of a name are one patch: the first that fits is applied,
     // the others are silent. If none fits, one says why, a variant that was
@@ -877,14 +982,12 @@ std::vector<PatchApplyState> Patcher::CheckFiles(
   return states;
 }
 
-std::vector<PatchApplyState> Patcher::CheckPatches(uint32_t title_id,
-                                                   std::optional<uint64_t> hash,
-                                                   const PatchImage& image,
-                                                   bool is_title_module,
-                                                   bool extended_edram) {
+std::vector<PatchApplyState> Patcher::CheckPatches(
+    uint32_t title_id, std::optional<uint64_t> hash, const PatchImage& image,
+    bool is_title_module, bool extended_edram, std::string_view module_path) {
   auto files = patch_db_->GetTitlePatches(title_id, hash);
-  const ModuleInfo module{title_id,   hash,       is_title_module,
-                          image.base, image.size, true};
+  const ModuleInfo module{title_id,   hash, is_title_module, image.base,
+                          image.size, true, module_path};
   const ReadBytes read = [&image](uint32_t address, uint32_t size) {
     return image.Contains(address, size) ? image.data + (address - image.base)
                                          : nullptr;
@@ -898,15 +1001,16 @@ std::vector<PatchApplyState> Patcher::CheckPatches(uint32_t title_id,
 void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
                                    const std::optional<uint64_t> hash,
                                    bool is_title_module, uint32_t image_base,
-                                   uint32_t image_size) {
+                                   uint32_t image_size,
+                                   std::string_view module_path) {
   auto files = patch_db_->GetTitlePatches(title_id, hash);
   std::lock_guard lock(mutex_);
-  const ModuleInfo module{title_id, hash, is_title_module, image_base,
-                          image_size};
+  const ModuleInfo module{title_id,   hash,  is_title_module, image_base,
+                          image_size, false, module_path};
   if (is_title_module) {
     NotifyTitleStart(title_id, files);
   }
-  NotifyOptions(files, is_title_module);
+
   memory_ = memory;
 
   const PatchImage image{
@@ -924,6 +1028,7 @@ void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
   std::vector<PatchApplyState> states =
       CheckFiles(files, module, image, read, extended_edram_, found, state_of);
 
+  NotifyOptions(files, is_title_module);
   if (is_title_module && delegate_) {
     NotifyEffects(files);
   }

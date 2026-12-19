@@ -79,11 +79,13 @@ class Patcher {
                   double aspect = 0.0, bool fit = false, double start = 0.0,
                   bool first = true);
   // |image_base| and |image_size| are the module's image, which patches that
-  // find their places by pattern search.
+  // find their places by pattern search. For a secondary module whose hash
+  // is unknown, |module_path| scopes the search to its declared patches.
   void ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
                             const std::optional<uint64_t> hash,
                             bool is_title_module = true,
-                            uint32_t image_base = 0, uint32_t image_size = 0);
+                            uint32_t image_base = 0, uint32_t image_size = 0,
+                            std::string_view module_path = {});
 
   // Reads the guest bytes at an address that patch checks compare, or gives
   // null where there are none.
@@ -100,7 +102,8 @@ class Patcher {
                                             std::optional<uint64_t> hash,
                                             const PatchImage& image,
                                             bool is_title_module,
-                                            bool extended_edram);
+                                            bool extended_edram,
+                                            std::string_view module_path = {});
 
   // Whether one of the title's patches in use asks for the extended EDRAM, at
   // the title's Picture setting: what NotifyTitleStart asks the delegate for.
@@ -179,13 +182,14 @@ class Patcher {
     uint32_t image_size;
     // Checks only: nothing is logged, and code isn't given memory.
     bool quiet = false;
+    std::string_view path;
   };
   // A file's symbols found in the module, and its build's name in the file.
   struct FileSymbols {
     PatchSymbols symbols;
     SymbolFailures failures;
     std::string build;
-    bool unlisted = false;  // A version the file doesn't list: any variant.
+    bool unlisted = false;  // No known hash. Resolve by pattern only.
   };
   // Clears the running title's fill patches and tells the delegate what its
   // files ask of the EDRAM, the scene and the HUD. Needs mutex_.

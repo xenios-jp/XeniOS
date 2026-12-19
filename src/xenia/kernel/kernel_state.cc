@@ -881,7 +881,8 @@ X_RESULT KernelState::FinishLoadingUserModule(
   emulator_->patcher()->ApplyPatchesForTitle(
       memory_, module->title_id(), module->hash(), !module->is_dll_module(),
       module->xex_module() ? module->xex_module()->base_address() : 0,
-      module->xex_module() ? module->xex_module()->image_size() : 0);
+      module->xex_module() ? module->xex_module()->image_size() : 0,
+      module->loaded_path());
   emulator_->on_patch_apply();
   if (module->xex_module()) {
     module->xex_module()->Precompile();
