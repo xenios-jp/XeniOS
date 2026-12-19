@@ -16,6 +16,12 @@
 
 #include <array>
 
+#if XE_PLATFORM_APPLE
+#include <mach/mach.h>
+#include <mach/vm_map.h>
+#include <sys/mman.h>
+#endif  // XE_PLATFORM_APPLE
+
 namespace xe {
 namespace base {
 namespace test {
@@ -603,6 +609,56 @@ TEST_CASE("make_fourcc", "[fourcc]") {
     REQUIRE_THROWS(make_fourcc("ABCDEFGH"));
   }
 }
+
+#if XE_PLATFORM_APPLE
+// The iOS JIT's write view of its code region is a vm_remap of the same pages,
+// the way this test makes one. It must tell that view from another read-write
+// mapping put in its place.
+TEST_CASE("IsSameMemory tells a view of the same pages from a replaced one",
+          "[memory]") {
+  const size_t page = xe::memory::page_size();
+  const size_t size = page * 4;
+  void* original = mmap(nullptr, size, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  REQUIRE(original != MAP_FAILED);
+  auto* execute = static_cast<uint8_t*>(original);
+
+  vm_address_t remap_address = 0;
+  vm_prot_t cur_prot = 0;
+  vm_prot_t max_prot = 0;
+  REQUIRE(vm_remap(mach_task_self(), &remap_address, size, 0, VM_FLAGS_ANYWHERE,
+                   mach_task_self(), reinterpret_cast<vm_address_t>(execute),
+                   FALSE, &cur_prot, &max_prot,
+                   VM_INHERIT_NONE) == KERN_SUCCESS);
+  auto* write = reinterpret_cast<uint8_t*>(remap_address);
+
+  // A view made before either side was written to.
+  CHECK(xe::memory::IsSameMemory(write, execute, size));
+  write[page + 1] = 0x5A;
+  CHECK(execute[page + 1] == 0x5A);
+  CHECK(xe::memory::IsSameMemory(write, execute, size));
+  CHECK_FALSE(xe::memory::IsSameMemory(write, execute + page, page));
+
+  // The second page of the view replaced by an unrelated read-write mapping:
+  // still readable and writable, but no longer the code region's memory.
+  REQUIRE(munmap(write + page, page) == 0);
+  void* other = mmap(write + page, page, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+  REQUIRE(other == write + page);
+  write[page + 1] = 0x33;
+  CHECK(execute[page + 1] == 0x5A);
+  CHECK(xe::memory::IsSameMemory(write, execute, page));
+  CHECK_FALSE(xe::memory::IsSameMemory(write, execute, size));
+  CHECK_FALSE(xe::memory::IsSameMemory(write + page, execute + page, page));
+
+  // A hole in the view.
+  REQUIRE(munmap(write + page, page) == 0);
+  CHECK_FALSE(xe::memory::IsSameMemory(write, execute, size));
+
+  munmap(write, size);
+  munmap(execute, size);
+}
+#endif  // XE_PLATFORM_APPLE
 
 }  // namespace test
 }  // namespace base

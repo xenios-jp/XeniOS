@@ -112,6 +112,13 @@ bool Protect(void* base_address, size_t length, PageAccess access,
 // the region.
 bool QueryProtect(void* base_address, size_t& length, PageAccess& access_out);
 
+#if XE_PLATFORM_APPLE
+// Whether [a, a + length) and [b, b + length) are views of the same memory,
+// page for page: what one writes, the other reads. False where either range is
+// unmapped or has no memory behind it yet.
+bool IsSameMemory(const void* a, const void* b, size_t length);
+#endif  // XE_PLATFORM_APPLE
+
 // Allocates a block of memory for a type with the given alignment.
 // The memory must be freed with AlignedFree.
 template <typename T>

@@ -110,6 +110,9 @@ struct IOSJitMemory::Impl {
     bool initialized = false;
     bool in_use = false;
     size_t size = 0;
+    // Whether IsSameMemory recognised the write view as the execute view's
+    // memory when it was made, so it can tell a replaced write view later.
+    bool identity_checkable = false;
   };
 
   static IOSPersistentGeneratedCodeMapping&
@@ -147,6 +150,57 @@ struct IOSJitMemory::Impl {
                                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
   }
 
+  // A read-write view of the prepared code pages, anywhere.
+  static uint8_t* MapWriteAlias(uint8_t* execute, size_t size) {
+    vm_address_t remap_addr = 0;
+    vm_prot_t cur_prot = 0;
+    vm_prot_t max_prot = 0;
+    const kern_return_t remap_result =
+        vm_remap(mach_task_self(), &remap_addr, size, 0, VM_FLAGS_ANYWHERE,
+                 mach_task_self(), reinterpret_cast<vm_address_t>(execute),
+                 FALSE, &cur_prot, &max_prot, VM_INHERIT_NONE);
+    if (remap_result != KERN_SUCCESS) {
+      XELOGW("iOS JIT persistent dual-mapping: vm_remap failed (kr={})",
+             remap_result);
+      return nullptr;
+    }
+    auto* write = reinterpret_cast<uint8_t*>(remap_addr);
+    if (mprotect(write, size, PROT_READ | PROT_WRITE) != 0) {
+      XELOGE(
+          "iOS JIT persistent dual-mapping: mprotect RW alias failed "
+          "addr=0x{:X} len=0x{:X} err={} ({})",
+          reinterpret_cast<uintptr_t>(write), static_cast<uint32_t>(size),
+          errno, std::strerror(errno));
+      vm_deallocate(mach_task_self(), remap_addr, size);
+      return nullptr;
+    }
+    return write;
+  }
+
+  // Whether [write, write + size) is all mapped, readable and writable.
+  static bool WriteAliasWritable(uint8_t* write, size_t size) {
+    vm_address_t address = reinterpret_cast<vm_address_t>(write);
+    const vm_address_t end = address + size;
+    while (address < end) {
+      vm_address_t region = address;
+      vm_size_t region_size = 0;
+      vm_region_basic_info_data_64_t info = {};
+      mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+      mach_port_t object_name = MACH_PORT_NULL;
+      if (vm_region_64(mach_task_self(), &region, &region_size,
+                       VM_REGION_BASIC_INFO_64,
+                       reinterpret_cast<vm_region_info_t>(&info), &count,
+                       &object_name) != KERN_SUCCESS ||
+          region > address ||
+          (info.protection & (VM_PROT_READ | VM_PROT_WRITE)) !=
+              (VM_PROT_READ | VM_PROT_WRITE)) {
+        return false;
+      }
+      address = region + region_size;
+    }
+    return true;
+  }
+
   static bool AcquireIOSPersistentGeneratedCodeMapping(uint8_t*& execute_base,
                                                        uint8_t*& write_base,
                                                        size_t size) {
@@ -157,6 +211,28 @@ struct IOSJitMemory::Impl {
       return false;
     }
     if (state.initialized) {
+      // The prepared code pages outlive each emulator instance, so their
+      // write view has to as well. Should anything have unmapped or protected
+      // part of it since, the code cache's first write would fault; should
+      // another mapping have taken its place, the code cache would write there
+      // while the code region kept running old code. Map a new view (that
+      // needs no JIT tool), or fail the setup. The old range may now be
+      // someone else's memory, so it is left alone.
+      const bool writable = WriteAliasWritable(state.write_base, size);
+      if (!writable || (state.identity_checkable &&
+                        !xe::memory::IsSameMemory(state.write_base,
+                                                  state.execute_base, size))) {
+        XELOGE(
+            "iOS JIT: the code region's write view at {:p} is no longer {}; "
+            "mapping a new one and abandoning that address range",
+            static_cast<void*>(state.write_base),
+            writable ? "the code region's memory" : "mapped read-write");
+        uint8_t* write = MapWriteAlias(state.execute_base, size);
+        if (!write) {
+          return false;
+        }
+        state.write_base = write;
+      }
       state.in_use = true;
       execute_base = state.execute_base;
       write_base = state.write_base;
@@ -183,30 +259,8 @@ struct IOSJitMemory::Impl {
       XELOGW("iOS JIT TXM: persistent external prepare request failed");
     }
 
-    vm_address_t remap_addr = 0;
-    vm_prot_t cur_prot = 0;
-    vm_prot_t max_prot = 0;
-    const kern_return_t remap_result =
-        vm_remap(mach_task_self(), &remap_addr, size, 0, VM_FLAGS_ANYWHERE,
-                 mach_task_self(), reinterpret_cast<vm_address_t>(execute),
-                 FALSE, &cur_prot, &max_prot, VM_INHERIT_NONE);
-    if (remap_result != KERN_SUCCESS) {
-      XELOGW("iOS JIT persistent dual-mapping: vm_remap failed (kr={})",
-             remap_result);
-      munmap(execute, size);
-      execute_base = nullptr;
-      write_base = nullptr;
-      return false;
-    }
-
-    auto* write = reinterpret_cast<uint8_t*>(remap_addr);
-    if (mprotect(write, size, PROT_READ | PROT_WRITE) != 0) {
-      XELOGE(
-          "iOS JIT persistent dual-mapping: mprotect RW alias failed "
-          "addr=0x{:X} len=0x{:X} err={} ({})",
-          reinterpret_cast<uintptr_t>(write), static_cast<uint32_t>(size),
-          errno, std::strerror(errno));
-      vm_deallocate(mach_task_self(), remap_addr, size);
+    uint8_t* write = MapWriteAlias(execute, size);
+    if (!write) {
       munmap(execute, size);
       execute_base = nullptr;
       write_base = nullptr;
@@ -218,10 +272,14 @@ struct IOSJitMemory::Impl {
     state.initialized = true;
     state.in_use = true;
     state.size = size;
+    state.identity_checkable = xe::memory::IsSameMemory(write, execute, size);
     execute_base = execute;
     write_base = write;
-    XELOGI("iOS JIT persistent dual-mapping active: execute={:p} write={:p}",
-           static_cast<void*>(execute_base), static_cast<void*>(write_base));
+    XELOGI(
+        "iOS JIT persistent dual-mapping active: execute={:p} write={:p} "
+        "identity_checkable={}",
+        static_cast<void*>(execute_base), static_cast<void*>(write_base),
+        state.identity_checkable);
     return true;
   }
 

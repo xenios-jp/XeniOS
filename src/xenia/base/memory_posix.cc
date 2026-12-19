@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cerrno>
 #include <cstddef>
 #include <cstdio>
@@ -23,8 +24,11 @@
 #include <string>
 #include <unordered_map>
 
-#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
+#if XE_PLATFORM_APPLE
 #include <mach/mach.h>
+#include <mach/vm_map.h>
+#endif  // XE_PLATFORM_APPLE
+#if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
 #include <mach/mach_vm.h>
 #include <mach/vm_region.h>
 #endif  // XE_PLATFORM_MAC
@@ -453,6 +457,59 @@ bool QueryProtect(void* base_address, size_t& length, PageAccess& access_out) {
 #endif  // XE_PLATFORM_MAC
 #endif  // XE_PLATFORM_IOS
 }
+
+#if XE_PLATFORM_APPLE
+namespace {
+// The VM object behind |address| (an opaque id), the offset into it, and how
+// many bytes from |address| on continue that object at consecutive offsets.
+bool QueryBackingObject(uintptr_t address, uint32_t& object, uint64_t& offset,
+                        size_t& span) {
+  natural_t depth = 0;
+  for (int submaps = 0; submaps < 8; ++submaps) {
+    vm_address_t region = address;
+    vm_size_t region_size = 0;
+    vm_region_submap_short_info_data_64_t info = {};
+    mach_msg_type_number_t count = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
+    if (vm_region_recurse_64(mach_task_self(), &region, &region_size, &depth,
+                             reinterpret_cast<vm_region_recurse_info_t>(&info),
+                             &count) != KERN_SUCCESS ||
+        region > address) {
+      return false;
+    }
+    if (info.is_submap) {
+      ++depth;
+      continue;
+    }
+    if (!info.object_id) {
+      return false;
+    }
+    object = info.object_id;
+    offset = info.offset + (address - region);
+    span = region + region_size - address;
+    return true;
+  }
+  return false;
+}
+}  // namespace
+
+bool IsSameMemory(const void* a, const void* b, size_t length) {
+  const auto a_base = reinterpret_cast<uintptr_t>(a);
+  const auto b_base = reinterpret_cast<uintptr_t>(b);
+  size_t checked = 0;
+  while (checked < length) {
+    uint32_t a_object, b_object;
+    uint64_t a_offset, b_offset;
+    size_t a_span, b_span;
+    if (!QueryBackingObject(a_base + checked, a_object, a_offset, a_span) ||
+        !QueryBackingObject(b_base + checked, b_object, b_offset, b_span) ||
+        a_object != b_object || a_offset != b_offset) {
+      return false;
+    }
+    checked += std::min(a_span, b_span);
+  }
+  return true;
+}
+#endif  // XE_PLATFORM_APPLE
 
 FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path,
                                           size_t length, PageAccess access,
