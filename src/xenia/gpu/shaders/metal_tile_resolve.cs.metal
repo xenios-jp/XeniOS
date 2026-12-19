@@ -333,15 +333,19 @@ static float XeTileResolve7e3To32(uint f10) {
                                         (mantissa << 16u)
                                   : 0u);
 }
-// The rgb10f direct copies' pixel before packing: the dump's packing,
-// XeUnpackR10G10B10A2Float and the exponent bias.
-static float4 XeTileResolveRGB10FloatBiased(
+// The rgb10f copies' pixel before the exponent bias: the dump's packing and
+// XeUnpackR10G10B10A2Float.
+static float4 XeTileResolveRGB10FloatUnpacked(
     float4 color, constant XeTileResolveConstants& c) {
   uint packed = XeTileResolvePack_RGB10Float(color, c);
   return float4(XeTileResolve7e3To32(packed & 0x3FFu),
                 XeTileResolve7e3To32((packed >> 10u) & 0x3FFu),
                 XeTileResolve7e3To32((packed >> 20u) & 0x3FFu),
-                float(packed >> 30u) * (1.0f / 3.0f)) *
+                float(packed >> 30u) * (1.0f / 3.0f));
+}
+static float4 XeTileResolveRGB10FloatBiased(
+    float4 color, constant XeTileResolveConstants& c) {
+  return XeTileResolveRGB10FloatUnpacked(color, c) *
          as_type<float>(c.exp_bias_factor_bits);
 }
 // resolve_full_32bpp_rgb10f_1x_direct's conversion of one pixel: that and
@@ -436,6 +440,27 @@ static uint XeTileResolvePack_RGB10FloatAsRGB10Average4(
             fma(XeTileResolveRGB10FloatAsRGB10Bits(s3, c), scale,
                 float4(0.0f)));
   float4 average = sum * 0.25f;
+  uint4 n = uint4(saturate(average) * float4(1023.0f, 1023.0f, 1023.0f, 3.0f) +
+                  0.5f) &
+            uint4(1023u, 1023u, 1023u, 3u);
+  return n.x | (n.y << 10u) | (n.z << 20u) | (n.w << 30u);
+}
+// The generic 32bpp copy's four-sample average of a 2_10_10_10_FLOAT render
+// target (RGBA16Float) into 2_10_10_10 as an unsigned fraction: each sample
+// packed as the dump packs it and unpacked with XeUnpackR10G10B10A2Float,
+// summed in sample order (XeResolveLoad4RGBAColors), times the exponent bias
+// factor * 0.5 * 0.5 and packed by XePackR10G10B10A2. The sums of 7e3 values
+// and their scaling by a power of two are exact; for every sum and exponent
+// bias, packing gives the same bits with or without contraction, and alpha's
+// thirds the same reassociated or not.
+static uint XeTileResolvePack_RGB10FloatAverage4(
+    float4 s0, float4 s1, float4 s2, float4 s3,
+    constant XeTileResolveConstants& c) {
+  float4 sum = XeTileResolveRGB10FloatUnpacked(s0, c) +
+               XeTileResolveRGB10FloatUnpacked(s1, c) +
+               XeTileResolveRGB10FloatUnpacked(s2, c) +
+               XeTileResolveRGB10FloatUnpacked(s3, c);
+  float4 average = sum * (as_type<float>(c.exp_bias_factor_bits) * 0.25f);
   uint4 n = uint4(saturate(average) * float4(1023.0f, 1023.0f, 1023.0f, 3.0f) +
                   0.5f) &
             uint4(1023u, 1023u, 1023u, 3u);
@@ -545,3 +570,5 @@ XE_TILE_RESOLVE_ALL_INDICES(8888Average2, float4,
                             XE_TILE_RESOLVE_READ_2_SAMPLES)
 XE_TILE_RESOLVE_ALL_INDICES(RGB10FloatToRGBA16Float, float4,
                             XE_TILE_RESOLVE_READ_PIXEL)
+XE_TILE_RESOLVE_ALL_INDICES(RGB10FloatAverage4, float4,
+                            XE_TILE_RESOLVE_READ_4_SAMPLES)

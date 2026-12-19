@@ -226,6 +226,22 @@ bool IsFull32RGB10FourSampleAverage(
          key.dest == (7u << 7) && key.sample == 6;
 }
 
+// A 2_10_10_10_FLOAT (or 2_10_10_10_FLOAT_AS_16_16_16_16) four-sample average
+// into 2_10_10_10 as an unsigned fraction, which the generic copy does from the
+// unpacked 7e3 values.
+bool IsFull32RGB10FloatFourSampleAverage(
+    draw_util::ResolveCopyShaderIndex copy_shader,
+    const draw_util::ResolveCopyShaderConstants& constants) {
+  if (copy_shader != draw_util::ResolveCopyShaderIndex::kFull32bpp) {
+    return false;
+  }
+  const ResolveCopyKey key = GetResolveCopyKey(constants);
+  return (key.edram == EdramKey(Format::k_2_10_10_10_FLOAT, Samples::k4X) ||
+          key.edram == EdramKey(Format::k_2_10_10_10_FLOAT_AS_16_16_16_16,
+                                Samples::k4X)) &&
+         key.dest == (7u << 7) && key.sample == 6;
+}
+
 // A one-sample 2_10_10_10_FLOAT (or 2_10_10_10_FLOAT_AS_16_16_16_16) copy into
 // 2_10_10_10 as an unsigned fraction, with any exponent bias.
 bool IsFull32RGB10FloatOneSample(
@@ -1486,7 +1502,8 @@ const char* const kTileResolveKernelNames[] = {"8888",
                                                "RGB10FloatToRGB10",
                                                "RGB10FloatAsRGB10Average4",
                                                "8888Average2",
-                                               "RGB10FloatToRGBA16Float"};
+                                               "RGB10FloatToRGBA16Float",
+                                               "RGB10FloatAverage4"};
 
 // The largest tile area Metal allows at each sample count (Metal feature set
 // tables) - a 4x pass with 32x32 tiles hung the GPU without validation.
@@ -1510,7 +1527,7 @@ MTL::RenderPipelineState* MetalResolveEncoder::GetOrCreateTileResolvePipeline(
     MTL::RenderPassDescriptor* pass_descriptor, uint32_t color_index,
     TileResolveKernel kernel, uint32_t sample_count, uint32_t refresh_count) {
   // The pass's color formats, 10 bits each, then the color index (2 bits),
-  // the kernel (4 bits), the samples (4 bits) and the refresh count.
+  // the kernel (5 bits), the samples (4 bits) and the refresh count.
   uint64_t key = 0;
   MTL::PixelFormat formats[xenos::kMaxColorRenderTargets];
   const MetalRenderTargetCache::RenderPassTextures textures =
@@ -1523,9 +1540,9 @@ MTL::RenderPipelineState* MetalResolveEncoder::GetOrCreateTileResolvePipeline(
     }
     key |= uint64_t(formats[i]) << (10 * i);
   }
-  static_assert(uint32_t(TileResolveKernel::kCount) <= 16);
+  static_assert(uint32_t(TileResolveKernel::kCount) <= 32);
   key |= uint64_t(color_index) << 40 | uint64_t(kernel) << 42 |
-         uint64_t(sample_count) << 46 | uint64_t(refresh_count) << 50;
+         uint64_t(sample_count) << 47 | uint64_t(refresh_count) << 51;
   auto it = tile_resolve_pipelines_.find(key);
   if (it != tile_resolve_pipelines_.end()) {
     return it->second;
@@ -1623,7 +1640,9 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       IsFull32RGBA8FourSampleAverage(copy_shader, copy_shader_constants);
   const bool rgb10_4x =
       IsFull32RGB10FourSampleAverage(copy_shader, copy_shader_constants);
-  const bool four_samples = average_4x || rgb10_4x;
+  const bool rgb10f_4x =
+      IsFull32RGB10FloatFourSampleAverage(copy_shader, copy_shader_constants);
+  const bool four_samples = average_4x || rgb10_4x || rgb10f_4x;
   const bool average_2x =
       IsFull32RGBA8TwoSampleAverage(copy_shader, copy_shader_constants);
   const bool rgb10f_1x =
@@ -1725,9 +1744,11 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       break;
     case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
     case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
-      // The bit copy of one sample, the rgb10f-1x conversion, or the rgb10-4x
-      // average of the bits as the guest resolves them, as 2_10_10_10.
+      // The bit copy of one sample, the rgb10f-1x conversion, the rgb10-4x
+      // average of the bits as the guest resolves them, as 2_10_10_10, or the
+      // average of the 7e3 values into 2_10_10_10.
       kernel = rgb10_4x    ? TileResolveKernel::kRGB10FloatAsRGB10Average4
+               : rgb10f_4x ? TileResolveKernel::kRGB10FloatAverage4
                : rgb10f_1x ? TileResolveKernel::kRGB10FloatToRGB10
                : rgb10f_rgba16f_1x ? TileResolveKernel::kRGB10FloatToRGBA16Float
                                    : TileResolveKernel::kRGB10Float;
@@ -1888,8 +1909,10 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   }
   // The average kernels sum and shift the bits alone, as the copies they stand
   // in for do into an unsigned destination (all their predicates admit)
-  // without exponent bias (XeResolveAveragesUnorm8Exactly).
+  // without exponent bias (XeResolveAveragesUnorm8Exactly). The average of the
+  // 7e3 values scales by the bias as the generic copy does.
   if ((four_samples || average_2x) &&
+      kernel != TileResolveKernel::kRGB10FloatAverage4 &&
       constants.exp_bias_factor_bits != 0x3F800000u) {
     return "exp_bias";
   }
