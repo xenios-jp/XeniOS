@@ -193,6 +193,13 @@ static BOOL xe_game_system_supports_remote_art(xe::ui::IOSGameSystem system) {
   return system == xe::ui::IOSGameSystem::kXbox360;
 }
 
+// A content package's file is named by its 40-digit hash and sits in folders named by the title
+// ID and content type (8 digits): names that say nothing to the user.
+static bool xe_is_content_hash_name(const std::string& name) {
+  return (name.size() == 40 || name.size() == 8) &&
+         std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isxdigit(c); });
+}
+
 static bool xe_game_supports_zar_conversion(const IOSDiscoveredGame& game) {
   const auto supports = [](const std::filesystem::path& path) {
     return !IsZarPath(path) && !xe::ui::IsIOSNetworkSharePath(path);
@@ -1898,10 +1905,7 @@ static bool XeJITUsable() {
   }
 
   std::filesystem::path path_to_launch = !queuedPath.empty() ? queuedPath : persistedPath;
-  NSString* display_name = [self displayNameForGamePath:path_to_launch];
-  if (!display_name || display_name.length == 0) {
-    display_name = ToNSString(path_to_launch.filename().string());
-  }
+  NSString* display_name = [self launchNameForGamePath:path_to_launch];
   XELOGI("iOS: Launching queued external request: {}", path_to_launch.string());
   [self launchGameAtPath:path_to_launch displayName:display_name];
 }
@@ -4314,9 +4318,7 @@ static bool XeJITUsable() {
 
 - (void)launchGameAtStartupPath:(NSString*)path {
   const std::filesystem::path game_path([path UTF8String]);
-  NSString* display_name = [self displayNameForGamePath:game_path];
-  [self launchGameAtPath:game_path
-             displayName:display_name.length ? display_name : path.lastPathComponent];
+  [self launchGameAtPath:game_path displayName:[self launchNameForGamePath:game_path]];
 }
 
 // The name the game menu shows: the library's, else the title database's, else the folder's for
@@ -4334,8 +4336,8 @@ static bool XeJITUsable() {
       return ToNSString(info->name);
     }
   }
-  const std::filesystem::path folder = path.parent_path().filename();
-  return folder.empty() ? display_name : ToNSString(folder.string());
+  const std::string folder = path.parent_path().filename().string();
+  return folder.empty() || xe_is_content_hash_name(folder) ? display_name : ToNSString(folder);
 }
 
 - (NSString*)displayNameForGamePath:(const std::filesystem::path&)game_path {
@@ -4350,6 +4352,22 @@ static bool XeJITUsable() {
     }
   }
   return nil;
+}
+
+// The name a launch shows for a path: the library's; else the game's own (its package header or
+// executable, the title database); else the file's name, unless that is a content package's hash,
+// which shows no name.
+- (NSString*)launchNameForGamePath:(const std::filesystem::path&)game_path {
+  if (NSString* name = [self displayNameForGamePath:game_path]; name.length) {
+    return name;
+  }
+  IOSDiscoveredGame game;
+  if (BuildDiscoveredGameFromPath(game_path, &game) && !game.title.empty() &&
+      game.title_source != xe::app::GameTitleSource::kFileName) {
+    return ToNSString(game.title);
+  }
+  const std::string file_name = game_path.filename().string();
+  return xe_is_content_hash_name(file_name) ? @"" : ToNSString(file_name);
 }
 
 - (BOOL)findDiscoveredGameWithTitleID:(uint32_t)title_id
@@ -4871,10 +4889,7 @@ static bool XeJITUsable() {
   xe::ui::IOSGameSystem title_system = xe::ui::IOSGameSystem::kXbox360;
   bool title_system_present = false;
   if (ExtractLaunchPathFromExternalURL(launch_url, &launch_path) && !launch_path.empty()) {
-    display_name = [self displayNameForGamePath:launch_path];
-    if (!display_name || display_name.length == 0) {
-      display_name = ToNSString(launch_path.filename().string());
-    }
+    display_name = [self launchNameForGamePath:launch_path];
   } else if (ExtractLaunchTitleIDFromExternalURL(launch_url, &title_id, &title_system,
                                                  &title_system_present) &&
              title_id) {
@@ -4909,7 +4924,7 @@ static bool XeJITUsable() {
   }
 
   if (!display_name || display_name.length == 0) {
-    display_name = ToNSString(launch_path.filename().string());
+    display_name = [self launchNameForGamePath:launch_path];
   }
 
   if (title_id) {
@@ -5220,7 +5235,7 @@ static bool XeJITUsable() {
     return;
   }
   if (!display_name.length) {
-    display_name = ToNSString(launch_path.filename().string());
+    display_name = [self launchNameForGamePath:launch_path];
   }
   void (^prepare_copy)(void) = [[prepare copy] autorelease];
   const std::filesystem::path confirmed_path = launch_path;
@@ -5282,10 +5297,13 @@ static bool XeJITUsable() {
   if (!self.jitAcquired) {
     pending_external_launch_path_ = launch_path;
     if (![self requestAutomaticStikDebugJITHandoffForPendingLaunchPath:&launch_path]) {
-      [self showStatusToast:[NSString
-                                stringWithFormat:NSLocalizedString(@"Waiting for JIT to launch: %@",
-                                                                   @"Toast; %@ is the game title"),
-                                                 display_name]
+      [self showStatusToast:display_name.length
+                                ? [NSString stringWithFormat:NSLocalizedString(
+                                                                 @"Waiting for JIT to launch: %@",
+                                                                 @"Toast; %@ is the game title"),
+                                                             display_name]
+                                : NSLocalizedString(@"Waiting for JIT to launch the game.",
+                                                    @"Toast: a game waits for JIT")
                       style:XeniaIOSStatusToastStyleInfo];
     }
     return;
