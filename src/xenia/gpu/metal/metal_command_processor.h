@@ -540,11 +540,13 @@ class MetalCommandProcessor : public CommandProcessor,
   // Adds a wait that started at wait_start_ns to the frame's wait time.
   void NoteGpuWait(GpuWaitReason reason, int64_t wait_start_ns);
   void LogFrameGpuWaits();
-  void AddGpuTimeHandler(MTL::CommandBuffer* command_buffer);
+  void AddGpuTimeHandler(MTL::CommandBuffer* command_buffer,
+                         CommandBufferKind kind);
   // Counts a command buffer that didn't complete, logging the first of each
   // kind.
   void LogCommandBufferFailure(MTL::CommandBuffer* command_buffer,
-                               MTL::CommandBufferStatus status);
+                               MTL::CommandBufferStatus status,
+                               CommandBufferKind kind);
   void WaitForPendingCompletionHandlers();
   void ProcessCompletedSubmissions();
   void ScheduleSpirvArgumentBufferRelease(MTL::CommandBuffer* command_buffer);

@@ -21,6 +21,7 @@
 #include <cmath>
 #include <ctime>
 #include <iterator>
+#include <mutex>
 
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/metal/metal_compile_activity.h"
@@ -254,6 +255,45 @@ uint64_t g_begin_lifetime_peak = 0;
 uint64_t g_begin_compiles_finished = 0;
 uint32_t g_begin_storage_generation = 0;
 uint64_t g_begin_command_buffer_failures = 0;
+
+// Only touched at session boundaries, checkpoints and actual GPU failures.
+// Time and frame positions refer to the completion callback.
+struct GpuFailureSummary {
+  uint32_t observed, firstCode, firstKind, same, background, timed;
+  uint32_t lastCode, revoked;
+  uint32_t firstFrame, lastFrame;
+  uint64_t firstMs, lastMs, start;
+};
+std::mutex g_gpu_failure_mutex;
+GpuFailureSummary g_gpu_failures{};
+
+void NoteGpuFailure(uint32_t code, uint32_t kind, bool timed) {
+  const uint64_t now = mach_absolute_time();
+  const bool background = xe_ios_app_in_background();
+  std::lock_guard<std::mutex> lock(g_gpu_failure_mutex);
+  if (!g_running.load(std::memory_order_acquire)) {
+    return;
+  }
+  auto& s = g_gpu_failures;
+  if (now < s.start) {
+    return;
+  }
+  s.lastMs = std::max(s.lastMs, uint64_t(TicksToSeconds(now - s.start) * 1000.0));
+  s.lastFrame = g_frames.load(std::memory_order_relaxed);
+  s.lastCode = code;
+  s.revoked += code == uint32_t(MTLCommandBufferErrorAccessRevoked);
+  if (!s.observed) {
+    s.firstCode = code;
+    s.firstKind = kind;
+    s.firstFrame = s.lastFrame;
+    s.firstMs = s.lastMs;
+  }
+  ++s.observed;
+  s.same += s.firstCode == code && s.firstKind == kind;
+  s.background += background;
+  s.timed += timed;
+}
+
 double g_thermal_seconds[4] = {};
 double g_low_power_seconds = 0;
 // Time with the guest refresh capped and uncapped: uncapped play runs the
@@ -452,6 +492,11 @@ NSString* UTCDay(time_t time) {
 }
 
 NSMutableDictionary* RecordLocked(NSString* end) {
+  GpuFailureSummary failure;
+  {
+    std::lock_guard<std::mutex> lock(g_gpu_failure_mutex);
+    failure = g_gpu_failures;
+  }
   NSMutableArray* edges = [NSMutableArray array];
   for (double edge : kIntervalEdgesMs) {
     [edges addObject:@(edge)];
@@ -499,6 +544,22 @@ NSMutableDictionary* RecordLocked(NSString* end) {
   record[@"gpuErrors"] =
       @(xe::gpu::metal::command_buffer_failures.load(std::memory_order_relaxed) -
         g_begin_command_buffer_failures);
+  if (failure.observed) {
+    record[@"gpuFailure"] = @{
+      @"observed" : @(failure.observed),
+      @"firstCode" : @(failure.firstCode),
+      @"firstKind" : @(failure.firstKind),
+      @"lastCode" : @(failure.lastCode),
+      @"revoked" : @(failure.revoked),
+      @"same" : @(failure.same),
+      @"background" : @(failure.background),
+      @"timed" : @(failure.timed),
+      @"firstFrame" : @(failure.firstFrame),
+      @"lastFrame" : @(failure.lastFrame),
+      @"firstMs" : @(failure.firstMs),
+      @"lastMs" : @(failure.lastMs),
+    };
+  }
   record[@"thermalS"] = @{
     @"nominal" : @(lround(g_thermal_seconds[NSProcessInfoThermalStateNominal])),
     @"fair" : @(lround(g_thermal_seconds[NSProcessInfoThermalStateFair])),
@@ -741,7 +802,13 @@ void xe_ios_session_stats_begin(void) {
     dispatch_resume(g_memory_source);
 
     xe_ios_diagnostics_create_directory([CheckpointPath() stringByDeletingLastPathComponent]);
+    {
+      std::lock_guard<std::mutex> lock(g_gpu_failure_mutex);
+      g_gpu_failures = {};
+      g_gpu_failures.start = g_begin_ticks;
+    }
     g_running.store(true, std::memory_order_release);
+    xe::gpu::metal::gpu_failure_observer.store(NoteGpuFailure, std::memory_order_release);
     WriteCheckpointLocked();
   });
 }
@@ -756,6 +823,7 @@ NSDictionary* xe_ios_session_stats_end(void) {
     if (!g_running.load(std::memory_order_relaxed)) {
       return;
     }
+    xe::gpu::metal::gpu_failure_observer.store(nullptr, std::memory_order_release);
     g_running.store(false, std::memory_order_relaxed);
     StopSourcesLocked();
     SampleLocked(false);
@@ -768,6 +836,7 @@ NSDictionary* xe_ios_session_stats_end(void) {
 void xe_ios_session_stats_discard(void) {
   dispatch_sync(Queue(), ^{
     if (g_running.load(std::memory_order_relaxed)) {
+      xe::gpu::metal::gpu_failure_observer.store(nullptr, std::memory_order_release);
       g_running.store(false, std::memory_order_relaxed);
       StopSourcesLocked();
     }

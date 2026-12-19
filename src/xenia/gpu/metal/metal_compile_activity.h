@@ -103,6 +103,18 @@ inline std::atomic<uint64_t> guest_frames_presented{0};
 // since launch, for diagnostics.
 inline std::atomic<uint64_t> command_buffer_failures{0};
 
+// Optional diagnostics subscriber. Never called for successful buffers or
+// refused background work. No command buffer, labels or strings escape.
+using GpuFailureObserver = void (*)(uint32_t code, uint32_t kind, bool timed);
+inline std::atomic<GpuFailureObserver> gpu_failure_observer{nullptr};
+
+inline void RecordGpuFailure(uint32_t code, uint32_t kind, bool timed) {
+  command_buffer_failures.fetch_add(1, std::memory_order_relaxed);
+  if (auto observer = gpu_failure_observer.load(std::memory_order_acquire)) {
+    observer(code, kind, timed);
+  }
+}
+
 // GPU timing of the command processor's command buffers (not the presenter's),
 // for diagnostics that read it every few seconds. Written per command buffer
 // and per blocking wait, never per draw.

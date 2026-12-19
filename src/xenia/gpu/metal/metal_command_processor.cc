@@ -2389,7 +2389,7 @@ MTL::CommandBuffer* MetalCommandProcessor::CreateAccountedCommandBuffer(
   if (command_buffer) {
     ++command_buffer_kind_counts_[size_t(kind)];
     SCOPE_profile_cpu_i("gpu", "MetalCommandProcessor::AddGpuTimeHandler");
-    AddGpuTimeHandler(command_buffer);
+    AddGpuTimeHandler(command_buffer, kind);
   }
   return command_buffer;
 }
@@ -2411,49 +2411,52 @@ void MetalCommandProcessor::DiscardAccountedCommandBuffer(
 }
 
 void MetalCommandProcessor::AddGpuTimeHandler(
-    MTL::CommandBuffer* command_buffer) {
+    MTL::CommandBuffer* command_buffer, CommandBufferKind kind) {
 #if XE_PLATFORM_IOS
   if (pass_observer_) {
     pass_observer_->AddCommandBuffer(command_buffer);
   }
 #endif
   pending_completion_handlers_.fetch_add(1, std::memory_order_relaxed);
-  command_buffer->addCompletedHandler([this](MTL::CommandBuffer* completed) {
-    // Every accounted command buffer gets this handler, so a failure is seen
-    // once here, per command buffer, never per draw.
-    MTL::CommandBufferStatus status = completed->status();
-    if (status != MTL::CommandBufferStatusCompleted) {
-      LogCommandBufferFailure(completed, status);
-    }
-    double gpu_start = completed->GPUStartTime();
-    double gpu_end = completed->GPUEndTime();
-    if (gpu_end > gpu_start) {
-      completed_gpu_time_ns_.fetch_add(uint64_t((gpu_end - gpu_start) * 1e9),
-                                       std::memory_order_relaxed);
-      // Union: only the part past the latest end already counted. Exact when
-      // command buffers complete in the order they started; one that finishes
-      // inside a still-running earlier one loses the earlier one's head.
-      uint64_t start_ns = uint64_t(gpu_start * 1e9);
-      uint64_t end_ns = uint64_t(gpu_end * 1e9);
-      uint64_t counted_end_ns =
-          gpu_timing.busy_end_ns.load(std::memory_order_relaxed);
-      while (end_ns > counted_end_ns &&
-             !gpu_timing.busy_end_ns.compare_exchange_weak(
-                 counted_end_ns, end_ns, std::memory_order_relaxed)) {
-      }
-      if (end_ns > counted_end_ns) {
-        gpu_timing.busy_ns.fetch_add(
-            end_ns - std::max(start_ns, counted_end_ns),
-            std::memory_order_relaxed);
-      }
-    }
-    gpu_time_command_buffers_.fetch_add(1, std::memory_order_relaxed);
-    pending_completion_handlers_.fetch_sub(1, std::memory_order_release);
-  });
+  command_buffer->addCompletedHandler(
+      [this, kind](MTL::CommandBuffer* completed) {
+        // Every accounted command buffer gets this handler, so a failure is
+        // seen once here, per command buffer, never per draw.
+        MTL::CommandBufferStatus status = completed->status();
+        if (status != MTL::CommandBufferStatusCompleted) {
+          LogCommandBufferFailure(completed, status, kind);
+        }
+        double gpu_start = completed->GPUStartTime();
+        double gpu_end = completed->GPUEndTime();
+        if (gpu_end > gpu_start) {
+          completed_gpu_time_ns_.fetch_add(
+              uint64_t((gpu_end - gpu_start) * 1e9), std::memory_order_relaxed);
+          // Union: only the part past the latest end already counted. Exact
+          // when command buffers complete in the order they started; one that
+          // finishes inside a still-running earlier one loses the earlier one's
+          // head.
+          uint64_t start_ns = uint64_t(gpu_start * 1e9);
+          uint64_t end_ns = uint64_t(gpu_end * 1e9);
+          uint64_t counted_end_ns =
+              gpu_timing.busy_end_ns.load(std::memory_order_relaxed);
+          while (end_ns > counted_end_ns &&
+                 !gpu_timing.busy_end_ns.compare_exchange_weak(
+                     counted_end_ns, end_ns, std::memory_order_relaxed)) {
+          }
+          if (end_ns > counted_end_ns) {
+            gpu_timing.busy_ns.fetch_add(
+                end_ns - std::max(start_ns, counted_end_ns),
+                std::memory_order_relaxed);
+          }
+        }
+        gpu_time_command_buffers_.fetch_add(1, std::memory_order_relaxed);
+        pending_completion_handlers_.fetch_sub(1, std::memory_order_release);
+      });
 }
 
 void MetalCommandProcessor::LogCommandBufferFailure(
-    MTL::CommandBuffer* command_buffer, MTL::CommandBufferStatus status) {
+    MTL::CommandBuffer* command_buffer, MTL::CommandBufferStatus status,
+    CommandBufferKind kind) {
   failed_command_buffers_.fetch_add(1, std::memory_order_relaxed);
   // A buffer aborted by the GPU (for example, work submitted from the
   // background) was silent before; its output is lost.
@@ -2462,7 +2465,13 @@ void MetalCommandProcessor::LogCommandBufferFailure(
   // so diagnostics don't count it.
   if (!(status == MTL::CommandBufferStatusError && error &&
         error->code() == MTL::CommandBufferErrorNotPermitted)) {
-    command_buffer_failures.fetch_add(1, std::memory_order_relaxed);
+    // 255 represents a missing or unknown numeric error code.
+    const uint64_t code = status == MTL::CommandBufferStatusError && error
+                              ? uint64_t(error->code())
+                              : 255;
+    RecordGpuFailure(
+        code < 255 ? uint32_t(code) : 255, uint32_t(kind),
+        command_buffer->GPUEndTime() > command_buffer->GPUStartTime());
   }
   uint64_t kind_bit = status == MTL::CommandBufferStatusError && error
                           ? uint64_t(1) << (uint64_t(error->code()) & 31)
@@ -5045,8 +5054,8 @@ MTL::CommandBuffer* MetalCommandProcessor::EnsureCommandBuffer() {
 
   ++submission_current_;
   ++command_buffer_kind_counts_[size_t(next_submission_kind_)];
+  AddGpuTimeHandler(current_command_buffer_, next_submission_kind_);
   next_submission_kind_ = CommandBufferKind::kSubmissionOther;
-  AddGpuTimeHandler(current_command_buffer_);
   pending_completion_handlers_.fetch_add(1, std::memory_order_relaxed);
   current_command_buffer_->addCompletedHandler(
       [this,
