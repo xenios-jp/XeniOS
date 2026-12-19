@@ -23,7 +23,6 @@
 
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/metal/metal_compile_activity.h"
-#include "xenia/ui/metal/metal_presenter.h"
 #import "xenia/ui/ios/shared/ios_diagnostics.h"
 #import "xenia/ui/ios/shared/ios_diagnostics_outbox.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
@@ -57,7 +56,10 @@ constexpr double kCheckpointSeconds = 60;
 //   inside a command buffer.
 // - CPU: the frame time the command processor thread was not blocked on the
 //   GPU (1 - its GPU waits), so time it spent encoding or waiting for the guest.
-// - Drawable wait: time the painting thread was blocked in nextDrawable.
+//   Recorded with it, not used for the labels, as a share of the window's
+//   whole span (not of its frame time): the command processor thread's waits
+//   on the guest (ring empty, or a guest wait for a register or memory value),
+//   which tell an emulator-bound window from a guest-bound one.
 // - Shader compiles finished in the window, and whether the stored pipelines
 //   were being rebuilt.
 // The thresholds, from the measured cases (MST unless noted, iPhone 17):
@@ -73,9 +75,11 @@ constexpr double kCheckpointSeconds = 60;
 //   and BF4 cool can't be called CPU-limited from it.
 // - Serialized (both well under) is GPU and CPU each < 0.75: they take turns
 //   with ~1 frame in flight (BF4 live), so neither reaches the frame time.
-// - Drawable wait was never measured live (0 in replays). "Small" is < 0.25
-//   of the frame time: past that the frame waits on the display path, and the
-//   window is left unlabeled rather than called GPU-limited. Unvalidated.
+// - Mixed: GPU 0.5-0.75 with CPU >= 0.75, between the GPU and CPU labels.
+// - GPU near the frame time is GPU-limited whatever the painting thread waits
+//   for a drawable: a missed window paints below the guest's target, so
+//   nextDrawable waits only for drawables the GPU still holds. An uncapped guest
+//   targeting above the panel rate with the GPU busy counts as gpu.
 // - Stutter: >= 20 compiles in the window, or the stored pipeline rebuild
 //   running. The Mac stream replay compiled 197 pipelines in 11.5-14.4 s of
 //   summed compile time (~65 ms each), so 20 is >= 1.3 s of compile work in
@@ -100,7 +104,6 @@ constexpr double kCheckpointSeconds = 60;
 //   as a 30 fps one: an undercount, seen in the histogram instead.
 constexpr double kWindowNear = 0.75;
 constexpr double kWindowWellUnder = 0.5;
-constexpr double kWindowDrawableSmall = 0.25;
 constexpr uint32_t kWindowStutterCompiles = 20;
 constexpr double kThrottledRatio = 2.0;
 constexpr double kBaselineMinBusy = 0.5;
@@ -118,10 +121,11 @@ constexpr size_t kMaxWindows = 6 * 3600 / kSampleSeconds;
 struct WindowRecord {
   // The median frame interval's 1 ms bucket.
   uint16_t median_ms;
-  // Shares of the window's frame time, in thousandths.
+  // In thousandths: GPU busy and CPU of the window's frame time, guest wait of
+  // its whole span, so paused or loading time in a kept window is guest wait.
   uint16_t gpu_busy;
   uint16_t cpu;
-  uint16_t drawable_wait;
+  uint16_t guest_wait;
   // GPU busy per frame, in tenths of a millisecond.
   uint16_t gpu_ms10;
   uint16_t compiles;
@@ -233,7 +237,7 @@ uint32_t g_window_begin_frames = 0;
 uint64_t g_window_begin_active_ticks = 0;
 uint64_t g_window_begin_gpu_busy_ns = 0;
 uint64_t g_window_begin_gpu_wait_ticks = 0;
-uint64_t g_window_begin_drawable_wait_ticks = 0;
+uint64_t g_window_begin_guest_wait_ticks = 0;
 uint64_t g_window_begin_compiles_finished = 0;
 WindowRecord g_windows[kMaxWindows];
 size_t g_window_count = 0;
@@ -252,17 +256,16 @@ void CloseWindowLocked(uint64_t window_ticks, NSProcessInfoThermalState thermal)
   const xe::gpu::metal::GpuTiming& timing = xe::gpu::metal::gpu_timing;
   const uint64_t gpu_busy_ns = timing.busy_ns.load(std::memory_order_relaxed);
   const uint64_t gpu_wait_ticks = timing.wait_ticks.load(std::memory_order_relaxed);
-  const uint64_t drawable_wait_ticks =
-      xe::ui::metal::drawable_wait_ticks.load(std::memory_order_relaxed);
+  const uint64_t guest_wait_ticks = timing.GuestWaitTicks();
   const xe::gpu::metal::CompileActivity& activity = xe::gpu::metal::compile_activity;
   const uint64_t compiles_finished = activity.finished.load(std::memory_order_relaxed);
   const uint32_t window_frames = frames - g_window_begin_frames;
   const uint64_t window_active = active_ticks - g_window_begin_active_ticks;
   const uint64_t window_gpu_busy_ns = gpu_busy_ns - g_window_begin_gpu_busy_ns;
   const uint64_t window_gpu_wait = gpu_wait_ticks - g_window_begin_gpu_wait_ticks;
-  const uint64_t window_drawable_wait =
-      drawable_wait_ticks - g_window_begin_drawable_wait_ticks;
   const uint64_t window_compiles = compiles_finished - g_window_begin_compiles_finished;
+  const uint64_t window_guest_wait =
+      guest_wait_ticks - std::min(guest_wait_ticks, g_window_begin_guest_wait_ticks);
   // A burst of shader compiles: one event when a window starts one.
   static bool compiling = false;
   if (window_compiles >= kWindowStutterCompiles && !compiling) {
@@ -273,7 +276,7 @@ void CloseWindowLocked(uint64_t window_ticks, NSProcessInfoThermalState thermal)
   g_window_begin_active_ticks = active_ticks;
   g_window_begin_gpu_busy_ns = gpu_busy_ns;
   g_window_begin_gpu_wait_ticks = gpu_wait_ticks;
-  g_window_begin_drawable_wait_ticks = drawable_wait_ticks;
+  g_window_begin_guest_wait_ticks = std::max(guest_wait_ticks, g_window_begin_guest_wait_ticks);
   g_window_begin_compiles_finished = compiles_finished;
   uint32_t counts[kWindowBucketCount];
   uint64_t counted = 0;
@@ -302,7 +305,7 @@ void CloseWindowLocked(uint64_t window_ticks, NSProcessInfoThermalState thermal)
   window.median_ms = static_cast<uint16_t>(median);
   window.gpu_busy = Thousandths(gpu_busy);
   window.cpu = Thousandths(1 - std::min(1.0, double(window_gpu_wait) / window_active));
-  window.drawable_wait = Thousandths(double(window_drawable_wait) / window_active);
+  window.guest_wait = Thousandths(std::min(1.0, double(window_guest_wait) / window_ticks));
   window.gpu_ms10 = static_cast<uint16_t>(
       std::min(window_gpu_busy_ns / 1e5 / window_frames, 65535.0));
   window.compiles = static_cast<uint16_t>(std::min<uint64_t>(window_compiles, UINT16_MAX));
@@ -348,7 +351,10 @@ void AddWindowsLocked(NSMutableDictionary* record) {
                                                                               : blank_ms * 2;
   const double missed_ms = target_ms * kMissedTargetRatio;
   const uint32_t baseline = BaselineGpuMs10Locked();
-  uint32_t missed = 0, gpu = 0, cpu = 0, serialized = 0, stutter = 0, throttled = 0;
+  uint32_t missed = 0, gpu = 0, cpu = 0, mixed = 0, serialized = 0, stutter = 0, throttled = 0;
+  // Over the CPU-labeled windows, in thousandths: the command processor
+  // thread's waits on the guest.
+  uint64_t cpu_guest_wait = 0;
   for (size_t i = 0; i < g_window_count; ++i) {
     const WindowRecord& window = g_windows[i];
     const bool is_stutter = IsStutter(window);
@@ -364,11 +370,14 @@ void AddWindowsLocked(NSMutableDictionary* record) {
     if (is_stutter) {
       ++stutter;
     } else if (gpu_busy >= kWindowNear) {
-      gpu += window.drawable_wait < kWindowDrawableSmall * 1000;
-    } else if (gpu_busy < kWindowWellUnder && cpu_share >= kWindowNear) {
-      ++cpu;
+      ++gpu;
     } else if (cpu_share < kWindowNear) {
       ++serialized;
+    } else if (gpu_busy < kWindowWellUnder) {
+      ++cpu;
+      cpu_guest_wait += window.guest_wait;
+    } else {
+      ++mixed;
     }
   }
   record[@"windows"] = @{
@@ -376,9 +385,11 @@ void AddWindowsLocked(NSMutableDictionary* record) {
     @"missed" : @(missed),
     @"gpu" : @(gpu),
     @"cpu" : @(cpu),
+    @"mixed" : @(mixed),
     @"serialized" : @(serialized),
     @"stutter" : @(stutter),
     @"throttled" : @(throttled),
+    @"cpuGuestWait" : @(cpu_guest_wait),
   };
   if (baseline) {
     record[@"gpuBaselineMs10"] = @(baseline);
@@ -619,8 +630,8 @@ void xe_ios_session_stats_begin(void) {
     g_window_begin_gpu_busy_ns = xe::gpu::metal::gpu_timing.busy_ns.load(std::memory_order_relaxed);
     g_window_begin_gpu_wait_ticks =
         xe::gpu::metal::gpu_timing.wait_ticks.load(std::memory_order_relaxed);
-    g_window_begin_drawable_wait_ticks =
-        xe::ui::metal::drawable_wait_ticks.load(std::memory_order_relaxed);
+    // A guest wait already in progress counts only from here.
+    g_window_begin_guest_wait_ticks = xe::gpu::metal::gpu_timing.GuestWaitTicks();
     g_window_begin_compiles_finished = g_begin_compiles_finished;
     g_window_count = 0;
     g_windows_unrecorded = 0;
