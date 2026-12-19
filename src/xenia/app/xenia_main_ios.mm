@@ -170,8 +170,8 @@ std::string DisplayNameForPatchFile(const patcher::PatchSourceFile& bundled) {
 
 // The patch checks of the library's copies (app::CopyPatchStore): one store, kept with the
 // caches; a page that opens checks its copy at once, and after a scan every copy is checked one at
-// a time at low priority, paused while a game runs or a scan reads the library. A check whose read
-// blocks (a drive that stops answering) holds only its own thread: nothing waits for it.
+// a time at low priority, paused while a game runs, a scan reads the library or the app is in the
+// background, and stopped when the app quits.
 struct IOSCopyPatchChecks {
   std::unique_ptr<app::CopyPatchStore> store;
   // The patch files' folder and the profile-less content folder updates are installed in, as
@@ -180,11 +180,14 @@ struct IOSCopyPatchChecks {
   std::function<bool()> game_running;
   dispatch_queue_t pass_queue = nullptr;
   std::atomic<int> scans{0};
+  std::atomic<bool> stopping{false};
   std::atomic<uint64_t> pass{0};
   std::mutex mutex;
   std::set<std::string> page_checks;  // mutex
 
-  bool Paused() const { return scans.load() > 0 || (game_running && game_running()); }
+  bool Paused() const {
+    return xe_ios_app_in_background() || scans.load() > 0 || (game_running && game_running());
+  }
 
   // One copy, on the calling thread.
   app::CopyPatchCheck Check(const std::string& copy, bool* changed) {
@@ -2099,6 +2102,7 @@ bool EmulatorAppIOS::OnInitialize() {
                                       : std::filesystem::path());
     };
     checks->game_running = [this]() { return emulator_ && emulator_->is_title_open(); };
+    xe_ios_track_app_state();
     checks->pass_queue = dispatch_queue_create(
         "jp.xenios.patch-check-pass",
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
@@ -2107,6 +2111,9 @@ bool EmulatorAppIOS::OnInitialize() {
   ios_context.set_copy_patch_callbacks(
       // A page that opens: its copy now, each on a thread of its own.
       [checks = copy_patch_checks_](const std::string& copy, std::function<void(bool)> done) {
+        if (checks->stopping.load()) {
+          return;
+        }
         {
           std::lock_guard<std::mutex> lock(checks->mutex);
           if (!checks->page_checks.insert(copy).second) {
@@ -2147,11 +2154,11 @@ bool EmulatorAppIOS::OnInitialize() {
           const size_t workers = std::clamp<size_t>(std::thread::hardware_concurrency() / 3, 1, 4);
           dispatch_apply(workers, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t) {
             for (size_t i; (i = (*next)++) < list->size();) {
-              // Waits while a game runs or a scan reads the library.
-              while (checks->Paused() && pass == checks->pass.load()) {
+              // Waits while a game runs, a scan reads the library or the app is in the background.
+              while (!checks->stopping.load() && checks->Paused() && pass == checks->pass.load()) {
                 std::this_thread::sleep_for(std::chrono::seconds(1));
               }
-              if (pass != checks->pass.load()) {
+              if (pass != checks->pass.load() || checks->stopping.load()) {
                 return;
               }
               bool changed_copy = false;
@@ -2167,7 +2174,7 @@ bool EmulatorAppIOS::OnInitialize() {
               }
             }
           });
-          if (pass != checks->pass.load()) {
+          if (pass != checks->pass.load() || checks->stopping.load()) {
             return;
           }
           XELOGI("Patch check: library pass, {} copies in {} ms", done->load(),
@@ -2769,6 +2776,10 @@ void EmulatorAppIOS::StartQueuedLaunchIfIdle() {
 void EmulatorAppIOS::OnDestroy() {
   XELOGI("iOS: EmulatorAppIOS::OnDestroy invoked");
   shutting_down_.store(true, std::memory_order_release);
+  if (copy_patch_checks_) {
+    // No check starts from here on; one already reading finishes or is left behind.
+    copy_patch_checks_->stopping = true;
+  }
   // Stopping a game can hang (a guest thread that never exits, a wait on a thread that is
   // itself stuck). Everything the game saved is already on disk by now, so when teardown
   // has not finished before iOS's termination limit, log where it was and leave.

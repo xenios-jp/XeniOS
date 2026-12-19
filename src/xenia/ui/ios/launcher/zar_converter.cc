@@ -199,7 +199,8 @@ bool IsDirectoryEntry(const Entry* entry) {
 
 uint64_t EstimateHostDirectoryBytes(
     const std::filesystem::path& input_directory,
-    const std::filesystem::path& output_path) {
+    const std::filesystem::path& output_path,
+    const std::function<void()>& between_files) {
   uint64_t total = 0;
   std::error_code ec;
   std::filesystem::recursive_directory_iterator it(
@@ -214,6 +215,9 @@ uint64_t EstimateHostDirectoryBytes(
     if (ec) {
       ec.clear();
       continue;
+    }
+    if (between_files) {
+      between_files();
     }
     const std::filesystem::directory_entry& entry = *it;
     if (!entry.is_regular_file(ec) ||
@@ -532,7 +536,7 @@ void SampleHostFileForZarEstimate(const std::filesystem::path& path,
 void SampleHostDirectoryForZarEstimate(
     const std::filesystem::path& input_directory,
     const std::filesystem::path& output_path, uint64_t max_sample_bytes,
-    ZarCompressionSample* sample) {
+    ZarCompressionSample* sample, const std::function<void()>& between_files) {
   std::error_code ec;
   std::filesystem::recursive_directory_iterator it(
       input_directory,
@@ -554,18 +558,23 @@ void SampleHostDirectoryForZarEstimate(
       ec.clear();
       continue;
     }
+    if (between_files) {
+      between_files();
+    }
     SampleHostFileForZarEstimate(entry.path(), max_sample_bytes, sample);
   }
 }
 
 void SampleVfsEntryForZarEstimate(Entry* entry, uint64_t max_sample_bytes,
-                                  ZarCompressionSample* sample) {
+                                  ZarCompressionSample* sample,
+                                  const std::function<void()>& between_files) {
   if (!entry || !sample || sample->input_bytes >= max_sample_bytes) {
     return;
   }
   if (IsDirectoryEntry(entry)) {
     for (const auto& child : entry->children()) {
-      SampleVfsEntryForZarEstimate(child.get(), max_sample_bytes, sample);
+      SampleVfsEntryForZarEstimate(child.get(), max_sample_bytes, sample,
+                                   between_files);
       if (sample->input_bytes >= max_sample_bytes) {
         break;
       }
@@ -573,6 +582,9 @@ void SampleVfsEntryForZarEstimate(Entry* entry, uint64_t max_sample_bytes,
     return;
   }
 
+  if (between_files) {
+    between_files();
+  }
   ++sample->files_seen;
   File* file = nullptr;
   X_STATUS status =
@@ -598,7 +610,8 @@ void SampleVfsEntryForZarEstimate(Entry* entry, uint64_t max_sample_bytes,
 }
 
 void SampleVfsDeviceForZarEstimate(Device* device, uint64_t max_sample_bytes,
-                                   ZarCompressionSample* sample) {
+                                   ZarCompressionSample* sample,
+                                   const std::function<void()>& between_files) {
   Entry* root = device ? device->ResolvePath("") : nullptr;
   if (!root && device) {
     root = device->ResolvePath("/");
@@ -608,7 +621,8 @@ void SampleVfsDeviceForZarEstimate(Device* device, uint64_t max_sample_bytes,
   }
 
   for (const auto& child : root->children()) {
-    SampleVfsEntryForZarEstimate(child.get(), max_sample_bytes, sample);
+    SampleVfsEntryForZarEstimate(child.get(), max_sample_bytes, sample,
+                                 between_files);
     if (sample && sample->input_bytes >= max_sample_bytes) {
       break;
     }
@@ -720,7 +734,11 @@ std::filesystem::path HostDirectoryForSource(
 
 ZarConversionEstimate EstimatePathToZar(
     const std::filesystem::path& source_path,
-    const std::filesystem::path& output_path, uint64_t max_sample_bytes) {
+    const std::filesystem::path& output_path, uint64_t max_sample_bytes,
+    const std::function<void()>& between_files) {
+  if (between_files) {
+    between_files();
+  }
   XELOGI(
       "ZAR estimate: starting source='{}' output='{}' kind={} "
       "max_sample_bytes={}",
@@ -756,17 +774,19 @@ ZarConversionEstimate EstimatePathToZar(
          PathForLog(source_path), SourceKindForLog(source_path),
          PathForLog(host_directory));
 
-  estimate.input_bytes =
-      host_directory.empty()
-          ? EstimateVfsDeviceBytes(device.get())
-          : EstimateHostDirectoryBytes(host_directory, output_path);
+  estimate.input_bytes = host_directory.empty()
+                             ? EstimateVfsDeviceBytes(device.get())
+                             : EstimateHostDirectoryBytes(
+                                   host_directory, output_path, between_files);
   ZarCompressionSample sample;
   if (max_sample_bytes > 0 && estimate.input_bytes > 0) {
     if (host_directory.empty()) {
-      SampleVfsDeviceForZarEstimate(device.get(), max_sample_bytes, &sample);
+      SampleVfsDeviceForZarEstimate(device.get(), max_sample_bytes, &sample,
+                                    between_files);
     } else {
       SampleHostDirectoryForZarEstimate(host_directory, output_path,
-                                        max_sample_bytes, &sample);
+                                        max_sample_bytes, &sample,
+                                        between_files);
     }
   }
 
@@ -886,7 +906,7 @@ ZarConversionResult ConvertPathToZar(
   result.total_bytes =
       host_directory.empty()
           ? EstimateVfsDeviceBytes(device.get())
-          : EstimateHostDirectoryBytes(host_directory, final_output_path);
+          : EstimateHostDirectoryBytes(host_directory, final_output_path, {});
   XELOGI(
       "ZAR convert: prepared source='{}' kind={} host_directory='{}' "
       "total_bytes={}",

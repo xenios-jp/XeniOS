@@ -16,7 +16,9 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <condition_variable>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -586,4 +588,82 @@ void xe_ios_exit_after(std::chrono::milliseconds delay, std::function<bool()> do
     delete deadline;
   }
   pthread_attr_destroy(&attr);
+}
+
+namespace {
+// Never freed: exit() must not destroy what a waiting thread may still wake on.
+struct AppState {
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool background = false;  // mutex
+};
+AppState& GetAppState() {
+  static AppState* state = new AppState;
+  return *state;
+}
+
+void SetAppInBackground(bool background, const char* what) {
+  AppState& state = GetAppState();
+  {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (state.background == background) {
+      return;
+    }
+    state.background = background;
+  }
+  XELOGI("iOS: app state {}", what);
+  state.changed.notify_all();
+}
+}  // namespace
+
+void xe_ios_track_app_state(void) {
+  // On a Mac the app keeps running with its windows hidden or minimised: nothing pauses there.
+  if (xe_host_is_mac()) {
+    return;
+  }
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+    [center addObserverForName:UIApplicationDidEnterBackgroundNotification
+                        object:nil
+                         queue:nil
+                    usingBlock:^(NSNotification* __unused notification) {
+                      SetAppInBackground(true, "background (did enter background)");
+                    }];
+    [center addObserverForName:UIApplicationWillEnterForegroundNotification
+                        object:nil
+                         queue:nil
+                    usingBlock:^(NSNotification* __unused notification) {
+                      SetAppInBackground(false, "foreground (will enter foreground)");
+                    }];
+    // Also cleared when the app becomes active, in case no will-enter-foreground follows: a
+    // scene-based app may still report the background while its first scene connects.
+    [center addObserverForName:UIApplicationDidBecomeActiveNotification
+                        object:nil
+                         queue:nil
+                    usingBlock:^(NSNotification* __unused notification) {
+                      SetAppInBackground(false, "foreground (did become active)");
+                    }];
+    // iOS can start the app straight into the background (a background refresh), with no
+    // transition to tell the observers.
+    const bool background =
+        UIApplication.sharedApplication.applicationState == UIApplicationStateBackground;
+    SetAppInBackground(background, background ? "not on screen yet (at launch)" : "foreground");
+  });
+}
+
+bool xe_ios_app_in_background(void) {
+  AppState& state = GetAppState();
+  std::lock_guard<std::mutex> lock(state.mutex);
+  return state.background;
+}
+
+void xe_ios_wait_for_foreground(void) {
+  // The main thread delivers the change, so it must never wait for it.
+  if ([NSThread isMainThread]) {
+    return;
+  }
+  AppState& state = GetAppState();
+  std::unique_lock<std::mutex> lock(state.mutex);
+  state.changed.wait(lock, [&state] { return !state.background; });
 }

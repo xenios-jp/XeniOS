@@ -378,6 +378,8 @@ void XEZarRefreshConversionRequestEstimate(XeniaIOSZarConversionRequest* request
   if (!request || request->source_path.empty()) {
     return;
   }
+  // The estimate reads the game only for the user looking at it: none of it in the background.
+  xe_ios_wait_for_foreground();
 
   XELOGI("iOS ZAR: estimating source='{}' output='{}' kind={} external={} "
          "in_place={}",
@@ -405,7 +407,8 @@ void XEZarRefreshConversionRequestEstimate(XeniaIOSZarConversionRequest* request
 
   request->source_bytes = XEZarSourceStorageBytes(request->source_path);
   const xe::vfs::ZarConversionEstimate estimate =
-      xe::vfs::EstimatePathToZar(request->source_path, request->output_path);
+      xe::vfs::EstimatePathToZar(request->source_path, request->output_path,
+                                 xe::vfs::kZarEstimateMaxSampleBytes, xe_ios_wait_for_foreground);
   request->estimated_input_bytes = estimate.input_bytes;
   request->estimated_zar_bytes = estimate.estimated_output_bytes;
   request->estimate_available = estimate.success && estimate.estimated_output_bytes > 0;

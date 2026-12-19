@@ -75,6 +75,14 @@ void xe_prepare_ios_default_cache_root(void);
 void xe_ios_exit_after(std::chrono::milliseconds delay, std::function<bool()> done,
                        std::function<void()> last_words);
 
+// Whether the app is in the background, for any thread, from the first xe_ios_track_app_state on
+// (main thread, at launch; later calls do nothing). Never on a Mac.
+void xe_ios_track_app_state(void);
+bool xe_ios_app_in_background(void);
+// Blocks the calling thread while the app is in the background, so reading done for the user
+// stops there between files. Returns at once on the main thread.
+void xe_ios_wait_for_foreground(void);
+
 // Orientation helpers.
 void xe_request_orientation(UIViewController* view_controller, UIInterfaceOrientationMask mask,
                             UIInterfaceOrientation orientation);

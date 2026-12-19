@@ -55,10 +55,15 @@ using ZarConversionProgressCallback =
     std::function<void(const ZarConversionProgress& progress)>;
 using ZarConversionCancelCallback = std::function<bool()>;
 
+constexpr uint64_t kZarEstimateMaxSampleBytes = 16ull * 1024ull * 1024ull;
+
+// Calls |between_files|, if given, before it reads anything and between the
+// files it reads; it may block there.
 ZarConversionEstimate EstimatePathToZar(
     const std::filesystem::path& source_path,
     const std::filesystem::path& output_path,
-    uint64_t max_sample_bytes = 16ull * 1024ull * 1024ull);
+    uint64_t max_sample_bytes = kZarEstimateMaxSampleBytes,
+    const std::function<void()>& between_files = {});
 // Writes "<output_path>.part" and renames it to output_path only after the
 // archive is finalized, so a library scan never lists a half-written ZAR; the
 // ".part" file is deleted on failure or cancel. Progress callbacks are
