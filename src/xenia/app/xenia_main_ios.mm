@@ -2777,16 +2777,14 @@ void EmulatorAppIOS::OnDestroy() {
     std::atomic<bool> done{false};
   };
   auto teardown = std::make_shared<TeardownState>();
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kTeardownDeadlineNs),
-                 dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                   if (teardown->done.load(std::memory_order_acquire)) {
-                     return;
-                   }
-                   XELOGE("iOS: teardown still running after {} s (stage: {}); exiting",
-                          kTeardownDeadlineNs / 1000000000, teardown->stage.load());
-                   xe::FlushLog();
-                   _exit(0);
-                 });
+  xe_ios_exit_after(
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::nanoseconds(kTeardownDeadlineNs)),
+      [teardown]() { return teardown->done.load(std::memory_order_acquire); },
+      [teardown]() {
+        XELOGE("iOS: teardown still running after {} s (stage: {}); exiting",
+               kTeardownDeadlineNs / 1000000000, teardown->stage.load());
+      });
   {
     // Delayed stop-watchdog blocks stop touching |this| from here on.
     std::lock_guard<std::mutex> lock(stop_watchdog_->mutex);

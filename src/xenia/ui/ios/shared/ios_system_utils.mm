@@ -10,6 +10,7 @@
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 
 #include <TargetConditionals.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 #include <sys/types.h>
@@ -17,6 +18,8 @@
 
 #include <cstdlib>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "xenia/base/cvar.h"
@@ -549,4 +552,38 @@ NSString* xe_device_display_name_for_machine(NSString* raw_machine) {
 
 NSString* xe_device_display_name(void) {
   return xe_device_display_name_for_machine(xe_device_machine());
+}
+
+void xe_ios_exit_after(std::chrono::milliseconds delay, std::function<bool()> done,
+                       std::function<void()> last_words) {
+  struct Deadline {
+    std::chrono::milliseconds delay;
+    std::function<bool()> done;
+    std::function<void()> last_words;
+  };
+  auto* deadline = new Deadline{delay, std::move(done), std::move(last_words)};
+  auto run = [](void* arg) -> void* {
+    auto* deadline = static_cast<Deadline*>(arg);
+    std::this_thread::sleep_for(deadline->delay);
+    if (deadline->done && deadline->done()) {
+      delete deadline;
+      return nullptr;
+    }
+    if (deadline->last_words) {
+      deadline->last_words();
+    }
+    xe::FlushLog();
+    _exit(0);
+  };
+  // pthread_create rather than std::thread, which throws on failure: this runs inside
+  // applicationWillTerminate, where an exception would abort the quit. Without a thread there is
+  // simply no deadline.
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_t thread;
+  if (pthread_create(&thread, &attr, run, deadline) != 0) {
+    delete deadline;
+  }
+  pthread_attr_destroy(&attr);
 }

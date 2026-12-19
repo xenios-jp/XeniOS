@@ -552,12 +552,8 @@ void HandleMacQuitSignals() {
   XELOGI("iOS lifecycle: applicationWillTerminate");
   // iOS ends an app that takes 5 s to quit and reports it as a hang. Teardown has its own limit,
   // but what runs around it (observers, destructors, exit handlers) can stall too.
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, INT64_C(4) * NSEC_PER_SEC),
-                 dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                   XELOGE("iOS: still quitting after 4 s; exiting");
-                   xe::FlushLog();
-                   _exit(0);
-                 });
+  xe_ios_exit_after(std::chrono::seconds(4), nullptr,
+                    []() { XELOGE("iOS: still quitting after 4 s; exiting"); });
   xe::ui::IOSLifecycleObserverRemove();
   // The app and its context stay allocated until the process exits: on a Mac, AppKit runs the
   // main run loop for a while after this returns, and timers that hold them (controller

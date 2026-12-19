@@ -12,8 +12,10 @@
 
 #import <UIKit/UIKit.h>
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 
 // System / runtime utilities used across the iOS UI: code-signing &
 // debugger-broker readiness, JIT availability, orientation control, app
@@ -65,6 +67,13 @@ std::filesystem::path xe_get_ios_default_cache_root(void);
 // Creates the default cache root, moves an older Library/Caches/xenia into it
 // once, and excludes it from backup. Call before anything opens files there.
 void xe_prepare_ios_default_cache_root(void);
+
+// Quitting: iOS ends an app that hasn't exited 5 s after it was asked to (0x8BADF00D). Calls
+// `last_words` (it logs where the teardown is) and exits after `delay`, unless `done` says by then
+// that the teardown finished. The wait is a thread of its own, so it still ends the process when
+// the main thread or the dispatch queues are stuck.
+void xe_ios_exit_after(std::chrono::milliseconds delay, std::function<bool()> done,
+                       std::function<void()> last_words);
 
 // Orientation helpers.
 void xe_request_orientation(UIViewController* view_controller, UIInterfaceOrientationMask mask,
