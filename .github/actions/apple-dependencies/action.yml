@@ -1,0 +1,48 @@
+name: Apple dependencies
+description: Reuse pinned submodules for the iOS and Mac Catalyst builds
+runs:
+  using: composite
+  steps:
+    - name: Key the submodules
+      id: modules
+      shell: bash
+      run: |
+        set -euo pipefail
+        # A wxWidgets revision also pins its nested submodules.
+        key=$(git ls-tree -r HEAD -- .gitmodules third_party |
+          awk '$1 == "160000" || $4 == ".gitmodules"' | shasum -a 256 | cut -d' ' -f1)
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+
+    - name: Cache submodule objects
+      uses: actions/cache@v4
+      with:
+        # Restore only the Git data needed to check out the pinned revisions.
+        # Leave out working files, configs, hooks and reflogs.
+        path: |
+          .git/modules/**/objects
+          .git/modules/**/refs
+          .git/modules/**/HEAD
+          .git/modules/**/shallow
+          !.git/modules/**/logs/**
+        key: apple-submodules-v1-${{ steps.modules.outputs.key }}
+
+    - name: Check out submodules
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Git reuses restored objects and fetches missing modules on a cold run.
+        # The Apple builds do not need DirectXShaderCompiler or mesa.
+        modules=()
+        while read -r path; do
+          case "$path" in
+            third_party/DirectXShaderCompiler|third_party/mesa) continue ;;
+          esac
+          modules+=("$path")
+        done < <(git config -f .gitmodules --get-regexp '\.path$' | cut -d' ' -f2-)
+        jobs=$(sysctl -n hw.ncpu)
+        git submodule update --init --depth=1 -j"$jobs" -- "${modules[@]}"
+        git submodule update --init --recursive --depth=1 -j"$jobs" -- third_party/wxWidgets
+
+    - name: Fetch game patches and compatibility data
+      shell: bash
+      run: ./xenia-build.py fetchdata
