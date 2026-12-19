@@ -24,6 +24,7 @@
 
 #include "xenia/base/logging.h"
 #include "xenia/cpu/backend/jit_memory_ios.h"
+#import "xenia/ui/ios/shared/ios_diagnostics.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 
 NSErrorDomain const XeniaIOSBuiltInJITErrorDomain = @"XeniaIOSBuiltInJITErrorDomain";
@@ -481,11 +482,12 @@ static void PairingAdvertisementReply(DNSServiceRef __unused service,
       requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
                     completionHandler:^(BOOL __unused granted, NSError* __unused error){
                     }];
-  _backgroundTask =
-      [UIApplication.sharedApplication beginBackgroundTaskWithName:@"xenia.jit-pairing"
-                                                 expirationHandler:^{
-                                                   [self endBackgroundTask];
-                                                 }];
+  _backgroundTask = [UIApplication.sharedApplication
+      beginBackgroundTaskWithName:@"xenia.jit-pairing"
+                expirationHandler:^{
+                  xe_ios_diagnostics_note_lifecycle(XeIOSEventBackgroundTaskExpired);
+                  [self endBackgroundTask];
+                }];
   _pairingSucceeded = NO;
   [self startRequest:HelperRequest::kPair stageHandler:nil completion:completion];
   [self beginPairingTaskForSession:_session];

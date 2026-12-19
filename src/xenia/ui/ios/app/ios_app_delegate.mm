@@ -36,6 +36,7 @@
 #import "xenia/ui/ios/launcher/ios_game_library_store.h"
 #import "xenia/ui/ios/launcher/ios_storage.h"
 #import "xenia/ui/ios/shared/ios_crash_reporting.h"
+#import "xenia/ui/ios/shared/ios_diagnostics.h"
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_network_status.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
@@ -554,6 +555,7 @@ void HandleMacQuitSignals() {
   // but what runs around it (observers, destructors, exit handlers) can stall too.
   xe_ios_exit_after(std::chrono::seconds(4), nullptr,
                     []() { XELOGE("iOS: still quitting after 4 s; exiting"); });
+  xe_ios_diagnostics_note_lifecycle(XeIOSEventWillTerminate);
   xe::ui::IOSLifecycleObserverRemove();
   // The app and its context stay allocated until the process exits: on a Mac, AppKit runs the
   // main run loop for a while after this returns, and timers that hold them (controller

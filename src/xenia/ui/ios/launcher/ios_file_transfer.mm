@@ -21,6 +21,7 @@
 #include <system_error>
 
 #include "xenia/base/logging.h"
+#include "xenia/ui/ios/shared/ios_diagnostics.h"
 #include "xenia/ui/ios/shared/ios_host_capabilities.h"
 #include "xenia/ui/ios/shared/ios_idle_timer.h"
 #include "xenia/ui/ios/shared/ios_view_helpers.h"
@@ -651,6 +652,7 @@ size_t XeniaIOSSweepStalePartFiles(const std::filesystem::path& directory) {
       beginBackgroundTaskWithName:@"file-transfer"
                 expirationHandler:^{
                   XELOGW("iOS: Background time expired; cancelling the transfer");
+                  xe_ios_diagnostics_note_lifecycle(XeIOSEventBackgroundTaskExpired);
                   if (unretained_self->_cancelHandler) {
                     unretained_self->_cancelHandler();
                   }

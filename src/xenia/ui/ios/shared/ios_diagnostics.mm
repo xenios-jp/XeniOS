@@ -795,6 +795,27 @@ void xe_ios_diagnostics_note_game_details(NSString* game_version) {
   xe_ios_session_note_crash_details(details);
 }
 
+void xe_ios_diagnostics_note_lifecycle(XeIOSEvent event) {
+  xe_ios_fault_record_note_event(event);
+  if (!g_launch_id || !xe_ios_diagnostics_upload_allowed()) {
+    return;
+  }
+  NSArray<NSDictionary*>* events = xe_ios_fault_record_events();
+  @synchronized(LaunchLogLock()) {
+    NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
+    NSMutableArray* log =
+        [NSMutableArray arrayWithArray:[defaults arrayForKey:kLaunchLogKey] ?: @[]];
+    NSDictionary* last = log.lastObject;
+    if (![last isKindOfClass:[NSDictionary class]] || ![last[@"launch"] isEqual:g_launch_id]) {
+      return;
+    }
+    NSMutableDictionary* updated = [NSMutableDictionary dictionaryWithDictionary:last];
+    updated[@"events"] = events;
+    log[log.count - 1] = updated;
+    [defaults setObject:log forKey:kLaunchLogKey];
+  }
+}
+
 void xe_ios_diagnostics_note_metrickit_crash(NSDictionary* body, NSDate* begin, NSDate* end) {
   if (!xe_ios_diagnostics_upload_allowed() || !begin || !end ||
       [end timeIntervalSinceDate:begin] > kMaxPayloadSpanSeconds) {
@@ -808,6 +829,10 @@ void xe_ios_diagnostics_note_metrickit_crash(NSDictionary* body, NSDate* begin, 
   crash[@"launchId"] = entry[@"launch"];
   if (const uint32_t title_id = [entry[@"title"] unsignedIntValue]) {
     crash[@"titleId"] = [NSString stringWithFormat:@"%08X", title_id];
+  }
+  // What the launch went through last, as of its last change of state.
+  if ([entry[@"events"] isKindOfClass:[NSArray class]]) {
+    crash[@"events"] = entry[@"events"];
   }
   // The build of the launch it placed the crash in, unless XeniOS's frames
   // name another binary.

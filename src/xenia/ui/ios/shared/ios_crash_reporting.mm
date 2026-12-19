@@ -56,7 +56,12 @@ constexpr NSTimeInterval kFatalAlertTimeoutSeconds = 300.0;
 constexpr int64_t kFatalAlertStartTimeoutSeconds = 5;
 constexpr size_t kMaxSavedDiagnostics = 5;
 constexpr NSUInteger kMaxMetricKitFrames = 64;
+// A watchdog kill's other threads (12 x 24 frames, about 20 KB of JSON, so a
+// batch of crash records stays inside the Worker's limits).
+constexpr NSUInteger kMaxMetricKitThreads = 12;
+constexpr NSUInteger kMaxMetricKitThreadFrames = 24;
 constexpr NSUInteger kMaxTerminationReasonChars = 300;
+constexpr NSUInteger kMaxExceptionMessageChars = 600;
 constexpr size_t kMaxNoteChars = 600;
 
 // States of the previous/current session.
@@ -616,30 +621,12 @@ void PresentShare(UIViewController* presenter, UIView* source_view,
 #if XE_IOS_HAS_METRICKIT
 namespace {
 
-// The crashing thread's frames, top first, as crash records carry them:
-// [{image, offset}], with binaryUUID on XeniOS's own frames for symbolication.
-// The other threads stay on the device.
-NSArray* MetricKitFrames(MXCallStackTree* tree) {
-  NSData* json = [tree JSONRepresentation];
-  id root = json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:nil] : nil;
-  NSArray* stacks = [root isKindOfClass:[NSDictionary class]] ? root[@"callStacks"] : nil;
-  if (![stacks isKindOfClass:[NSArray class]]) {
-    return @[];
-  }
-  NSDictionary* stack = nil;
-  for (id candidate in stacks) {
-    if ([candidate isKindOfClass:[NSDictionary class]] &&
-        (!stack || [candidate[@"threadAttributed"] boolValue])) {
-      stack = candidate;
-      if ([candidate[@"threadAttributed"] boolValue]) {
-        break;
-      }
-    }
-  }
+// One thread's frames, top first, as crash records carry them: [{image,
+// offset}], with binaryUUID on XeniOS's own frames for symbolication.
+NSArray* MetricKitStackFrames(NSDictionary* stack, NSUInteger max_frames) {
   NSMutableArray* frames = [NSMutableArray array];
   id level = stack[@"callStackRootFrames"];
-  while ([level isKindOfClass:[NSArray class]] && [level count] &&
-         frames.count < kMaxMetricKitFrames) {
+  while ([level isKindOfClass:[NSArray class]] && [level count] && frames.count < max_frames) {
     NSDictionary* frame = [level firstObject];
     if (![frame isKindOfClass:[NSDictionary class]]) {
       break;
@@ -659,6 +646,56 @@ NSArray* MetricKitFrames(MXCallStackTree* tree) {
   return frames;
 }
 
+// The crashing thread's frames into body["frames"]. With |all_threads|, also
+// the other threads' into body["threads"] ([[frame]]), the ones in XeniOS's
+// code first, at most kMaxMetricKitThreads of kMaxMetricKitThreadFrames each:
+// in a watchdog kill the main thread is often only waiting on one of them.
+void AddMetricKitFrames(MXCallStackTree* tree, BOOL all_threads, NSMutableDictionary* body) {
+  NSData* json = [tree JSONRepresentation];
+  id root = json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:nil] : nil;
+  NSArray* stacks = [root isKindOfClass:[NSDictionary class]] ? root[@"callStacks"] : nil;
+  if (![stacks isKindOfClass:[NSArray class]]) {
+    body[@"frames"] = @[];
+    return;
+  }
+  NSDictionary* stack = nil;
+  for (id candidate in stacks) {
+    if ([candidate isKindOfClass:[NSDictionary class]] &&
+        (!stack || [candidate[@"threadAttributed"] boolValue])) {
+      stack = candidate;
+      if ([candidate[@"threadAttributed"] boolValue]) {
+        break;
+      }
+    }
+  }
+  body[@"frames"] = MetricKitStackFrames(stack, kMaxMetricKitFrames);
+  if (!all_threads) {
+    return;
+  }
+  NSMutableArray* ours = [NSMutableArray array];
+  NSMutableArray* others = [NSMutableArray array];
+  for (id candidate in stacks) {
+    if (candidate == stack || ![candidate isKindOfClass:[NSDictionary class]]) {
+      continue;
+    }
+    NSArray* frames = MetricKitStackFrames(candidate, kMaxMetricKitThreadFrames);
+    if (!frames.count) {
+      continue;
+    }
+    BOOL in_xenios = NO;
+    for (NSDictionary* frame in frames) {
+      in_xenios |= [frame[@"image"] isEqualToString:@"XeniOS"];
+    }
+    [in_xenios ? ours : others addObject:frames];
+  }
+  [ours addObjectsFromArray:others];
+  if (ours.count) {
+    body[@"threads"] = ours.count > kMaxMetricKitThreads
+                           ? [ours subarrayWithRange:NSMakeRange(0, kMaxMetricKitThreads)]
+                           : ours;
+  }
+}
+
 NSDictionary* MetricKitCrashBody(MXCrashDiagnostic* crash) {
   NSMutableDictionary* body = [NSMutableDictionary dictionary];
   body[@"source"] = @"metrickit";
@@ -674,12 +711,39 @@ NSDictionary* MetricKitCrashBody(MXCrashDiagnostic* crash) {
         stringWithFormat:@"0x%llx", crash.exceptionCode.unsignedLongLongValue] ];
   }
   // Why the system ended the app, such as a watchdog's 0x8badf00d.
-  if (NSString* reason = crash.terminationReason; reason.length) {
+  NSString* reason = crash.terminationReason;
+  if (reason.length) {
     body[@"terminationReason"] = reason.length > kMaxTerminationReasonChars
                                      ? [reason substringToIndex:kMaxTerminationReasonChars]
                                      : reason;
   }
-  body[@"frames"] = MetricKitFrames(crash.callStackTree);
+  // An Objective-C exception's name and message (an abort inside UIKit or AppKit). The message
+  // goes through the diagnostics redaction, as every string of a record does when it is queued.
+  if (@available(iOS 17.0, macCatalyst 17.0, *)) {
+    if (MXCrashDiagnosticObjectiveCExceptionReason* exception = crash.exceptionReason) {
+      NSMutableDictionary* out = [NSMutableDictionary dictionary];
+      if (exception.exceptionType.length) {
+        out[@"type"] = exception.exceptionType;
+      }
+      if (exception.exceptionName.length) {
+        out[@"name"] = exception.exceptionName;
+      }
+      if (exception.className.length) {
+        out[@"className"] = exception.className;
+      }
+      if (NSString* message = exception.composedMessage; message.length) {
+        out[@"message"] = message.length > kMaxExceptionMessageChars
+                              ? [message substringToIndex:kMaxExceptionMessageChars]
+                              : message;
+      }
+      if (out.count) {
+        body[@"exceptionReason"] = out;
+      }
+    }
+  }
+  const BOOL watchdog =
+      [reason rangeOfString:@"8badf00d" options:NSCaseInsensitiveSearch].location != NSNotFound;
+  AddMetricKitFrames(crash.callStackTree, watchdog, body);
   return body;
 }
 
@@ -1022,14 +1086,14 @@ void xe_ios_begin_session_log(const std::filesystem::path& log_path) {
                          queue:main_queue
                     usingBlock:^(NSNotification* __unused note) {
                       SetSessionState(kStateBackground);
-                      xe_ios_fault_record_note_event(XeIOSEventBackground);
+                      xe_ios_diagnostics_note_lifecycle(XeIOSEventBackground);
                     }];
     [center addObserverForName:UIApplicationWillEnterForegroundNotification
                         object:nil
                          queue:main_queue
                     usingBlock:^(NSNotification* __unused note) {
                       SetSessionState(kStateForeground);
-                      xe_ios_fault_record_note_event(XeIOSEventForeground);
+                      xe_ios_diagnostics_note_lifecycle(XeIOSEventForeground);
                     }];
     [center addObserverForName:UIApplicationDidBecomeActiveNotification
                         object:nil

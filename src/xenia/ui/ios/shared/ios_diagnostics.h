@@ -14,6 +14,8 @@
 
 #include <cstdint>
 
+#include "xenia/ui/ios/shared/ios_fault_record.h"
+
 // Crash reports and performance statistics ("diagnostics"), recorded and sent
 // only while Online Features and Share Diagnostics are both on, the latter
 // only once the user said yes (ios_online_features.h). Records:
@@ -58,6 +60,12 @@ void xe_ios_diagnostics_note_game_details(NSString* game_version);
 // payload covering |begin| to |end|. Queued with the launch and game running
 // then, or dropped when diagnostics were off then or the time is unclear.
 void xe_ios_diagnostics_note_metrickit_crash(NSDictionary* body, NSDate* begin, NSDate* end);
+
+// Notes a change in the app's life (background, foreground, will-terminate, a
+// background task expiring) in the crash records' events, and keeps the events
+// with the launch: a watchdog kill leaves no record of its own, and MetricKit's
+// report of it, a launch later, takes them from there. Main thread.
+void xe_ios_diagnostics_note_lifecycle(XeIOSEvent event);
 
 // Online Features, Share Diagnostics or a notice answer changed. Turning
 // either switch off stops the running session's statistics, deletes

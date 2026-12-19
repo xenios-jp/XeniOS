@@ -12,6 +12,7 @@
 #include <filesystem>
 
 #include "xenia/kernel/xam/profile_package.h"
+#import "xenia/ui/ios/shared/ios_diagnostics.h"
 #import "xenia/ui/ios/shared/ios_live_account.h"
 #import "xenia/ui/ios/shared/ios_profile_data.h"
 #import "xenia/ui/ios/shared/ios_status_toast.h"
@@ -91,6 +92,7 @@ void RunImport(NSURL* url, NSString* gamertag, UIViewController* presenter, void
   __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
   task = [app beginBackgroundTaskWithName:@"Profile import"
                         expirationHandler:^{
+                          xe_ios_diagnostics_note_lifecycle(XeIOSEventBackgroundTaskExpired);
                           if (task != UIBackgroundTaskInvalid) {
                             [app endBackgroundTask:task];
                             task = UIBackgroundTaskInvalid;

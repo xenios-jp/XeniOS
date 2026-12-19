@@ -33,6 +33,7 @@
 
 #import "xenia/ui/ios/launcher/ios_file_transfer.h"
 #import "xenia/ui/ios/launcher/ios_game_library_store.h"
+#import "xenia/ui/ios/shared/ios_diagnostics.h"
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_idle_timer.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
@@ -3163,6 +3164,7 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
       beginBackgroundTaskWithName:@"zar-conversion"
                 expirationHandler:^{
                   XELOGW("iOS ZAR: background time expired; cancelling conversion");
+                  xe_ios_diagnostics_note_lifecycle(XeIOSEventBackgroundTaskExpired);
                   cancel_requested->store(true);
                   if (*background_task != UIBackgroundTaskInvalid) {
                     [[UIApplication sharedApplication] endBackgroundTask:*background_task];

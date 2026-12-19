@@ -45,10 +45,16 @@ typedef enum {
   XeIOSEventThermalCritical,
   XeIOSEventJitFailure,
   XeIOSEventGameStop,
+  // applicationWillTerminate began.
+  XeIOSEventWillTerminate,
+  // A background task ran out of time.
+  XeIOSEventBackgroundTaskExpired,
 } XeIOSEvent;
 
 // Any thread; a few stores, no locks.
 void xe_ios_fault_record_note_event(XeIOSEvent event);
+// The events so far, as a record lists them: [{"e", "ms"}], oldest first.
+NSArray<NSDictionary*>* xe_ios_fault_record_events(void);
 
 // Kept current in the crash context. Thread-safe.
 void xe_ios_fault_record_note_title(uint32_t title_id);

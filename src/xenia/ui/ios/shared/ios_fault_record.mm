@@ -324,6 +324,10 @@ NSString* EventName(uint64_t event) {
       return @"jit-failure";
     case XeIOSEventGameStop:
       return @"game-stop";
+    case XeIOSEventWillTerminate:
+      return @"will-terminate";
+    case XeIOSEventBackgroundTaskExpired:
+      return @"background-task-expired";
     default:
       return nil;
   }
@@ -513,6 +517,18 @@ void xe_ios_fault_record_note_event(XeIOSEvent event) {
   EventSlot& slot = g_events[g_event_count.fetch_add(1, std::memory_order_acq_rel) % kMaxEvents];
   slot.ms.store(static_cast<uint32_t>(MillisecondsSinceLaunch()), std::memory_order_relaxed);
   slot.event.store(event, std::memory_order_relaxed);
+}
+
+NSArray<NSDictionary*>* xe_ios_fault_record_events(void) {
+  NSMutableArray<NSDictionary*>* events = [NSMutableArray array];
+  const uint32_t event_count = g_event_count.load(std::memory_order_acquire);
+  for (uint32_t i = event_count > kMaxEvents ? event_count - kMaxEvents : 0; i < event_count; ++i) {
+    const EventSlot& slot = g_events[i % kMaxEvents];
+    if (NSString* name = EventName(slot.event.load(std::memory_order_relaxed))) {
+      [events addObject:@{@"e" : name, @"ms" : @(slot.ms.load(std::memory_order_relaxed))}];
+    }
+  }
+  return events;
 }
 
 void xe_ios_fault_record_note_title(uint32_t title_id) {
