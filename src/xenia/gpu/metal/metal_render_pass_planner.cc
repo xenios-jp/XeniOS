@@ -4144,7 +4144,16 @@ bool MetalRenderTargetCache::LeaveResolveClearToPassEnd(
   }
   // The copy has run in the pass's tiles (TileResolveInOpenPass).
   std::vector<MetalRenderTarget*> copied_in_tiles;
-  PlanResolveStoreActions(resolve_info, &copied_in_tiles);
+  // Keep the source store for the new float-to-fixed conversion. A later
+  // pass may load the texture even when the clear covers its owned tiles.
+  const bool keep_conversion_source =
+      !resolve_info.IsCopyingDepth() &&
+      resolve_info.color_edram_info.format ==
+          uint32_t(xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT) &&
+      uint32_t(resolve_info.copy_dest_info.copy_dest_format) ==
+          uint32_t(xenos::ColorFormat::k_16_16_16_16);
+  PlanResolveStoreActions(resolve_info,
+                          keep_conversion_source ? nullptr : &copied_in_tiles);
   for (MetalRenderTarget* rt : dead_store_render_targets_) {
     if (std::find(dead.begin(), dead.end(), rt) != dead.end()) {
       continue;

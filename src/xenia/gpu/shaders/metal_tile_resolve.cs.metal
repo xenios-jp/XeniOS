@@ -196,6 +196,17 @@ static uint2 XeTileResolvePack_16_16_16_16(float4 color,
   return n.xz | (n.yw << 16u);
 }
 
+// Apply the exponent bias in float before fixed-point packing.
+static uint2 XeTileResolvePack_RGBA16FloatToFixed(
+    half4 color, constant XeTileResolveConstants& c) {
+  float4 pixel = float4(color) * as_type<float>(c.exp_bias_factor_bits);
+  uint4 n = uint4(XeTileResolvePackFixed16(pixel.x, c.num_format),
+                  XeTileResolvePackFixed16(pixel.y, c.num_format),
+                  XeTileResolvePackFixed16(pixel.z, c.num_format),
+                  XeTileResolvePackFixed16(pixel.w, c.num_format));
+  return n.xz | (n.yw << 16u);
+}
+
 // The console's average of 8-bit unorm samples, as the dump shader's
 // load_average_rgba8 does it: each byte widened to 10 bits by replication,
 // the sum divided by 4 truncating, then truncated to 8 bits.
@@ -412,6 +423,21 @@ static uint XeTileResolvePack_RGB10Average4(float4 s0, float4 s1, float4 s2,
             uint4(1023u, 1023u, 1023u, 3u);
   return n.x | (n.y << 10u) | (n.z << 20u) | (n.w << 30u);
 }
+// Match the compute path's per-sample rounding before averaging.
+static uint XeTileResolvePack_RGB10Average2(float4 s0, float4 s1,
+                                            constant XeTileResolveConstants& c) {
+  const float4 scale =
+      float4(as_type<float>(0x3A802008u), as_type<float>(0x3A802008u),
+             as_type<float>(0x3A802008u), as_type<float>(0x3EAAAAABu));
+  float4 sum = fma(XeTileResolveRGB10Bits(s0), scale, float4(0.0f));
+  sum = fma(float4(1.0f), sum,
+            fma(XeTileResolveRGB10Bits(s1), scale, float4(0.0f)));
+  float4 average = sum * 0.5f;
+  uint4 n = uint4(saturate(average) * float4(1023.0f, 1023.0f, 1023.0f, 3.0f) +
+                  0.5f) &
+            uint4(1023u, 1023u, 1023u, 3u);
+  return n.x | (n.y << 10u) | (n.z << 20u) | (n.w << 30u);
+}
 // The same average of a 2_10_10_10_FLOAT render target (RGBA16Float) that
 // the guest resolves as 2_10_10_10: the dump packs each sample's 7e3 bits
 // (XeTileResolvePack_RGB10Float), which the copy unpacks as unsigned
@@ -551,8 +577,12 @@ XE_TILE_RESOLVE_ALL_INDICES(16_16Float, half4, XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(32Float, float4, XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(16_16_16_16Float, half4,
                             XE_TILE_RESOLVE_READ_PIXEL)
+XE_TILE_RESOLVE_ALL_INDICES(RGBA16FloatToFixed, half4,
+                            XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(32_32Float, float4, XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(16_16_16_16, float4, XE_TILE_RESOLVE_READ_PIXEL)
+XE_TILE_RESOLVE_ALL_INDICES(RGB10Average2, float4,
+                            XE_TILE_RESOLVE_READ_2_SAMPLES)
 XE_TILE_RESOLVE_ALL_INDICES(8888Average4, float4,
                             XE_TILE_RESOLVE_READ_4_SAMPLES)
 XE_TILE_RESOLVE_ALL_INDICES(8888GammaAverage4, float4,

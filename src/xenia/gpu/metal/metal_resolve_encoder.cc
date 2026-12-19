@@ -211,6 +211,18 @@ bool IsFull32RGBA8TwoSampleAverage(
          key.dest == (6u << 7) && key.sample == 4;
 }
 
+// A native two-sample RGB10A2 average into unsigned RGB10A2.
+bool IsFull32RGB10TwoSampleAverage(
+    draw_util::ResolveCopyShaderIndex copy_shader,
+    const draw_util::ResolveCopyShaderConstants& constants) {
+  if (copy_shader != draw_util::ResolveCopyShaderIndex::kFull32bpp) {
+    return false;
+  }
+  const ResolveCopyKey key = GetResolveCopyKey(constants);
+  return key.edram == EdramKey(Format::k_2_10_10_10, Samples::k2X) &&
+         key.dest == (7u << 7) && key.sample == 4;
+}
+
 // A 2_10_10_10 (or 2_10_10_10_AS_10_10_10_10) four-sample average into
 // 2_10_10_10 as an unsigned fraction without exponent bias.
 bool IsFull32RGB10FourSampleAverage(
@@ -312,6 +324,19 @@ bool IsFull64RGB10FloatToRGBA16Average(
            key.sample == 6)) &&
          ((key.dest & 0x1F80u) == (26u << 7) ||
           (key.dest & 0x1F80u) == (32u << 7));
+}
+
+// The tile shader applies the bias and packs each half-float component
+// according to the destination number format.
+bool IsFull64RGBA16FloatToFixed(
+    draw_util::ResolveCopyShaderIndex copy_shader,
+    const draw_util::ResolveCopyShaderConstants& constants) {
+  if (copy_shader != draw_util::ResolveCopyShaderIndex::kFull64bpp) {
+    return false;
+  }
+  const ResolveCopyKey key = GetResolveCopyKey(constants);
+  return key.edram == EdramKey(Format::k_16_16_16_16_FLOAT, Samples::k1X) &&
+         (key.dest & 0x1F80u) == (26u << 7) && key.sample == 0;
 }
 
 // A one-sample 16_16_16_16 copy into 16_16_16_16, with any exponent bias and
@@ -1473,7 +1498,9 @@ const char* const kTileResolveKernelNames[] = {"8888",
                                                "RGB10FloatAsRGB10Average4",
                                                "8888Average2",
                                                "RGB10FloatToRGBA16Float",
-                                               "RGB10FloatAverage4"};
+                                               "RGB10FloatAverage4",
+                                               "RGBA16FloatToFixed",
+                                               "RGB10Average2"};
 
 // The largest tile area Metal allows at each sample count (Metal feature set
 // tables) - a 4x pass with 32x32 tiles hung the GPU without validation.
@@ -1592,10 +1619,8 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
           .fill_half_pixel_offset) {
     return "half_pixel_fill";
   }
-  // The dump shader's bit copies and 8_8_8_8 averages, the 16_16_16_16
-  // conversion, the rgb10-4x direct copy's 2_10_10_10 four-sample average and
-  // the rgb10f-1x one's 2_10_10_10_FLOAT to 2_10_10_10 conversion have tile
-  // variants.
+  // Each supported conversion has a tile kernel. Fall back for other
+  // combinations of format, sample count and sample selection.
   const bool rgba16_1x =
       IsFull64RGBA16OneSample(copy_shader, copy_shader_constants);
   const bool average_4x =
@@ -1605,8 +1630,10 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   const bool rgb10f_4x =
       IsFull32RGB10FloatFourSampleAverage(copy_shader, copy_shader_constants);
   const bool four_samples = average_4x || rgb10_4x || rgb10f_4x;
-  const bool average_2x =
-      IsFull32RGBA8TwoSampleAverage(copy_shader, copy_shader_constants);
+  const bool rgb10_2x =
+      IsFull32RGB10TwoSampleAverage(copy_shader, copy_shader_constants);
+  const bool average_2x = rgb10_2x || IsFull32RGBA8TwoSampleAverage(
+                                          copy_shader, copy_shader_constants);
   const bool rgb10f_1x =
       IsFull32RGB10FloatOneSample(copy_shader, copy_shader_constants);
   const bool rgb10f_rgba16f_1x =
@@ -1614,8 +1641,10 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       xenos::ColorFormat(
           copy_shader_constants.dest_relative.dest_info.copy_dest_format) ==
           xenos::ColorFormat::k_16_16_16_16_FLOAT;
-  const bool converts =
-      rgba16_1x || four_samples || average_2x || rgb10f_1x || rgb10f_rgba16f_1x;
+  const bool float_to_fixed =
+      IsFull64RGBA16FloatToFixed(copy_shader, copy_shader_constants);
+  const bool converts = float_to_fixed || rgba16_1x || four_samples ||
+                        average_2x || rgb10f_1x || rgb10f_rgba16f_1x;
   switch (copy_shader) {
     case draw_util::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA:
     case draw_util::ResolveCopyShaderIndex::kFast32bpp4xMSAA:
@@ -1699,9 +1728,10 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       break;
     case xenos::ColorRenderTargetFormat::k_2_10_10_10:
     case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
-      // The rgb10-4x average, or the bit copy of one sample.
-      kernel = rgb10_4x ? TileResolveKernel::kRGB10Average4
-                        : TileResolveKernel::kRGB10;
+      // A two- or four-sample average, or a bit copy of one sample.
+      kernel = rgb10_4x   ? TileResolveKernel::kRGB10Average4
+               : rgb10_2x ? TileResolveKernel::kRGB10Average2
+                          : TileResolveKernel::kRGB10;
       source_format = MTL::PixelFormatRGB10A2Unorm;
       break;
     case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
@@ -1725,7 +1755,8 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       source_format = MTL::PixelFormatR32Float;
       break;
     case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
-      kernel = TileResolveKernel::k16_16_16_16Float;
+      kernel = float_to_fixed ? TileResolveKernel::kRGBA16FloatToFixed
+                              : TileResolveKernel::k16_16_16_16Float;
       source_format = MTL::PixelFormatRGBA16Float;
       break;
     case xenos::ColorRenderTargetFormat::k_32_32_FLOAT:
@@ -1745,6 +1776,10 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   }
   // Each conversion kernel is chosen above only for its own copy, and a copy
   // that converts can't be a bit copy.
+  if ((rgb10_2x && kernel != TileResolveKernel::kRGB10Average2) ||
+      (float_to_fixed && kernel != TileResolveKernel::kRGBA16FloatToFixed)) {
+    return "format";
+  }
   if (converts != (kernel >= TileResolveKernel::kFirstConversion)) {
     return "kernel";
   }
@@ -1939,7 +1974,8 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   // half4 for the 16-bit float formats, float4 for the rest.
   const uint32_t member_class =
       1 + uint32_t(kernel == TileResolveKernel::k16_16Float ||
-                   kernel == TileResolveKernel::k16_16_16_16Float);
+                   kernel == TileResolveKernel::k16_16_16_16Float ||
+                   kernel == TileResolveKernel::kRGBA16FloatToFixed);
   const uint32_t pass_member_class =
       command_processor_.GetRenderEncoderTileMemberClass();
   if (pass_member_class && pass_member_class != member_class) {
