@@ -346,6 +346,9 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   void SetRenderPassArea(MTL::RenderPassDescriptor* pass_descriptor,
                          uint32_t min_height,
                          const std::function<uint32_t()>& vertex_bottom) const;
+  // Brings the load actions of the draw pass descriptor up to date with the
+  // transfers queued for its head, which may rewrite all of its render area.
+  void ApplyPendingDrawPassLoadActions();
   // A draw reaching bottom, below the restricted area of the open draw pass,
   // ends it: the same pass in later frames starts tall enough for it.
   void NoteRenderAreaOverflow(uint32_t bottom);
@@ -821,9 +824,10 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
       std::array<Transfer::Rectangle, 1 + xenos::kMaxColorRenderTargets>;
   uint32_t update_cutout_mask_ = 0;
   AttachmentRectangles update_cutouts_ = {};
-  // The attachments whose transfers, left out of their cutout, and the draw
-  // together overwrite all of the target.
-  uint32_t update_cutout_full_overwrite_mask_ = 0;
+  // The attachments whose cutout is a clear quad's, which the pass draws first
+  // over the transfers. A constant's cutout is filled by the destination's
+  // deferred clear instead, which may have been performed in a pass of its own.
+  uint32_t update_cutout_quad_mask_ = 0;
   // The attachment whose cutout is a clear quad's, which the queued transfers
   // wait for. The quad's transfers are then the only ones of the update.
   uint32_t update_cutout_quad_slot_ = UINT32_MAX;
@@ -931,6 +935,14 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   std::array<uint32_t, 1 + xenos::kMaxColorRenderTargets>
       pending_draw_pass_transfer_rows_ = {};
   uint32_t pending_draw_pass_transfer_mask_ = 0;
+  // The rows from the top each target's queued transfers rewrite across its
+  // whole width, scaled.
+  std::array<uint32_t, 1 + xenos::kMaxColorRenderTargets>
+      pending_draw_pass_overwritten_rows_ = {};
+  // Reused by GetPendingDrawPassTransfersOverwrittenRows.
+  mutable std::vector<Transfer::Rectangle> overwritten_rows_rectangles_;
+  mutable std::vector<uint32_t> overwritten_rows_edges_;
+  mutable std::vector<std::pair<uint32_t, uint32_t>> overwritten_rows_spans_;
   uint32_t pending_draw_pass_full_overwrite_mask_ = 0;
   // The depth destination of the pending transfers already rotated to its
   // spare backing (RotateHostDepthForDrawPass): its host depth is read from
@@ -1193,10 +1205,27 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   bool RotateHostDepthForDrawPass(
       RenderTarget* const* render_targets,
       const std::vector<Transfer>* render_target_transfers);
-  bool PendingDrawPassTransfersFullyOverwriteTarget(
-      uint32_t render_target_index, RenderTarget* render_target,
-      const std::vector<Transfer>& transfers,
-      bool keep_dest_depth = false) const;
+  // The rows from the top, scaled, that the transfers write across the whole
+  // width of the target, leaving out the cutout if not null.
+  uint32_t GetPendingDrawPassTransfersOverwrittenRows(
+      RenderTarget* render_target, const std::vector<Transfer>& transfers,
+      const Transfer::Rectangle* cutout, bool keep_dest_depth) const;
+  // The render area of a pass, within its attachments, and the attachments'
+  // largest extent.
+  struct RenderAreaExtents {
+    uint32_t area_width = 0;
+    uint32_t area_height = 0;
+    uint32_t attachments_width = 0;
+    uint32_t attachments_height = 0;
+  };
+  static RenderAreaExtents GetRenderAreaExtents(
+      MTL::RenderPassDescriptor* pass_descriptor);
+  // Whether the pass may leave the attachment of the target unloaded when its
+  // first work writes the whole width of the render area and the rows, scaled,
+  // from its top.
+  bool CanSkipLoadOfWrittenRows(const RenderAreaExtents& extents,
+                                const MetalRenderTarget* target,
+                                uint32_t written_rows) const;
   bool PreflightPendingDrawPassTransfers(
       const TransferAttachmentFormats& attachment_formats);
   void ClearPendingDrawPassTransfers();
@@ -1206,7 +1235,6 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // Bit 0 is the depth/stencil attachment, bits 1 and up the color ones.
   void SetCachedRenderPassLoadActions(uint32_t attachment_mask,
                                       MTL::LoadAction load_action);
-  void ApplyPendingDrawPassLoadActions();
 
   // Returns the dump pipeline for a key, compiling it on the first use, or null
   // if it could not be built. A failed key is cached as null so it is not

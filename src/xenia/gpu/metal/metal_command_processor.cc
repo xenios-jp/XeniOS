@@ -5767,6 +5767,7 @@ void MetalCommandProcessor::BeginCommandBuffer() {
       render_target_cache_->SetRenderPassArea(
           pass_descriptor, GetDrawScissorBottom(),
           [this]() { return GetDrawVertexBottom(); });
+      render_target_cache_->ApplyPendingDrawPassLoadActions();
     }
     // A clear quad beginning the pass may overwrite all it would load.
     clear_quad_dontcare_mask =

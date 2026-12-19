@@ -728,12 +728,7 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
       if (!slot_transfers.empty()) {
         update_cutout_mask_ |= uint32_t(1) << i;
         update_cutouts_[i] = covered;
-        // The quad is the pass's draw after the transfers.
-        if (::cvars::metal_transfer_in_draw_pass &&
-            PendingDrawPassTransfersFullyOverwriteTarget(i, render_targets[i],
-                                                         slot_transfers)) {
-          update_cutout_full_overwrite_mask_ |= uint32_t(1) << i;
-        }
+        update_cutout_quad_mask_ |= uint32_t(1) << i;
       }
     }
     return;
@@ -804,10 +799,7 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
     update_cutout_mask_ |= uint32_t(1) << slot;
     update_cutouts_[slot] = covered;
     update_cutout_quad_slot_ = slot;
-    if (::cvars::metal_transfer_in_draw_pass &&
-        PendingDrawPassTransfersFullyOverwriteTarget(slot, rt, transfers)) {
-      update_cutout_full_overwrite_mask_ |= uint32_t(1) << slot;
-    }
+    update_cutout_quad_mask_ |= uint32_t(1) << slot;
   }
   // Depth 0 and 1 are exact in both depth formats, and kept by every
   // transfer conversion.
@@ -1079,6 +1071,7 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
   if (!last_update_transfers()[slot].empty()) {
     update_cutout_mask_ |= uint32_t(1) << slot;
     update_cutouts_[slot] = constant_rectangle;
+    update_cutout_quad_mask_ &= ~(uint32_t(1) << slot);
   }
 }
 
@@ -1688,7 +1681,7 @@ bool MetalRenderTargetCache::OptimizeUpdateTransfers(
   pending_constant_ = PendingConstant();
   update_cutout_mask_ = 0;
   update_relies_on_quad_draw_ = false;
-  update_cutout_full_overwrite_mask_ = 0;
+  update_cutout_quad_mask_ = 0;
   update_cutout_quad_slot_ = UINT32_MAX;
   update_targets_changed_ = targets_changed;
   ApplyClearQuadRule(accumulated_targets, normalized_depth_control,
@@ -1750,6 +1743,23 @@ bool MetalRenderTargetCache::QueueOrPerformUpdateTransfers(
     }
     pending_draw_pass_render_targets_[i] = accumulated_targets[i];
     pending_draw_pass_transfers_[i] = transfers;
+    // A clear quad's cutout counts as covered, as the quad is the pass's first
+    // draw; any other cutout is left out, as the transfers don't write it.
+    const uint32_t slot_bit = uint32_t(1) << i;
+    pending_draw_pass_overwritten_rows_[i] =
+        GetPendingDrawPassTransfersOverwrittenRows(
+            accumulated_targets[i], transfers,
+            (update_cutout_mask_ & ~update_cutout_quad_mask_ & slot_bit)
+                ? &update_cutouts_[i]
+                : nullptr,
+            i == 0 && update_depth_keep_dest_depth_);
+    if (accumulated_targets[i] &&
+        pending_draw_pass_overwritten_rows_[i] >=
+            static_cast<MetalRenderTarget*>(accumulated_targets[i])
+                ->texture()
+                ->height()) {
+      pending_draw_pass_full_overwrite_mask_ |= slot_bit;
+    }
     if (accumulated_targets[i]) {
       const RenderTargetKey key = accumulated_targets[i]->key();
       uint32_t rows = GetTransfersBottom(transfers, key);
@@ -1790,13 +1800,6 @@ bool MetalRenderTargetCache::QueueOrPerformUpdateTransfers(
         pending_draw_pass_cutout_mask_ |= uint32_t(1) << i;
         pending_draw_pass_cutouts_[i] = update_cutouts_[i];
       }
-      if (update_cutout_full_overwrite_mask_ & (uint32_t(1) << i)) {
-        pending_draw_pass_full_overwrite_mask_ |= uint32_t(1) << i;
-      }
-    } else if (PendingDrawPassTransfersFullyOverwriteTarget(
-                   i, accumulated_targets[i], transfers,
-                   i == 0 && update_depth_keep_dest_depth_)) {
-      pending_draw_pass_full_overwrite_mask_ |= uint32_t(1) << i;
     }
     // A rotated-in backing holds nothing: the transfers reach every tile
     // the destination owns (CanRotateHostDepth).
@@ -1961,8 +1964,87 @@ uint32_t MetalRenderTargetCache::GetPendingDrawPassLoadDontCareMask() {
       !PreflightPendingDrawPassTransfers(attachment_formats)) {
     return 0;
   }
-  return pending_draw_pass_transfer_mask_ &
-         pending_draw_pass_full_overwrite_mask_;
+  uint32_t mask =
+      pending_draw_pass_transfer_mask_ & pending_draw_pass_full_overwrite_mask_;
+  // Only the render area is loaded and stored, so transfers rewriting all of
+  // it leave nothing to load either. The area is set once the pass is about to
+  // begin (SetRenderPassArea), and a later draw or transfer reaching below it
+  // ends the pass.
+  if (!cached_render_pass_descriptor_) {
+    return mask;
+  }
+  const RenderAreaExtents extents =
+      GetRenderAreaExtents(cached_render_pass_descriptor_);
+  for (uint32_t i = 0; i <= xenos::kMaxColorRenderTargets; ++i) {
+    auto* rt =
+        static_cast<MetalRenderTarget*>(pending_draw_pass_render_targets_[i]);
+    // A clear at the load stays: it reaches rows the transfers may not.
+    if ((pending_draw_pass_transfer_mask_ & (uint32_t(1) << i)) && rt &&
+        !rt->needs_initial_clear() &&
+        CanSkipLoadOfWrittenRows(extents, rt,
+                                 pending_draw_pass_overwritten_rows_[i])) {
+      mask |= uint32_t(1) << i;
+    }
+  }
+  return mask;
+}
+
+MetalRenderTargetCache::RenderAreaExtents
+MetalRenderTargetCache::GetRenderAreaExtents(
+    MTL::RenderPassDescriptor* pass_descriptor) {
+  RenderAreaExtents extents;
+  extents.area_width = uint32_t(pass_descriptor->renderTargetWidth());
+  extents.area_height = uint32_t(pass_descriptor->renderTargetHeight());
+  auto add = [&](MTL::RenderPassAttachmentDescriptor* attachment) {
+    MTL::Texture* texture = attachment->texture();
+    if (!texture) {
+      return;
+    }
+    const uint32_t width = uint32_t(texture->width());
+    const uint32_t height = uint32_t(texture->height());
+    extents.area_width =
+        extents.area_width ? std::min(extents.area_width, width) : width;
+    extents.area_height =
+        extents.area_height ? std::min(extents.area_height, height) : height;
+    extents.attachments_width = std::max(extents.attachments_width, width);
+    extents.attachments_height = std::max(extents.attachments_height, height);
+  };
+  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    add(pass_descriptor->colorAttachments()->object(i));
+  }
+  add(pass_descriptor->depthAttachment());
+  add(pass_descriptor->stencilAttachment());
+  return extents;
+}
+
+bool MetalRenderTargetCache::CanSkipLoadOfWrittenRows(
+    const RenderAreaExtents& extents, const MetalRenderTarget* target,
+    uint32_t written_rows) const {
+  // Apple GPUs load and store whole tiles. Where the render area ends inside a
+  // tile, a DontCare load leaves the tile's samples beyond the area undefined,
+  // and the store writes them over what the attachment held there. So the
+  // area has to end on tile boundaries, multiples of 32 pixels (the largest
+  // tile edge), or at the edges of the attachments. Rows of the area left
+  // unwritten, and those beyond it in its last row of tiles, are only allowed
+  // in a target that owns none of them: no rows below are ever read from it.
+  constexpr uint32_t kTileEdgeAlignment = 32;
+  if (!extents.area_width || !extents.area_height ||
+      (extents.area_width % kTileEdgeAlignment &&
+       extents.area_width < extents.attachments_width)) {
+    return false;
+  }
+  if (written_rows >= extents.area_height &&
+      (!(extents.area_height % kTileEdgeAlignment) ||
+       extents.area_height >= extents.attachments_height)) {
+    return true;
+  }
+  if (!target) {
+    return false;
+  }
+  const RenderTargetKey key = target->key();
+  return uint64_t(GetRenderTargetOwnedHeight(key)) *
+             (key.scale_native ? 1u : draw_resolution_scale_y()) <=
+         std::min(written_rows, extents.area_height);
 }
 
 void MetalRenderTargetCache::ApplyPendingDrawPassLoadActions() {
@@ -1990,6 +2072,7 @@ void MetalRenderTargetCache::ClearPendingDrawPassTransfers() {
   }
   pending_draw_pass_render_targets_.fill(nullptr);
   pending_draw_pass_transfer_rows_.fill(0);
+  pending_draw_pass_overwritten_rows_.fill(0);
   pending_draw_pass_transfer_mask_ = 0;
   pending_draw_pass_full_overwrite_mask_ = 0;
   pending_draw_pass_rotated_depth_ = nullptr;
@@ -2143,49 +2226,74 @@ bool MetalRenderTargetCache::CanQueueDrawPassTransfers(
       dest_key, transfers, nullptr, true, transfer_rectangles);
 }
 
-bool MetalRenderTargetCache::PendingDrawPassTransfersFullyOverwriteTarget(
-    uint32_t render_target_index, RenderTarget* render_target,
-    const std::vector<Transfer>& transfers, bool keep_dest_depth) const {
-  if (!render_target || transfers.empty() ||
-      render_target_index > xenos::kMaxColorRenderTargets) {
-    return false;
-  }
-
+uint32_t MetalRenderTargetCache::GetPendingDrawPassTransfersOverwrittenRows(
+    RenderTarget* render_target, const std::vector<Transfer>& transfers,
+    const Transfer::Rectangle* cutout, bool keep_dest_depth) const {
   auto* dest_metal_rt = static_cast<MetalRenderTarget*>(render_target);
-  RenderTargetKey dest_key = dest_metal_rt->key();
-  MTL::Texture* dest_texture = dest_metal_rt->texture();
-  if (!dest_texture) {
-    return false;
-  }
+  MTL::Texture* dest_texture =
+      dest_metal_rt ? dest_metal_rt->texture() : nullptr;
   // A stencil-only transfer keeps the depth, which has to be loaded.
-  if (keep_dest_depth) {
-    return false;
+  if (!dest_texture || keep_dest_depth || transfers.empty()) {
+    return 0;
   }
-  uint32_t dest_width = uint32_t(dest_texture->width());
-  uint32_t dest_height = uint32_t(dest_texture->height());
-  if (!dest_width || !dest_height) {
-    return false;
-  }
-
-  std::vector<MetalTransferEncoder::TransferRectanglePlan> transfer_rectangles;
-  if (!transfer_encoder_->BuildTransferRectanglePlans(
-          dest_key, transfers, nullptr, true, transfer_rectangles) ||
-      transfer_rectangles.size() != transfers.size()) {
-    return false;
-  }
-  for (const MetalTransferEncoder::TransferRectanglePlan& transfer_plan :
-       transfer_rectangles) {
-    if (transfer_plan.rectangle_count != 1) {
-      return false;
+  const RenderTargetKey dest_key = dest_metal_rt->key();
+  const uint32_t scale_x =
+      dest_key.scale_native ? 1 : draw_resolution_scale_x();
+  const uint32_t scale_y =
+      dest_key.scale_native ? 1 : draw_resolution_scale_y();
+  // The rows from the top that the rectangles together leave no pixel of.
+  // A transfer starting or ending inside a row of tiles covers that row in
+  // part, and the transfer beside it the rest.
+  std::vector<Transfer::Rectangle>& rectangles = overwritten_rows_rectangles_;
+  std::vector<uint32_t>& row_edges = overwritten_rows_edges_;
+  rectangles.clear();
+  row_edges.clear();
+  Transfer::Rectangle transfer_rectangles[kMaxBandedRectanglesWithCutout];
+  for (const Transfer& transfer : transfers) {
+    const uint32_t rectangle_count = GetTransferRectangles(
+        transfer, dest_key, dest_key.Is64bpp(), transfer_rectangles, cutout);
+    if (!rectangle_count) {
+      return 0;
     }
-    const Transfer::Rectangle& rect = transfer_plan.rectangles[0];
-    if (rect.x_pixels || rect.y_pixels ||
-        rect.width_pixels * draw_resolution_scale_x() < dest_width ||
-        rect.height_pixels * draw_resolution_scale_y() < dest_height) {
-      return false;
+    for (uint32_t i = 0; i < rectangle_count; ++i) {
+      Transfer::Rectangle rect = transfer_rectangles[i];
+      rect.x_pixels *= scale_x;
+      rect.width_pixels *= scale_x;
+      rect.y_pixels *= scale_y;
+      rect.height_pixels *= scale_y;
+      rectangles.push_back(rect);
+      row_edges.push_back(rect.y_pixels + rect.height_pixels);
     }
   }
-  return true;
+  std::sort(row_edges.begin(), row_edges.end());
+  const uint32_t dest_width = uint32_t(dest_texture->width());
+  uint32_t rows = 0;
+  std::vector<std::pair<uint32_t, uint32_t>>& spans = overwritten_rows_spans_;
+  for (uint32_t row_edge : row_edges) {
+    if (row_edge <= rows) {
+      continue;
+    }
+    // Rows from `rows` to row_edge are crossed by the same rectangles.
+    spans.clear();
+    for (const Transfer::Rectangle& rect : rectangles) {
+      if (rect.y_pixels <= rows && rect.y_pixels + rect.height_pixels > rows) {
+        spans.emplace_back(rect.x_pixels, rect.x_pixels + rect.width_pixels);
+      }
+    }
+    std::sort(spans.begin(), spans.end());
+    uint32_t columns = 0;
+    for (const auto& span : spans) {
+      if (span.first > columns) {
+        break;
+      }
+      columns = std::max(columns, span.second);
+    }
+    if (columns < dest_width) {
+      break;
+    }
+    rows = row_edge;
+  }
+  return rows;
 }
 
 bool MetalRenderTargetCache::PreflightPendingDrawPassTransfers(
@@ -2505,70 +2613,18 @@ uint32_t MetalRenderTargetCache::SetClearQuadLoadActions(
   if (rectangle.x_pixels || rectangle.y_pixels) {
     return 0;
   }
-  // Load and store actions apply to the whole render area.
-  uint32_t area_width = uint32_t(pass_descriptor->renderTargetWidth());
-  uint32_t area_height = uint32_t(pass_descriptor->renderTargetHeight());
-  auto constrain = [&](MTL::RenderPassAttachmentDescriptor* attachment) {
-    if (MTL::Texture* texture = attachment->texture()) {
-      area_width = area_width ? std::min(area_width, uint32_t(texture->width()))
-                              : uint32_t(texture->width());
-      area_height = area_height
-                        ? std::min(area_height, uint32_t(texture->height()))
-                        : uint32_t(texture->height());
-    }
-  };
-  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    constrain(pass_descriptor->colorAttachments()->object(i));
-  }
-  constrain(pass_descriptor->depthAttachment());
-  constrain(pass_descriptor->stencilAttachment());
-  const uint64_t covered_width =
-      uint64_t(rectangle.width_pixels) * draw_resolution_scale_x();
-  const uint64_t covered_height =
-      uint64_t(rectangle.height_pixels) * draw_resolution_scale_y();
-  if (!area_width || !area_height) {
+  // Load and store actions apply to the whole render area, which the quad has
+  // to cover in width (an attachment not loaded may be discarded whole, and
+  // the GPU stores the tiles the rectangle touches with arbitrary data in their
+  // pixels outside it).
+  const RenderAreaExtents extents = GetRenderAreaExtents(pass_descriptor);
+  if (uint64_t(rectangle.width_pixels) * draw_resolution_scale_x() <
+      extents.area_width) {
     return 0;
   }
-  // The pass may only skip the load when the rectangle covers the whole
-  // render area: an attachment that is not loaded may be discarded whole
-  // (MTLLoadActionDontCare), and constraining the render target to the
-  // rectangle keeps nothing, as the GPU stores the tiles the rectangle
-  // touches with arbitrary data in their pixels outside it. Rows below it are
-  // left out only of a target that holds no data in them (below).
-  if (covered_width < area_width) {
-    return 0;
-  }
-  const bool covered_short = covered_height < area_height;
-  // Apple GPUs load and store whole tiles. Where the render area ends inside a
-  // tile, a DontCare load leaves the tile's samples beyond the area undefined,
-  // and the store writes them over what the attachment held there. So the
-  // area has to end on tile boundaries, multiples of 32 pixels (the largest
-  // tile edge), or at the edges of the attachments, or, for its height, below
-  // every row the target of an attachment not loaded owns: no rows below are
-  // ever read from it. The same holds for the rows of the area below a
-  // rectangle that covers less than all of it.
-  const uint64_t pass_width = area_width;
-  const uint64_t pass_height = area_height;
-  uint64_t attachments_width = 0, attachments_height = 0;
-  auto extend = [&](MTL::RenderPassAttachmentDescriptor* attachment) {
-    if (MTL::Texture* texture = attachment->texture()) {
-      attachments_width =
-          std::max<uint64_t>(attachments_width, texture->width());
-      attachments_height =
-          std::max<uint64_t>(attachments_height, texture->height());
-    }
-  };
-  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    extend(pass_descriptor->colorAttachments()->object(i));
-  }
-  extend(pass_descriptor->depthAttachment());
-  extend(pass_descriptor->stencilAttachment());
-  constexpr uint64_t kTileEdgeAlignment = 32;
-  if (pass_width % kTileEdgeAlignment && pass_width < attachments_width) {
-    return 0;
-  }
-  const bool height_in_tile =
-      pass_height % kTileEdgeAlignment && pass_height < attachments_height;
+  const uint32_t covered_height = uint32_t(std::min<uint64_t>(
+      uint64_t(rectangle.height_pixels) * draw_resolution_scale_y(),
+      UINT32_MAX));
   uint32_t mask = 0;
   for (uint32_t i = 0; i <= xenos::kMaxColorRenderTargets; ++i) {
     if (!(written_mask & (uint32_t(1) << i))) {
@@ -2583,18 +2639,12 @@ uint32_t MetalRenderTargetCache::SetClearQuadLoadActions(
         attachment->loadAction() != MTL::LoadActionLoad) {
       continue;
     }
-    if (height_in_tile || covered_short) {
-      const MetalRenderTarget* target =
-          i ? current_color_targets_[i - 1] : current_depth_target_;
-      if (!target || target->texture() != texture) {
-        continue;
-      }
-      const RenderTargetKey key = target->key();
-      if (uint64_t(GetRenderTargetOwnedHeight(key)) *
-              (key.scale_native ? 1u : draw_resolution_scale_y()) >
-          (covered_short ? covered_height : pass_height)) {
-        continue;
-      }
+    const MetalRenderTarget* target =
+        i ? current_color_targets_[i - 1] : current_depth_target_;
+    if (!CanSkipLoadOfWrittenRows(
+            extents, target && target->texture() == texture ? target : nullptr,
+            covered_height)) {
+      continue;
     }
     if (!i) {
       // Stencil, attached along with depth (in its own texture), has to be
