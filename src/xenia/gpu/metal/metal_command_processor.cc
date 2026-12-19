@@ -3693,16 +3693,20 @@ void MetalCommandProcessor::UpdateGuestConstantCaches(
     msl_float_constants_dirty_pixel_ = false;
   }
 
+  // The versions name the contents, so writes that left them as they were
+  // keep the uploaded copy.
   if (msl_bool_loop_constants_dirty_) {
-    std::memcpy(msl_cached_bool_loop_constants_.data(),
-                &regs.values[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031],
-                kBoolLoopConstantsSize);
-    ++guest_constant_versions_[2];
+    const uint32_t* bool_loop_constants =
+        &regs.values[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031];
+    if (std::memcmp(msl_cached_bool_loop_constants_.data(), bool_loop_constants,
+                    kBoolLoopConstantsSize)) {
+      std::memcpy(msl_cached_bool_loop_constants_.data(), bool_loop_constants,
+                  kBoolLoopConstantsSize);
+      ++guest_constant_versions_[2];
+    }
     msl_bool_loop_constants_dirty_ = false;
   }
   if (msl_fetch_constants_dirty_) {
-    // The version names the contents, so writes that left them as they were
-    // keep the uploaded copy.
     const uint32_t* fetch_constants =
         &regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0];
     if (std::memcmp(msl_cached_fetch_constants_.data(), fetch_constants,
