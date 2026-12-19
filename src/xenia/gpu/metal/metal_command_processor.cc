@@ -2855,6 +2855,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       const uint32_t length = uint32_t(index_buffer_info->length);
       if (shared_memory_->hazards()->HasUncommittedWrite(start, length) ||
           render_encoder_shared_memory_hazards_.HasWriteAccess(start, length) ||
+          TileResolveWritesOverlap(start, length) ||
           shared_compute_hazards_.HasWriteAccess(start, length)) {
         EndCommandBuffer();
       }
@@ -4100,6 +4101,8 @@ bool MetalCommandProcessor::PrepareNativeTessellationDraw(
                                      dispatch.shared_memory_length) ||
         render_encoder_shared_memory_hazards_.HasWriteAccess(
             dispatch.shared_memory_start, dispatch.shared_memory_length) ||
+        TileResolveWritesOverlap(dispatch.shared_memory_start,
+                                 dispatch.shared_memory_length) ||
         shared_compute_hazards_.HasWriteAccess(dispatch.shared_memory_start,
                                                dispatch.shared_memory_length)) {
       encode_ahead = false;

@@ -572,3 +572,23 @@ XE_TILE_RESOLVE_ALL_INDICES(RGB10FloatToRGBA16Float, float4,
                             XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(RGB10FloatAverage4, float4,
                             XE_TILE_RESOLVE_READ_4_SAMPLES)
+
+// After the pass, the output of a tile resolve that was written to a staging
+// buffer, at its offsets from the start of the destination extent, because
+// draws of the pass read the destination: the same stores, from the buffer.
+kernel void xe_tile_resolve_copy_staged(
+    constant XeTileResolveConstants& c [[buffer(0)]],
+    constant uint& staging_start [[buffer(1)]],
+    device const uint* staging [[buffer(2)]], device uint* dest [[buffer(3)]],
+    uint2 p [[thread_position_in_grid]]) {
+  if (any(p >= c.size)) {
+    return;
+  }
+  uint address = c.dest_base + XeTileResolveTiledAddress(p + c.dest_offset, c);
+  uint index = address >> 2;
+  uint staged = (address - staging_start) >> 2;
+  dest[index] = staging[staged];
+  if (c.bytes_per_block_log2 > 2u) {
+    dest[index + 1] = staging[staged + 1];
+  }
+}

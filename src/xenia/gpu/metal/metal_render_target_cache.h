@@ -497,7 +497,8 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // EndRenderEncoder runs it once the pass has ended, before anything else is
   // encoded after the pass.
   bool HasPostPassResolves() const {
-    return !post_pass_resolves_.empty() || !post_pass_refresh_copies_.empty();
+    return !post_pass_resolves_.empty() ||
+           !post_pass_tile_resolve_copies_.empty();
   }
   // Whether a resolve left to the pass end writes guest memory in the range.
   bool PostPassResolvesWrite(uint32_t start, uint32_t length) const;
@@ -1109,14 +1110,15 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   };
   std::vector<PostPassResolve> post_pass_resolves_;
   bool flushing_post_pass_resolves_ = false;
-  std::vector<PostPassRefreshCopy> post_pass_refresh_copies_;
+  std::vector<PostPassTileResolveCopy> post_pass_tile_resolve_copies_;
   // Retained, free scratch textures.
   std::vector<MTL::Texture*> refresh_scratch_pool_;
   MTL::Texture* AcquireRefreshScratch(MTL::Texture* like);
   void ReleaseRefreshScratch(MTL::Texture* scratch);
-  void EncodePostPassRefreshCopies(MTL::CommandBuffer* command_buffer,
-                                   std::span<PostPassRefreshCopy> copies);
-  void ClearPostPassRefreshCopies();
+  void EncodePostPassTileResolveCopies(
+      MTL::CommandBuffer* command_buffer,
+      std::span<PostPassTileResolveCopy> copies);
+  void ClearPostPassTileResolveCopies();
   // Whether resolve work may be left to the end of the open pass at all.
   bool CanLeaveResolveToPassEnd() const;
   // The EDRAM tiles the resolve's clear writes, as

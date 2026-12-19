@@ -2817,7 +2817,7 @@ bool MetalRenderTargetCache::TryResolveDirectly(
 
   bool resolved_directly = false;
   if (tile_pass_open) {
-    PostPassRefreshCopy refresh_copy;
+    PostPassTileResolveCopy refresh_copy;
     bool has_refresh_copy = false;
     const char* tile_fallback =
         refresh_target.transform !=
@@ -2835,7 +2835,7 @@ bool MetalRenderTargetCache::TryResolveDirectly(
     } else {
       ++pass_stats_.tile_resolves;
       if (has_refresh_copy) {
-        post_pass_refresh_copies_.push_back(std::move(refresh_copy));
+        post_pass_tile_resolve_copies_.push_back(std::move(refresh_copy));
       }
       tile_pass_open = false;
       // A resolve clear needs a pass of its own after this one, so the pass
@@ -4220,33 +4220,40 @@ void MetalRenderTargetCache::ReleaseRefreshScratch(MTL::Texture* scratch) {
   }
 }
 
-void MetalRenderTargetCache::ClearPostPassRefreshCopies() {
+void MetalRenderTargetCache::ClearPostPassTileResolveCopies() {
   MetalTextureCache* texture_cache = command_processor_.texture_cache();
-  for (PostPassRefreshCopy& copy : post_pass_refresh_copies_) {
+  for (PostPassTileResolveCopy& copy : post_pass_tile_resolve_copies_) {
     if (copy.scratch) {
       ReleaseRefreshScratch(copy.scratch);
     }
-    for (PostPassRefreshCopy::Swap& swap : copy.swaps) {
+    if (copy.staging) {
+      resolve_encoder_.ReleaseTileResolveStaging(copy.staging);
+    }
+    for (PostPassTileResolveCopy::Swap& swap : copy.swaps) {
       if (texture_cache) {
         texture_cache->ReleaseResolveRefreshStorage(std::move(swap.storage));
       }
     }
   }
-  post_pass_refresh_copies_.clear();
+  post_pass_tile_resolve_copies_.clear();
 }
 
-void MetalRenderTargetCache::EncodePostPassRefreshCopies(
-    MTL::CommandBuffer* command_buffer, std::span<PostPassRefreshCopy> copies) {
+void MetalRenderTargetCache::EncodePostPassTileResolveCopies(
+    MTL::CommandBuffer* command_buffer,
+    std::span<PostPassTileResolveCopy> copies) {
   if (copies.empty()) {
     return;
   }
   MetalTextureCache* texture_cache = command_processor_.texture_cache();
   bool any_scratch = false;
-  for (PostPassRefreshCopy& copy : copies) {
+  for (PostPassTileResolveCopy& copy : copies) {
+    if (copy.staging) {
+      resolve_encoder_.CopyStagedTileResolve(command_buffer, copy);
+    }
     any_scratch |= copy.scratch != nullptr;
     // The commands encoded from here on use the new images. If a texture is
     // gone, nothing reads what was written for it.
-    for (PostPassRefreshCopy::Swap& swap : copy.swaps) {
+    for (PostPassTileResolveCopy::Swap& swap : copy.swaps) {
       if (texture_cache) {
         texture_cache->SwapResolveRefreshStorage(swap.write_view.get(),
                                                  swap.storage);
@@ -4265,7 +4272,7 @@ void MetalRenderTargetCache::EncodePostPassRefreshCopies(
         "MetalRenderTargetCache: no blit encoder for the refresh of sampled "
         "textures left to the pass end");
   }
-  for (PostPassRefreshCopy& copy : copies) {
+  for (PostPassTileResolveCopy& copy : copies) {
     if (!copy.scratch) {
       continue;
     }
@@ -4330,7 +4337,7 @@ void MetalRenderTargetCache::PerformPostPassResolveClearsInPass(
     }
   }
   left_before[post_pass_resolves_.size()] = left.size();
-  for (PostPassRefreshCopy& copy : post_pass_refresh_copies_) {
+  for (PostPassTileResolveCopy& copy : post_pass_tile_resolve_copies_) {
     copy.post_pass_resolves_before = left_before[std::min(
         copy.post_pass_resolves_before, post_pass_resolves_.size())];
   }
@@ -4342,15 +4349,15 @@ void MetalRenderTargetCache::PerformPostPassResolveClearsInPass(
 void MetalRenderTargetCache::FlushPostPassResolves(
     MTL::CommandBuffer* command_buffer) {
   if (flushing_post_pass_resolves_ ||
-      (post_pass_resolves_.empty() && post_pass_refresh_copies_.empty())) {
+      (post_pass_resolves_.empty() && post_pass_tile_resolve_copies_.empty())) {
     return;
   }
   assert_false(command_processor_.HasActiveRenderEncoder());
   flushing_post_pass_resolves_ = true;
   std::vector<PostPassResolve> resolves;
   resolves.swap(post_pass_resolves_);
-  std::vector<PostPassRefreshCopy> copies;
-  copies.swap(post_pass_refresh_copies_);
+  std::vector<PostPassTileResolveCopy> copies;
+  copies.swap(post_pass_tile_resolve_copies_);
   if (!command_buffer) {
     command_buffer = command_processor_.EnsureCommandBuffer();
   }
@@ -4363,9 +4370,10 @@ void MetalRenderTargetCache::FlushPostPassResolves(
            copies[copies_end].post_pass_resolves_before <= resolve_index) {
       ++copies_end;
     }
-    EncodePostPassRefreshCopies(command_buffer, std::span<PostPassRefreshCopy>(
-                                                    copies.data() + copies_done,
-                                                    copies_end - copies_done));
+    EncodePostPassTileResolveCopies(
+        command_buffer,
+        std::span<PostPassTileResolveCopy>(copies.data() + copies_done,
+                                           copies_end - copies_done));
     copies_done = copies_end;
   };
   // Running the depth resolves resets what the last resolve, the one before

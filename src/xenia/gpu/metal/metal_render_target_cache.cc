@@ -260,7 +260,7 @@ void MetalRenderTargetCache::Shutdown(bool from_destructor) {
   }
   ClearPendingDrawPassTransfers();
   post_pass_resolves_.clear();
-  ClearPostPassRefreshCopies();
+  ClearPostPassTileResolveCopies();
   for (MTL::Texture* scratch : refresh_scratch_pool_) {
     scratch->release();
   }
@@ -331,7 +331,7 @@ void MetalRenderTargetCache::ClearCache() {
   ClearPendingDrawPassTransfers();
   // It names render targets about to be destroyed.
   post_pass_resolves_.clear();
-  ClearPostPassRefreshCopies();
+  ClearPostPassTileResolveCopies();
   dead_store_render_targets_.clear();
   constant_contents_.clear();
 
@@ -419,6 +419,7 @@ void MetalRenderTargetCache::BeginFrame() {
   (void)FlushPendingDrawPassTransfers();
 
   ++frame_id_;
+  resolve_encoder_.TrimTileResolveStaging();
 
   // Clear the tracking of which render targets have been cleared this frame
   cleared_render_targets_this_frame_.clear();

@@ -536,6 +536,15 @@ bool MetalResolveEncoder::Initialize(MTL::Device* device,
 }
 
 void MetalResolveEncoder::Shutdown() {
+  for (auto& staging : staging_pool_) {
+    staging.first->release();
+  }
+  staging_pool_.clear();
+  if (staged_copy_pipeline_) {
+    staged_copy_pipeline_->release();
+    staged_copy_pipeline_ = nullptr;
+  }
+  staged_copy_pipeline_failed_ = false;
   for (auto& it : tile_resolve_pipelines_) {
     if (it.second) {
       it.second->release();
@@ -1448,45 +1457,6 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
 
 namespace {
 
-// Laid out as XeTileResolveConstants in shaders/metal_tile_resolve.cs.metal.
-struct TileResolveConstants {
-  // The render target pixel of resolve pixel (0, 0).
-  uint32_t origin[2];
-  // The resolve rectangle, in pixels.
-  uint32_t size[2];
-  // Where the rectangle starts in the destination, in pixels.
-  uint32_t dest_offset[2];
-  uint32_t dest_pitch_macro_tiles;
-  uint32_t dest_slice_pitch_macro_tiles;
-  uint32_t dest_base;
-  uint32_t dest_array;
-  uint32_t dest_slice;
-  // 0 for none, 1 for XeResolveSwapRedBlue_8_8_8_8, 2 for
-  // XeResolveSwapRedBlue_2_10_10_10, 3 for XeResolveSwap4PixelsRedBlue64bpp.
-  uint32_t swap;
-  // XeEndianSwap32, of each dword at 64bpp.
-  uint32_t swap_bytes_in_16;
-  uint32_t swap_halves_in_32;
-  // XeEndianSwap64's dword exchange for 8in64, before the 32-bit swaps.
-  uint32_t exchange_dwords;
-  // 2 for 32bpp, 3 for 64bpp.
-  uint32_t bytes_per_block_log2;
-  // The refreshed texture-cache textures' size, and the texel of resolve
-  // pixel (0, 0).
-  uint32_t refresh_size[2];
-  uint32_t refresh_offset[2];
-  // The 16_16_16_16 conversion: the destination's number format, and the
-  // exponent bias factor's float bits, as XeResolveGetInfo decodes them.
-  uint32_t num_format;
-  uint32_t exp_bias_factor_bits;
-  // The host sample a one-sample copy reads: 0 at 1x, the guest sample's
-  // host index at 2x.
-  uint32_t sample;
-  uint32_t padding;
-};
-// The shader struct's size, a multiple of its uint2 alignment.
-static_assert(sizeof(TileResolveConstants) == 96);
-
 const char* const kTileResolveKernelNames[] = {"8888",
                                                "16_16Float",
                                                "32Float",
@@ -1548,16 +1518,8 @@ MTL::RenderPipelineState* MetalResolveEncoder::GetOrCreateTileResolvePipeline(
     return it->second;
   }
 
-  if (!tile_resolve_library_ && !tile_resolve_library_failed_) {
-    tile_resolve_library_ = CreateLibraryFromEmbeddedMetallib(
-        device_, metal_tile_resolve_cs_metallib,
-        sizeof(metal_tile_resolve_cs_metallib), "metal_tile_resolve");
-    if (!tile_resolve_library_) {
-      tile_resolve_library_failed_ = true;
-    }
-  }
   MTL::RenderPipelineState* pipeline = nullptr;
-  if (tile_resolve_library_) {
+  if (GetTileResolveLibrary()) {
     std::string function_name = std::string("xe_tile_resolve_") +
                                 kTileResolveKernelNames[uint32_t(kernel)] +
                                 "_" + std::to_string(color_index);
@@ -1613,7 +1575,7 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
     uint32_t dump_base, uint32_t dump_row_length_used, uint32_t dump_rows,
     uint32_t dump_pitch, std::span<MTL::Texture* const> refresh_textures,
     uint32_t refresh_offset_x, uint32_t refresh_offset_y,
-    size_t post_pass_resolves_count, PostPassRefreshCopy* refresh_copy_out,
+    size_t post_pass_resolves_count, PostPassTileResolveCopy* refresh_copy_out,
     bool* has_refresh_copy_out) {
   if (has_refresh_copy_out) {
     *has_refresh_copy_out = false;
@@ -2088,12 +2050,16 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
     return "shared_memory";
   }
   // Earlier commands of this pass that touched the destination may run after
-  // the dispatch in other tiles.
-  if ((hazards && hazards->HasAccess(resolve_info.copy_dest_extent_start,
-                                     resolve_info.copy_dest_extent_length)) ||
-      command_processor_.TileResolveWritesOverlap(
-          resolve_info.copy_dest_extent_start,
-          resolve_info.copy_dest_extent_length)) {
+  // the dispatch in other tiles, so then the output goes to a staging buffer,
+  // stored to the destination after the pass. Not past another tile resolve
+  // writing there, which stores in the pass.
+  const uint32_t dest_start = resolve_info.copy_dest_extent_start;
+  const uint32_t dest_length = resolve_info.copy_dest_extent_length;
+  if (command_processor_.TileResolveWritesOverlap(dest_start, dest_length)) {
+    return "dest_in_pass";
+  }
+  const bool stage = hazards && hazards->HasAccess(dest_start, dest_length);
+  if (stage && (!refresh_copy_out || !GetStagedCopyPipeline())) {
     return "dest_in_pass";
   }
   // The GPU is about to overwrite this range, so any CPU-side data has to be
@@ -2119,20 +2085,41 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
     }
     kernel_refresh[kernel_refresh_count - 1] = refresh_scratch;
   }
+  // After the last rejection, as nothing gives it back on those.
+  MTL::Buffer* staging =
+      stage ? AcquireTileResolveStaging(dest_length) : nullptr;
+  if (stage && !staging) {
+    if (refresh_scratch) {
+      render_target_cache_.ReleaseRefreshScratch(refresh_scratch);
+    }
+    return "staging";
+  }
+  PostPassTileResolveCopy copy;
+  if (staging) {
+    copy.staging = staging;
+    copy.staging_start = dest_start;
+    copy.staging_length = dest_length;
+    copy.staging_constants = constants;
+    // The tile kernel stores at the same offsets from the buffer's start.
+    constants.dest_base -= dest_start;
+  } else if (hazards) {
+    hazards->Access(dest_start, dest_length, true);
+  }
 
   encoder->setRenderPipelineState(pipeline);
   command_processor_.InvalidateRenderEncoderPipeline();
   encoder->setTileBytes(&constants, sizeof(constants), 0);
-  encoder->setTileBuffer(dest_buffer, 0, 1);
+  encoder->setTileBuffer(staging ? staging : dest_buffer, 0, 1);
   for (uint32_t i = 0; i < kernel_refresh_count; ++i) {
     encoder->setTileTexture(kernel_refresh[i], i);
     command_processor_.UseRenderEncoderResource(kernel_refresh[i],
                                                 MTL::ResourceUsageWrite);
   }
+  bool has_copy = staging != nullptr;
   if (refresh_scratch) {
     // The texels the dispatch writes: resolve pixel p at p + the refresh
     // offset, inside the texture.
-    PostPassRefreshCopy copy;
+    has_copy = true;
     copy.scratch = refresh_scratch;
     copy.origin_x = refresh_offset_x;
     copy.origin_y = refresh_offset_y;
@@ -2147,20 +2134,15 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
     for (uint32_t i = 0; i < sampled_refresh_count; ++i) {
       copy.destinations.push_back(NS::RetainPtr(sampled_refresh[i]));
     }
-    copy.post_pass_resolves_before = post_pass_resolves_count;
-    if (refresh_copy_out) {
-      *refresh_copy_out = std::move(copy);
-    }
-    if (has_refresh_copy_out) {
-      *has_refresh_copy_out = true;
-    }
   } else if (refresh_swap) {
-    PostPassRefreshCopy copy;
+    has_copy = true;
     for (uint32_t i = 0; i < sampled_refresh_count; ++i) {
-      PostPassRefreshCopy::Swap& swap = copy.swaps.emplace_back();
+      PostPassTileResolveCopy::Swap& swap = copy.swaps.emplace_back();
       swap.write_view = NS::RetainPtr(sampled_refresh[i]);
       swap.storage = std::move(refresh_storage[i]);
     }
+  }
+  if (has_copy) {
     copy.post_pass_resolves_before = post_pass_resolves_count;
     if (refresh_copy_out) {
       *refresh_copy_out = std::move(copy);
@@ -2168,14 +2150,134 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
     if (has_refresh_copy_out) {
       *has_refresh_copy_out = true;
     }
-  }
-  if (hazards) {
-    hazards->Access(resolve_info.copy_dest_extent_start,
-                    resolve_info.copy_dest_extent_length, true);
   }
   encoder->dispatchThreadsPerTile(MTL::Size::Make(tile_width, tile_height, 1));
   command_processor_.SetRenderEncoderTileMemberClass(member_class);
   return nullptr;
+}
+
+MTL::Library* MetalResolveEncoder::GetTileResolveLibrary() {
+  if (!tile_resolve_library_ && !tile_resolve_library_failed_) {
+    tile_resolve_library_ = CreateLibraryFromEmbeddedMetallib(
+        device_, metal_tile_resolve_cs_metallib,
+        sizeof(metal_tile_resolve_cs_metallib), "metal_tile_resolve");
+    tile_resolve_library_failed_ = !tile_resolve_library_;
+  }
+  return tile_resolve_library_;
+}
+
+MTL::ComputePipelineState* MetalResolveEncoder::GetStagedCopyPipeline() {
+  if (staged_copy_pipeline_ || staged_copy_pipeline_failed_) {
+    return staged_copy_pipeline_;
+  }
+  if (GetTileResolveLibrary()) {
+    if (MTL::Function* function =
+            tile_resolve_library_->newFunction(NS::String::string(
+                "xe_tile_resolve_copy_staged", NS::UTF8StringEncoding))) {
+      NS::Error* error = nullptr;
+      staged_copy_pipeline_ =
+          device_->newComputePipelineState(function, &error);
+      function->release();
+    }
+  }
+  staged_copy_pipeline_failed_ = !staged_copy_pipeline_;
+  return staged_copy_pipeline_;
+}
+
+void MetalResolveEncoder::CopyStagedTileResolve(
+    MTL::CommandBuffer* command_buffer, PostPassTileResolveCopy& copy) {
+  MTL::Buffer* staging = copy.staging;
+  copy.staging = nullptr;
+  auto* shared = command_processor_.shared_memory();
+  MTL::Buffer* dest_buffer = shared ? shared->GetBuffer() : nullptr;
+  MetalBufferHazards::Encoder own_hazards;
+  MetalBufferHazards::Encoder* hazards = &own_hazards;
+  MTL::ComputeCommandEncoder* encoder =
+      dest_buffer ? command_processor_.BeginSharedComputeEncoder(
+                        command_buffer, &hazards, MetalWork::kResolve)
+                  : nullptr;
+  const bool shared_encoder = encoder != nullptr;
+  if (dest_buffer && !shared_encoder) {
+    command_processor_.EndSharedComputeEncoder(command_buffer);
+    encoder = command_processor_.NewComputeEncoder(command_buffer,
+                                                   MetalWork::kResolve);
+  }
+  if (!encoder) {
+    XELOGE(
+        "MetalResolveEncoder: no encoder to store a staged tile resolve to its "
+        "destination");
+    ReleaseTileResolveStaging(staging);
+    return;
+  }
+  if (shared->hazards()) {
+    if (!shared_encoder) {
+      own_hazards.Begin(*shared->hazards(), command_buffer, encoder);
+    }
+    if (hazards->Access(copy.staging_start, copy.staging_length, true)) {
+      encoder->memoryBarrier(MTL::BarrierScopeBuffers);
+    }
+  }
+  const TileResolveConstants& constants = copy.staging_constants;
+  encoder->setComputePipelineState(staged_copy_pipeline_);
+  encoder->setBytes(&constants, sizeof(constants), 0);
+  encoder->setBytes(&copy.staging_start, sizeof(copy.staging_start), 1);
+  encoder->setBuffer(staging, 0, 2);
+  encoder->setBuffer(dest_buffer, 0, 3);
+  encoder->dispatchThreads(
+      MTL::Size::Make(constants.size[0], constants.size[1], 1),
+      MTL::Size::Make(8, 8, 1));
+  if (!shared_encoder) {
+    own_hazards.End();
+    encoder->endEncoding();
+  }
+  ReleaseTileResolveStaging(staging);
+}
+
+MTL::Buffer* MetalResolveEncoder::AcquireTileResolveStaging(uint32_t length) {
+  // The smallest free buffer that fits.
+  auto best = staging_pool_.end();
+  for (auto it = staging_pool_.begin(); it != staging_pool_.end(); ++it) {
+    if (it->first->length() >= length &&
+        (best == staging_pool_.end() ||
+         it->first->length() < best->first->length())) {
+      best = it;
+    }
+  }
+  if (best == staging_pool_.end()) {
+    return device_->newBuffer(length, MTL::ResourceStorageModePrivate);
+  }
+  MTL::Buffer* staging = best->first;
+  staging_pool_.erase(best);
+  return staging;
+}
+
+void MetalResolveEncoder::ReleaseTileResolveStaging(MTL::Buffer* staging) {
+  // Commands encoded later reuse it after the copy reading it, which Metal
+  // orders (tracked). At most kMaxFreeStaging buffers stay free, each as
+  // large as one resolve destination extent; the smallest goes when one more
+  // comes back, and TrimTileResolveStaging frees those left unused.
+  constexpr size_t kMaxFreeStaging = 4;
+  staging_pool_.emplace_back(staging, staging_frame_);
+  if (staging_pool_.size() > kMaxFreeStaging) {
+    auto smallest = std::min_element(
+        staging_pool_.begin(), staging_pool_.end(),
+        [](auto& a, auto& b) { return a.first->length() < b.first->length(); });
+    smallest->first->release();
+    staging_pool_.erase(smallest);
+  }
+}
+
+void MetalResolveEncoder::TrimTileResolveStaging() {
+  ++staging_frame_;
+  auto unused = std::remove_if(staging_pool_.begin(), staging_pool_.end(),
+                               [&](auto& staging) {
+                                 if (staging.second + 1 >= staging_frame_) {
+                                   return false;
+                                 }
+                                 staging.first->release();
+                                 return true;
+                               });
+  staging_pool_.erase(unused, staging_pool_.end());
 }
 
 }  // namespace metal

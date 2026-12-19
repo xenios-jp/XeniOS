@@ -17,6 +17,7 @@
 #include <memory>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "third_party/metal-cpp/Metal/Metal.hpp"
@@ -30,10 +31,51 @@ namespace metal {
 class MetalCommandProcessor;
 class MetalRenderTargetCache;
 
-// A tile resolve's refresh of textures an earlier draw of the pass sampled,
-// written to a scratch texture of their shape in the pass and copied into them
-// when it ends (or swapped in directly when every texel was written).
-struct PostPassRefreshCopy {
+// Laid out as XeTileResolveConstants in shaders/metal_tile_resolve.cs.metal.
+struct TileResolveConstants {
+  // The render target pixel of resolve pixel (0, 0).
+  uint32_t origin[2];
+  // The resolve rectangle, in pixels.
+  uint32_t size[2];
+  // Where the rectangle starts in the destination, in pixels.
+  uint32_t dest_offset[2];
+  uint32_t dest_pitch_macro_tiles;
+  uint32_t dest_slice_pitch_macro_tiles;
+  uint32_t dest_base;
+  uint32_t dest_array;
+  uint32_t dest_slice;
+  // 0 for none, 1 for XeResolveSwapRedBlue_8_8_8_8, 2 for
+  // XeResolveSwapRedBlue_2_10_10_10, 3 for XeResolveSwap4PixelsRedBlue64bpp.
+  uint32_t swap;
+  // XeEndianSwap32, of each dword at 64bpp.
+  uint32_t swap_bytes_in_16;
+  uint32_t swap_halves_in_32;
+  // XeEndianSwap64's dword exchange for 8in64, before the 32-bit swaps.
+  uint32_t exchange_dwords;
+  // 2 for 32bpp, 3 for 64bpp.
+  uint32_t bytes_per_block_log2;
+  // The refreshed texture-cache textures' size, and the texel of resolve
+  // pixel (0, 0).
+  uint32_t refresh_size[2];
+  uint32_t refresh_offset[2];
+  // The 16_16_16_16 conversion: the destination's number format, and the
+  // exponent bias factor's float bits, as XeResolveGetInfo decodes them.
+  uint32_t num_format;
+  uint32_t exp_bias_factor_bits;
+  // The host sample a one-sample copy reads: 0 at 1x, the guest sample's
+  // host index at 2x.
+  uint32_t sample;
+  uint32_t padding;
+};
+// The shader struct's size, a multiple of its uint2 alignment.
+static_assert(sizeof(TileResolveConstants) == 96);
+
+// What a tile resolve leaves to the end of the pass. Its refresh of textures an
+// earlier draw of the pass sampled, written to a scratch texture of their shape
+// in the pass and copied into them when it ends (or swapped in directly when
+// every texel was written), and its output, when draws of the pass read the
+// destination.
+struct PostPassTileResolveCopy {
   // Retained, back to refresh_scratch_pool_ after the copy is encoded.
   MTL::Texture* scratch = nullptr;
   std::vector<NS::SharedPtr<MTL::Texture>> destinations;
@@ -47,6 +89,14 @@ struct PostPassRefreshCopy {
     std::unique_ptr<MetalTextureCache::ResolveRefreshStorage> storage;
   };
   std::vector<Swap> swaps;
+  // A tile resolve whose destination draws of the pass read writes its output
+  // to this buffer (retained, back to the encoder's pool after the copy), at
+  // its offsets from staging_start, and it is stored to the destination when
+  // the pass ends, with the tile kernel's constants.
+  MTL::Buffer* staging = nullptr;
+  uint32_t staging_start = 0;
+  uint32_t staging_length = 0;
+  TileResolveConstants staging_constants{};
   // The resolves left to the pass end before it, which run first.
   size_t post_pass_resolves_before = 0;
 };
@@ -91,8 +141,16 @@ class MetalResolveEncoder {
       uint32_t dump_base, uint32_t dump_row_length_used, uint32_t dump_rows,
       uint32_t dump_pitch, std::span<MTL::Texture* const> refresh_textures,
       uint32_t refresh_offset_x, uint32_t refresh_offset_y,
-      size_t post_pass_resolves_count, PostPassRefreshCopy* refresh_copy_out,
-      bool* has_refresh_copy_out);
+      size_t post_pass_resolves_count,
+      PostPassTileResolveCopy* refresh_copy_out, bool* has_refresh_copy_out);
+
+  // Stores the output of a tile resolve left in a staging buffer to its
+  // destination, and gives the buffer back.
+  void CopyStagedTileResolve(MTL::CommandBuffer* command_buffer,
+                             PostPassTileResolveCopy& copy);
+  void ReleaseTileResolveStaging(MTL::Buffer* staging);
+  // Frees the staging buffers no tile resolve took in the last frame.
+  void TrimTileResolveStaging();
 
   // Selects the compute pipeline for resolving out of the EDRAM buffer.
   MTL::ComputePipelineState* GetEdramResolvePipeline(
@@ -108,6 +166,10 @@ class MetalResolveEncoder {
       const draw_util::ResolveCopyShaderConstants& copy_constants);
 
  private:
+  MTL::Library* GetTileResolveLibrary();
+  MTL::ComputePipelineState* GetStagedCopyPipeline();
+  // A private buffer of at least the length, from the free ones if one fits.
+  MTL::Buffer* AcquireTileResolveStaging(uint32_t length);
   enum class TileResolveKernel : uint32_t {
     // Bit copies of one sample, as the dump shader packs them, last of
     // 8_8_8_8_GAMMA (RGBA16Unorm), 2_10_10_10 (RGB10A2Unorm) and
@@ -215,6 +277,11 @@ class MetalResolveEncoder {
   // Tile resolve library and pipelines (on-chip open-pass resolves).
   MTL::Library* tile_resolve_library_ = nullptr;
   bool tile_resolve_library_failed_ = false;
+  MTL::ComputePipelineState* staged_copy_pipeline_ = nullptr;
+  bool staged_copy_pipeline_failed_ = false;
+  // Free staging buffers, with the frame each was given back in.
+  std::vector<std::pair<MTL::Buffer*, uint64_t>> staging_pool_;
+  uint64_t staging_frame_ = 0;
   std::unordered_map<uint64_t, MTL::RenderPipelineState*>
       tile_resolve_pipelines_;
 };
