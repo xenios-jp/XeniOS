@@ -2016,6 +2016,27 @@ void RenderTargetCache::GetResolveCopyRectanglesToDump(
       strip_merge_->Fail(
           "a strip-own resolve not from one strip-merged render target");
     }
+  } else if (strip_merge_ && strip_merge_->learning() &&
+             strip_merge_->current_packet_own()) {
+    // Merged, the resolve would read the strip-merged render target owning its
+    // first tile, so that has to be at the resolve's surface, the strip
+    // surface, while learning (555308AE resolves a 4x depth target through a
+    // 1x strip surface).
+    uint32_t first_tile = base & (edram_tile_count_ - 1);
+    auto owner_it = ownership_ranges_.upper_bound(first_tile);
+    RenderTargetKey owner_key;
+    if (owner_it != ownership_ranges_.cbegin() &&
+        std::prev(owner_it)->second.end_tiles > first_tile) {
+      owner_key = std::prev(owner_it)->second.render_target;
+    }
+    auto surface_info = register_file().Get<reg::RB_SURFACE_INFO>();
+    if (owner_key.IsEmpty() ||
+        owner_key.pitch_tiles_at_32bpp !=
+            StripMerge::SurfacePitchTiles(surface_info) ||
+        owner_key.msaa_samples != surface_info.msaa_samples) {
+      strip_merge_->Fail(
+          "a strip-own resolve not from one strip-merged render target");
+    }
   }
   auto get_rectangles_in_extent = [&](uint32_t extent_start,
                                       uint32_t extent_end,

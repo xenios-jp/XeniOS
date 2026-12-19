@@ -274,6 +274,8 @@ class StripMerge {
                 xenos::MsaaSamples msaa_samples) const;
   // IsBanded for the current RB_SURFACE_INFO.
   bool IsSurfaceBanded() const;
+  // The surface's pitch in 32bpp tiles.
+  static uint32_t SurfacePitchTiles(reg::RB_SURFACE_INFO surface_info);
   // The current window scissor is the first strip's frame-space one (when
   // merging, after BeforeDraw extended it).
   bool IsFrameSpace() const;
@@ -405,6 +407,8 @@ class StripMerge {
       // centers).
       uint64_t vertex_shader_hash = 0;
       std::vector<uint32_t> words;
+      // The EDRAM tile height in pixel rows of the surface it draws to.
+      uint32_t tile_height = 16;
       bool rows_are_band_rows = false;
     };
     std::vector<OwnDrawVertices> own_draw_vertices;

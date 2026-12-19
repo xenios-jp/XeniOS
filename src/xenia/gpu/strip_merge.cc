@@ -1096,24 +1096,41 @@ bool StripMerge::MatchClippedQuad(const Strip::OwnDrawVertices& first,
   //   vfetch_full r1.xyz1, r0.x, vf, FMT_32_32_32_FLOAT, Stride=7
   //   vfetch_mini r0, Offset=3, FMT_32_32_32_32_FLOAT
   //   max o0, r0, r0; max oPos, r1, r1; max r0._, c0, c0
-  // So a vertex is 7 dwords: x, y, z, then the interpolated color.
-  constexpr uint64_t kD3DTilingClearVertexShader = 0x0A6D1DD7767FDF27;
+  // So a vertex is 7 dwords: x, y, z, then the interpolated color. Later D3D
+  // versions (5553083B, 555308AE) have a nop in place of the last max.
+  constexpr uint64_t kD3DTilingClearVertexShaders[] = {0x0A6D1DD7767FDF27,
+                                                       0x1E6883FCCDE1F688};
   constexpr uint32_t kStride = 7, kRow = 1;
+  auto is_clear_shader = [&](uint64_t hash) {
+    return std::find(std::begin(kD3DTilingClearVertexShaders),
+                     std::end(kD3DTilingClearVertexShaders),
+                     hash) != std::end(kD3DTilingClearVertexShaders);
+  };
   if (!layout.IsValid() || !layout.last_band_clipped() ||
-      first.vertex_shader_hash != kD3DTilingClearVertexShader ||
-      last.vertex_shader_hash != kD3DTilingClearVertexShader ||
-      !first.rows_are_band_rows || !last.rows_are_band_rows ||
-      first.words.empty() || first.words.size() != last.words.size() ||
-      first.words.size() % kStride) {
+      first.vertex_shader_hash != last.vertex_shader_hash ||
+      !is_clear_shader(first.vertex_shader_hash) || !first.rows_are_band_rows ||
+      !last.rows_are_band_rows || first.words.empty() ||
+      first.words.size() != last.words.size() || first.words.size() % kStride) {
     return false;
   }
   // With pixel centers at integers, the edge between rows r - 1 and r is at
   // r - 0.5: the first strip's quad has to end at its band's bottom, the
   // last one's at the frame's, both starting at the band's top. Every sample
   // of the rows above the frame is then inside both, none on an edge.
+  // D3D may clear through another MSAA view of the strip surface's EDRAM
+  // (555308AE: a 4x quad over a 1x surface), whose pixel rows are the
+  // surface's in the ratio of their EDRAM tile heights.
+  if (first.tile_height != last.tile_height ||
+      (layout.band_rows * first.tile_height) % layout.tile_height() ||
+      (layout.last_band_rows() * first.tile_height) % layout.tile_height()) {
+    return false;
+  }
   const float top = -0.5f;
-  const float first_bottom = float(layout.band_rows) - 0.5f;
-  const float last_bottom = float(layout.last_band_rows()) - 0.5f;
+  const float first_bottom =
+      float(layout.band_rows * first.tile_height / layout.tile_height()) - 0.5f;
+  const float last_bottom = float(layout.last_band_rows() * first.tile_height /
+                                  layout.tile_height()) -
+                            0.5f;
   bool bottom_seen = false;
   for (size_t i = 0; i < first.words.size(); ++i) {
     uint32_t a = first.words[i], b = last.words[i];
@@ -1891,6 +1908,13 @@ uint64_t StripMerge::HashResolveState() const {
   return XXH3_64bits(data, sizeof(data));
 }
 
+uint32_t StripMerge::SurfacePitchTiles(reg::RB_SURFACE_INFO surface_info) {
+  return ((surface_info.surface_pitch
+           << uint32_t(surface_info.msaa_samples >= xenos::MsaaSamples::k4X)) +
+          (xenos::kEdramTileWidthSamples - 1)) /
+         xenos::kEdramTileWidthSamples;
+}
+
 bool StripMerge::IsBanded(uint32_t pitch_tiles_at_32bpp,
                           xenos::MsaaSamples msaa_samples) const {
   const Layout& checked = layout();
@@ -1901,12 +1925,8 @@ bool StripMerge::IsBanded(uint32_t pitch_tiles_at_32bpp,
 
 bool StripMerge::IsSurfaceBanded() const {
   auto rb_surface_info = register_file_.Get<reg::RB_SURFACE_INFO>();
-  uint32_t pitch_tiles_at_32bpp =
-      ((rb_surface_info.surface_pitch
-        << uint32_t(rb_surface_info.msaa_samples >= xenos::MsaaSamples::k4X)) +
-       (xenos::kEdramTileWidthSamples - 1)) /
-      xenos::kEdramTileWidthSamples;
-  return IsBanded(pitch_tiles_at_32bpp, rb_surface_info.msaa_samples);
+  return IsBanded(SurfacePitchTiles(rb_surface_info),
+                  rb_surface_info.msaa_samples);
 }
 
 bool StripMerge::IsFrameSpace() const {
@@ -2010,6 +2030,11 @@ void StripMerge::CheckDraw(const DrawInfo& draw) {
         }
       }
       auto vte = register_file_.Get<reg::PA_CL_VTE_CNTL>();
+      own_vertices.tile_height =
+          register_file_.Get<reg::RB_SURFACE_INFO>().msaa_samples >=
+                  xenos::MsaaSamples::k2X
+              ? 8
+              : 16;
       own_vertices.rows_are_band_rows =
           !vte.vport_y_scale_ena && !vte.vport_y_offset_ena &&
           register_file_.Get<reg::PA_SU_VTX_CNTL>().pix_center ==
