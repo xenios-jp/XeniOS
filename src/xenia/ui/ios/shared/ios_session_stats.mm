@@ -11,6 +11,7 @@
 
 #import "xenia/ui/ios/shared/ios_fault_record.h"
 
+#import <Metal/Metal.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <os/proc.h>
@@ -160,21 +161,61 @@ struct Footprint {
   uint64_t current = 0;
   // The process's peak since launch, kept by the kernel.
   uint64_t lifetime_peak = 0;
+  task_vm_info_data_t info = {};
+  // Whether info has the ledgers (TASK_VM_INFO rev3).
+  bool ledgers = false;
 };
 
 Footprint ReadFootprint() {
-  task_vm_info_data_t info = {};
+  Footprint footprint;
   mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-  if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) !=
-      KERN_SUCCESS) {
+  if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&footprint.info),
+                &count) != KERN_SUCCESS) {
     return {};
   }
-  Footprint footprint;
-  footprint.current = info.phys_footprint;
-  if (count >= TASK_VM_INFO_REV3_COUNT && info.ledger_phys_footprint_peak > 0) {
-    footprint.lifetime_peak = static_cast<uint64_t>(info.ledger_phys_footprint_peak);
+  footprint.current = footprint.info.phys_footprint;
+  footprint.ledgers = count >= TASK_VM_INFO_REV3_COUNT;
+  if (footprint.ledgers && footprint.info.ledger_phys_footprint_peak > 0) {
+    footprint.lifetime_peak = static_cast<uint64_t>(footprint.info.ledger_phys_footprint_peak);
   }
   return footprint;
+}
+
+// What the footprint was at the highest one sampled. The footprint counts
+// internal, compressed, graphics and purgeable nonvolatile memory, and more the
+// ledgers don't break out; external, reusable and purgeable volatile memory
+// are not in it.
+struct FootprintSplit {
+  double at_s = 0;
+  task_vm_info_data_t info = {};
+  bool ledgers = false;
+  // Negative without a Metal device.
+  int64_t metal_allocated = -1;
+};
+
+// Within the bounds the record takes; a ledger can be briefly negative.
+NSNumber* ToMB(int64_t bytes) { return @(std::clamp<int64_t>(bytes >> 20, 0, 1000000)); }
+
+NSDictionary* SplitRecord(const FootprintSplit& split) {
+  const task_vm_info_data_t& info = split.info;
+  NSMutableDictionary* record = [NSMutableDictionary dictionary];
+  record[@"atS"] = @(lround(split.at_s));
+  record[@"footprint"] = ToMB(info.phys_footprint);
+  record[@"internal"] = ToMB(info.internal);
+  record[@"compressed"] = ToMB(info.compressed);
+  record[@"external"] = ToMB(info.external);
+  record[@"reusable"] = ToMB(info.reusable);
+  if (split.ledgers) {
+    record[@"purgeableVolatile"] = ToMB(info.ledger_purgeable_volatile);
+    record[@"purgeableNonvolatile"] = ToMB(info.ledger_purgeable_nonvolatile);
+    record[@"purgeableNonvolatileCompressed"] = ToMB(info.ledger_purgeable_novolatile_compressed);
+    record[@"graphics"] = ToMB(info.ledger_tag_graphics_footprint);
+    record[@"graphicsCompressed"] = ToMB(info.ledger_tag_graphics_footprint_compressed);
+  }
+  if (split.metal_allocated >= 0) {
+    record[@"metalAllocated"] = ToMB(split.metal_allocated);
+  }
+  return record;
 }
 
 // Written by the presenting thread (frames) and the stats queue (everything
@@ -228,6 +269,11 @@ constexpr size_t kMaxLimits = 4;
 LimitSeconds g_limit_seconds[kMaxLimits];
 size_t g_limit_count = 0;
 uint64_t g_peak_footprint = 0;
+// Taken at the highest footprint sampled, and that footprint in bytes.
+FootprintSplit g_peak_split;
+uint64_t g_peak_split_footprint = 0;
+// The split's footprint in the last checkpoint written.
+uint64_t g_checkpoint_split_footprint = 0;
 uint64_t g_min_available = UINT64_MAX;
 uint32_t g_memory_warnings = 0;
 dispatch_source_t g_timer = nullptr;
@@ -489,6 +535,9 @@ NSMutableDictionary* RecordLocked(NSString* end) {
     record[@"minAvailableMB"] = @(g_min_available >> 20);
   }
   record[@"memoryWarnings"] = @(g_memory_warnings);
+  if (g_peak_split_footprint) {
+    record[@"peakSplitMB"] = SplitRecord(g_peak_split);
+  }
   AddWindowsLocked(record);
   record[@"end"] = end;
   // The day it was played: the day it ended, or for a checkpoint (a session
@@ -507,7 +556,34 @@ void WriteCheckpointLocked() {
     }
     NSData* json = [NSJSONSerialization dataWithJSONObject:record options:0 error:nil];
     [json writeToFile:CheckpointPath() atomically:YES];
+    g_checkpoint_split_footprint = g_peak_split_footprint;
   }
+}
+
+// How much the footprint grows past the last checkpoint's before another is
+// written, so that a session killed for memory reports what it was made of
+// near the limit.
+constexpr uint64_t kCheckpointFootprintGrowth = uint64_t(64) << 20;
+
+// Keeps what a new highest footprint is made of; true once it has grown enough
+// for a checkpoint.
+bool NoteFootprintLocked(const Footprint& footprint, uint64_t now) {
+  g_peak_footprint = std::max(g_peak_footprint, footprint.current);
+  if (!g_peak_split_footprint) {
+    // The first sample is what later growth is measured from.
+    g_checkpoint_split_footprint = footprint.current;
+  }
+  if (footprint.current <= g_peak_split_footprint) {
+    return false;
+  }
+  // Held for the process's life, as the emulator does.
+  static id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+  g_peak_split_footprint = footprint.current;
+  g_peak_split.at_s = TicksToSeconds(now - g_begin_ticks);
+  g_peak_split.info = footprint.info;
+  g_peak_split.ledgers = footprint.ledgers;
+  g_peak_split.metal_allocated = device ? static_cast<int64_t>(device.currentAllocatedSize) : -1;
+  return footprint.current >= g_checkpoint_split_footprint + kCheckpointFootprintGrowth;
 }
 
 // Adds the time since the last sample to the state it ends in.
@@ -549,7 +625,7 @@ void SampleLocked(bool checkpoint) {
   }
   g_limit_seconds[limit_index].seconds += seconds;
   const Footprint footprint = ReadFootprint();
-  g_peak_footprint = std::max(g_peak_footprint, footprint.current);
+  const bool footprint_grown = NoteFootprintLocked(footprint, now);
   // Once this session has set the process's peak, the kernel's figure also
   // covers spikes between samples.
   if (footprint.lifetime_peak > g_begin_lifetime_peak) {
@@ -561,6 +637,8 @@ void SampleLocked(bool checkpoint) {
   const double elapsed = TicksToSeconds(now - g_begin_ticks);
   if (checkpoint && elapsed >= g_next_checkpoint_seconds) {
     g_next_checkpoint_seconds = elapsed + kCheckpointSeconds;
+    WriteCheckpointLocked();
+  } else if (checkpoint && footprint_grown) {
     WriteCheckpointLocked();
   }
 }
@@ -623,6 +701,9 @@ void xe_ios_session_stats_begin(void) {
     g_uncapped_seconds = 0;
     g_limit_count = 0;
     g_peak_footprint = 0;
+    g_peak_split = {};
+    g_peak_split_footprint = 0;
+    g_checkpoint_split_footprint = 0;
     g_min_available = UINT64_MAX;
     g_memory_warnings = 0;
     g_window_begin_frames = 0;
@@ -644,7 +725,8 @@ void xe_ios_session_stats_begin(void) {
       SampleLocked(true);
     });
     dispatch_resume(g_timer);
-    // The pressure events behind UIKit's memory warnings.
+    // The system-wide pressure levels behind UIKit's memory warnings. A game
+    // near its own limit on a calm system is covered by the 64 MB rule.
     g_memory_source =
         dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
                                DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
@@ -652,6 +734,9 @@ void xe_ios_session_stats_begin(void) {
     dispatch_source_set_event_handler(g_memory_source, ^{
       ++g_memory_warnings;
       xe_ios_fault_record_note_event(XeIOSEventMemoryWarning);
+      // The process may be killed next.
+      NoteFootprintLocked(ReadFootprint(), mach_absolute_time());
+      WriteCheckpointLocked();
     });
     dispatch_resume(g_memory_source);
 
