@@ -3020,6 +3020,13 @@ bool MetalRenderTargetCache::ResolveWithInfo(
     end_tile_pass("error");
     return false;
   }
+  // A resolve of no pixels copies and clears nothing (its destination extent
+  // isn't even meaningful), so it leaves the open pass, the transfers queued
+  // for it and the deferred clears as they are.
+  if (!resolve_info.coordinate_info.width_div_8 || !resolve_info.height_div_8) {
+    last_resolve_kept_pass_ = tile_pass_open;
+    return true;
+  }
 
   // Resolving reads the render targets, so anything still queued for a draw
   // pass has to have been applied to them first.
@@ -3063,12 +3070,6 @@ bool MetalRenderTargetCache::ResolveWithInfo(
       MaterializeStripMergeTwinsInResolve(span_base, span_row_length, span_rows,
                                           span_pitch);
     }
-  }
-
-  // Nothing to do.
-  if (!resolve_info.coordinate_info.width_div_8 || !resolve_info.height_div_8) {
-    end_tile_pass("empty");
-    return true;
   }
 
   if (resolve_info.copy_dest_extent_length &&
