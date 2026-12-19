@@ -388,20 +388,7 @@ jobs:
         if: steps.cache-slang.outputs.cache-hit != 'true'
         run: ./xenia-build.py slang
 
-      - name: Fetch submodules and data
-        shell: bash
-        run: |
-          set -euo pipefail
-          # DirectXShaderCompiler and mesa are only used by the Windows D3D12
-          # backend.
-          git submodule update --init --depth=1 -j"$(sysctl -n hw.ncpu)" \
-            $(grep -oE 'path = .+' .gitmodules | sed 's/path = //' \
-              | grep -Ev '^(third_party/DirectXShaderCompiler|third_party/mesa)$')
-          # wxWidgets has nested submodules that the macOS configure reads.
-          git submodule update --init --recursive --depth=1 \
-            -j"$(sysctl -n hw.ncpu)" third_party/wxWidgets
-          # game-patches and the compatibility data baked into the app.
-          ./xenia-build.py fetchdata
+      - uses: ./.github/actions/apple-dependencies
 
       # Compiled objects and ThinLTO code from the last run on this branch, so a
       # release rebuilds only what changed. Both are keyed by content, never by time.
@@ -609,16 +596,7 @@ jobs:
         if: steps.cache-slang.outputs.cache-hit != 'true'
         run: ./xenia-build.py slang
 
-      - name: Fetch submodules and data
-        shell: bash
-        run: |
-          set -euo pipefail
-          git submodule update --init --depth=1 -j"$(sysctl -n hw.ncpu)" \
-            $(grep -oE 'path = .+' .gitmodules | sed 's/path = //' \
-              | grep -Ev '^(third_party/DirectXShaderCompiler|third_party/mesa)$')
-          git submodule update --init --recursive --depth=1 \
-            -j"$(sysctl -n hw.ncpu)" third_party/wxWidgets
-          ./xenia-build.py fetchdata
+      - uses: ./.github/actions/apple-dependencies
 
       # Compiled objects and ThinLTO code from the last run on this branch, so a
       # release rebuilds only what changed. Both are keyed by content, never by time.
