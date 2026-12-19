@@ -1052,18 +1052,16 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   if (!window_offset_tiles) {
     strip_height_used = height_used;
   }
-  if (!strip_merge_active_ && draw_extent_estimator_.is_last_max_y_certain()) {
-    last_update_height_used_ = height_used;
-  }
 
   // Strip merge (strip_merge.h): render targets at the strip surface own the
   // first strip's rows, holding each strip in a band of their own.
-  bool strip_merged = false;
+  bool strip_merged = false, strip_banded = false;
   if (strip_merge_ && !interlock_barrier_only &&
       (strip_merge_active_ || strip_merge_->learning()) &&
       strip_merge_->IsBanded(pitch_tiles_at_32bpp, msaa_samples)) {
     uint32_t band_rows = strip_merge_->layout().band_rows;
     if (strip_merge_active_) {
+      strip_banded = true;
       assert_zero(window_offset_tiles);
       // Also for a render target that can't be strip-merged, so the frame
       // rows it gets drawn don't take the EDRAM of other surfaces.
@@ -1076,6 +1074,12 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     } else if (strip_height_used > band_rows) {
       strip_merge_->Fail("a draw reaching past the strip's rows");
     }
+  }
+  // The strip surface's render targets hold the other strips' rows in bands
+  // below the rows the draw has, but one off it only the first strip draws, in
+  // the rows it has.
+  if (!strip_banded && draw_extent_estimator_.is_last_max_y_certain()) {
+    last_update_height_used_ = height_used;
   }
   if (strip_merge_ && !interlock_barrier_only &&
       strip_merge_->checking_draw_tiles()) {
