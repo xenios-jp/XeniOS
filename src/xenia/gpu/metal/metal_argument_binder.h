@@ -173,13 +173,21 @@ class MetalArgumentBinder {
   uint32_t gather_cache_fetch_mask_ = 0;
   std::array<uint32_t, xenos::kTextureFetchConstantCount * 6>
       gather_cache_fetch_words_{};
+  // The generations of their texture bindings at the gather.
+  std::array<uint64_t, xenos::kTextureFetchConstantCount>
+      gather_cache_binding_generations_{};
 
   // Copies size bytes into a fresh transient slice, zero filling when there is
   // nothing to copy so the slot still points at readable memory.
   bool Upload(const void* data, uint32_t size, Slice& slice_out);
   bool Upload(const ConstantBlock& block, Slice& slice_out);
-  // Appends a stage's textures and samplers to the heap entries.
-  bool GatherStage(const SpirvShader* shader, StageRange& range_out);
+  // Gathers the textures and samplers of a stage's bindings of the fetch
+  // constants in fetch_mask into its heap entries, appended first if append.
+  bool GatherStage(const SpirvShader* shader, StageRange& range,
+                   uint32_t fetch_mask, bool append);
+  // Takes the gathered fetch constants' current words and binding generations,
+  // returning the mask of those that changed.
+  uint32_t UpdateGatheredFetchConstants();
 
   MetalCommandProcessor& command_processor_;
 
@@ -199,13 +207,15 @@ class MetalArgumentBinder {
   uint64_t declared_epoch_ = 0;
   bool declared_valid_ = false;
   bool declared_shared_memory_write_ = false;
-  // Set whenever resident_textures_ is rebuilt.
+  // Set whenever resident_textures_ changes.
   bool resident_textures_changed_ = true;
 
-  // Rebuilt per draw. Members rather than locals to keep the allocations.
+  // The gathered stages' descriptors and the textures they reference, kept
+  // with the gather cache and patched in place for the bindings that change.
   std::vector<DescriptorEntry> texture_heap_entries_;
   std::vector<DescriptorEntry> sampler_heap_entries_;
   std::vector<MTL::Texture*> resident_textures_;
+  // Scratch for the stage index upload, a member to keep the allocation.
   std::vector<uint32_t> stage_indices_;
 };
 

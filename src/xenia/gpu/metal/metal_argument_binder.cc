@@ -102,16 +102,33 @@ bool MetalArgumentBinder::Upload(const ConstantBlock& block, Slice& slice_out) {
 }
 
 bool MetalArgumentBinder::GatherStage(const SpirvShader* shader,
-                                      StageRange& range_out) {
-  range_out.texture_start = uint32_t(texture_heap_entries_.size());
-  range_out.sampler_start = uint32_t(sampler_heap_entries_.size());
+                                      StageRange& range, uint32_t fetch_mask,
+                                      bool append) {
+  if (append) {
+    range.texture_start = uint32_t(texture_heap_entries_.size());
+    range.sampler_start = uint32_t(sampler_heap_entries_.size());
+    range.texture_count =
+        shader ? uint32_t(shader->GetTextureBindingsAfterTranslation().size())
+               : 0;
+    range.sampler_count =
+        shader ? uint32_t(shader->GetSamplerBindingsAfterTranslation().size())
+               : 0;
+    texture_heap_entries_.resize(range.texture_start + range.texture_count);
+    resident_textures_.resize(range.texture_start + range.texture_count);
+    sampler_heap_entries_.resize(range.sampler_start + range.sampler_count);
+  }
   if (!shader) {
     return true;
   }
 
   MetalTextureCache* texture_cache = command_processor_.texture_cache();
+  uint32_t index = range.texture_start;
   for (const SpirvShader::TextureBinding& binding :
        shader->GetTextureBindingsAfterTranslation()) {
+    const uint32_t entry_index = index++;
+    if (!(fetch_mask & (UINT32_C(1) << binding.fetch_constant))) {
+      continue;
+    }
     MTL::Texture* texture = texture_cache->GetTextureForBinding(
         binding.fetch_constant, binding.dimension, binding.is_signed != 0,
         /*cube_as_array=*/true);
@@ -146,16 +163,21 @@ bool MetalArgumentBinder::GatherStage(const SpirvShader* shader,
              uint32_t(binding.fetch_constant));
       return false;
     }
-    DescriptorEntry entry = {};
-    entry.texture_view_id = GetResourceId(texture);
-    texture_heap_entries_.push_back(entry);
-    resident_textures_.push_back(texture);
+    if (texture != resident_textures_[entry_index]) {
+      texture_heap_entries_[entry_index].texture_view_id =
+          GetResourceId(texture);
+      resident_textures_[entry_index] = texture;
+      resident_textures_changed_ = true;
+    }
   }
-  range_out.texture_count =
-      uint32_t(texture_heap_entries_.size()) - range_out.texture_start;
 
+  index = range.sampler_start;
   for (const SpirvShader::SamplerBinding& binding :
        shader->GetSamplerBindingsAfterTranslation()) {
+    const uint32_t entry_index = index++;
+    if (!(fetch_mask & (UINT32_C(1) << binding.fetch_constant))) {
+      continue;
+    }
     MTL::SamplerState* sampler = texture_cache->GetOrCreateSampler(
         texture_cache->GetSamplerParameters(binding));
     if (!sampler) {
@@ -166,13 +188,32 @@ bool MetalArgumentBinder::GatherStage(const SpirvShader* shader,
              uint32_t(binding.fetch_constant));
       return false;
     }
-    DescriptorEntry entry = {};
-    entry.gpu_va = GetResourceId(sampler);
-    sampler_heap_entries_.push_back(entry);
+    sampler_heap_entries_[entry_index].gpu_va = GetResourceId(sampler);
   }
-  range_out.sampler_count =
-      uint32_t(sampler_heap_entries_.size()) - range_out.sampler_start;
   return true;
+}
+
+uint32_t MetalArgumentBinder::UpdateGatheredFetchConstants() {
+  MetalTextureCache* texture_cache = command_processor_.texture_cache();
+  const uint32_t* fetch_words = texture_cache->texture_fetch_constant_words();
+  uint32_t changed_mask = 0;
+  uint32_t fetch_mask = gather_cache_fetch_mask_;
+  uint32_t fetch_index;
+  while (xe::bit_scan_forward(fetch_mask, &fetch_index)) {
+    fetch_mask = xe::clear_lowest_bit(fetch_mask);
+    uint32_t* gathered_words =
+        gather_cache_fetch_words_.data() + fetch_index * 6;
+    uint64_t generation = texture_cache->binding_generation(fetch_index);
+    if (std::memcmp(fetch_words + fetch_index * 6, gathered_words,
+                    6 * sizeof(uint32_t)) ||
+        gather_cache_binding_generations_[fetch_index] != generation) {
+      std::memcpy(gathered_words, fetch_words + fetch_index * 6,
+                  6 * sizeof(uint32_t));
+      gather_cache_binding_generations_[fetch_index] = generation;
+      changed_mask |= UINT32_C(1) << fetch_index;
+    }
+  }
+  return changed_mask;
 }
 
 bool MetalArgumentBinder::Bind(MTL::RenderCommandEncoder* encoder,
@@ -203,29 +244,24 @@ bool MetalArgumentBinder::Bind(MTL::RenderCommandEncoder* encoder,
       pixel_shader,
       texture_cache->binding_state_generation(),
   };
-  // The generation doesn't change for changes of the fetch constant words, so
-  // the words the shaders use are compared here.
-  const uint32_t* fetch_words = texture_cache->texture_fetch_constant_words();
-  auto gathered_fetch_words_equal = [&]() {
-    uint32_t fetch_mask = gather_cache_fetch_mask_;
-    uint32_t fetch_index;
-    while (xe::bit_scan_forward(fetch_mask, &fetch_index)) {
-      fetch_mask = xe::clear_lowest_bit(fetch_mask);
-      if (std::memcmp(fetch_words + fetch_index * 6,
-                      gather_cache_fetch_words_.data() + fetch_index * 6,
-                      6 * sizeof(uint32_t))) {
-        return false;
-      }
-    }
-    return true;
-  };
-  // Textures the effects have the title read instead change without either.
+  // Textures the effects have the title read instead change without the
+  // generation.
   MetalFrameEffects* const effects = command_processor_.frame_effects();
   const uint32_t replaced = effects ? effects->replace_generation() : 0;
   if (gather_cache_valid_ && gather_key == gather_cache_key_ &&
-      replaced == gather_cache_replaced_ && gathered_fetch_words_equal()) {
+      replaced == gather_cache_replaced_) {
     std::copy(gather_cache_ranges_.begin(), gather_cache_ranges_.end(),
               stage_ranges);
+    // Only the bindings of the fetch constants whose words or texture binding
+    // changed since the gather are gathered again.
+    const uint32_t changed_mask = UpdateGatheredFetchConstants();
+    for (uint32_t stage = 0; changed_mask && stage < kStageCount; ++stage) {
+      if (!GatherStage(stage_shaders[stage], stage_ranges[stage], changed_mask,
+                       /*append=*/false)) {
+        gather_cache_valid_ = false;
+        return false;
+      }
+    }
   } else {
     gather_cache_valid_ = false;
     texture_heap_entries_.clear();
@@ -233,7 +269,8 @@ bool MetalArgumentBinder::Bind(MTL::RenderCommandEncoder* encoder,
     resident_textures_.clear();
     resident_textures_changed_ = true;
     for (uint32_t stage = 0; stage < kStageCount; ++stage) {
-      if (!GatherStage(stage_shaders[stage], stage_ranges[stage])) {
+      if (!GatherStage(stage_shaders[stage], stage_ranges[stage], UINT32_MAX,
+                       /*append=*/true)) {
         return false;
       }
     }
@@ -256,12 +293,7 @@ bool MetalArgumentBinder::Bind(MTL::RenderCommandEncoder* encoder,
       }
     }
     gather_cache_fetch_mask_ = fetch_mask;
-    uint32_t fetch_index;
-    while (xe::bit_scan_forward(fetch_mask, &fetch_index)) {
-      fetch_mask = xe::clear_lowest_bit(fetch_mask);
-      std::memcpy(gather_cache_fetch_words_.data() + fetch_index * 6,
-                  fetch_words + fetch_index * 6, 6 * sizeof(uint32_t));
-    }
+    UpdateGatheredFetchConstants();
     gather_cache_valid_ = true;
   }
 

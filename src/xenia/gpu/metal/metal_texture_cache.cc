@@ -1658,6 +1658,14 @@ void MetalTextureCache::LoadPassSplittingTexturesBeforePass() {
   loading_pass_splitting_textures_ = true;
   LoadTexturesData(outdated, outdated_count);
   loading_pass_splitting_textures_ = false;
+  // The gather marks the textures it returns as used and clears
+  // loaded_before_pass_unused_. The argument binder gathers every binding at
+  // least once per submission (ResetUploadCaches at each commit), then only
+  // changed ones; a texture loaded here that stays bound must be seen in this
+  // pass, so the next draw gathers every binding.
+  if (outdated_count) {
+    OnGatherInputsChanged();
+  }
 }
 
 void MetalTextureCache::CommitLoadsAhead() {
@@ -3405,7 +3413,12 @@ void MetalTextureCache::UpdateTextureBindingsImpl(
   // The textures, validity, dimension, swizzle or sign classes of these
   // bindings, everything GetTextureForBinding reads from them, changed, or the
   // bindings were reset (also before textures are destroyed).
-  OnGatherInputsChanged();
+  ++binding_update_count_;
+  uint32_t index;
+  while (xe::bit_scan_forward(fetch_constant_mask, &index)) {
+    fetch_constant_mask = xe::clear_lowest_bit(fetch_constant_mask);
+    binding_generations_[index] = binding_update_count_;
+  }
 }
 
 void MetalTextureCache::Load3DAs2DViews(const SpirvShader& vertex_shader,
