@@ -4532,7 +4532,7 @@ bool MetalRenderTargetCache::IsStoreDead(MTL::Texture* texture) const {
 
 void MetalRenderTargetCache::FinalizeRenderPassStoreActions(
     MTL::RenderCommandEncoder* encoder,
-    MTL::RenderPassDescriptor* pass_descriptor) {
+    MTL::RenderPassDescriptor* pass_descriptor, bool depth_stand_in) {
   if (!encoder || !pass_descriptor) {
     dead_store_render_targets_.clear();
     taken_over_render_targets_.clear();
@@ -4572,7 +4572,10 @@ void MetalRenderTargetCache::FinalizeRenderPassStoreActions(
     return true;
   };
   const RenderPassTextures textures = GetRenderPassTextures(pass_descriptor);
-  if (textures.depth) {
+  // The descriptor was restored after encoder creation. The memoryless
+  // stand-ins were bound with fixed DontCare actions, so neither their
+  // stores nor the real depth and stencil targets can be changed here.
+  if (textures.depth && !depth_stand_in) {
     auto* depth_attachment = pass_descriptor->depthAttachment();
     count_load(depth_attachment->loadAction());
     MTL::StoreAction resolved_store = depth_attachment->storeAction();
@@ -4583,7 +4586,7 @@ void MetalRenderTargetCache::FinalizeRenderPassStoreActions(
     }
     count_store(resolved_store);
   }
-  if (textures.stencil) {
+  if (textures.stencil && !depth_stand_in) {
     auto* stencil_attachment = pass_descriptor->stencilAttachment();
     count_load(stencil_attachment->loadAction());
     MTL::StoreAction resolved_store = stencil_attachment->storeAction();

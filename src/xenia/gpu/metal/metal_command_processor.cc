@@ -1898,7 +1898,8 @@ void MetalCommandProcessor::ShutdownContext() {
   if (current_render_encoder_) {
     if (render_target_cache_) {
       render_target_cache_->FinalizeRenderPassStoreActions(
-          current_render_encoder_, current_render_pass_descriptor_);
+          current_render_encoder_, current_render_pass_descriptor_,
+          current_render_pass_depth_stand_in_);
     }
     current_render_encoder_->endEncoding();
     // Don't release yet - wait until command buffer completes
@@ -5444,7 +5445,8 @@ void MetalCommandProcessor::EndRenderEncoder() {
     render_target_cache_->PerformPostPassResolveClearsInPass(
         current_render_encoder_, current_render_pass_descriptor_);
     render_target_cache_->FinalizeRenderPassStoreActions(
-        current_render_encoder_, current_render_pass_descriptor_);
+        current_render_encoder_, current_render_pass_descriptor_,
+        current_render_pass_depth_stand_in_);
   }
   current_render_encoder_->endEncoding();
   if (render_encoder_has_zpd_visibility_ &&

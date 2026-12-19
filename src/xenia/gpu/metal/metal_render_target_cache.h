@@ -455,7 +455,7 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // resolve is about to clear whole without reading, Store for the rest.
   void FinalizeRenderPassStoreActions(
       MTL::RenderCommandEncoder* encoder,
-      MTL::RenderPassDescriptor* pass_descriptor);
+      MTL::RenderPassDescriptor* pass_descriptor, bool depth_stand_in);
   // Whether FinalizeRenderPassStoreActions will discard what the open pass
   // left in texture, where the descriptor leaves its store action undecided.
   bool IsStoreDead(MTL::Texture* texture) const;
