@@ -30,6 +30,11 @@ MetalSharedMemory::MetalSharedMemory(MetalCommandProcessor& command_processor,
 
 MetalSharedMemory::~MetalSharedMemory() { Shutdown(); }
 
+void MetalSharedMemory::OnGuestMemoryRead(uint32_t start,
+                                          uint32_t length) const {
+  command_processor_.resolve_writes().Read(start, length);
+}
+
 bool MetalSharedMemory::Initialize() {
   // Try to alias guest memory on unified-memory devices and fall back to a
   // dedicated shared buffer when not supported.
@@ -55,7 +60,8 @@ bool MetalSharedMemory::Initialize() {
 
   const MTL::ResourceOptions buffer_options =
       MTL::ResourceStorageModeShared | MTL::ResourceHazardTrackingModeUntracked;
-  hazards_ = std::make_unique<MetalBufferHazards>(device, kBufferSize);
+  hazards_ = std::make_unique<MetalBufferHazards>(
+      device, kBufferSize, command_processor_.resolve_writes());
 
   if (cvars::shared_memory_zero_copy) {
     size_t system_page_size = xe::memory::page_size();

@@ -8,6 +8,7 @@
  */
 
 #include "xenia/gpu/metal/metal_buffer_hazards.h"
+#include "xenia/gpu/metal/deferred_resolve.h"
 
 #include <algorithm>
 
@@ -146,6 +147,9 @@ bool MetalBufferHazards::Encoder::Access(uint32_t start, uint32_t length,
                                          bool write, bool coarse_read) {
   assert_not_null(hazards_);
   MetalBufferHazards& hazards = *hazards_;
+  if (!write) {
+    hazards.resolve_writes_.Read(start, length);
+  }
   if (!length || start >= hazards.buffer_size_) {
     return false;
   }
@@ -262,8 +266,11 @@ void MetalBufferHazards::Encoder::assert_ended() const {
 }
 
 MetalBufferHazards::MetalBufferHazards(MTL::Device* device,
-                                       uint32_t buffer_size)
-    : device_(device), buffer_size_(buffer_size) {
+                                       uint32_t buffer_size,
+                                       DeferredResolveWrites& resolve_writes)
+    : device_(device),
+      buffer_size_(buffer_size),
+      resolve_writes_(resolve_writes) {
   uint32_t block_count =
       uint32_t((uint64_t(buffer_size) + (UINT32_C(1) << kBlockSizeLog2) - 1) >>
                kBlockSizeLog2);

@@ -37,6 +37,7 @@
 #include "xenia/base/string_buffer.h"
 #include "xenia/gpu/command_processor.h"
 #include "xenia/gpu/draw_util.h"
+#include "xenia/gpu/metal/deferred_resolve.h"
 #include "xenia/gpu/metal/metal_argument_binder.h"
 #include "xenia/gpu/metal/metal_buffer_hazards.h"
 #include "xenia/gpu/metal/metal_encode_queue.h"
@@ -135,6 +136,10 @@ class MetalCommandProcessor : public CommandProcessor,
     if (encode_queue_) {
       encode_queue_->Drain();
     }
+  }
+  DeferredResolveWrites& resolve_writes() { return resolve_writes_; }
+  bool MayDeferResolve(MTL::CommandBuffer* cmd) const {
+    return cmd && cmd == current_command_buffer_ && ResolveReadWatchActive();
   }
   bool HasActiveRenderEncoder() const {
     return current_render_encoder_ != nullptr;
@@ -876,6 +881,7 @@ class MetalCommandProcessor : public CommandProcessor,
   mutable std::vector<MTL::Texture*> render_encoder_texture_roots_;
 
   // Shared memory for Xbox 360 memory access
+  DeferredResolveWrites resolve_writes_;
   std::unique_ptr<MetalSharedMemory> shared_memory_;
   std::unique_ptr<MetalPrimitiveProcessor> primitive_processor_;
   bool frame_open_ = false;

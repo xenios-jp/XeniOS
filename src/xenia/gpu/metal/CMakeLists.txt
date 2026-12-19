@@ -1,6 +1,7 @@
 add_library(xenia-gpu-metal STATIC
   metal_argument_binder.cc
   metal_argument_binder.h
+  deferred_resolve.h
   metal_buffer_hazards.cc
   metal_buffer_hazards.h
   metal_command_processor.cc

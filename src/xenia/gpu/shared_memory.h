@@ -81,6 +81,9 @@ class SharedMemory {
   // ensures the host GPU memory backing the range are resident. Returns true if
   // the range has been fully updated and is usable.
   bool RequestRange(uint32_t start, uint32_t length);
+  // Prepare residency like RequestRange, without consuming previous GPU
+  // output. Only for destinations that do not read the old contents.
+  bool RequestRangeForWrite(uint32_t start, uint32_t length);
   // For vertex and index data the GPU reads straight from the buffer, with
   // nothing derived from it cached. When the buffer is the guest memory itself
   // there is nothing to upload for such a range, so it doesn't need valid
@@ -195,6 +198,9 @@ class SharedMemory {
  protected:
   // Set by an implementation whose buffer aliases the guest memory.
   bool buffer_is_guest_memory_ = false;
+  // Backends that can omit a redundant GPU store must keep it if its
+  // output is requested before the overwrite.
+  virtual void OnGuestMemoryRead(uint32_t start, uint32_t length) const {}
   // Set by an implementation that records uploads in a trace. Whether a trace
   // is open is only asked where a request would otherwise be skipped.
   virtual bool IsTraceOpen() const { return false; }

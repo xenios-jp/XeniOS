@@ -81,6 +81,9 @@ union EdramDumpShaderKey {
     // Addresses wrap at kEdramTileCountMax rather than kEdramTileCount. Only
     // the dump to the EDRAM buffer wraps, not a direct resolve.
     uint32_t extended_edram : 1;
+    // Metal direct resolve. Bit 23 in the texture height word protects only
+    // the tiled guest stores, never writes to refreshed textures.
+    uint32_t conditional_guest_store : 1;
   };
 
   EdramDumpShaderKey() : key(0) { static_assert_size(*this, sizeof(key)); }

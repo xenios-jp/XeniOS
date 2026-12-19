@@ -21,6 +21,8 @@ namespace xe {
 namespace gpu {
 namespace metal {
 
+class DeferredResolveWrites;
+
 // Orders the GPU accesses to a buffer created without Metal hazard tracking.
 // Metal tracks a whole buffer as one resource, so with tracking, any encoder
 // writing any part of it waits for every earlier encoder accessing any other
@@ -110,7 +112,8 @@ class MetalBufferHazards {
     std::vector<MTL::Fence*> waited_fences_;
   };
 
-  MetalBufferHazards(MTL::Device* device, uint32_t buffer_size);
+  MetalBufferHazards(MTL::Device* device, uint32_t buffer_size,
+                     DeferredResolveWrites& resolve_writes);
   ~MetalBufferHazards();
   MetalBufferHazards(const MetalBufferHazards&) = delete;
   MetalBufferHazards& operator=(const MetalBufferHazards&) = delete;
@@ -161,6 +164,7 @@ class MetalBufferHazards {
 
   MTL::Device* device_;
   uint32_t buffer_size_;
+  DeferredResolveWrites& resolve_writes_;
   std::vector<std::unique_ptr<Group>> groups_;
   // Group lookup for the command buffer the last encoder used.
   Group* last_group_ = nullptr;

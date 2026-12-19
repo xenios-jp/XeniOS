@@ -11,6 +11,7 @@
 
 #include <array>
 #include <initializer_list>
+#include <optional>
 #include <vector>
 
 #include "third_party/glslang/SPIRV/GLSL.std.450.h"
@@ -1410,6 +1411,13 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
       if_run_inside.makeEndIf();
     }
 
+    std::optional<SpirvBuilder::IfBuilder> store_guest;
+    if (key.conditional_guest_store) {
+      spv::Id height =
+          load_push_constant(kEdramDumpShaderPushConstantResolveTextureHeight);
+      store_guest.emplace(equals(bitwise_and(height, 0x800000u), 0u),
+                          spv::SelectionControlDontFlattenMask, builder);
+    }
     // XeResolveDestPixelAddress for the start of the run, then
     // XeResolveLocalXAddressXor to step to the second block - within a run,
     // consecutive pixels are consecutive in both layouts, but in the tiled one
@@ -1598,6 +1606,9 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
       builder.createStore(
           block_value, builder.createAccessChain(spv::StorageClassUniform,
                                                  dest_buffer, id_vector_temp));
+    }
+    if (store_guest) {
+      store_guest->makeEndIf();
     }
     if_write.makeEndIf();
   }

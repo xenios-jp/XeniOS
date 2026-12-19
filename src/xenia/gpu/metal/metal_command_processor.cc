@@ -456,6 +456,7 @@ MetalCommandProcessor::SpirvArgumentBufferPage::~SpirvArgumentBufferPage() {
 
 void MetalCommandProcessor::TracePlaybackWillWriteMemory(uint32_t base_ptr,
                                                          uint32_t length) {
+  resolve_writes_.Read(base_ptr, length);
   if (!shared_memory_ || !shared_memory_->is_zero_copy() || !length) {
     return;
   }
@@ -1657,6 +1658,7 @@ bool MetalCommandProcessor::AdaptiveResolveSubmitsEarly(uint64_t resolve_key) {
 }
 
 void MetalCommandProcessor::OnResolveGuestSync() {
+  resolve_writes_.Reset();
   constexpr size_t kMaxGuestSyncPasses = 64;
   if (current_render_encoder_ &&
       guest_sync_pass_draws_.size() < kMaxGuestSyncPasses &&
@@ -1737,6 +1739,7 @@ void MetalCommandProcessor::ResolveReadCallbackThunk(
     void* context, uint32_t physical_address, uint32_t length,
     Memory::PhysicalAccess access) {
   auto command_processor = static_cast<MetalCommandProcessor*>(context);
+  command_processor->resolve_writes_.GuestAccess();
   // A read that arrives before its resolve's submission asks for the
   // submission (ResolveOwnerStateAt).
   if (access == Memory::PhysicalAccess::kRead) {
@@ -1846,6 +1849,7 @@ uint64_t MetalCommandProcessor::UnfinishedGpuWriteSubmission(uint32_t address,
 
 void MetalCommandProcessor::AwaitGpuWritesTo(uint32_t physical_address,
                                              uint32_t length) {
+  resolve_writes_.Read(physical_address, length);
   uint64_t submission = UnfinishedGpuWriteSubmission(physical_address, length);
   if (!submission) {
     return;
@@ -1880,6 +1884,7 @@ void MetalCommandProcessor::WaitForPendingCompletionHandlers() {
 }
 
 void MetalCommandProcessor::ShutdownContext() {
+  resolve_writes_.Reset();
   DrainEncodeQueue();
   scene_upscale_.DropFrameEffects();
 #if XE_PLATFORM_IOS
@@ -1919,6 +1924,7 @@ void MetalCommandProcessor::ShutdownContext() {
     }
     CommitTessPrepAhead();
     ScheduleSpirvArgumentBufferRelease(current_command_buffer_);
+    resolve_writes_.Reset();
     current_command_buffer_->commit();
     if (wait_shared_event_) {
       // Bounded so a GPU that has stopped (in the background) can't hold up
@@ -2143,6 +2149,7 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   // After the frame's last pass and effects, so they're the frame's.
   UpdateSwapObserver();
 #endif
+  resolve_writes_.Reset();
   NoteResolveFrame();
   EndMemexportWatchFrame();
 
@@ -4759,6 +4766,7 @@ bool MetalCommandProcessor::IssueCopy() {
     if (ResolveReadWatchActive() &&
         IsResolveDestinationResident(written_address, written_length)) {
       NoteResolveForReadback(written_address, written_length, false);
+      resolve_writes_.Watch(written_address, written_length);
       NoteWatchedGpuWrite(written_address, written_length);
       // A destination read recently is submitted only once a read really
       // arrives before its submission (SubmitWantedResolve).
@@ -6147,6 +6155,7 @@ void MetalCommandProcessor::EndCommandBuffer(CommandBufferKind next_kind) {
                                                    std::memory_order_release);
           });
     }
+    resolve_writes_.Reset();
     current_command_buffer_->commit();
     current_command_buffer_->release();
     current_command_buffer_ = nullptr;

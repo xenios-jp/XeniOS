@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include "xenia/gpu/metal/deferred_resolve.h"
 #include "xenia/gpu/metal/metal_render_target_cache.h"
 
 #include <algorithm>
@@ -2859,6 +2860,13 @@ bool MetalRenderTargetCache::TryResolveDirectly(
         dest_coordinates.pitch_aligned_div_32 << 5,
         xenos::Endian(dest_info.copy_dest_endian), is_depth, refresh_target);
   }
+  // Only single, complete guest writes may become discardable. Texture
+  // refreshes remain unconditional even when the guest store is skipped.
+  if (command_processor_.MayDeferResolve(command_buffer) &&
+      !dest_info.copy_dest_array && !refresh_target.shared_count &&
+      !refresh_target.HasPartial()) {
+    command_processor_.resolve_writes().Begin(command_buffer);
+  }
   std::array<MTL::Texture*,
              MetalTextureCache::ResolveTextureRefreshTarget::kMaxAliases + 1>
       refresh_views{};
@@ -2994,8 +3002,8 @@ bool MetalRenderTargetCache::EncodeEdramComputeResolve(
       XELOGE("MetalResolve: missing shared memory buffer");
       return false;
     }
-    if (!shared->RequestRange(resolve_info.copy_dest_extent_start,
-                              resolve_info.copy_dest_extent_length)) {
+    if (!shared->RequestRangeForWrite(resolve_info.copy_dest_extent_start,
+                                      resolve_info.copy_dest_extent_length)) {
       XELOGE(
           "MetalRenderTargetCache::Resolve: RequestRange failed for "
           "0x{:08X} len {}",
@@ -3260,6 +3268,8 @@ bool MetalRenderTargetCache::ResolveWithInfo(
   bool clear_left_to_pass_end = false;
   MetalTextureCache::ResolveTextureRefreshTarget refresh_target;
   const bool dest_rows_alias = resolve_info.CopyDestRowsAlias();
+  auto& writes = command_processor_.resolve_writes();
+  writes.Begin(nullptr);
   const bool resolved_directly = TryResolveDirectly(
       resolve_info, copy_shader, copy_constants, dump_base,
       dump_row_length_used, dump_rows, dump_pitch, resolve_width,
@@ -3278,6 +3288,24 @@ bool MetalRenderTargetCache::ResolveWithInfo(
   auto finish_resolve = [&]() {
     written_address = resolve_info.copy_dest_extent_start;
     written_length = resolve_info.copy_dest_extent_length;
+
+    // Fallback copies can supersede a prior store, but their dispatches
+    // are not themselves discardable. Never infer coverage from byte
+    // extents for array slices, aliased rows or scaled coordinates.
+    const auto& dest = resolve_info.copy_dest_info;
+    const auto& coords = resolve_info.copy_dest_coordinate_info;
+    const bool complete =
+        !draw_resolution_scaled && !dest_rows_alias && !dest.copy_dest_array &&
+        !refresh_target.HasPartial() && !refresh_target.shared_count &&
+        command_processor_.MayDeferResolve(command_buffer);
+    writes.Encoded(
+        complete ? command_buffer : nullptr,
+        {written_address, written_length, resolve_info.copy_dest_base,
+         coords.pitch_aligned_div_32 * 32u, coords.offset_x_div_8 * 8u,
+         coords.offset_y_div_8 * 8u, resolve_width, resolve_height,
+         uint32_t(dest.copy_dest_format), uint32_t(dest.copy_dest_endian),
+         is_depth},
+        resolved_directly);
 
     if (auto* tex_cache = command_processor_.texture_cache()) {
       auto refresh_lock = xe::global_critical_region::AcquireDeferred();

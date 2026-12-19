@@ -432,6 +432,9 @@ void SharedMemory::UnlinkWatchRange(WatchRange* range) {
 
 // todo: optimize, an enormous amount of cpu time (1.34%) is spent here.
 uint64_t SharedMemory::HashGuestRange(uint32_t start, uint32_t length) const {
+  if (buffer_is_guest_memory_) {
+    OnGuestMemoryRead(start, length);
+  }
   if (!length || start >= kBufferSize) {
     return 0;
   }
@@ -441,6 +444,7 @@ uint64_t SharedMemory::HashGuestRange(uint32_t start, uint32_t length) const {
 
 bool SharedMemory::RequestRangeForGpuRead(uint32_t start, uint32_t length) {
   if (buffer_is_guest_memory_ && !IsTraceOpen()) {
+    OnGuestMemoryRead(start, length);
     if (length && (start > kBufferSize || (kBufferSize - start) < length)) {
       return false;
     }
@@ -450,6 +454,13 @@ bool SharedMemory::RequestRangeForGpuRead(uint32_t start, uint32_t length) {
 }
 
 bool SharedMemory::RequestRange(uint32_t start, uint32_t length) {
+  if (buffer_is_guest_memory_) {
+    OnGuestMemoryRead(start, length);
+  }
+  return RequestRangeForWrite(start, length);
+}
+
+bool SharedMemory::RequestRangeForWrite(uint32_t start, uint32_t length) {
   if (!length) {
     // Some texture or buffer is empty, for example - safe to draw in this case.
     return true;

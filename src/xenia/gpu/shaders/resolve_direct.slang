@@ -141,7 +141,7 @@ void XeResolveDirectRefreshWrite4x64(uint2 pixel_index, uint4 packed_01,
   uint texture_height_and_alias_count =
       byte_buffer_align4_load4_xe(xe_resolve_edram, constants_offset + 4u);
   uint texture_height = texture_height_and_alias_count & 0xFFFFu;
-  uint alias_count = (texture_height_and_alias_count >> 16u) & 0xFFu;
+  uint alias_count = (texture_height_and_alias_count >> 16u) & 0x7Fu;
   uint texture_x =
       pixel_index.x + ((texture_height_and_alias_count >> 24u) << 5u);
   uint texture_y = pixel_index.y + (texture_width_and_offset_y >> 16u);
@@ -173,7 +173,7 @@ void XeResolveDirectRefreshWrite4(uint2 pixel_index, uint4 packed) {
   uint texture_height_and_alias_count =
       byte_buffer_align4_load4_xe(xe_resolve_edram, 12u);
   uint texture_height = texture_height_and_alias_count & 0xFFFFu;
-  uint alias_count = (texture_height_and_alias_count >> 16u) & 0xFFu;
+  uint alias_count = (texture_height_and_alias_count >> 16u) & 0x7Fu;
   uint texture_x =
       pixel_index.x + ((texture_height_and_alias_count >> 24u) << 5u);
   uint texture_y = pixel_index.y + (texture_width_and_offset_y >> 16u);
@@ -258,6 +258,7 @@ void XeResolveDirectFinish32bpp(XeResolveInfo resolve_info, uint2 pixel_index,
   }
 #ifdef XE_RESOLVE_DIRECT_REFRESH
   XeResolveDirectRefreshWrite4(pixel_index, packed);
+  if ((byte_buffer_align4_load4_xe(xe_resolve_edram, 12u) & 0x800000u) != 0u) return;
 #endif
   byte_buffer_align16_store16_xe(
       xe_resolve_dest, XeResolveDestPixelAddress(resolve_info, pixel_index, 2u),
@@ -292,6 +293,7 @@ void XeResolveDirectFinish64bpp(XeResolveInfo resolve_info, uint2 pixel_index,
 #ifdef XE_RESOLVE_DIRECT_REFRESH
   XeResolveDirectRefreshWrite4x64(pixel_index, packed_01, packed_23,
                                   refresh_constants_offset);
+  if ((byte_buffer_align4_load4_xe(xe_resolve_edram, refresh_constants_offset + 4u) & 0x800000u) != 0u) return;
 #endif
   uint dest_address = XeResolveDestPixelAddress(resolve_info, pixel_index, 3u);
   byte_buffer_align16_store16_xe(

@@ -25,6 +25,10 @@ entry_bindings_end_inputs_begin_compute_xe
   entry_in_global_thread_id_xe
 entry_inputs_end_code_begin_compute_xe
 {
+#ifndef XE_RESOLVE_DIRECT_REFRESH
+  // Without a refresh this dispatch has no other output.
+  if ((XeResolveFromRTConstant(12u) & 0x800000u) != 0u) return;
+#endif
   XeResolveInfo resolve_info = XeResolveGetInfo(pass_push_consts_xe);
 #if XE_RESOLVE_FROM_RT_BPP == 8
   dont_flatten_xe
@@ -125,6 +129,7 @@ entry_inputs_end_code_begin_compute_xe
   XeResolveFromRTRefreshWrite(pixel_index, 1u, packed.y);
   XeResolveFromRTRefreshWrite(pixel_index, 2u, packed.z);
   XeResolveFromRTRefreshWrite(pixel_index, 3u, packed.w);
+  if ((XeResolveFromRTConstant(12u) & 0x800000u) != 0u) return;
 #endif
   byte_buffer_align16_store16_xe(
       xe_resolve_dest, XeResolveDestPixelAddress(resolve_info, pixel_index, 2u),
@@ -150,6 +155,7 @@ entry_inputs_end_code_begin_compute_xe
   XeResolveFromRTRefreshWrite(pixel_index, 1u, packed_01.zw);
   XeResolveFromRTRefreshWrite(pixel_index, 2u, packed_23.xy);
   XeResolveFromRTRefreshWrite(pixel_index, 3u, packed_23.zw);
+  if ((XeResolveFromRTConstant(12u) & 0x800000u) != 0u) return;
 #endif
   uint dest_address = XeResolveDestPixelAddress(resolve_info, pixel_index, 3u);
   byte_buffer_align16_store16_xe(

@@ -295,7 +295,7 @@ void XeResolveFromRTRefreshWrite(uint2 pixel_index, uint texel_x,
       texture_x < (texture_width_and_offset_y & 0xFFFFu)) {
     XeResolveDirectRefreshWrite(uint2(texture_x, texture_y), value,
                                 (texture_height_and_alias_count >> 16u) &
-                                    0xFFu);
+                                    0x7Fu);
   }
 }
 #endif  // XE_RESOLVE_DIRECT_REFRESH

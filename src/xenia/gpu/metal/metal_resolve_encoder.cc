@@ -8,6 +8,7 @@
  */
 
 #include "xenia/gpu/metal/metal_resolve_encoder.h"
+#include "xenia/gpu/metal/deferred_resolve.h"
 
 #include <algorithm>
 #include <array>
@@ -1177,6 +1178,7 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
     shader_key.resource_format = rt_key.resource_format;
     shader_key.msaa_samples = rt_key.msaa_samples;
     shader_key.direct_resolve = 1;
+    shader_key.conditional_guest_store = true;
     shader_key.direct_resolve_texture = refresh_texture != nullptr;
     shader_key.direct_resolve_texture_aliases = refresh_alias_count;
     shader_key.direct_resolve_cross_depth_color =
@@ -1212,8 +1214,8 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
 
   // The GPU is about to overwrite this range, so any CPU-side data has to be
   // uploaded first, as it is for the resolve copy.
-  if (!shared->RequestRange(resolve_info.copy_dest_extent_start,
-                            resolve_info.copy_dest_extent_length)) {
+  if (!shared->RequestRangeForWrite(resolve_info.copy_dest_extent_start,
+                                    resolve_info.copy_dest_extent_length)) {
     XELOGE(
         "MetalRenderTargetCache::DirectResolveRenderTargets: RequestRange "
         "failed for 0x{:08X} len {}",
@@ -1314,6 +1316,18 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
                         0);
       encoder->setBuffer(dest_buffer, 0, 1);
       encoder->setBuffer(origin_buffer, origin_offset, 2);
+      if (command_processor_.resolve_writes().CanTrack() &&
+          (refresh_texture || full_from_render_target) &&
+          !owns_command_buffer) {
+        auto* words = reinterpret_cast<uint32_t*>(
+            static_cast<uint8_t*>(origin_buffer->contents()) + origin_offset);
+        // Only the specialized multisample conversion has a sample
+        // index word between its origin and its refresh constants.
+        uint32_t height_index =
+            rgb10f_rgba16_average && !full_from_render_target ? 4 : 3;
+        command_processor_.resolve_writes().SetFlag(
+            words + height_index, DeferredResolveWrites::kSkipStore);
+      }
       // The source textures, then the refresh ones.
       uint32_t refresh_first_texture = 1;
       if (full_from_render_target) {
@@ -1441,7 +1455,26 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
       push_constants[kEdramDumpShaderPushConstantResolveDispatchTile] =
           dispatch_tile.packed;
 
-      encoder->setBytes(push_constants, sizeof(push_constants), 0);
+      // One flag can cancel exactly one complete dispatch. Multiple owners
+      // or multiple boundary dispatches take the normal path.
+      MTL::Buffer* late_buffer = nullptr;
+      NS::UInteger late_offset = 0;
+      if (command_processor_.resolve_writes().CanTrack() &&
+          !owns_command_buffer && rectangles.size() == 1 &&
+          dispatch_count == 1 &&
+          command_processor_.AcquireSpirvArgumentBufferSlice(
+              sizeof(push_constants), kInternalComputeSliceAlignment,
+              &late_buffer, &late_offset)) {
+        auto* words = reinterpret_cast<uint32_t*>(
+            static_cast<uint8_t*>(late_buffer->contents()) + late_offset);
+        std::memcpy(words, push_constants, sizeof(push_constants));
+        command_processor_.resolve_writes().SetFlag(
+            words + kEdramDumpShaderPushConstantResolveTextureHeight,
+            DeferredResolveWrites::kSkipStore);
+        encoder->setBuffer(late_buffer, late_offset, 0);
+      } else {
+        encoder->setBytes(push_constants, sizeof(push_constants), 0);
+      }
 
       uint32_t threads_x =
           (dispatch.width_tiles * tile_pixels_x + (pixels_per_thread - 1)) /
@@ -2116,8 +2149,8 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   }
   // The GPU is about to overwrite this range, so any CPU-side data has to be
   // uploaded first. Without zero-copy that is a blit, which ends the pass.
-  if (!shared->RequestRange(resolve_info.copy_dest_extent_start,
-                            resolve_info.copy_dest_extent_length)) {
+  if (!shared->RequestRangeForWrite(resolve_info.copy_dest_extent_start,
+                                    resolve_info.copy_dest_extent_length)) {
     return "request_range";
   }
   if (!command_processor_.HasActiveRenderEncoder()) {
@@ -2160,7 +2193,21 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
 
   encoder->setRenderPipelineState(pipeline);
   command_processor_.InvalidateRenderEncoderPipeline();
-  encoder->setTileBytes(&constants, sizeof(constants), 0);
+  MTL::Buffer* deferred = nullptr;
+  NS::UInteger offset = 0;
+  if (command_processor_.resolve_writes().CanTrack() && !stage &&
+      command_processor_.AcquireSpirvArgumentBufferSlice(
+          sizeof(constants), kInternalComputeSliceAlignment, &deferred,
+          &offset)) {
+    auto* mem = static_cast<uint8_t*>(deferred->contents()) + offset;
+    std::memcpy(mem, &constants, sizeof(constants));
+    auto* word = reinterpret_cast<uint32_t*>(
+        mem + offsetof(TileResolveConstants, skip_guest_store));
+    command_processor_.resolve_writes().SetFlag(word, 1);
+    encoder->setTileBuffer(deferred, offset, 0);
+  } else {
+    encoder->setTileBytes(&constants, sizeof(constants), 0);
+  }
   encoder->setTileBuffer(staging ? staging : dest_buffer, 0, 1);
   for (uint32_t i = 0; i < kernel_refresh_count; ++i) {
     encoder->setTileTexture(kernel_refresh[i], i);

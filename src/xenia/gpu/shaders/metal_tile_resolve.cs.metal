@@ -28,7 +28,7 @@ struct XeTileResolveConstants {
   uint num_format;
   uint exp_bias_factor_bits;
   uint sample;
-  uint padding;
+  uint skip_guest_store;
 };
 
 // XenosTextureTiledAddressCombine.
@@ -556,6 +556,7 @@ constant bool xe_tile_resolve_refresh_3 = xe_tile_resolve_refresh_count > 3u;
       [[texture(3), function_constant(xe_tile_resolve_refresh_3)]],           \
       ushort2 pixel_in_tile [[thread_position_in_threadgroup]],               \
       uint2 pixel [[thread_position_in_grid]]) {                              \
+    if (!xe_tile_resolve_refresh_0 && constants.skip_guest_store) return;              \
     uint2 p = pixel - constants.origin;                                       \
     if (p.x >= constants.size.x || p.y >= constants.size.y) {                 \
       return;                                                                 \
@@ -579,7 +580,7 @@ constant bool xe_tile_resolve_refresh_3 = xe_tile_resolve_refresh_count > 3u;
         }                                                                     \
       }                                                                       \
     }                                                                         \
-    XeTileResolveStore(constants, dest, p, value);                            \
+    if (!constants.skip_guest_store) XeTileResolveStore(constants, dest, p, value);    \
   }
 #define XE_TILE_RESOLVE_ALL_INDICES(kernel_name, member_type, read)           \
   XE_TILE_RESOLVE(kernel_name, member_type, read, 0)                          \

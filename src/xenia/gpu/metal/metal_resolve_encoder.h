@@ -65,7 +65,7 @@ struct TileResolveConstants {
   // The host sample a one-sample copy reads: 0 at 1x, the guest sample's
   // host index at 2x.
   uint32_t sample;
-  uint32_t padding;
+  uint32_t skip_guest_store;
 };
 // The shader struct's size, a multiple of its uint2 alignment.
 static_assert(sizeof(TileResolveConstants) == 96);
