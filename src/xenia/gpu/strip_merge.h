@@ -10,6 +10,7 @@
 #ifndef XENIA_GPU_STRIP_MERGE_H_
 #define XENIA_GPU_STRIP_MERGE_H_
 
+#include <bitset>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -416,6 +417,9 @@ class StripMerge {
     // by register.
     std::vector<OwnLatest> own_shadow;
     std::vector<uint32_t> own_float_registers;
+    // Float constant vectors (vertex 0-255, pixel 256-511) the strip's packets
+    // have set since the session began.
+    std::bitset<512> floats_written;
     uint32_t draws = 0;
     void Clear();
   };
@@ -465,8 +469,9 @@ class StripMerge {
   bool GetRegisterWrites(uint32_t opcode, const RingBuffer::ReadRange& payload,
                          RegisterWrites& writes_out) const;
   void MarkOwnStale(uint32_t base, uint32_t count);
-  void MarkOwnStale(uint32_t opcode, const RingBuffer::ReadRange& payload);
   void RecordOwnWrites(const RegisterWrites& writes);
+  // Marks float constants among the registers in Strip::floats_written.
+  void NoteFloatWrites(uint32_t base, uint32_t count);
   bool ReadsOwnConstants(const Shader* shader, bool is_pixel_shader) const;
   // With the draw's shaders, only the float constants they read.
   uint64_t HashDrawState(const DrawInfo* draw = nullptr);

@@ -180,6 +180,7 @@ void StripMerge::Strip::Clear() {
   own_draw_vertices.clear();
   own_shadow.clear();
   own_float_registers.clear();
+  floats_written.reset();
   draws = 0;
 }
 
@@ -1355,13 +1356,22 @@ void StripMerge::OnPacketType3(uint32_t header, uint32_t opcode,
   if (!executed) {
     return;
   }
+  // SET_CONSTANT, SET_CONSTANT2 and SET_SHADER_CONSTANTS from the packet,
+  // LOAD_ALU_CONSTANT from memory.
+  RegisterWrites writes;
+  bool writes_registers = GetRegisterWrites(opcode, payload, writes);
+  if (writes_registers) {
+    NoteFloatWrites(writes.base, writes.count);
+  }
   if (opcode == xenos::PM4_DRAW_INDX && PayloadDwordCount(payload) &&
       (PayloadDword(payload, 0) & (uint32_t(1) << 8))) {
     Fail("a draw conditional on a visibility query");
   }
   if (!predicated || !(bin_mask & strip.bits)) {
     // Shared, or executed for the first tile only.
-    MarkOwnStale(opcode, payload);
+    if (writes_registers) {
+      MarkOwnStale(writes.base, writes.count);
+    }
     return;
   }
   // Masks naming another strip are shared (and compared as such at the end).
@@ -1375,7 +1385,9 @@ void StripMerge::OnPacketType3(uint32_t header, uint32_t opcode,
                               ? previous_strip_bits_union_ | strip_bits_union_
                               : kStripBitsMask;
   if (bin_mask & ~(strip.bits | kFirstTileBit) & other_strips) {
-    MarkOwnStale(opcode, payload);
+    if (writes_registers) {
+      MarkOwnStale(writes.base, writes.count);
+    }
     return;
   }
   current_packet_own_ = true;
@@ -1383,11 +1395,8 @@ void StripMerge::OnPacketType3(uint32_t header, uint32_t opcode,
   // own writes may come in a different order or number in each strip (Halo 3
   // sets RB_COPY_DEST_BASE to the first strip's value, then writes every
   // strip's own value, before each strip's resolve).
-  RegisterWrites writes;
-  if (GetRegisterWrites(opcode, payload, writes)) {
-    // SET_CONSTANT, SET_CONSTANT2 and SET_SHADER_CONSTANTS from the packet,
-    // LOAD_ALU_CONSTANT from memory (5553083B loads its own pixel constants
-    // per strip).
+  if (writes_registers) {
+    // 5553083B loads its own pixel constants per strip.
     RecordOwnWrites(writes);
     return;
   }
@@ -1459,19 +1468,20 @@ bool StripMerge::GetRegisterWrites(uint32_t opcode,
   }
 }
 
+void StripMerge::NoteFloatWrites(uint32_t base, uint32_t count) {
+  constexpr uint32_t kFirst = XE_GPU_REG_SHADER_CONSTANT_000_X;
+  constexpr uint32_t kEnd = kFirst + 512 * 4;
+  uint32_t end = std::min(base + count, kEnd);
+  for (uint32_t reg = std::max(base, kFirst); reg < end; ++reg) {
+    strips_[strip_index_].floats_written.set((reg - kFirst) >> 2);
+  }
+}
+
 void StripMerge::MarkOwnStale(uint32_t base, uint32_t count) {
   for (OwnLatest& own : strips_[strip_index_].own_shadow) {
     if (own.reg >= base && own.reg - base < count) {
       own.stale = true;
     }
-  }
-}
-
-void StripMerge::MarkOwnStale(uint32_t opcode,
-                              const RingBuffer::ReadRange& payload) {
-  RegisterWrites writes;
-  if (GetRegisterWrites(opcode, payload, writes)) {
-    MarkOwnStale(writes.base, writes.count);
   }
 }
 
@@ -1579,7 +1589,9 @@ void StripMerge::OnPacketType01(uint32_t header,
   if (!(header >> 30)) {
     uint32_t base = header & 0x7FFF;
     uint32_t count = ((header >> 16) & 0x3FFF) + 1;
-    MarkOwnStale(base, (header & (uint32_t(1) << 15)) ? 1 : count);
+    count = (header & (uint32_t(1) << 15)) ? 1 : count;
+    MarkOwnStale(base, count);
+    NoteFloatWrites(base, count);
   }
   strips_[strip_index_].records.push_back(
       {~uint64_t(0), HashPayload(payload, header), UINT32_MAX, true});
@@ -1746,12 +1758,21 @@ uint64_t StripMerge::HashDrawState(const DrawInfo* draw) {
       }
     }
   }
+  uint64_t indexed_written[4] = {};
   if (draw) {
     // The constants the draw's shaders don't read don't matter to it:
     // 545407F2's tiles start with constants and fetch constants the previous
     // tile's draws left, which the tile's first draw (D3D's clear quad, whose
     // vertex shader reads c0 only in a `max r0._, c0, c0` writing nothing)
     // doesn't read.
+    // A vertex shader indexing the constants may read any of them, but only
+    // those set for the draw mean anything: the ones it doesn't read directly
+    // that the strip hasn't set since the session began hold what the previous
+    // frame or an earlier strip's draws left (555307D4's and 5553083B's
+    // skinning shaders index bone matrices, and the strips after the first see
+    // the first strip's last bones above them). Which ones the strip has set
+    // is hashed with them, so a constant one strip set to zero doesn't equal
+    // one another strip left alone.
     auto keep_read = [&](const Shader* shader, uint32_t first_vector) {
       uint32_t* floats = scratch + kContextCount +
                          (XE_GPU_REG_SHADER_CONSTANT_000_X - kConstantsFirst) +
@@ -1761,12 +1782,19 @@ uint64_t StripMerge::HashDrawState(const DrawInfo* draw) {
         return;
       }
       const Shader::ConstantRegisterMap& map = shader->constant_register_map();
-      if (map.float_dynamic_addressing) {
+      const bool indexed = map.float_dynamic_addressing;
+      if (indexed && first_vector) {
         return;
       }
+      const std::bitset<512>& written = strips_[strip_index_].floats_written;
       const uint64_t* read = shader->float_constants_with_effect();
       for (uint32_t i = 0; i < 256; ++i) {
-        if (!((read[i >> 6] >> (i & 63)) & 1)) {
+        if ((read[i >> 6] >> (i & 63)) & 1) {
+          continue;
+        }
+        if (indexed && written[i]) {
+          indexed_written[i >> 6] |= uint64_t(1) << (i & 63);
+        } else {
           std::memset(floats + i * 4, 0, 4 * sizeof(uint32_t));
         }
       }
@@ -1835,7 +1863,9 @@ uint64_t StripMerge::HashDrawState(const DrawInfo* draw) {
       }
     }
   }
-  return XXH3_64bits(scratch, draw_state_scratch_.size() * sizeof(uint32_t));
+  return XXH3_64bits_withSeed(
+      indexed_written, sizeof(indexed_written),
+      XXH3_64bits(scratch, draw_state_scratch_.size() * sizeof(uint32_t)));
 }
 
 uint64_t StripMerge::HashResolveState() const {
