@@ -324,13 +324,17 @@ bool RenderTargetCache::SeedStripMergeCarry(uint32_t band, uint32_t band_count,
     }
   } else {
     // Every strip leaves the same ranges to the same render targets, or the
-    // bands aren't one strip's each.
+    // bands aren't one strip's each. A later strip draws with its window
+    // offset in the EDRAM base, so its render targets differ in the base
+    // only; the transfers take the tiles wherever they are in them.
     if (seeds.size() != strip_merge_carries_.size()) {
       return fail();
     }
     for (size_t i = 0; i < seeds.size(); ++i) {
       const StripMergeCarry& carry = strip_merge_carries_[i];
       RenderTargetKey carry_key = seeds[i].owner;
+      carry_key.base_tiles = carry.owner.base_tiles;
+      carry_key.next_period = carry.owner.next_period;
       carry_key.strip_merged = 1;
       carry_key.strip_merge_alt = carry.owner.strip_merge_alt;
       auto carry_it = render_targets_.find(carry.owner);

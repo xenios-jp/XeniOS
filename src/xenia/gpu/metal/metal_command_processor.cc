@@ -3075,8 +3075,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       }
     }
     // Put the window offset into the EDRAM bases when possible. The strips of
-    // a merged session, and of the one leaving it its carry, are drawn in
-    // their bands of one render target.
+    // a merged session are drawn in their bands of one render target.
     if (!strip_merge_.NeedsStripBands()) {
       draw_window_offset_tiles_ = render_target_cache_->GetWindowOffsetTiles(
           regs, normalized_depth_control, normalized_color_mask,
