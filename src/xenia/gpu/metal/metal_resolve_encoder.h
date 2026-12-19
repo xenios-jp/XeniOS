@@ -142,7 +142,8 @@ class MetalResolveEncoder {
       uint32_t dump_pitch, std::span<MTL::Texture* const> refresh_textures,
       uint32_t refresh_offset_x, uint32_t refresh_offset_y,
       size_t post_pass_resolves_count,
-      PostPassTileResolveCopy* refresh_copy_out, bool* has_refresh_copy_out);
+      PostPassTileResolveCopy* refresh_copy_out, bool* has_refresh_copy_out,
+      bool& keep_source_out);
 
   // Stores the output of a tile resolve left in a staging buffer to its
   // destination, and gives the buffer back.
@@ -210,6 +211,7 @@ class MetalResolveEncoder {
     kRGBA16FloatToFixed,
     kRGB10Average2,
     kFloatToHalf2,
+    kRG16ToR16F,
     kFloatToHalf4,
     kCount,
     kFirstConversion = k16_16_16_16,

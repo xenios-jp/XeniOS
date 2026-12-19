@@ -508,6 +508,22 @@ static uint XeTileResolvePack_RGB10FloatAverage4(
   return n.x | (n.y << 10u) | (n.z << 20u) | (n.w << 30u);
 }
 
+// RG16Snorm aliases -32768 and -32767. Both round to the same half (-32).
+static ushort XeTileResolvePack_RG16ToR16F(
+    float4 a, constant XeTileResolveConstants& c) {
+  return as_type<ushort>(half(rint(a.x * 32767.0f) * (1.0f / 1024.0f)));
+}
+static ushort XeTileResolveSwapRedBlue(constant XeTileResolveConstants& c, ushort v) {
+  return v;
+}
+static uint4 XeTileResolveRefreshTexel(ushort v) { return uint4(uint(v), 0, 0, 0); }
+static void XeTileResolveStore(constant XeTileResolveConstants& c,
+                               device uint* dest, uint2 p, ushort v) {
+  uint addr = c.dest_base + XeTileResolveTiledAddress(p + c.dest_offset, c);
+  if (c.swap_bytes_in_16) v = ushort((v >> 8) | (v << 8));
+  reinterpret_cast<device ushort*>(dest)[addr >> 1u] = v;
+}
+
 // The pixel's one value or the copied sample of a 2x one, or its four samples
 // (the guest 4x sample numbering matches the host one).
 #define XE_TILE_RESOLVE_READ_PIXEL(kernel_name)                               \
@@ -556,7 +572,7 @@ constant bool xe_tile_resolve_refresh_3 = xe_tile_resolve_refresh_count > 3u;
       [[texture(3), function_constant(xe_tile_resolve_refresh_3)]],           \
       ushort2 pixel_in_tile [[thread_position_in_threadgroup]],               \
       uint2 pixel [[thread_position_in_grid]]) {                              \
-    if (!xe_tile_resolve_refresh_0 && constants.skip_guest_store) return;              \
+    if (constants.skip_guest_store > uint(xe_tile_resolve_refresh_0)) return; \
     uint2 p = pixel - constants.origin;                                       \
     if (p.x >= constants.size.x || p.y >= constants.size.y) {                 \
       return;                                                                 \
@@ -588,6 +604,7 @@ constant bool xe_tile_resolve_refresh_3 = xe_tile_resolve_refresh_count > 3u;
   XE_TILE_RESOLVE(kernel_name, member_type, read, 2)                          \
   XE_TILE_RESOLVE(kernel_name, member_type, read, 3)
 
+XE_TILE_RESOLVE_ALL_INDICES(RG16ToR16F, float4, XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(8888, float4, XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(16_16Float, half4, XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(32Float, float4, XE_TILE_RESOLVE_READ_PIXEL)

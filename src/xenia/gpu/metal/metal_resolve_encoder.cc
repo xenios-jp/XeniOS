@@ -1535,6 +1535,7 @@ const char* const kTileResolveKernelNames[] = {"8888",
                                                "RGBA16FloatToFixed",
                                                "RGB10Average2",
                                                "FloatToHalf2",
+                                               "RG16ToR16F",
                                                "FloatToHalf4"};
 
 // The largest tile area Metal allows at each sample count (Metal feature set
@@ -1638,7 +1639,7 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
     uint32_t dump_pitch, std::span<MTL::Texture* const> refresh_textures,
     uint32_t refresh_offset_x, uint32_t refresh_offset_y,
     size_t post_pass_resolves_count, PostPassTileResolveCopy* refresh_copy_out,
-    bool* has_refresh_copy_out) {
+    bool* has_refresh_copy_out, bool& keep_source_out) {
   if (has_refresh_copy_out) {
     *has_refresh_copy_out = false;
   }
@@ -1653,6 +1654,19 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   if (copy_shader_constants.dest_relative.coordinate_info
           .fill_half_pixel_offset) {
     return "half_pixel_fill";
+  }
+  // A single signed fixed-point sample converted to a half. The in-pass
+  // path writes just the guest halfword, with no texture refresh.
+  const auto copy_key = GetResolveCopyKey(copy_shader_constants);
+  const auto& copy_dest = copy_shader_constants.dest_relative.dest_info;
+  const bool rg16_to_r16f =
+      copy_shader == draw_util::ResolveCopyShaderIndex::kFull16bpp &&
+      copy_key.edram == EdramKey(Format::k_16_16) && copy_key.sample == 0 &&
+      copy_dest.copy_dest_format == xenos::ColorFormat::k_16_FLOAT &&
+      !copy_dest.copy_dest_exp_bias && !copy_dest.copy_dest_swap &&
+      uint32_t(copy_dest.copy_dest_endian) <= 1;
+  if (rg16_to_r16f && !refresh_textures.empty()) {
+    return "narrow_refresh";
   }
   // Each supported conversion has a tile kernel. Fall back for other
   // combinations of format, sample count and sample selection.
@@ -1686,8 +1700,9 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
           xenos::ColorFormat::k_16_16_16_16_FLOAT;
   const bool float_to_fixed =
       IsFull64RGBA16FloatToFixed(copy_shader, copy_shader_constants);
-  const bool converts = float_to_fixed || rgba16_1x || four_samples ||
-                        average_2x || rgb10f_1x || rgb10f_rgba16f_1x;
+  const bool converts = rg16_to_r16f || float_to_fixed || rgba16_1x ||
+                        four_samples || average_2x || rgb10f_1x ||
+                        rgb10f_rgba16f_1x;
   switch (copy_shader) {
     case draw_util::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA:
     case draw_util::ResolveCopyShaderIndex::kFast32bpp4xMSAA:
@@ -1755,6 +1770,10 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   }
   TileResolveKernel kernel;
   MTL::PixelFormat source_format;
+  // An aliased owner may have a different format from the resolve source.
+  if (rg16_to_r16f && rt_key.GetColorFormat() != Format::k_16_16) {
+    return "format";
+  }
   switch (rt_key.GetColorFormat()) {
     case xenos::ColorRenderTargetFormat::k_8_8_8_8:
       kernel = average_4x   ? TileResolveKernel::k8888Average4
@@ -1790,6 +1809,13 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
                : rgb10f_rgba16f_1x ? TileResolveKernel::kRGB10FloatToRGBA16Float
                                    : TileResolveKernel::kRGB10Float;
       source_format = MTL::PixelFormatRGBA16Float;
+      break;
+    case xenos::ColorRenderTargetFormat::k_16_16:
+      if (!rg16_to_r16f) {
+        return "format";
+      }
+      kernel = TileResolveKernel::kRG16ToR16F;
+      source_format = MTL::PixelFormatRG16Snorm;
       break;
     case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
       kernel = TileResolveKernel::k16_16Float;
@@ -1940,7 +1966,8 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
     constants.exchange_dwords = 1;
     endian = xenos::Endian128::k8in32;
   }
-  constants.bytes_per_block_log2 = 2 + uint32_t(dest_64bpp);
+  constants.bytes_per_block_log2 =
+      rg16_to_r16f ? 1u : 2u + uint32_t(dest_64bpp);
   // XeResolveGetInfo's dest_num_format and dest_exp_bias_factor.
   constants.num_format = (dest_info.value >> 13) & 0x7;
   constants.exp_bias_factor_bits =
@@ -2144,6 +2171,10 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
     return "dest_in_pass";
   }
   const bool stage = hazards && hazards->HasAccess(dest_start, dest_length);
+  // The post-pass copy always writes full dwords.
+  if (stage && rg16_to_r16f) {
+    return "narrow_staged";
+  }
   if (stage && (!refresh_copy_out || !GetStagedCopyPipeline())) {
     return "dest_in_pass";
   }
@@ -2203,7 +2234,8 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
     std::memcpy(mem, &constants, sizeof(constants));
     auto* word = reinterpret_cast<uint32_t*>(
         mem + offsetof(TileResolveConstants, skip_guest_store));
-    command_processor_.resolve_writes().SetFlag(word, 1);
+    command_processor_.resolve_writes().SetFlag(
+        word, 1, !refresh_scratch && !refresh_swap);
     encoder->setTileBuffer(deferred, offset, 0);
   } else {
     encoder->setTileBytes(&constants, sizeof(constants), 0);
@@ -2251,6 +2283,7 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
     }
   }
   encoder->dispatchThreadsPerTile(MTL::Size::Make(tile_width, tile_height, 1));
+  keep_source_out = rg16_to_r16f || float_to_fixed;
   command_processor_.SetRenderEncoderTileMemberClass(member_class);
   return nullptr;
 }

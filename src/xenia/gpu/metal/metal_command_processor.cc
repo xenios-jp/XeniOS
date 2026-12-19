@@ -4376,6 +4376,13 @@ bool MetalCommandProcessor::IssueDraw(
     // clear quad are not put back.
     return true;
   }
+  if (texture_cache_ && used_texture_mask && resolve_writes_.MayReadRefresh()) {
+    texture_cache_->ActiveTexturesOverlap(
+        used_texture_mask, [this](uint32_t a, uint32_t n) {
+          resolve_writes_.TextureRead(a, n);
+          return !resolve_writes_.MayReadRefresh();
+        });
+  }
   // Textures refreshed by the pass's tile resolves get their texels when it
   // ends: a draw sampling them, or other memory the resolves wrote, begins a
   // new one.

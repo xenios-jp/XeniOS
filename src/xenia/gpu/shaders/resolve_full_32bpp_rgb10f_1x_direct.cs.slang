@@ -15,6 +15,9 @@ entry_bindings_end_inputs_begin_compute_xe
   entry_in_global_thread_id_xe
 entry_inputs_end_code_begin_compute_xe
 {
+#ifdef XE_RESOLVE_DIRECT_REFRESH
+  if ((byte_buffer_align4_load4_xe(xe_resolve_edram, 12u) & 0x400000u) != 0u) return;
+#endif
   XeResolveInfo resolve_info = XeResolveGetInfo(pass_push_consts_xe);
   resolve_info.edram_format = kXenosColorRenderTargetFormat_2_10_10_10_FLOAT;
   resolve_info.edram_format_ints_log2 = 0u;

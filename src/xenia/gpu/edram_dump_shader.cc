@@ -849,6 +849,13 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
         format_is_64bpp, bool(key.direct_resolve_average),
         options.resolve_single_store_runs);
 
+    std::optional<SpirvBuilder::IfBuilder> have_output;
+    if (key.conditional_guest_store) {
+      spv::Id output =
+          load_push_constant(kEdramDumpShaderPushConstantResolveTextureHeight);
+      have_output.emplace(equals(bitwise_and(output, 0x400000u), 0u),
+                          spv::SelectionControlDontFlattenMask, builder);
+    }
     spv::Id resolve_edram_info =
         load_push_constant(kEdramDumpShaderPushConstantResolveEdramInfo);
     spv::Id resolve_coordinate_info =
@@ -1611,6 +1618,9 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
       store_guest->makeEndIf();
     }
     if_write.makeEndIf();
+    if (have_output) {
+      have_output->makeEndIf();
+    }
   }
 
   // End the main function and make it the entry point.

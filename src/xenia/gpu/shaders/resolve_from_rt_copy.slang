@@ -25,7 +25,9 @@ entry_bindings_end_inputs_begin_compute_xe
   entry_in_global_thread_id_xe
 entry_inputs_end_code_begin_compute_xe
 {
-#ifndef XE_RESOLVE_DIRECT_REFRESH
+#ifdef XE_RESOLVE_DIRECT_REFRESH
+  if ((XeResolveFromRTConstant(12u) & 0x400000u) != 0u) return;
+#else
   // Without a refresh this dispatch has no other output.
   if ((XeResolveFromRTConstant(12u) & 0x800000u) != 0u) return;
 #endif

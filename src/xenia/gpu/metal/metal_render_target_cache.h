@@ -1167,7 +1167,8 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
       const draw_util::ResolveInfo& resolve_info) const;
   // Leaves the clear of a resolve whose copy ran in the open pass to the pass
   // end, adding what it makes dead to the pass's store plan.
-  bool LeaveResolveClearToPassEnd(const draw_util::ResolveInfo& resolve_info);
+  bool LeaveResolveClearToPassEnd(const draw_util::ResolveInfo& resolve_info,
+                                  bool keep_source);
   // Leaves the whole depth resolve to the pass end.
   bool LeaveDepthResolveToPassEnd(const draw_util::ResolveInfo& resolve_info,
                                   uint32_t dump_base,

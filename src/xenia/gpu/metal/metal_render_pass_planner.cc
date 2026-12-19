@@ -2861,7 +2861,7 @@ bool MetalRenderTargetCache::TryResolveDirectly(
         xenos::Endian(dest_info.copy_dest_endian), is_depth, refresh_target);
   }
   // Only single, complete guest writes may become discardable. Texture
-  // refreshes remain unconditional even when the guest store is skipped.
+  // refreshes are checked independently for possible intermediate readers.
   if (command_processor_.MayDeferResolve(command_buffer) &&
       !dest_info.copy_dest_array && !refresh_target.shared_count &&
       !refresh_target.HasPartial()) {
@@ -2878,6 +2878,7 @@ bool MetalRenderTargetCache::TryResolveDirectly(
   if (tile_pass_open) {
     PostPassTileResolveCopy refresh_copy;
     bool has_refresh_copy = false;
+    bool keep_source = false;
     const char* tile_fallback =
         refresh_target.transform !=
                 MetalTextureCache::ResolveTextureRefreshTarget::Transform::kNone
@@ -2888,7 +2889,8 @@ bool MetalRenderTargetCache::TryResolveDirectly(
                   {refresh_views.data(), refresh_target.count},
                   refresh_target.destinations[0].offset_x,
                   refresh_target.destinations[0].offset_y,
-                  post_pass_resolves_.size(), &refresh_copy, &has_refresh_copy);
+                  post_pass_resolves_.size(), &refresh_copy, &has_refresh_copy,
+                  keep_source);
     if (tile_fallback) {
       end_tile_pass(tile_fallback);
     } else {
@@ -2904,7 +2906,7 @@ bool MetalRenderTargetCache::TryResolveDirectly(
       const bool clears =
           resolve_info.IsClearingDepth() || resolve_info.IsClearingColor();
       if (!command_processor_.CanKeepRenderPassAfterTileResolve(!clears) ||
-          (clears && !LeaveResolveClearToPassEnd(resolve_info))) {
+          (clears && !LeaveResolveClearToPassEnd(resolve_info, keep_source))) {
         end_pass();
       } else {
         command_processor_.NoteTileResolveWrite(
@@ -3298,6 +3300,10 @@ bool MetalRenderTargetCache::ResolveWithInfo(
         !draw_resolution_scaled && !dest_rows_alias && !dest.copy_dest_array &&
         !refresh_target.HasPartial() && !refresh_target.shared_count &&
         command_processor_.MayDeferResolve(command_buffer);
+    if (complete && resolved_directly && refresh_target.count == 1) {
+      const auto& r = refresh_target.destinations[0];
+      writes.RefreshTarget(r.write_texture.get(), r.offset_x, r.offset_y);
+    }
     writes.Encoded(
         complete ? command_buffer : nullptr,
         {written_address, written_length, resolve_info.copy_dest_base,
@@ -4154,7 +4160,7 @@ const char* MetalRenderTargetCache::GetPostPassResolveConflict(
 }
 
 bool MetalRenderTargetCache::LeaveResolveClearToPassEnd(
-    const draw_util::ResolveInfo& resolve_info) {
+    const draw_util::ResolveInfo& resolve_info, bool keep_source) {
   PostPassResolve queued;
   if (!CanLeaveResolveToPassEnd() ||
       !GetResolveClearTileRanges(resolve_info, queued.clear_start_tiles,
@@ -4172,16 +4178,10 @@ bool MetalRenderTargetCache::LeaveResolveClearToPassEnd(
   }
   // The copy has run in the pass's tiles (TileResolveInOpenPass).
   std::vector<MetalRenderTarget*> copied_in_tiles;
-  // Keep the source store for the new float-to-fixed conversion. A later
-  // pass may load the texture even when the clear covers its owned tiles.
-  const bool keep_conversion_source =
-      !resolve_info.IsCopyingDepth() &&
-      resolve_info.color_edram_info.format ==
-          uint32_t(xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT) &&
-      uint32_t(resolve_info.copy_dest_info.copy_dest_format) ==
-          uint32_t(xenos::ColorFormat::k_16_16_16_16);
+  // A later pass may load a conversion source even when the clear
+  // covers all owned tiles. Preserve only for the kernels requiring it.
   PlanResolveStoreActions(resolve_info,
-                          keep_conversion_source ? nullptr : &copied_in_tiles);
+                          keep_source ? nullptr : &copied_in_tiles);
   for (MetalRenderTarget* rt : dead_store_render_targets_) {
     if (std::find(dead.begin(), dead.end(), rt) != dead.end()) {
       continue;
