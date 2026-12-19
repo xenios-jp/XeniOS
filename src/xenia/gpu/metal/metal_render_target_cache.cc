@@ -1158,6 +1158,15 @@ void MetalRenderTargetCache::ConsumeRenderPassDescriptorClears(
     return;
   }
   render_pass_encoder_created_since_targets_changed_ = true;
+  const uint32_t height = uint32_t(pass_descriptor->renderTargetHeight());
+  if (current_depth_target_) {
+    current_depth_target_->NotePassHeight(height);
+  }
+  for (MetalRenderTarget* color : current_color_targets_) {
+    if (color) {
+      color->NotePassHeight(height);
+    }
+  }
   bool any_consumed = false;
   for (MetalRenderTarget*& render_target :
        cached_render_pass_descriptor_pending_clears_) {

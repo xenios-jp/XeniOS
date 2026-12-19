@@ -152,6 +152,22 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
         deferred_clear_dword_valid_ = false;
       }
     }
+    // A takeover can make the next use clear the entire backing. Learn its
+    // normal height with the store kept, before allowing a partial store to
+    // be discarded. A wrong prediction only changes the cost of the clear.
+    bool CanDiscardPartialStore(uint32_t height) {
+      if (!reuse_height_) {
+        measure_reuse_ = true;
+        return false;
+      }
+      return reuse_height_ >= height && height * 2 >= texture_->height();
+    }
+    void NotePassHeight(uint32_t height) {
+      if (measure_reuse_) {
+        reuse_height_ = height ? height : UINT32_MAX;
+        measure_reuse_ = false;
+      }
+    }
     // Nothing has written the whole backing since it was created, and Metal
     // doesn't promise zeros: the pass that performs the first clear has to
     // reach every row, not only the rows owned or drawn to. EDRAM tiles no
@@ -257,6 +273,8 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     uint32_t components_written_since_transfer_ = 0b1111;
     bool needs_initial_clear_ = true;
     bool contents_undefined_ = false;
+    bool measure_reuse_ = false;
+    uint32_t reuse_height_ = 0;
     bool clear_deferred_ = false;
     bool deferred_clear_dword_valid_ = false;
     uint32_t deferred_clear_dword_ = 0;

@@ -3865,6 +3865,13 @@ void MetalRenderTargetCache::PlanResolveStoreActions(
         break;
       }
     }
+    if (rt->key() != cleared_key && cached_render_pass_descriptor_) {
+      const auto height = cached_render_pass_descriptor_->renderTargetHeight();
+      if (height && height < rt->texture()->height() &&
+          !rt->CanDiscardPartialStore(uint32_t(height))) {
+        return;
+      }
+    }
     dead_store_render_targets_.push_back(rt);
     if (rt->key() != cleared_key) {
       taken_over_render_targets_.push_back(rt);
