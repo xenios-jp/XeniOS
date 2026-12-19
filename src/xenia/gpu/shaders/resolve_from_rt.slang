@@ -63,20 +63,22 @@ uint4 XeResolveFromRTLoad4(uint byte_address);
 #define byte_buffer_align4_load16u_xe(name, byte_address) \
     XeResolveFromRTLoad4(uint(byte_address))
 
-#include "resolve_direct.slang"
+// Metal assigns texture slots in declaration order. Keep the source table
+// ahead of the optional refresh textures in resolve_direct.slang.
+Texture2D<float4> xe_resolve_source_float_0;
+Texture2D<float4> xe_resolve_source_float_1;
+Texture2D<uint4> xe_resolve_source_uint_0;
+Texture2D<uint4> xe_resolve_source_uint_1;
+Texture2DMS<float4> xe_resolve_source_float_ms_0;
+Texture2DMS<float4> xe_resolve_source_float_ms_1;
+Texture2DMS<uint4> xe_resolve_source_uint_ms_0;
+Texture2DMS<uint4> xe_resolve_source_uint_ms_1;
+Texture2D<float4> xe_resolve_source_depth;
+Texture2D<uint4> xe_resolve_source_stencil;
+Texture2DMS<float4> xe_resolve_source_depth_ms;
+Texture2DMS<uint4> xe_resolve_source_stencil_ms;
 
-Texture2D<float4> xe_resolve_source_float_0 : register(t0);
-Texture2D<float4> xe_resolve_source_float_1 : register(t1);
-Texture2D<uint4> xe_resolve_source_uint_0 : register(t2);
-Texture2D<uint4> xe_resolve_source_uint_1 : register(t3);
-Texture2DMS<float4> xe_resolve_source_float_ms_0 : register(t4);
-Texture2DMS<float4> xe_resolve_source_float_ms_1 : register(t5);
-Texture2DMS<uint4> xe_resolve_source_uint_ms_0 : register(t6);
-Texture2DMS<uint4> xe_resolve_source_uint_ms_1 : register(t7);
-Texture2D<float4> xe_resolve_source_depth : register(t8);
-Texture2D<uint4> xe_resolve_source_stencil : register(t9);
-Texture2DMS<float4> xe_resolve_source_depth_ms : register(t10);
-Texture2DMS<uint4> xe_resolve_source_stencil_ms : register(t11);
+#include "resolve_direct.slang"
 
 uint XeResolveFromRTConstant(uint byte_address) {
   return xe_resolve_edram.Load(byte_address);

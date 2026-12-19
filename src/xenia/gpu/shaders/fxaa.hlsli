@@ -15,13 +15,16 @@ cbuffer XeApplyGammaRampConstants : register(b0) {
 };
 
 #if XE_SLANG_MSL
+// Metal binds the input and output as textures 0 and 1, in declaration order.
+Texture2D<float4> xe_fxaa_source;
 // Metal has no read_write access to the 10-bit format.
-WTexture2D<unorm float4> xe_fxaa_dest : register(u0);
+WTexture2D<unorm float4> xe_fxaa_dest;
+SamplerState xe_sampler_linear_clamp;
 #else
 RWTexture2D<unorm float4> xe_fxaa_dest : register(u0);
-#endif
 Texture2D<float4> xe_fxaa_source : register(t0);
 SamplerState xe_sampler_linear_clamp : register(s0);
+#endif
 
 #define FXAA_PC 1
 #define FXAA_HLSL_5 1
