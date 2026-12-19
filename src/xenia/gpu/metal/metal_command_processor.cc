@@ -2475,7 +2475,10 @@ void MetalCommandProcessor::CommitAndAwait(MTL::CommandBuffer* command_buffer,
   EndSharedComputeEncoder(command_buffer);
   command_buffer->commit();
   int64_t wait_start_ns = GetSteadyTimeNs();
+  uint64_t wait_start = xe::Clock::QueryHostTickCount();
   command_buffer->waitUntilCompleted();
+  gpu_timing.wait_ticks.fetch_add(xe::Clock::QueryHostTickCount() - wait_start,
+                                  std::memory_order_relaxed);
   NoteGpuWait(reason, wait_start_ns);
 }
 

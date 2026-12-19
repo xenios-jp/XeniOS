@@ -112,8 +112,9 @@ struct GpuTiming {
   // The end of the latest interval added to busy_ns.
   std::atomic<uint64_t> busy_end_ns{0};
   // Host ticks the command processor thread spent blocked on the GPU: waiting
-  // for a submission to complete, or for the queue to hand out a command buffer
-  // while all of them are in flight.
+  // for a submission to complete, for a command buffer it committed to wait on,
+  // or for the queue to hand out a command buffer while all of them are in
+  // flight.
   std::atomic<uint64_t> wait_ticks{0};
 };
 
