@@ -188,11 +188,12 @@ class Patcher {
     bool unlisted = false;  // A version the file doesn't list: any variant.
   };
   // Clears the running title's fill patches and tells the delegate what its
-  // files ask of the EDRAM, the scene, the HUD and the effects. Needs mutex_.
+  // files ask of the EDRAM, the scene and the HUD. Needs mutex_.
   void NotifyTitleStart(uint32_t title_id,
                         const std::vector<PatchFileEntry>& files);
   // Tells the delegate what the patches in use ask of the emulator. Needs
   // mutex_.
+  void NotifyEffects(const std::vector<PatchFileEntry>& files);
   void NotifyOptions(const std::vector<PatchFileEntry>& files,
                      bool is_title_module);
   // Whether |patch| can apply to the module, all of it, before anything is

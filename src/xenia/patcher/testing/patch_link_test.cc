@@ -142,8 +142,9 @@ struct Game {
   std::vector<PatchApplyState> states;
   std::vector<uint32_t> words;  // The image after patching, by word.
   std::vector<uint32_t> code;   // The code memory, by word.
-  int options_sent = 0;         // SetOptions calls.
-  bool edram_asked = false;     // What SetUpExtendedEdram was asked.
+  std::vector<std::string> effects;
+  int options_sent = 0;      // SetOptions calls.
+  bool edram_asked = false;  // What SetUpExtendedEdram was asked.
 };
 
 class CodeDelegate : public Patcher::Delegate {
@@ -154,7 +155,11 @@ class CodeDelegate : public Patcher::Delegate {
   }
   void SetScene(std::string_view) override {}
   void SetHud(const PatchHud&) override {}
-  void SetEffects(std::string_view, const std::vector<std::string>&) override {}
+  std::vector<std::string> effects;
+  void SetEffects(std::string_view,
+                  const std::vector<std::string>& wanted) override {
+    effects = wanted;
+  }
   void SetOptions(const Patcher::TitleOptions&) override { ++options_sent; }
   void OnFillAspect(double) override {}
   void OnPictureSizeRequest() override {}
@@ -241,6 +246,7 @@ Game Run(std::string_view text, double aspect = 0.0, bool dll = false,
   }
   Game game;
   game.states = patcher.PatchStates();
+  game.effects = delegate.effects;
   game.options_sent = delegate.options_sent;
   game.edram_asked = delegate.edram_asked;
   // A copy of the game that isn't running gets the same answers, from the
@@ -292,6 +298,52 @@ god = { hash = "0123456789ABCDEF" }
 [symbols]
 start = { pattern = "7C 08 02 A6 94 21" }
 )";
+
+TEST_CASE("Effects on unlisted builds require every pattern", "[patcher]") {
+  const std::string file = R"(
+title_name = "Test Game"
+title_id = "ABCD0001"
+[builds]
+disc = { hash = "FEDCBA9876543210" }
+[symbols]
+first = { pattern = "7C 08 02 A6" }
+second = { pattern = "4E 80 00 20" }
+absent = { pattern = "DE AD BE EF" }
+repeated = { pattern = "00 00 00 00" }
+[[effect]]
+name = "hdr"
+[[patch]]
+name = "Light"
+is_enabled = true
+effect = "hdr"
+)";
+  auto run = [&](std::string requirements) {
+    return Run(file + "effect_requires = " + requirements);
+  };
+  const auto good = run(R"(["first", "second"])");
+  CHECK(StateOf(good, "Light").status == PatchStatus::kApplied);
+  CHECK(good.effects == std::vector<std::string>{"hdr"});
+  const auto missing = run(R"(["first", "absent"])");
+  CHECK(StateOf(missing, "Light").failure == PatchFailure::kSymbol);
+  CHECK(missing.effects.empty());
+  const auto many = run(R"(["repeated"])");
+  CHECK(StateOf(many, "Light").failure == PatchFailure::kAmbiguous);
+  CHECK(many.effects.empty());
+  CHECK(run(R"(["undefined"])").effects.empty());
+  CHECK(run(R"(["first", 1])").effects.empty());
+  CHECK(run("[]").effects.empty());
+  CHECK(Run(file).effects.empty());
+  CHECK(run(R"(["first"]
+[[patch.be32]]
+address = 0x90010010
+value = 0
+)")
+            .effects.empty());
+  std::string known = file;
+  known.replace(known.find("FEDCBA9876543210"), 16, "0123456789ABCDEF");
+  CHECK(Run(known).effects == good.effects);
+  CHECK(Run(known + R"(effect_requires = ["absent"])").effects == good.effects);
+}
 
 TEST_CASE("Masked expects and hashes apply in the game", "[patcher][asm]") {
   const std::array<uint8_t, 12> original = {0x7C, 0x08, 0x02, 0xA6, 0x94, 0x21,

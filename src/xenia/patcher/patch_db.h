@@ -196,6 +196,8 @@ struct PatchInfoEntry {
   bool lifts_refresh_cap = false;  // guest_display_refresh_cap off while on.
   bool metalfx = false;
   std::vector<std::string> effects;  // The file's [[effect]]s it turns on.
+  // For an effect without guest writes, patterns required on unlisted builds.
+  std::vector<std::string> effect_requires;
   bool aspect_auto = false;  // On by itself on screens wider than the game.
   double aspect_base = 16.0 / 9.0;
   double aspect_max = 0.0;

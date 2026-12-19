@@ -516,6 +516,9 @@ void Patcher::NotifyTitleStart(uint32_t title_id,
   }
   delegate_->SetScene(scene);
   delegate_->SetHud(hud);
+}
+
+void Patcher::NotifyEffects(const std::vector<PatchFileEntry>& files) {
   for (const PatchFileEntry& file : files) {
     std::vector<std::string> wanted;
     for (const PatchInfoEntry& patch : file.patch_info) {
@@ -627,6 +630,25 @@ std::optional<PatchApplyState> Patcher::CheckPatch(const ReadBytes& read,
   if (patch.is_unreadable) {
     return fail(PatchFailure::kEntry, "the patch can't be read",
                 "an entry in its file can't be read");
+  }
+  if (found.unlisted && patch.patch_data.empty()) {
+    for (const std::string& name : patch.effect_requires) {
+      const auto def =
+          std::ranges::find(file.symbols, name, &PatchSymbolDef::name);
+      if (def == file.symbols.end() || def->pattern.empty()) {
+        return fail(PatchFailure::kEntry, "the patch can't be read",
+                    fmt::format("no pattern for effect symbol {}", name));
+      }
+      if (!found.symbols.contains(name)) {
+        const auto it = found.failures.find(name);
+        const bool ambiguous =
+            it != found.failures.end() && it->second.is_ambiguous;
+        const auto failure =
+            ambiguous ? PatchFailure::kAmbiguous : PatchFailure::kSymbol;
+        return fail(failure, UserReason(1),
+                    fmt::format("effect requires {}", name));
+      }
+    }
   }
   if (!module.image_size) {
     if (HasSymbolicAddresses(patch) || !patch.code.empty()) {
@@ -902,6 +924,9 @@ void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
   std::vector<PatchApplyState> states =
       CheckFiles(files, module, image, read, extended_edram_, found, state_of);
 
+  if (is_title_module && delegate_) {
+    NotifyEffects(files);
+  }
   WritePatches(memory, files, found, module, state_of, states);
   if (is_title_module) {
     patch_states_ = std::move(states);

@@ -801,6 +801,15 @@ std::vector<PatchFileEntry> PatchDB::GetTitlePatches(
         // Kept for the patcher to say so.
         return false;
       }
+      // A host effect has no guest writes to check. It may opt in with
+      // explicit patterns, checked against the image before SetEffects.
+      if (patch.patch_data.empty() && !patch.effects.empty() &&
+          !patch.effect_requires.empty() && patch.code.empty() &&
+          patch.expect_hashes.empty() && !patch.size_request &&
+          !patch.aspect_auto && !patch.extended_edram && !patch.metalfx &&
+          !patch.lifts_refresh_cap) {
+        return false;
+      }
       // An entry for some builds can't be known to fit, nor left out.
       const bool gone =
           patch.patch_data.empty() || HasFixedAddresses(patch) ||
@@ -1004,6 +1013,13 @@ void PatchDB::ReadPatchHeader(PatchInfoEntry& patch_info,
   } else if (const auto* const effects = fields["effect"].as_array()) {
     for (const toml::node& node : *effects) {
       patch_info.effects.push_back(node.value<std::string>().value_or(""));
+    }
+  }
+  if (const auto* names = fields["effect_requires"].as_array()) {
+    // A malformed list must never turn into a weaker requirement.
+    patch_info.effect_requires = ReadStringList(fields, "effect_requires");
+    if (patch_info.effect_requires.size() != names->size()) {
+      patch_info.effect_requires.clear();
     }
   }
   if (auto request = patch_fields->get_as<int64_t>("size_request")) {
