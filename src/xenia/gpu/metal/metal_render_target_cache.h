@@ -1035,6 +1035,9 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
       const draw_util::ResolveInfo& resolve_info,
       std::vector<MetalRenderTarget*>* copied_in_tiles_out = nullptr);
   std::vector<MetalRenderTarget*> dead_store_render_targets_;
+  // Those of them bound at another base than the clear of a resolve in the
+  // pass, which takes all their tiles; kept until the pass ends.
+  std::vector<MetalRenderTarget*> taken_over_render_targets_;
 
   // Planner phase helpers for Update() (Hub 1).
   bool PrepareUpdateQuadHoldAndTransfers(

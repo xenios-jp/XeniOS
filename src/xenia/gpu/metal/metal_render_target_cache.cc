@@ -333,6 +333,7 @@ void MetalRenderTargetCache::ClearCache() {
   post_pass_resolves_.clear();
   ClearPostPassTileResolveCopies();
   dead_store_render_targets_.clear();
+  taken_over_render_targets_.clear();
   constant_contents_.clear();
 
   // Clear current bindings

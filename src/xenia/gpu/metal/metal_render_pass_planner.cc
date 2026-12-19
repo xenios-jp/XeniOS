@@ -2760,6 +2760,7 @@ bool MetalRenderTargetCache::TryResolveDirectly(
     }
     command_processor_.EndRenderEncoder();
     dead_store_render_targets_.clear();
+    taken_over_render_targets_.clear();
     if (transfers_flushed) {
       PerformDeferredClears(command_buffer);
     }
@@ -3082,6 +3083,7 @@ bool MetalRenderTargetCache::ResolveWithInfo(
     command_processor_.EndRenderEncoder();
     // With no pass open, the plan applies to none.
     dead_store_render_targets_.clear();
+    taken_over_render_targets_.clear();
     if (transfers_flushed) {
       PerformDeferredClears(command_buffer);
     }
@@ -3763,16 +3765,10 @@ void MetalRenderTargetCache::PlanResolveStoreActions(
         rt->key().Is64bpp() == cleared_key.Is64bpp()) {
       cleared_key = rt->key();
     }
-    if (!cleared_length_tiles || rt->key() != cleared_key ||
-        rt->clear_deferred() || !rt->texture()) {
-      return;
-    }
-    const bool is_64bpp = cleared_key.Is64bpp();
-    if (!IsRenderTargetDataOnlyInRectangle(cleared_key, is_64bpp, rect)) {
+    if (!cleared_length_tiles || rt->clear_deferred() || !rt->texture()) {
       return;
     }
     // The cleared range, split where the EDRAM addressing wraps.
-    Transfer::Rectangle outside[kMaxBandedRectanglesWithCutout];
     const uint32_t start_tiles =
         cleared_key.base_tiles + cleared_start_tiles_base_relative;
     const uint32_t first_start_tiles = start_tiles % edram_tile_count();
@@ -3780,16 +3776,34 @@ void MetalRenderTargetCache::PlanResolveStoreActions(
         std::min(first_start_tiles + cleared_length_tiles, edram_tile_count());
     const uint32_t wrapped_length_tiles =
         cleared_length_tiles - (first_end_tiles - first_start_tiles);
-    if (DropRectanglesWithoutData(
-            cleared_key, outside,
-            GetRangeRectangles(first_start_tiles, first_end_tiles, cleared_key,
-                               is_64bpp, outside, &rect)) ||
-        (wrapped_length_tiles &&
-         DropRectanglesWithoutData(
-             cleared_key, outside,
-             GetRangeRectangles(0, wrapped_length_tiles, cleared_key, is_64bpp,
-                                outside, &rect)))) {
-      return;
+    const bool is_64bpp = cleared_key.Is64bpp();
+    Transfer::Rectangle outside[kMaxBandedRectanglesWithCutout];
+    if (rt->key() != cleared_key) {
+      // The clear takes the tiles from a render target at another base, which
+      // then holds nothing if it held data only in them. The clear has to
+      // rewrite all of them, or its target gets the rest from this one.
+      if (rt->key().strip_merged || wrapped_length_tiles ||
+          GetRangeRectangles(first_start_tiles, first_end_tiles, cleared_key,
+                             is_64bpp, outside, &rect) ||
+          !IsRenderTargetOwnershipFullyCoveredByTransfer(
+              rt->key(), first_start_tiles, first_end_tiles)) {
+        return;
+      }
+    } else {
+      if (!IsRenderTargetDataOnlyInRectangle(cleared_key, is_64bpp, rect)) {
+        return;
+      }
+      if (DropRectanglesWithoutData(
+              cleared_key, outside,
+              GetRangeRectangles(first_start_tiles, first_end_tiles,
+                                 cleared_key, is_64bpp, outside, &rect)) ||
+          (wrapped_length_tiles &&
+           DropRectanglesWithoutData(
+               cleared_key, outside,
+               GetRangeRectangles(0, wrapped_length_tiles, cleared_key,
+                                  is_64bpp, outside, &rect)))) {
+        return;
+      }
     }
     for (const ResolveCopyDumpRectangle& read : read_rectangles) {
       if (read.render_target == rt) {
@@ -3802,6 +3816,9 @@ void MetalRenderTargetCache::PlanResolveStoreActions(
       }
     }
     dead_store_render_targets_.push_back(rt);
+    if (rt->key() != cleared_key) {
+      taken_over_render_targets_.push_back(rt);
+    }
   };
   plan_dead(current_depth_target_, plan.depth_render_target_key,
             plan.depth_clear_start_tiles_base_relative,
@@ -4461,6 +4478,7 @@ void MetalRenderTargetCache::FinalizeRenderPassStoreActions(
     MTL::RenderPassDescriptor* pass_descriptor) {
   if (!encoder || !pass_descriptor) {
     dead_store_render_targets_.clear();
+    taken_over_render_targets_.clear();
     return;
   }
   ++pass_stats_.draw_passes;
@@ -4486,7 +4504,16 @@ void MetalRenderTargetCache::FinalizeRenderPassStoreActions(
       ++pass_stats_.store_action_store;
     }
   };
-  auto is_dead = [&](MTL::Texture* texture) { return IsStoreDead(texture); };
+  // The textures whose stores this drops.
+  MTL::Texture* dropped[2 + xenos::kMaxColorRenderTargets];
+  uint32_t dropped_count = 0;
+  auto is_dead = [&](MTL::Texture* texture) {
+    if (!IsStoreDead(texture)) {
+      return false;
+    }
+    dropped[dropped_count++] = texture;
+    return true;
+  };
   const RenderPassTextures textures = GetRenderPassTextures(pass_descriptor);
   if (textures.depth) {
     auto* depth_attachment = pass_descriptor->depthAttachment();
@@ -4525,8 +4552,21 @@ void MetalRenderTargetCache::FinalizeRenderPassStoreActions(
   }
   for (MetalRenderTarget* rt : dead_store_render_targets_) {
     MarkContentChanged(rt);
+    // The clear rewrites a render target of the cleared key, but one it takes
+    // the tiles from keeps the dropped contents: its next pass has to clear
+    // all of it, as EDRAM tiles no render target owned are taken without a
+    // transfer, rather than load them.
+    if (std::find(dropped, dropped + dropped_count, rt->texture()) !=
+            dropped + dropped_count &&
+        std::find(taken_over_render_targets_.cbegin(),
+                  taken_over_render_targets_.cend(),
+                  rt) != taken_over_render_targets_.cend()) {
+      rt->SetContentsUndefined();
+      render_pass_descriptor_dirty_ = true;
+    }
   }
   dead_store_render_targets_.clear();
+  taken_over_render_targets_.clear();
 }
 
 }  // namespace metal
