@@ -2815,6 +2815,11 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   const RegisterFile& regs = *register_file_;
   uint32_t normalized_color_mask = 0;
 
+  // Retiring submissions can evict textures and reset all bindings.
+  // Do this before draw or copy preparation. EnsureCommandBuffer may be
+  // called again after RequestTextures and before the draw binds them.
+  ProcessCompletedSubmissions();
+
   // VIZ surveys aren't measured on Metal yet, so every ID stays visible.
   OnVIZSurveyDraw(false);
 
@@ -5007,7 +5012,6 @@ void MetalCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
 
 MTL::CommandBuffer* MetalCommandProcessor::EnsureCommandBuffer() {
   SCOPE_profile_cpu_f("gpu");
-  ProcessCompletedSubmissions();
   if (current_command_buffer_) {
     return current_command_buffer_;
   }
