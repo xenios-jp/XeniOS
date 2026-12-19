@@ -608,7 +608,11 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
     const Shader::Translation* pixel_translation;
     uint64_t state_register_changes;
     uint64_t float_constant_writes;
+    uint64_t fetch_constant_changes;
     MetalCommandProcessor::RenderPassPipelineFormats formats;
+    // The fetch constants when the pipeline was looked up, for the parts of
+    // them the description reads.
+    std::array<uint32_t, xenos::kTextureFetchConstantCount * 6> fetch_constants;
     uint32_t vertex_finite_multiply_state[2];
     uint32_t pixel_finite_multiply_state[2];
     bool vertex_fetch_states_specialized;
@@ -618,6 +622,9 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
     MTL::RenderPipelineState* pipeline;
   };
   LastPipelineLookup last_pipeline_lookup_ = {};
+  bool LastPipelineFetchConstantsMatch(
+      const Shader::Translation* vertex_translation,
+      const Shader::Translation* pixel_translation, const RegisterFile& regs);
   bool LastPipelineLookupMatches(const Shader::Translation* vertex_translation,
                                  const Shader::Translation* pixel_translation,
                                  const RegisterFile& regs);

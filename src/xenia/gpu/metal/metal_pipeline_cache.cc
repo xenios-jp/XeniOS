@@ -2952,6 +2952,41 @@ uint64_t MetalPipelineCache::PopulatePipelineCompileRequest(
   return request.pipeline_key;
 }
 
+bool MetalPipelineCache::LastPipelineFetchConstantsMatch(
+    const Shader::Translation* vertex_translation,
+    const Shader::Translation* pixel_translation, const RegisterFile& regs) {
+  // The description reads the endian of the vertex shader's vertex fetch
+  // constants, and the scale and decode bits of the shaders' texture fetch
+  // constants, which are functions of the fetch constant's words alone.
+  const LastPipelineLookup& last = last_pipeline_lookup_;
+  const uint32_t* fetch = &regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0];
+  auto same_texture_words = [&](const Shader::Translation* translation) {
+    for (const Shader::TextureBinding& binding :
+         translation->shader().texture_bindings()) {
+      uint32_t i = binding.fetch_constant * 6;
+      if (std::memcmp(fetch + i, last.fetch_constants.data() + i,
+                      6 * sizeof(uint32_t))) {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (last.vertex_fetch_states_specialized) {
+    for (const Shader::VertexBinding& binding :
+         vertex_translation->shader().vertex_bindings()) {
+      uint32_t i = 2 * binding.fetch_constant + 1;
+      if ((fetch[i] ^ last.fetch_constants[i]) & 3) {
+        return false;
+      }
+    }
+    if (!same_texture_words(vertex_translation)) {
+      return false;
+    }
+  }
+  return !last.fragment_fetch_states_specialized ||
+         same_texture_words(pixel_translation);
+}
+
 bool MetalPipelineCache::LastPipelineLookupMatches(
     const Shader::Translation* vertex_translation,
     const Shader::Translation* pixel_translation, const RegisterFile& regs) {
@@ -2983,6 +3018,13 @@ bool MetalPipelineCache::LastPipelineLookupMatches(
       draw_exact_shader_ == &vertex_translation->shader() &&
       draw_exact_key_flags_) {
     return false;
+  }
+  if (cp.fetch_constant_changes_ != last.fetch_constant_changes) {
+    if (!LastPipelineFetchConstantsMatch(vertex_translation, pixel_translation,
+                                         regs)) {
+      return false;
+    }
+    last.fetch_constant_changes = cp.fetch_constant_changes_;
   }
   if (cp.float_constant_writes_ != last.float_constant_writes) {
     // Of the float constants, the pipeline only depends on which of those the
@@ -3166,6 +3208,10 @@ MTL::RenderPipelineState* MetalPipelineCache::GetOrCreatePipelineState(
     last.pixel_translation = pixel_translation;
     last.state_register_changes = command_processor_.state_register_changes_;
     last.float_constant_writes = command_processor_.float_constant_writes_;
+    last.fetch_constant_changes = command_processor_.fetch_constant_changes_;
+    std::memcpy(last.fetch_constants.data(),
+                &regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0],
+                sizeof(last.fetch_constants));
     last.formats = command_processor_.current_render_pass_pipeline_formats_;
     std::memcpy(last.vertex_finite_multiply_state,
                 request.description.vertex_finite_multiply_state,

@@ -4873,11 +4873,14 @@ void MetalCommandProcessor::WriteRegisterRangeFromMem(
   if (range_class == RegisterRangeClass::kFloatConstants) {
     ++float_constant_writes_;
   } else {
+    uint64_t& changes = range_class == RegisterRangeClass::kFetchConstants
+                            ? fetch_constant_changes_
+                            : state_register_changes_;
     for (uint32_t i = 0; i < num_registers; ++i) {
       if (register_file_->values[start_index + i] !=
               xe::load_and_swap<uint32_t>(base + i) &&
           !IsPerDrawRegister(start_index + i)) {
-        ++state_register_changes_;
+        ++changes;
         break;
       }
     }
@@ -4953,7 +4956,12 @@ void MetalCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
   } else if (index < RegisterFile::kRegisterCount &&
              register_file_->values[index] != value &&
              !IsPerDrawRegister(index)) {
-    ++state_register_changes_;
+    if (index >= XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 &&
+        index <= XE_GPU_REG_SHADER_CONSTANT_FETCH_31_5) {
+      ++fetch_constant_changes_;
+    } else {
+      ++state_register_changes_;
+    }
   }
   CommandProcessor::WriteRegister(index, value);
 
