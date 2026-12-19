@@ -172,6 +172,8 @@ bool PPCFrontend::DeclareFunction(GuestFunction* function) {
   return true;
 }
 
+void PPCFrontend::ReleaseIdleTranslators() { translator_pool_.Reset(); }
+
 bool PPCFrontend::DefineFunction(GuestFunction* function,
                                  uint32_t debug_info_flags) {
   auto translator = translator_pool_.Allocate(this);

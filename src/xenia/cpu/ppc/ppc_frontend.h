@@ -49,6 +49,8 @@ class PPCFrontend {
 
   bool DeclareFunction(GuestFunction* function);
   bool DefineFunction(GuestFunction* function, uint32_t debug_info_flags);
+  // Frees the translators no thread is using, with the arenas they grew.
+  void ReleaseIdleTranslators();
 
  private:
   Processor* processor_;

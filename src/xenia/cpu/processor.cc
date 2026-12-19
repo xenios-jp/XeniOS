@@ -916,6 +916,11 @@ size_t Processor::ResolveFunctionsInParallel(
   for (auto& thread : threads) {
     xe::threading::Wait(thread.get(), false);
   }
+  // Each thread left a translator in the pool, and its arenas stay as large as
+  // the biggest function it translated. Later translations need one or two.
+  if (threads.size() > 1) {
+    frontend_->ReleaseIdleTranslators();
+  }
   return resolved;
 }
 
