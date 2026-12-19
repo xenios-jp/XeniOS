@@ -859,14 +859,14 @@ MTL::RenderPassDescriptor* MetalRenderTargetCache::GetRenderPassDescriptor(
     cached_render_pass_descriptor_ = nullptr;
   }
 
-  // Create new descriptor
-  cached_render_pass_descriptor_ =
-      MTL::RenderPassDescriptor::renderPassDescriptor();
+  // Owned, not autoreleased: no command buffer, so none of its autorelease
+  // pools, may be open yet, and the thread's own pool never drains, which would
+  // keep the descriptor and its attachments alive.
+  cached_render_pass_descriptor_ = MTL::RenderPassDescriptor::alloc()->init();
   if (!cached_render_pass_descriptor_) {
     XELOGE("MetalRenderTargetCache: Failed to create render pass descriptor");
     return nullptr;
   }
-  cached_render_pass_descriptor_->retain();
   ++render_pass_descriptor_builds_;
   cached_render_pass_descriptor_sample_count_ = expected_sample_count;
   cached_render_pass_descriptor_pending_clears_.fill(nullptr);

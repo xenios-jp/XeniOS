@@ -2134,6 +2134,10 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   // submission's pages, which may be recycled once it retires) and the
   // autorelease pool drain.
   EndCommandBuffer();
+  // What the swap still does (loading the front buffer texture, the presenter's
+  // copy) autoreleases too, into the pool the next submission drains rather
+  // than the thread's own, which never does.
+  EnsureCommandBufferAutoreleasePool();
 #if XE_PLATFORM_IOS
   // After the frame's last pass and effects, so they're the frame's.
   UpdateSwapObserver();
