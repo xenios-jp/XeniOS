@@ -209,6 +209,8 @@ struct PatchInfoEntry {
   uint32_t size_request = 0;
   std::string size_request_symbol;
   std::vector<std::string> code;  // The [code] objects it links in.
+  // Leading entries supplied by [code], placed in newly allocated memory.
+  size_t code_entry_count = 0;
   std::vector<PatchExpectHash> expect_hashes;
   std::vector<std::string> builds;
   bool is_unreadable = false;  // Never applied: whole or nothing.
@@ -258,8 +260,8 @@ struct PatchUnavailable {
 };
 
 bool HasFixedAddresses(const PatchInfoEntry& patch);
-// Every write has an expect or an expect_hash, so an unknown build can be
-// checked.
+// At least one write to check, and every write to the game's image has
+// an expect or an expect_hash.
 bool ChecksEveryPlace(const PatchInfoEntry& patch);
 bool HasSymbolicAddresses(const PatchInfoEntry& patch);
 

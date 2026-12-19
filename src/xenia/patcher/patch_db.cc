@@ -16,6 +16,7 @@
 #include <memory>
 #include <regex>
 #include <set>
+#include <span>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -340,6 +341,7 @@ PatchFileEntry PatchDB::ReadPatchFromString(
         std::ranges::copy(it->second.entries, std::back_inserter(data));
       }
     }
+    patch.code_entry_count = data.size();
     std::ranges::copy(patch.patch_data, std::back_inserter(data));
     patch.patch_data = std::move(data);
     patch_file.patch_info.push_back(patch);
@@ -1513,7 +1515,15 @@ bool ChecksEveryPlace(const PatchInfoEntry& patch) {
                         start + int64_t(hash.size);
            });
   };
-  return std::ranges::all_of(patch.patch_data, [&](const auto& entry) {
+  // Only the entries from the linked object go into fresh memory. The
+  // patcher's InsideCode checks their bounds. Require a checked hook in
+  // the game itself, even when all the patch's code is in that object.
+  if (patch.code_entry_count >= patch.patch_data.size()) {
+    return false;
+  }
+  const auto entries =
+      std::span(patch.patch_data).subspan(patch.code_entry_count);
+  return std::ranges::all_of(entries, [&](const auto& entry) {
     // An expect of only "??" checks nothing.
     const bool checked =
         !entry.expect.empty() &&

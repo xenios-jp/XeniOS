@@ -473,6 +473,33 @@ TEST_CASE("Code beside the patch file is placed, and blocks branch into it",
   CHECK(fill.words[0x10 / 4] == 0x48000FF1u);
 }
 
+TEST_CASE("An unlisted build needs checks on the hook, not new code memory",
+          "[patcher][asm]") {
+  std::string header(kHeader);
+  header.replace(header.find("0123456789ABCDEF"), 16, "FEDCBA9876543210");
+  const auto game = Run(HookPatch(header, ""));
+  CHECK(StateOf(game, "Hook").status == PatchStatus::kApplied);
+  CHECK(game.code[0] == 0x38600007u);
+  CHECK(game.words[0x10 / 4] == 0x48000FF1u);
+
+  const auto unchecked = Run(HookPatch(header, R"(
+    [[patch.be32]]
+    address = "start+8"
+    value = 0
+)"));
+  CHECK(StateOf(unchecked, "Hook").failure == PatchFailure::kBuild);
+  CHECK(unchecked.code[0] == 0u);
+  CHECK(unchecked.words[0x10 / 4] == 0x7C0802A6u);
+  CHECK(unchecked.words[0x18 / 4] == 0x4E800020u);
+
+  auto text = HookPatch(header, "");
+  text.replace(text.find("expect = 0x7C0802A6"), 19, "expect = 0x60000000");
+  const auto mismatch = Run(text);
+  CHECK(StateOf(mismatch, "Hook").failure == PatchFailure::kExpect);
+  CHECK(mismatch.code[0] == 0u);
+  CHECK(mismatch.words[0x10 / 4] == 0x7C0802A6u);
+}
+
 TEST_CASE("Code that can't be read, or writes outside itself, is refused",
           "[patcher][asm]") {
   auto refused = [](const std::string& text, std::string_view reason) {
