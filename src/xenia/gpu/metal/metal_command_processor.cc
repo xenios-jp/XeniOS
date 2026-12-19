@@ -1377,6 +1377,37 @@ bool MetalCommandProcessor::SetupContext() {
   return true;
 }
 
+void MetalCommandProcessor::OnGuestWaitBegin() {
+  // Only this thread writes it.
+  const int64_t guest_waits =
+      gpu_timing.guest_waits.load(std::memory_order_relaxed);
+  if (guest_waits & 1) {
+    return;
+  }
+  guest_wait_start_ = mach_absolute_time();
+  guest_wait_gpu_wait_start_ =
+      gpu_timing.wait_ticks.load(std::memory_order_relaxed);
+  gpu_timing.guest_waits.store(guest_waits - 2 * int64_t(guest_wait_start_) + 1,
+                               std::memory_order_relaxed);
+}
+
+void MetalCommandProcessor::OnGuestWaitEnd() {
+  const int64_t guest_waits =
+      gpu_timing.guest_waits.load(std::memory_order_relaxed);
+  if (!(guest_waits & 1)) {
+    return;
+  }
+  // GPU waits inside, such as for strict occlusion query results, are GPU wait.
+  const uint64_t elapsed = mach_absolute_time() - guest_wait_start_;
+  const uint64_t gpu_wait =
+      gpu_timing.wait_ticks.load(std::memory_order_relaxed) -
+      guest_wait_gpu_wait_start_;
+  const int64_t ended = guest_waits - 1 + 2 * int64_t(guest_wait_start_);
+  gpu_timing.guest_waits.store(
+      ended + 2 * int64_t(elapsed - std::min(elapsed, gpu_wait)),
+      std::memory_order_relaxed);
+}
+
 void MetalCommandProcessor::PrepareForWait() {
   // Runs on every ring-empty stall, so it must not block on the GPU.
   EndCommandBuffer(CommandBufferKind::kSubmissionWait);

@@ -428,6 +428,8 @@ class MetalCommandProcessor : public CommandProcessor,
   // the autorelease pool is drained, preventing hangs from deferred
   // deallocation.
   void PrepareForWait() override;
+  void OnGuestWaitBegin() override;
+  void OnGuestWaitEnd() override;
   void AwaitGpuWritesBeforeGuestRead() override;
   void AwaitGpuWritesTo(uint32_t physical_address, uint32_t length) override;
   uint64_t GetHeldGpuWritesSubmission() override;
@@ -1065,6 +1067,9 @@ class MetalCommandProcessor : public CommandProcessor,
   uint32_t frame_gpu_wait_counts_[kGpuWaitReasonCount] = {};
   uint64_t command_buffer_kind_frame_start_[kCommandBufferKindCount] = {};
   int64_t frame_log_start_ns_ = 0;
+  // The guest wait in progress: its start, and GpuTiming::wait_ticks then.
+  uint64_t guest_wait_start_ = 0;
+  uint64_t guest_wait_gpu_wait_start_ = 0;
   // Each render encoder is a tile store plus an attachment reload on a TBDR
   // GPU, so the count per frame is comparable against Vulkan's render passes.
   uint64_t render_passes_total_ = 0;

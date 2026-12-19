@@ -632,6 +632,7 @@ void CommandProcessor::WorkerThreadMain() {
       // We spin here waiting for new ones, as the overhead of waiting on our
       // event is too high.
       PrepareForWait();
+      OnGuestWaitBegin();
       uint32_t loop_count = 0;
       do {
         // If we spin around too much, revert to a "low-power" state.
@@ -654,6 +655,7 @@ void CommandProcessor::WorkerThreadMain() {
       } while (worker_running_ && !HasPendingFunctions() &&
                (write_ptr_index == 0xBAADF00D ||
                 read_ptr_index_ == write_ptr_index));
+      OnGuestWaitEnd();
       ReturnFromWait();
       if (!worker_running_ || HasPendingFunctions()) {
         continue;

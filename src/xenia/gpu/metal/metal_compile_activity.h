@@ -10,8 +10,11 @@
 #ifndef XENIA_GPU_METAL_METAL_COMPILE_ACTIVITY_H_
 #define XENIA_GPU_METAL_METAL_COMPILE_ACTIVITY_H_
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
+
+#include <mach/mach_time.h>
 
 namespace xe {
 namespace gpu {
@@ -116,6 +119,25 @@ struct GpuTiming {
   // or for the queue to hand out a command buffer while all of them are in
   // flight.
   std::atomic<uint64_t> wait_ticks{0};
+  // mach_absolute_time ticks the command processor thread spent waiting on the
+  // guest (CommandProcessor::OnGuestWaitBegin/End), less the GPU waits inside.
+  // One value, stored once at a wait's begin and once at its end, so a reader
+  // sees a wait either in progress or ended: twice the ticks of the ended
+  // waits, and while one is in progress minus twice its start plus one.
+  std::atomic<int64_t> guest_waits{0};
+  // The ticks waited on the guest until now, counting a wait in progress to
+  // now with any GPU wait inside it. A reader preempted between the load and
+  // the clock read overshoots by as long, and the next reading may be lower;
+  // readers that clamp their deltas, as the session windows do, still add up
+  // to the total.
+  uint64_t GuestWaitTicks() const {
+    const int64_t value = guest_waits.load(std::memory_order_acquire);
+    if (!(value & 1)) {
+      return uint64_t(value >> 1);
+    }
+    const int64_t now = int64_t(mach_absolute_time());
+    return uint64_t(std::max<int64_t>((value >> 1) + now, 0));
+  }
 };
 
 inline GpuTiming gpu_timing;

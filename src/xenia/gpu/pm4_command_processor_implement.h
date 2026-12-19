@@ -1056,6 +1056,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
                                         sizeof(uint32_t));
   }
   bool submitted_memory_producers = false;
+  bool waiting = false;
   uint32_t polls = 0;
 
   bool poll_woken = false;
@@ -1101,6 +1102,10 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
     }
 
     if (!matched) {
+      if (!waiting) {
+        waiting = true;
+        OnGuestWaitBegin();
+      }
       // The guest may be waiting for a held-back signal before it writes what
       // this waits for. Checked again before waiting if any was performed.
       if (!held_guest_signals_.empty()) {
@@ -1159,6 +1164,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
       }
       if (!worker_running_) {
         // Short polls must also stop when the command processor shuts down.
+        OnGuestWaitEnd();
         return false;
       }
       // A guest thread writes what this waits for. Spinning on keeps a
@@ -1170,6 +1176,9 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
       }
     }
   } while (!matched);
+  if (waiting) {
+    OnGuestWaitEnd();
+  }
 
   // What the guest wrote before the value, such as the commands that follow,
   // must not be what was there before.
