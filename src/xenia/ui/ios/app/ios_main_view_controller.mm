@@ -5736,6 +5736,8 @@ static bool XeJITUsable() {
   }
   actions_controller.appContext = self.appContext;
   actions_controller.copyPath = game.path.string();
+  actions_controller.mediaID = game.media_id;
+  actions_controller.contentTitleID = game.content_title_id();
   actions_controller.contentHost = self;
   actions_controller.deleteTitle =
       XeniaGameHasImportedDisc(game)
@@ -6859,11 +6861,12 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
   }
 
   XeniaGameContentViewController* content_controller = [[XeniaGameContentViewController alloc]
-      initWithTitleID:game.title_id
+      initWithTitleID:game.content_title_id()
                 title:(game.title.empty() ? ToNSString(game.path.stem().string())
                                           : ToNSString(game.title))host:self];
   XeniaLandscapeNavigationController* navigation_controller =
       [[XeniaLandscapeNavigationController alloc] initWithRootViewController:content_controller];
+  content_controller.mediaID = game.media_id;
   [self presentGameScreen:navigation_controller preferredSize:CGSizeMake(600.0, 680.0)];
   [navigation_controller release];
   [content_controller release];

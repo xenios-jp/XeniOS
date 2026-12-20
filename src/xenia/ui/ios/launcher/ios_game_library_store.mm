@@ -2017,10 +2017,40 @@ void PrepareNetworkFolderForScan(const IOSGameLibraryScanRoot& root) {
 // A file the scan reads as a game, by its name alone. A hidden file is no game: "._NAME" is the
 // resource-fork copy macOS writes beside NAME on a drive without its own (exFAT, FAT, SMB), and
 // has NAME's extension.
-static bool IsLibraryGameFile(const std::filesystem::path& path) {
-  return !path.filename().string().starts_with('.') && path.extension() != ".part" &&
-         (IsISOPath(path) || IsZarPath(path) || IsDefaultXexPath(path) ||
-          IsDefaultXbePath(path) || IsLikelyGodContainerFile(path));
+enum class LibraryFile { kIgnore, kGame, kUpdate };
+
+static LibraryFile ClassifyLibraryFile(const std::filesystem::path& path) {
+  // Ignore resource forks on exFAT/FAT/SMB and unfinished transfers.
+  if (path.filename().string().starts_with('.') || path.extension() == ".part") {
+    return LibraryFile::kIgnore;
+  }
+  if (ToLowerAsciiCopy(path.parent_path().filename().string()) == "000b0000") {
+    return LibraryFile::kUpdate;
+  }
+  if (IsISOPath(path) || IsZarPath(path) || IsDefaultXexPath(path) ||
+      IsDefaultXbePath(path) || IsLikelyGodContainerFile(path)) {
+    return LibraryFile::kGame;
+  }
+  return LibraryFile::kIgnore;
+}
+
+// Keep paths only. The game page reads the matching headers on demand.
+static std::mutex update_paths_mutex;
+static std::set<std::filesystem::path> update_paths;
+
+std::vector<std::filesystem::path> IOSLibraryUpdatePaths(uint32_t title_id) {
+  std::vector<std::filesystem::path> paths;
+  const auto title = fmt::format("{:08x}", title_id);
+  std::lock_guard lock(update_paths_mutex);
+  for (const auto& path : update_paths) {
+    const auto folder = path.parent_path().parent_path().filename().string();
+    const bool title_folder = folder.size() == 8 &&
+        folder.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos;
+    if (!title_folder || ToLowerAsciiCopy(folder) == title) {
+      paths.push_back(path);
+    }
+  }
+  return paths;
 }
 
 // Folders of servers to list again whatever their dates say, at the next scan.
@@ -2040,6 +2070,7 @@ void ListIOSLibraryFolderAgain(const std::filesystem::path& folder) {
 
 // A scan's own figures, logged on one "LibraryScan:" line.
 struct LibraryScanNumbers {
+  std::set<std::filesystem::path> updates;
   std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
   size_t roots = 0;
   size_t network_roots = 0;
@@ -2504,13 +2535,15 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
         }
       };
       const auto add_file = [&](const IOSLibraryWalkEntry& file) {
-        const std::filesystem::path& path = file.path;
-        // A hidden file is no game: "._NAME" is the resource-fork copy macOS writes beside NAME
-        // on a drive without its own (exFAT, FAT, SMB), and has NAME's extension.
-        if (stop || root_stalled || !IsLibraryGameFile(path)) {
+        if (stop || root_stalled) {
           return;
         }
-        add_candidate(file);
+        const auto kind = ClassifyLibraryFile(file.path);
+        if (kind == LibraryFile::kGame) {
+          add_candidate(file);
+        } else if (root.is_external && kind == LibraryFile::kUpdate) {
+          numbers->updates.insert(file.path);
+        }
       };
       IOSLibraryWalkStats walk;
       const auto walk_start = std::chrono::steady_clock::now();
@@ -2699,8 +2732,9 @@ std::vector<IOSDiscoveredGame> ScanIOSGameLibrary(NSDictionary* title_name_cache
     }
     g_folders_to_list_again.clear();
   }
-  folders.set_keep_file(
-      [](const IOSLibraryWalkEntry& file) { return IsLibraryGameFile(file.path); });
+  folders.set_keep_file([](const IOSLibraryWalkEntry& file) {
+    return ClassifyLibraryFile(file.path) != LibraryFile::kIgnore;
+  });
   const bool trust_dates = !list_everything && !folders.known().empty() && listed_all_at > 0 &&
                            now_seconds - listed_all_at < kListAllFoldersEvery.count() &&
                            now_seconds >= listed_all_at;
@@ -2736,6 +2770,10 @@ std::vector<IOSDiscoveredGame> ScanIOSGameLibrary(NSDictionary* title_name_cache
              stopped ? "stopped early" : "a folder couldn't be read", found,
              games.size() - found);
     }
+  }
+  if (!stop) {
+    std::lock_guard lock(update_paths_mutex);
+    update_paths = std::move(numbers.updates);
   }
   if (*complete) {
     folders.KeepOnlySeen();

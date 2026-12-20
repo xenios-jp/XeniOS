@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "xenia/base/logging.h"
+#include "xenia/kernel/title_id_utils.h"
 #include "xenia/vfs/xex_metadata.h"
 #include "xenia/xbox.h"
 
@@ -311,9 +312,17 @@ struct XeniaContentDetailRow {
     return;
   }
 
-  NSURL* url = urls[0];
+  [self importURL:urls[0] fromLibrary:NO mediaID:0];
+}
+
+- (void)installUpdate:(const IOSInstalledContentEntry&)entry mediaID:(uint32_t)mediaID {
+  [self importURL:[NSURL fileURLWithPath:ToNSString(entry.path.string()) isDirectory:NO]
+       fromLibrary:YES mediaID:mediaID];
+}
+
+- (void)importURL:(NSURL*)url fromLibrary:(BOOL)linked mediaID:(uint32_t)mediaID {
   // The scope stays open until the background work below has finished.
-  BOOL access_granted = [url startAccessingSecurityScopedResource];
+  BOOL access_granted = !linked && [url startAccessingSecurityScopedResource];
   XeniaIOSFileTransfer* transfer = [[XeniaIOSFileTransfer alloc] init];
   XeniaIOSTransferProgressAlert* progress_alert = [[XeniaIOSTransferProgressAlert
         presentFrom:presenter_
@@ -336,13 +345,24 @@ struct XeniaContentDetailRow {
     @autoreleasepool {
       IOSSelectedContentPackage package_info;
       NSString* validation_error = nil;
-      if (!xe_read_selected_content_package(std::filesystem::path([url.path UTF8String]),
-                                            &package_info, &validation_error)) {
+      // The linked drive may have changed since the row was displayed.
+      const std::filesystem::path selected([url.path UTF8String]);
+      if (linked && !xe::ui::StartIOSExternalLibraryAccessForPath(selected, nullptr, nullptr)) {
+        result_message = NSLocalizedString(@"This update is no longer available for this copy.",
+                                           @"Linked title update changed or disconnected");
+      } else if (!xe_read_selected_content_package(selected, &package_info, &validation_error)) {
         result_title =
             NSLocalizedString(@"Invalid Package", @"game content view controller: title");
         result_message = validation_error
                              ?: NSLocalizedString(@"Could not read the selected content package.",
                                                   @"game content view controller: message");
+      } else if (linked && !package_info.MatchesUpdate(title_id, mediaID)) {
+        result_message = NSLocalizedString(@"This update is no longer available for this copy.",
+                                           @"Linked title update changed or disconnected");
+      } else if (title_id == xe::kernel::kXN_2002 &&
+                 package_info.content_type != xe::XContentType::kInstaller) {
+        result_message = NSLocalizedString(@"Select the XNA launcher title update.",
+                                           @"Only the shared runtime update belongs here");
       } else if (package_info.title_id != title_id) {
         result_title = NSLocalizedString(@"Wrong Game", @"game content view controller: title");
         result_message = [NSString
@@ -485,6 +505,7 @@ struct XeniaContentDetailRow {
   NSString* game_title_;
   id<XeniaGameContentHost> host_;  // not retained; presenter owns this sheet
   std::vector<IOSInstalledContentEntry> installed_content_;
+  std::vector<IOSInstalledContentEntry> available_updates_;
   uint64_t content_reload_generation_;
   XeniaGameContentImporter* importer_;
 }
@@ -546,7 +567,7 @@ struct XeniaContentDetailRow {
 // Nothing installed: one centred message and the screen's one primary button.
 - (void)updateContentUnavailableConfigurationUsingState:(UIContentUnavailableConfigurationState*)
                                                             __unused state {
-  if (!installed_content_.empty() || content_reload_generation_ == 0) {
+  if (!installed_content_.empty() || !available_updates_.empty() || content_reload_generation_ == 0) {
     self.contentUnavailableConfiguration = nil;
     return;
   }
@@ -619,14 +640,16 @@ struct XeniaContentDetailRow {
 // reload supersedes one still in flight.
 - (void)reloadInstalledContent {
   const uint64_t generation = ++content_reload_generation_;
+  const uint32_t media_id = self.mediaID;
   const uint32_t title_id = title_id_;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    std::vector<IOSInstalledContentEntry> content = xe_list_installed_content(title_id);
+    auto content = xe_game_content(title_id, media_id);
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation != content_reload_generation_) {
         return;
       }
-      installed_content_ = std::move(content);
+      installed_content_ = std::move(content.installed);
+      available_updates_ = std::move(content.available);
       [self.tableView reloadData];
       [self setNeedsUpdateContentUnavailableConfiguration];
     });
@@ -639,13 +662,17 @@ struct XeniaContentDetailRow {
   [host_ refreshImportedGamesAsync];
 }
 
-- (void)presentAddContentPicker {
+- (XeniaGameContentImporter*)contentImporter {
   if (!importer_) {
     importer_ = [[XeniaGameContentImporter alloc] initWithTitleID:title_id_
                                                              host:host_
                                                         presenter:self];
   }
-  [importer_ present];
+  return importer_;
+}
+
+- (void)presentAddContentPicker {
+  [[self contentImporter] present];
 }
 
 - (void)contentChanged:(NSNotification* __unused)note {
@@ -653,16 +680,26 @@ struct XeniaContentDetailRow {
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView* __unused)tableView {
+  if (!available_updates_.empty()) {
+    return 2;
+  }
   return installed_content_.empty() ? 0 : 1;
 }
 
 - (NSInteger)tableView:(UITableView* __unused)tableView
-    numberOfRowsInSection:(NSInteger __unused)section {
-  return static_cast<NSInteger>(installed_content_.size());
+    numberOfRowsInSection:(NSInteger)section {
+  return section == 1 ? available_updates_.size() : installed_content_.size();
+}
+
+- (NSString*)tableView:(UITableView* __unused)tableView titleForHeaderInSection:(NSInteger)section {
+  return section == 1 ? NSLocalizedString(@"Available Updates", @"Linked updates") : nil;
 }
 
 - (NSString*)tableView:(UITableView* __unused)tableView
-    titleForFooterInSection:(NSInteger __unused)section {
+    titleForFooterInSection:(NSInteger)section {
+  if (section == 1 || installed_content_.empty()) {
+    return nil;
+  }
   if (xe_host_is_mac()) {
     return NSLocalizedString(
         @"Control-click an item to delete it. Linked DLC stays in its folder.",
@@ -683,13 +720,16 @@ struct XeniaContentDetailRow {
     xe_style_table_cell(cell);
   }
 
-  const IOSInstalledContentEntry& entry = installed_content_[static_cast<size_t>(indexPath.row)];
+  const auto& rows = indexPath.section == 1 ? available_updates_ : installed_content_;
+  const auto& entry = rows[indexPath.row];
   UIListContentConfiguration* content = [UIListContentConfiguration subtitleCellConfiguration];
   content.image = XeniaInstalledContentRowImage(entry, 44.0);
   content.imageProperties.maximumSize = CGSizeMake(44.0, 44.0);
   content.text = xe_installed_content_display_name(entry);
   content.textProperties.color = [XeniaTheme textPrimary];
-  content.secondaryText = xe_installed_content_detail(entry);
+  content.secondaryText = indexPath.section == 1
+      ? NSLocalizedString(@"Install from linked folder", @"Available update action")
+      : xe_installed_content_detail(entry);
   content.secondaryTextProperties.color = [XeniaTheme textSecondary];
   cell.contentConfiguration = content;
   cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -722,6 +762,10 @@ struct XeniaContentDetailRow {
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
   [tableView deselectRowAtIndexPath:indexPath animated:YES];
+  if (indexPath.section == 1 && static_cast<size_t>(indexPath.row) < available_updates_.size()) {
+    [[self contentImporter] installUpdate:available_updates_[indexPath.row] mediaID:self.mediaID];
+    return;
+  }
   if (indexPath.section != 0 ||
       static_cast<size_t>(indexPath.row) >= installed_content_.size()) {
     return;

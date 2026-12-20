@@ -185,6 +185,7 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   // The rows open under each heading that is open, by action.
   NSMutableDictionary<NSNumber*, NSArray<XeniaGameRowChild*>*>* shown_children_;
   std::vector<IOSInstalledContentEntry> content_;
+  std::vector<IOSInstalledContentEntry> available_updates_;
   BOOL content_loaded_;
   uint64_t content_generation_;
   XeniaGameContentImporter* content_importer_;
@@ -1055,15 +1056,17 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
 // Walks the content tree off the main thread; a newer load supersedes one still in flight.
 - (void)loadContentThen:(void (^)(void))then {
   const uint64_t generation = ++content_generation_;
-  const uint32_t title_id = title_id_;
+  const uint32_t media_id = self.mediaID;
+  const uint32_t title_id = self.contentTitleID;
   void (^then_copy)(void) = [[then copy] autorelease];
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    std::vector<IOSInstalledContentEntry> content = xe_list_installed_content(title_id);
+    auto content = xe_game_content(title_id, media_id);
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation != content_generation_) {
         return;
       }
-      content_ = std::move(content);
+      content_ = std::move(content.installed);
+      available_updates_ = std::move(content.available);
       content_loaded_ = YES;
       if (then_copy) {
         then_copy();
@@ -1254,6 +1257,9 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
       if (!content_loaded_) {
         return nil;
       }
+      if (!available_updates_.empty()) {
+        return NSLocalizedString(@"Update available", @"Game page: linked update found");
+      }
       return content_.empty()
                  ? NSLocalizedString(@"None", @"game page: Updates & Add-ons row; nothing added")
                  : [NSString localizedStringWithFormat:@"%lu", (unsigned long)content_.size()];
@@ -1417,6 +1423,19 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
               nil);
         };
         [children addObject:child];
+      }
+      for (const auto& update : available_updates_) {
+        XeniaGameRowChild* install = [self
+            newChild:XeniaGameRowChildKindButton
+               title:[NSString localizedStringWithFormat:
+                        NSLocalizedString(@"Install %@", @"Install linked title update"),
+                        xe_installed_content_display_name(update)]
+              detail:ToNSString(update.name)];
+        const IOSInstalledContentEntry entry = update;
+        install.handler = ^(XeniaGameRowChild* __unused tapped, UIView* __unused source) {
+          [[unsafe_self contentImporter] installUpdate:entry mediaID:unsafe_self.mediaID];
+        };
+        [children addObject:install];
       }
       XeniaGameRowChild* add = [self
           newChild:XeniaGameRowChildKindButton
@@ -2370,13 +2389,17 @@ static NSString* XeniaPatchBuildsText(const xe::ui::IOSPatchEntrySummary& patch)
   [self refreshChildrenForAction:XeniaIOSGameActionPatches];
 }
 
-- (void)addContent {
+- (XeniaGameContentImporter*)contentImporter {
   if (!content_importer_) {
-    content_importer_ = [[XeniaGameContentImporter alloc] initWithTitleID:title_id_
+    content_importer_ = [[XeniaGameContentImporter alloc] initWithTitleID:self.contentTitleID
                                                                      host:content_host_
                                                                 presenter:self];
   }
-  [content_importer_ present];
+  return content_importer_;
+}
+
+- (void)addContent {
+  [[self contentImporter] present];
 }
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {

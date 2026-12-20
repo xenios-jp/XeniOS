@@ -56,6 +56,9 @@ bool IsPathInIOSDocumentsInbox(const std::filesystem::path& path);
 // Safe from any thread.
 void CleanupIOSDocumentsInbox(const std::filesystem::path& keep_path);
 
+// Candidate update files from the last scan. Callers still validate the package header.
+std::vector<std::filesystem::path> IOSLibraryUpdatePaths(uint32_t title_id);
+
 // One linked external library folder, for the management UI.
 struct IOSExternalLibraryLocation {
   std::string name;            // Display name (folder name, or stored name).

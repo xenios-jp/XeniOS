@@ -47,6 +47,7 @@ void XeniaConfirmRemoveInstalledContent(UIViewController* presenter,
                            host:(id<XeniaGameContentHost>)host
                       presenter:(UIViewController*)presenter;
 - (void)present;
+- (void)installUpdate:(const IOSInstalledContentEntry&)entry mediaID:(uint32_t)mediaID;
 @end
 
 // One installed title update or DLC: its thumbnail, name, description and what else its
@@ -65,6 +66,7 @@ void XeniaPresentInstalledContentDetail(UIViewController* presenter,
 UIImage* XeniaInstalledContentRowImage(const IOSInstalledContentEntry& entry, CGFloat side);
 
 @interface XeniaGameContentViewController : XESheetTableViewController
+@property(nonatomic) uint32_t mediaID;
 - (instancetype)initWithTitleID:(uint32_t)title_id
                           title:(NSString*)title
                            host:(id<XeniaGameContentHost>)host;

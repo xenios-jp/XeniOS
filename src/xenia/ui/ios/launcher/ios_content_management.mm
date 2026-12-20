@@ -28,6 +28,8 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
 #include "xenia/base/utf8.h"
+#include "xenia/kernel/title_id_utils.h"
+#include "xenia/ui/ios/launcher/ios_game_library_store.h"
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
@@ -547,6 +549,9 @@ bool xe_read_selected_content_package(const std::filesystem::path& path,
 
   if (package_out) {
     package_out->title_id = metadata->title_id;
+    package_out->media_id = metadata->media_id;
+    package_out->display_name = std::move(metadata->display_name);
+    package_out->version = metadata->version;
     package_out->content_type = static_cast<xe::XContentType>(metadata->content_type);
     package_out->path = path;
   }
@@ -927,6 +932,44 @@ std::vector<IOSInstalledContentEntry> xe_list_installed_content(uint32_t title_i
               return a.name < b.name;
             });
   return content;
+}
+
+IOSGameContent xe_game_content(uint32_t title_id, uint32_t media_id) {
+  IOSGameContent result;
+  if (title_id == xe::kernel::kXN_2002) {
+    // The launcher's DLC folder contains the games themselves.
+    xe_collect_installed_content(xe_title_update_content_root(title_id),
+                                 IOSInstalledContentKind::kTitleUpdate, &result.installed);
+  } else {
+    result.installed = xe_list_installed_content(title_id);
+  }
+  std::set<std::string> names;
+  for (const auto& entry : result.installed) {
+    if (entry.kind == IOSInstalledContentKind::kTitleUpdate) {
+      names.insert(entry.name);
+    }
+  }
+  for (const auto& path : xe::ui::IOSLibraryUpdatePaths(title_id)) {
+    @autoreleasepool {
+      const auto name = path.filename().string();
+      if (names.contains(name) ||
+          !xe::ui::StartIOSExternalLibraryAccessForPath(path, nullptr, nullptr)) {
+        continue;
+      }
+      IOSSelectedContentPackage package;
+      if (!xe_read_selected_content_package(path, &package, nullptr) ||
+          !package.MatchesUpdate(title_id, media_id)) {
+        continue;
+      }
+      names.insert(name);
+      auto& entry = result.available.emplace_back();
+      entry.path = path;
+      entry.name = name;
+      entry.display_name = std::move(package.display_name);
+      entry.version = package.version;
+    }
+  }
+  return result;
 }
 
 std::vector<IOSInstalledContentEntry> xe_list_linked_content(uint32_t title_id) {

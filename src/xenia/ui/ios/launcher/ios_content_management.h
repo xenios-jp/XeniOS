@@ -55,10 +55,27 @@ struct IOSInstalledContentEntry {
   std::vector<uint8_t> thumbnail_data;
 };
 
+// Available updates are read-only source files, never uninstall targets.
+struct IOSGameContent {
+  std::vector<IOSInstalledContentEntry> installed;
+  std::vector<IOSInstalledContentEntry> available;
+};
+
+// Reads linked package headers. Call off the main thread.
+IOSGameContent xe_game_content(uint32_t title_id, uint32_t media_id);
+
 struct IOSSelectedContentPackage {
   uint32_t title_id = 0;
   xe::XContentType content_type = xe::XContentType::kSavedGame;
   std::filesystem::path path;
+  uint32_t media_id = 0;
+  std::string display_name;
+  uint32_t version = 0;
+
+  bool MatchesUpdate(uint32_t title, uint32_t media) const {
+    return title && title_id == title && content_type == xe::XContentType::kInstaller &&
+           (!media_id || media_id == media);
+  }
 };
 
 // True when {path}.data exists and is a directory. Many .gpd / xex container
