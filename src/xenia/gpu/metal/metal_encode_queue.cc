@@ -67,17 +67,21 @@ MetalEncodeQueue::MetalEncodeQueue() {
 MetalEncodeQueue::~MetalEncodeQueue() {
   Drain();
   quit_.store(true, std::memory_order_seq_cst);
-  // Moves the tail to wake the encode thread, which checks quit_ before it
-  // would encode anything.
-  tail_.store(local_tail_ + 1, std::memory_order_seq_cst);
-  Wake(tail_);
+  // Signal shutdown without advancing the tail. A worker about to take
+  // busy_ could otherwise encode an extra packet after the drain.
+  WakeConsumer();
   thread_.join();
   delete[] ring_;
 }
 
 void MetalEncodeQueue::WakeConsumer() {
+  // Claim this sleep before notifying the worker. More packets may be
+  // published before it runs again, but one notification is enough.
+  if (!consumer_sleeping_.exchange(0, std::memory_order_seq_cst)) {
+    return;
+  }
   last_wake_tail_ = local_tail_;
-  Wake(tail_);
+  Wake(consumer_sleeping_);
 }
 
 void MetalEncodeQueue::WaitForSpace() {
@@ -153,8 +157,12 @@ void MetalEncodeQueue::ThreadMain() {
       }
       consumer_sleeping_.store(1, std::memory_order_seq_cst);
       tail = tail_.load(std::memory_order_seq_cst);
-      if (tail == head_.load(std::memory_order_seq_cst)) {
-        WaitWhileEqual(tail_, tail);
+      if (tail == head_.load(std::memory_order_seq_cst) &&
+          !quit_.load(std::memory_order_seq_cst)) {
+        // A producer may already have woken us and drained its own packets
+        // between the sleep announcement and the empty check. In that case
+        // the sleep flag is clear and we must not wait for another publish.
+        WaitWhileEqual(consumer_sleeping_, 1);
       }
       consumer_sleeping_.store(0, std::memory_order_relaxed);
       continue;
