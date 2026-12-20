@@ -700,6 +700,27 @@ void Shader::AnalyzeVertexIndexing() {
           vector_value = value;
         }
       }
+      // mulsc of the original vertex index is affine with zero offset.
+      // Keep the same straight-line, clobber and draw-time integral checks
+      // as a vector mad. A relative register may alias r0 or the result.
+      if (!conditional && !r0x_written && r0x_readable &&
+          (instr.scalar_opcode == ucode::AluScalarOpcode::kMulsc0 ||
+           instr.scalar_opcode == ucode::AluScalarOpcode::kMulsc1) &&
+          instr.scalar_result.storage_target ==
+              InstructionStorageTarget::kRegister &&
+          !instr.scalar_result.is_clamped &&
+          is_plain(instr.scalar_operands[0],
+                   InstructionStorageSource::kConstantFloat) &&
+          is_plain(instr.scalar_operands[1],
+                   InstructionStorageSource::kRegister) &&
+          instr.scalar_operands[1].storage_index == 0 &&
+          instr.scalar_operands[1].GetComponent(0) == SwizzleSource::kX) {
+        VertexIndexedMemExport value = {};
+        value.scale_constant = instr.scalar_operands[0].storage_index;
+        value.scale_component = instr.scalar_operands[0].GetComponent(0);
+        value.offset_component = SwizzleSource::k0;
+        scalar_value = value;
+      }
       if (!conditional &&
           (instr.scalar_opcode == ucode::AluScalarOpcode::kTruncs ||
            instr.scalar_opcode == ucode::AluScalarOpcode::kFloors) &&

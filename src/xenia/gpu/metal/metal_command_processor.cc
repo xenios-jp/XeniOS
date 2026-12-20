@@ -2980,6 +2980,19 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       memexport_ordering_ranges_.clear();
       draw_util::AddMemExportRanges(regs, *vertex_shader,
                                     memexport_ordering_ranges_, vertex_indices);
+      // For a single, bounded vertex export the ordering range covers every
+      // byte the shader can write. Watch just those pages for guest accesses
+      // instead of holding later signals behind the whole stream. Leave the
+      // normal fence path in place if the bound or read watch is unavailable.
+      if (!memexport_ranges_awaited_ && !memexport_watch_holdoff_frames_ &&
+          memexport_ranges_.size() == 1 &&
+          memexport_ordering_ranges_.size() == 1 &&
+          memexport_ordering_ranges_[0].size_bytes <
+              memexport_ranges_[0].size_bytes &&
+          ResolveReadWatchActive()) {
+        memexport_ranges_[0] = memexport_ordering_ranges_[0];
+        memexport_ranges_awaited_ = true;
+      }
     }
   }
   // What such a draw can fetch, for ordering later exports of the pass after
