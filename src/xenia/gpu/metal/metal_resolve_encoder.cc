@@ -10,9 +10,12 @@
 #include "xenia/gpu/metal/metal_resolve_encoder.h"
 #include "xenia/gpu/metal/deferred_resolve.h"
 
+#include <dispatch/dispatch.h>
+
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -497,6 +500,118 @@ constexpr FromRenderTargetPipelineEntry kFromRenderTargetPipelineEntries[] = {
 
 }  // namespace
 
+// One worker per encoder, in observed order. A request can claim a queued
+// compile before it starts, so it never waits behind an unrelated pipeline.
+// Only the command thread touches the pipeline map or the prediction order.
+struct MetalResolveEncoder::Preparation {
+  struct Slot {
+    MTL::Device* device = nullptr;
+    size_t index = 0;
+    dispatch_group_t group = nullptr;
+    std::atomic_flag claimed = ATOMIC_FLAG_INIT;
+    MTL::ComputePipelineState* result = nullptr;
+  };
+  std::array<Slot, kFromRenderTargetPipelineCount> slots;
+  dispatch_queue_t queue = dispatch_queue_create_with_target(
+      "xenia.resolve", DISPATCH_QUEUE_SERIAL,
+      dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+  std::filesystem::path history;
+  std::vector<uint8_t> order;
+
+  ~Preparation() {
+    for (auto& slot : slots) {
+      slot.claimed.test_and_set();
+    }
+    // Also drain any outstanding writes to this title's hint file.
+    dispatch_sync_f(queue, nullptr, [](void*) {});
+    for (auto& slot : slots) {
+      if (slot.result) {
+        slot.result->release();
+      }
+      if (slot.group) {
+        dispatch_release(slot.group);
+      }
+    }
+    dispatch_release(queue);
+  }
+
+  void Start(MTL::Device* device, size_t index) {
+    Slot& slot = slots[index];
+    if (slot.group) {
+      return;
+    }
+    slot.device = device;
+    slot.index = index;
+    slot.group = dispatch_group_create();
+    dispatch_group_async_f(slot.group, queue, &slot, [](void* context) {
+      Slot& work = *static_cast<Slot*>(context);
+      if (work.claimed.test_and_set()) {
+        return;
+      }
+      ScopedAutoreleasePool pool;
+      const auto& entry = kFromRenderTargetPipelineEntries[work.index];
+      auto* constants = MTL::FunctionConstantValues::alloc()->init();
+      work.result = CreateComputePipelineFromEmbeddedLibrary(
+          work.device, entry.metallib, entry.metallib_size, entry.name,
+          "entry_xe", constants);
+      constants->release();
+    });
+  }
+
+  MTL::ComputePipelineState* Take(size_t index) {
+    Slot& slot = slots[index];
+    if (!slot.group || !slot.claimed.test_and_set()) {
+      return nullptr;
+    }
+    dispatch_group_wait(slot.group, DISPATCH_TIME_FOREVER);
+    return std::exchange(slot.result, nullptr);
+  }
+
+  // Save only actual requests. The file is a bounded list of indices, never
+  // executable data. Missing or partial history can only change preparation.
+  void Remember(size_t index) {
+    if (history.empty() ||
+        std::find(order.begin(), order.end(), index) != order.end()) {
+      return;
+    }
+    order.push_back(uint8_t(index));
+    struct Write {
+      std::filesystem::path path;
+      std::vector<uint8_t> bytes;
+    };
+    dispatch_async_f(queue, new Write{history, order}, [](void* context) {
+      std::unique_ptr<Write> write(static_cast<Write*>(context));
+      std::ofstream out(write->path, std::ios::binary);
+      out.write(reinterpret_cast<const char*>(write->bytes.data()),
+                write->bytes.size());
+    });
+  }
+};
+
+void MetalResolveEncoder::InitializeResolveHistory(
+    const std::filesystem::path& directory) {
+  preparation_.reset();
+  if (!device_ || directory.empty()) {
+    return;
+  }
+  preparation_ = std::make_unique<Preparation>();
+  Preparation& prep = *preparation_;
+  prep.history = directory / "resolve-tables-v1";
+  std::ifstream file(prep.history, std::ios::binary);
+  for (size_t i = 0; i < kFromRenderTargetPipelineCount; ++i) {
+    const int index = file.get();
+    if (index < 0 || index >= kFromRenderTargetPipelineCount ||
+        std::find(prep.order.begin(), prep.order.end(), index) !=
+            prep.order.end()) {
+      break;
+    }
+    prep.order.push_back(uint8_t(index));
+    if (!from_render_target_pipelines_.contains(index)) {
+      prep.Start(device_, index);
+    }
+  }
+}
+
 MetalResolveEncoder::MetalResolveEncoder(
     MetalRenderTargetCache& render_target_cache,
     MetalCommandProcessor& command_processor)
@@ -593,6 +708,8 @@ void MetalResolveEncoder::Shutdown() {
   release_all(resolve_pipelines_);
   release_all(resolve_scaled_pipelines_);
   release_all(direct_resolve_pipelines_);
+  preparation_.reset();
+  resolve_tables_created_ = 0;
   while (from_render_target_compiles_.load()) {
     std::this_thread::yield();
   }
@@ -671,6 +788,30 @@ MTL::ComputePipelineState* MetalResolveEncoder::GetFromRenderTargetPipeline(
   }
   it->second =
       std::make_unique<std::atomic<MTL::ComputePipelineState*>>(nullptr);
+  auto prepare_wide = [this]() {
+    // Only predict when the first three distinct generic tables form
+    // this prefix. Mixed resolve paths can use the same narrow tables
+    // later without ever needing a wide resolve.
+    if (++resolve_tables_created_ == 3 &&
+        from_render_target_pipelines_.contains(kFromRenderTargetFull8bpp) &&
+        from_render_target_pipelines_.contains(kFromRenderTargetFull32bpp) &&
+        from_render_target_pipelines_.contains(
+            kFromRenderTargetFull32bppRefresh)) {
+      if (!preparation_) {
+        preparation_ = std::make_unique<Preparation>();
+      }
+      preparation_->Start(device_, kFromRenderTargetFull64bpp);
+    }
+  };
+  if (!single_source && preparation_) {
+    preparation_->Remember(index);
+    if (auto* pipeline = preparation_->Take(index)) {
+      it->second->store(pipeline);
+      prepare_wide();
+      return pipeline;
+    }
+    // Unprepared, still queued, or failed. Use the normal synchronous path.
+  }
   // Undefined, the constant selects the source table.
   MTL::FunctionConstantValues* constant_values =
       MTL::FunctionConstantValues::alloc()->init();
@@ -685,6 +826,7 @@ MTL::ComputePipelineState* MetalResolveEncoder::GetFromRenderTargetPipeline(
       from_render_target_pipelines_.erase(it);
     } else {
       it->second->store(pipeline);
+      prepare_wide();
     }
     return pipeline;
   }

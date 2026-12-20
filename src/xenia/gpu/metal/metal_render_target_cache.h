@@ -339,6 +339,11 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   bool IsGammaFormatHostStorageSeparate() const override;
 
   void ClearCache() override;
+  void InitializeResolveHistory(const std::filesystem::path& directory) {
+    if (!IsDrawResolutionScaled()) {
+      resolve_encoder_.InitializeResolveHistory(directory);
+    }
+  }
   void BeginFrame() override;
 
   bool Update(bool is_rasterization_done,

@@ -2139,6 +2139,11 @@ void MetalPipelineCache::InitializeShaderStorage(
     const std::filesystem::path title_local_root =
         GetShaderStorageLocalRoot(cache_root) / "metal" /
         fmt::format("{:08X}", title_id);
+    if (title_id && !cache_root.empty()) {
+      if (auto* targets = command_processor_.render_target_cache()) {
+        targets->InitializeResolveHistory(title_local_root);
+      }
+    }
     // The libraries are discarded when the translation code, its compilers or
     // the translation settings change (MakeFingerprint), and kept across builds
     // that leave those alone. Rebuilding them is our own translation work only;

@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <span>
 #include <unordered_map>
@@ -114,6 +115,7 @@ class MetalResolveEncoder {
 
   bool Initialize(MTL::Device* device, bool draw_resolution_scaled);
   void Shutdown();
+  void InitializeResolveHistory(const std::filesystem::path& directory);
 
   // Read the render targets directly into shared memory (and optional texture
   // cache refresh views) without dumping to the EDRAM buffer. Returns false if
@@ -277,6 +279,9 @@ class MetalResolveEncoder {
                      std::unique_ptr<std::atomic<MTL::ComputePipelineState*>>>
       from_render_target_pipelines_;
   std::atomic<uint32_t> from_render_target_compiles_{0};
+  size_t resolve_tables_created_ = 0;
+  struct Preparation;
+  std::unique_ptr<Preparation> preparation_;
   // One per kResolveSpecializations entry, in its order.
   std::vector<MTL::ComputePipelineState*> resolve_specialized_pipelines_;
 
