@@ -34,15 +34,12 @@ lines=()
 if xcrun dsymutil "$exe" -o "$work/XeniOS.dSYM" >"$work/dsymutil.log" 2>&1 &&
    [ -f "$work/XeniOS.dSYM/Contents/Resources/DWARF/$(basename "$exe")" ]; then
   dwarf="$work/XeniOS.dSYM/Contents/Resources/DWARF/$(basename "$exe")"
-  rows="$(xcrun llvm-dwarfdump --debug-line "$dwarf" 2>/dev/null | grep -c '^0x' || true)"
-  if [ "${rows:-0}" -gt 0 ]; then
-    lines=(--lines)
-  fi
+  # Let the symbol writer inspect the line table in its one pass over it.
+  lines=(--lines)
 else
   echo "dsymutil failed; the asset names functions only:" >&2
   tail -n 5 "$work/dsymutil.log" >&2 || true
 fi
-[ ${#lines[@]} -gt 0 ] || echo "no line tables in the dSYM; the asset names functions only" >&2
 
 # llvm-symbolizer (Homebrew's llvm; the GitHub macOS images carry one) is far
 # lighter than atos; atos is the fallback.

@@ -21,6 +21,7 @@ A chunk is gzip of the JSON {s: [strings], c: [chains], r: [delta, chain, ...]}:
 """
 import argparse
 import concurrent.futures
+import functools
 import gzip
 import json
 import os
@@ -36,6 +37,8 @@ ATOS_LINE = re.compile(r'^(.*) \(in [^()]*\)(?: \((.*):(\d+)\)| \+ \d+)?$')
 SAFE_PATH = re.compile(r'^[A-Za-z0-9_.+\-/<>@ ]+$')
 
 
+# Inlined frames often name the same headers millions of times.
+@functools.lru_cache(maxsize=8192)
 def repo_path(path, root):
     """A source path as the Worker shows it: repo-relative, '<sdk>/...' for the SDK
     and toolchain headers, '<ext>/name' for anything else outside the repo."""
@@ -78,7 +81,11 @@ def line_table_addresses(dwarf, textvmaddr):
             a = int(line[:18], 16)
             if a >= textvmaddr:
                 addrs.add(a)
-    proc.wait()
+    if proc.wait():
+        print('llvm-dwarfdump failed, using function names only', file=sys.stderr)
+        return set()
+    if not addrs:
+        print('no line tables in the dSYM, using function names only', file=sys.stderr)
     return addrs
 
 
@@ -208,13 +215,19 @@ def main():
                     last = chain
     print('entries: %d in %.1fs' % (len(entries), time.time() - t0), file=sys.stderr)
 
-    chunks, blobs, offset = [], [], 0
-    for i in range(0, len(entries), ENTRIES_PER_CHUNK):
+    # Each chunk has an independent string table and gzip stream. Compress
+    # them concurrently, preserving address order for the offset index.
+    def pack(i):
         part = entries[i:i + ENTRIES_PER_CHUNK]
-        blob = gzip.compress(build_chunk(part, part[0][0]).encode('utf-8'), 9, mtime=0)
-        chunks.append([part[0][0] - textvmaddr, offset, len(blob)])
-        blobs.append(blob)
-        offset += len(blob)
+        return gzip.compress(build_chunk(part, part[0][0]).encode('utf-8'), 9, mtime=0)
+
+    starts = range(0, len(entries), ENTRIES_PER_CHUNK)
+    chunks, blobs, offset = [], [], 0
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        for i, blob in zip(starts, pool.map(pack, starts)):
+            chunks.append([entries[i][0] - textvmaddr, offset, len(blob)])
+            blobs.append(blob)
+            offset += len(blob)
     header = json.dumps({'v': 2, 'uuid': args.uuid, 'textvmaddr': textvmaddr, 'chunks': chunks},
                         separators=(',', ':')).encode('ascii')
     with open(args.out, 'wb') as f:
