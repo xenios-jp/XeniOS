@@ -281,7 +281,8 @@ class Emulator {
       std::function<std::unique_ptr<gpu::GraphicsSystem>()>
           graphics_system_factory,
       std::function<std::vector<std::unique_ptr<hid::InputDriver>>(ui::Window*)>
-          input_driver_factory);
+          input_driver_factory,
+      bool use_interpreter = false);
 
   // Creates and starts graphics_system + audio_system from stored factories,
   // and attaches input drivers. Call after Setup and after any per-game cvar
@@ -762,6 +763,9 @@ class Emulator {
 
   // Persisted across Shutdown/Setup for relaunch.
   bool require_cpu_backend_ = false;
+  // Keep the launcher's choice over a guest restart without changing the
+  // configured CPU for later launches.
+  bool use_interpreter_ = false;
   std::function<std::unique_ptr<apu::AudioSystem>(cpu::Processor*)>
       audio_system_factory_;
   std::function<std::unique_ptr<gpu::GraphicsSystem>()>

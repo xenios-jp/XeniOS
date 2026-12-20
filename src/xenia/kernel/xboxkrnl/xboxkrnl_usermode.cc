@@ -367,8 +367,8 @@ Memory::UserFaultResult UserModeFault(uint32_t fault_address, bool is_write,
     return Memory::UserFaultResult::kNotTaken;
   }
   PPCContext* context = thread->thread_state()->context();
-  auto function =
-      context->processor->backend()->code_cache()->LookupFunction(ex->pc());
+  auto* cache = context->processor->backend()->code_cache();
+  auto* function = cache ? cache->LookupFunction(ex->pc()) : nullptr;
   if (!function) {
     // Host code faulted on the guest's behalf, so there is no guest
     // instruction to resume.

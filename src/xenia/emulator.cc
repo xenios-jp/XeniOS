@@ -98,6 +98,7 @@
 #include "xenia/cpu/backend/x64/x64_backend.h"
 #elif XE_ARCH_ARM64
 #include "xenia/cpu/backend/a64/a64_backend.h"
+#include "xenia/cpu/backend/interpreter_backend.h"
 #endif  // XE_ARCH
 
 DEFINE_double(time_scalar, 1.0,
@@ -445,7 +446,8 @@ X_STATUS Emulator::Setup(
     std::function<std::unique_ptr<gpu::GraphicsSystem>()>
         graphics_system_factory,
     std::function<std::vector<std::unique_ptr<hid::InputDriver>>(ui::Window*)>
-        input_driver_factory) {
+        input_driver_factory,
+    bool use_interpreter) {
   // Store parameters for reuse across Shutdown/Setup cycles.
   // Only overwrite if non-null so re-calls after Shutdown keep prior values.
   if (display_window) {
@@ -455,6 +457,7 @@ X_STATUS Emulator::Setup(
     imgui_drawer_ = imgui_drawer;
   }
   require_cpu_backend_ = require_cpu_backend;
+  use_interpreter_ = use_interpreter;
   if (audio_system_factory) {
     audio_system_factory_ = audio_system_factory;
   }
@@ -495,7 +498,9 @@ X_STATUS Emulator::Setup(
     backend.reset(new xe::cpu::backend::x64::X64Backend());
   }
 #elif XE_ARCH_ARM64
-  if (cvars::cpu == "a64") {
+  if (use_interpreter_ || cvars::cpu == "interp") {
+    backend = std::make_unique<xe::cpu::backend::InterpreterBackend>();
+  } else if (cvars::cpu == "a64") {
     backend.reset(new xe::cpu::backend::a64::A64Backend());
   }
 #endif  // XE_ARCH
@@ -3015,8 +3020,8 @@ bool Emulator::PlayBootAnimation() {
 }
 
 void Emulator::SetupAgain() {
-  const X_STATUS result =
-      Setup(nullptr, nullptr, require_cpu_backend_, nullptr, nullptr, nullptr);
+  const X_STATUS result = Setup(nullptr, nullptr, require_cpu_backend_, nullptr,
+                                nullptr, nullptr, use_interpreter_);
   if (XFAILED(result)) {
     xe::FatalError(
         fmt::format("Failed to set the emulator up again: {:08X}", result));

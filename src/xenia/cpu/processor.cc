@@ -269,7 +269,7 @@ bool Processor::Setup(std::unique_ptr<backend::Backend> backend) {
 
   RefreshTraceCountsEnabled();
 
-  if (!cvars::jit_corpus_out.empty()) {
+  if (!cvars::jit_corpus_out.empty() && code_cache) {
     jit_corpus_writer_ = JitCorpusWriter::Create(this, cvars::jit_corpus_out);
   }
 

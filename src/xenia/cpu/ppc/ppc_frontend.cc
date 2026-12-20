@@ -12,7 +12,9 @@
 #include "xenia/base/atomic.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/mutex.h"
+#include "xenia/cpu/backend/backend.h"
 #include "xenia/cpu/cpu_flags.h"
+#include "xenia/cpu/function.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/ppc/ppc_emit.h"
 #include "xenia/cpu/ppc/ppc_opcode_info.h"
@@ -176,6 +178,12 @@ void PPCFrontend::ReleaseIdleTranslators() { translator_pool_.Reset(); }
 
 bool PPCFrontend::DefineFunction(GuestFunction* function,
                                  uint32_t debug_info_flags) {
+  if (processor_->backend()->name() == "interp") {
+    if (!function->has_end_address()) {
+      function->set_end_address(function->address());
+    }
+    return true;
+  }
   auto translator = translator_pool_.Allocate(this);
   bool result = translator->Translate(function, debug_info_flags);
   translator->Reset();

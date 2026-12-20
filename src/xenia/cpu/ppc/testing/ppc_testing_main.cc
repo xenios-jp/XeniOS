@@ -29,6 +29,7 @@
 #include "xenia/cpu/backend/x64/x64_backend.h"
 #elif XE_ARCH_ARM64
 #include "xenia/cpu/backend/a64/a64_backend.h"
+#include "xenia/cpu/backend/interpreter_backend.h"
 #endif  // XE_ARCH
 
 #if XE_COMPILER_MSVC
@@ -330,7 +331,9 @@ class TestRunner {
         backend.reset(new xe::cpu::backend::x64::X64Backend());
       }
 #elif XE_ARCH_ARM64
-      if (cvars::cpu == "a64" || cvars::cpu == "any") {
+      if (cvars::cpu == "interp") {
+        backend = std::make_unique<xe::cpu::backend::InterpreterBackend>();
+      } else if (cvars::cpu == "a64" || cvars::cpu == "any") {
         backend.reset(new xe::cpu::backend::a64::A64Backend());
       }
 #endif  // XE_ARCH
@@ -415,7 +418,7 @@ class TestRunner {
     }
 #elif XE_ARCH_ARM64
     // Reset FPCR and backend flags to default FPU state before each test.
-    {
+    if (cvars::cpu != "interp") {
       auto* a64_backend = static_cast<xe::cpu::backend::a64::A64Backend*>(
           processor_->backend());
       auto* bctx =
@@ -444,14 +447,20 @@ class TestRunner {
 
     auto ctx = thread_state_->context();
     ctx->lr = 0xBCBCBCBC;
-    fn->Call(thread_state_.get(), uint32_t(ctx->lr));
+    if (!fn->Call(thread_state_.get(), uint32_t(ctx->lr))) {
+      fprintf(stderr, "    [%s] Execution failed\n", test_case.name.c_str());
+      return false;
+    }
 
     // Assert test state expectations.
     bool result = CheckTestResults(test_case);
     if (!result) {
       // Also dump all disasm/etc.
       if (fn->is_guest()) {
-        static_cast<xe::cpu::GuestFunction*>(fn)->debug_info()->Dump();
+        if (auto* debug =
+                static_cast<xe::cpu::GuestFunction*>(fn)->debug_info()) {
+          debug->Dump();
+        }
       }
     }
 

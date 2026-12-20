@@ -11,6 +11,7 @@
 
 #include "xenia/base/logging.h"
 #include "xenia/base/profiling.h"
+#include "xenia/cpu/backend/interpreter_imports.h"
 #include "xenia/cpu/symbol.h"
 #include "xenia/cpu/thread_state.h"
 
@@ -83,8 +84,12 @@ GuestFunction::~GuestFunction() = default;
 
 void GuestFunction::SetupExtern(ExternHandler handler, Export* export_data) {
   behavior_ = Behavior::kExtern;
+  const auto previous = extern_handler_;
   extern_handler_ = handler;
   export_data_ = export_data;
+  if (previous && previous != handler) {
+    backend::InterpreterImports::Invalidate();
+  }
 }
 
 const SourceMapEntry* GuestFunction::LookupGuestAddress(

@@ -24,7 +24,8 @@
 DEFINE_bool(release_core_in_spin_waits, true,
             "Release the host core from guest spin-wait loops, db16cyc delays "
             "and short polling loops, instead of spinning on it while the "
-            "thread they wait on may need it. Only the a64 backend does.",
+            "thread they wait on may need it. A64 and the interpreter honor "
+            "this option.",
             "CPU");
 DEFINE_bool(debugprint_trap_log, false,
             "Log debugprint traps to the active debugger", "CPU");

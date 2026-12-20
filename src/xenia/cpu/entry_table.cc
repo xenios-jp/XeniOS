@@ -13,6 +13,7 @@
 
 #include "xenia/base/profiling.h"
 #include "xenia/base/threading.h"
+#include "xenia/cpu/backend/interpreter_imports.h"
 
 namespace xe {
 namespace cpu {
@@ -105,6 +106,7 @@ void EntryTable::Delete(uint32_t address) {
   // doesnt this leak memory by not deleting the entry?
   map_.erase(address);
   ready_by_address_.erase(address);
+  backend::InterpreterImports::Invalidate();
 }
 
 std::vector<Function*> EntryTable::DeleteRange(uint32_t start, uint32_t end) {
@@ -125,6 +127,9 @@ std::vector<Function*> EntryTable::DeleteRange(uint32_t start, uint32_t end) {
     removed.push_back(entry->function);
     map_.erase(entry->address);
     it = ready_by_address_.erase(it);
+  }
+  if (!removed.empty()) {
+    backend::InterpreterImports::Invalidate();
   }
   return removed;
 }

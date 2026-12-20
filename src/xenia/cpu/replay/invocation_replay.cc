@@ -154,12 +154,13 @@ Function* InvocationReplay::Run(const JitCorpus::Invocation& invocation,
     std::fill(touched_.begin(), touched_.end(), uint8_t(0));
     watching_ = SetAccess(xe::memory::PageAccess::kNoAccess);
   }
-  function->Call(thread_state_.get(), invocation.return_address);
+  const bool completed =
+      function->Call(thread_state_.get(), invocation.return_address);
   if (watch) {
     watching_ = false;
     SetAccess(xe::memory::PageAccess::kReadWrite);
   }
-  return function;
+  return completed ? function : nullptr;
 }
 
 std::string InvocationReplay::Check(const JitCorpus::Invocation& invocation,
@@ -178,7 +179,7 @@ std::string InvocationReplay::Check(const JitCorpus::Invocation& invocation,
     loaded_ = entry_;
   }
   if (!Run(invocation, true)) {
-    return "does not compile";
+    return "could not resolve or execute";
   }
   const JitCorpus::PageList& entry =
       invocation.checked ? invocation.memory : entry_;

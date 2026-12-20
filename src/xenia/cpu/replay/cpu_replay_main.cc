@@ -36,6 +36,7 @@
 #include "xenia/cpu/backend/x64/x64_backend.h"
 #elif XE_ARCH_ARM64
 #include "xenia/cpu/backend/a64/a64_backend.h"
+#include "xenia/cpu/backend/interpreter_backend.h"
 #endif  // XE_ARCH
 
 DEFINE_transient_path(replay_corpus, "",
@@ -59,6 +60,9 @@ DEFINE_path(
     "file. Slows the replays, so their times say nothing. With --replay_dump, "
     "the counts of that function are printed with its code.",
     "General");
+DEFINE_transient_bool(replay_verify_only, false,
+                      "Check recorded calls without running timing rounds.",
+                      "General");
 DEFINE_bool(replay_count_instructions, false,
             "Also count the host instructions each captured invocation "
             "retires, which unlike its time does not vary with the host's "
@@ -367,6 +371,9 @@ bool ReplayInvocations(Processor* processor, const JitCorpus& corpus,
                           : std::string());
   }
 
+  if (cvars::replay_verify_only) {
+    return !checked.empty() && mismatched.empty();
+  }
   // Each function's invocations in capture order, hottest function first.
   std::unordered_map<uint32_t, std::vector<const JitCorpus::Invocation*>>
       by_function;
@@ -502,7 +509,7 @@ int cpu_replay_main(const std::vector<std::string>& args) {
     fmt::print(
         stderr,
         "Usage: {} <corpus> [--replay_csv=<file>] [--replay_baseline=<file>] "
-        "[--replay_dump=<address>]\n",
+        "[--replay_dump=<address>] [--replay_verify_only=true]\n",
         args[0]);
     return 1;
   }
@@ -551,7 +558,20 @@ int cpu_replay_main(const std::vector<std::string>& args) {
 #if XE_ARCH_AMD64
   backend = std::make_unique<backend::x64::X64Backend>();
 #elif XE_ARCH_ARM64
-  backend = std::make_unique<backend::a64::A64Backend>();
+  if (cvars::cpu == "interp") {
+    // Only the recording backend may normalize an unchecked file. Never
+    // overwrite the reference with the candidate's own guest state.
+    if (corpus.invocations.empty() || !corpus.invocations.front().checked ||
+        dump_address || !cvars::replay_coverage.empty()) {
+      fmt::print(stderr,
+                 "Interpreter replay requires checked invocations and "
+                 "does not support JIT dumps or coverage.\n");
+      return 1;
+    }
+    backend = std::make_unique<backend::InterpreterBackend>();
+  } else {
+    backend = std::make_unique<backend::a64::A64Backend>();
+  }
 #endif  // XE_ARCH
   auto processor = std::make_unique<Processor>(memory.get(), nullptr);
   if (!cvars::replay_coverage.empty()) {
@@ -602,6 +622,15 @@ int cpu_replay_main(const std::vector<std::string>& args) {
       ++duplicates;
       continue;
     }
+    if (processor->backend()->name() == "interp") {
+      // Keep the recorded mapping and sample counts. There is no host code
+      // to compile, disassemble or count in the interpreter.
+      rows.push_back({record.address, record.code.size() / 4, 0, 0, 0,
+                      record.stable_instructions, 0.0,
+                      samples_of[record.address], 0.0});
+      total.guest_instructions += record.code.size() / 4;
+      continue;
+    }
     cvars::disassemble_functions = record.address == dump_address;
     auto function =
         static_cast<GuestFunction*>(processor->ResolveFunction(record.address));
@@ -649,14 +678,18 @@ int cpu_replay_main(const std::vector<std::string>& args) {
       xe::path_to_utf8(cvars::replay_corpus), corpus.functions.size(),
       corpus.declarations.size(), corpus.pages.size(),
       corpus.truncated ? ", last record truncated" : "");
-  fmt::print("compiled  {} ({} failed, {} duplicates, {} extents differ)\n",
-             rows.size(), failed, duplicates, extents_differ);
-  fmt::print("guest     {} instructions\n", total.guest_instructions);
-  fmt::print("host      {} bytes, {} instructions, {} stable\n",
-             total.host_bytes, total.host_instructions,
-             total.stable_instructions);
-  fmt::print("capture   {} stable, {} of {} functions the same\n",
-             total.captured_stable_instructions, identical, rows.size());
+  if (processor->backend()->name() == "interp") {
+    fmt::print("mapped    {} functions for interpreter replay\n", rows.size());
+  } else {
+    fmt::print("compiled  {} ({} failed, {} duplicates, {} extents differ)\n",
+               rows.size(), failed, duplicates, extents_differ);
+    fmt::print("guest     {} instructions\n", total.guest_instructions);
+    fmt::print("host      {} bytes, {} instructions, {} stable\n",
+               total.host_bytes, total.host_instructions,
+               total.stable_instructions);
+    fmt::print("capture   {} stable, {} of {} functions the same\n",
+               total.captured_stable_instructions, identical, rows.size());
+  }
   if (!corpus.invocations.empty() &&
       !ReplayInvocations(processor.get(), corpus, &rows)) {
     return 1;
