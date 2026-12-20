@@ -18,7 +18,7 @@
 #include <stdint.h>
 
 #define XE_IOS_CRASH_CONTEXT_MAGIC 0x31434358u  // "XCC1", little endian
-#define XE_IOS_CRASH_CONTEXT_VERSION 1u
+#define XE_IOS_CRASH_CONTEXT_VERSION 2u
 #define XE_IOS_CRASH_CONTEXT_MAX_FRAMES 32
 
 typedef struct xe_ios_crash_context_t {
@@ -54,6 +54,8 @@ typedef struct xe_ios_crash_context_t {
   // Return addresses from the frame-pointer walk, pointer authentication
   // stripped.
   uint64_t fault_frames[XE_IOS_CRASH_CONTEXT_MAX_FRAMES];
+  // IOSSessionCPU. Zero outside a game.
+  uint32_t cpu_backend;
 } xe_ios_crash_context_t;
 
 #endif  // XENIA_UI_IOS_SHARED_IOS_CRASH_CONTEXT_H_

@@ -58,6 +58,7 @@ NSArray<NSDictionary*>* xe_ios_fault_record_events(void);
 
 // Kept current in the crash context. Thread-safe.
 void xe_ios_fault_record_note_title(uint32_t title_id);
+void xe_ios_fault_record_note_cpu(void);
 void xe_ios_fault_record_note_jit_range(uint64_t base, uint64_t size);
 void xe_ios_fault_record_note_upload_allowed(BOOL allowed);
 

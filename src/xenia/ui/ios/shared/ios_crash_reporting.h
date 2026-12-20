@@ -53,7 +53,7 @@ void xe_ios_session_note_patches(NSArray<NSString*>* names);
 NSString* xe_ios_guest_crash_report(std::string_view crash);
 
 // Kept with this launch's state for a crash record at the next launch:
-// {"settings", "gameVersion", "jit"} (xe_ios_diagnostics_note_game_details).
+// {"settings", "gameVersion", "cpuBackend", "jit"} (xe_ios_diagnostics_note_game_details).
 void xe_ios_session_note_crash_details(NSDictionary* details);
 
 // Main thread. Shares the redacted current or previous session log (plus, for

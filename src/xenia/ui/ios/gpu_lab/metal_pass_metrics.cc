@@ -26,6 +26,7 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/patcher/patcher.h"
 #include "xenia/ui/ios/gpu_lab/metal_pass_formats.h"
+#include "xenia/ui/ios/shared/ios_session_cpu.h"
 #include "xenia/ui/metal/metal_presenter.h"
 
 // Transient: the app that offers them sets them per launch, and a config file
@@ -159,6 +160,7 @@ MetalPassMetrics::MetalPassMetrics(MetalCommandProcessor& command_processor,
     : command_processor_(command_processor),
       device_(device),
       title_id_(title_id),
+      cpu_backend_(xe::ui::CurrentSessionCPUName()),
       file_(std::move(file)),
       interval_(interval) {
   // The first frame is timed after one interval, past loading.
@@ -677,10 +679,11 @@ uint32_t MetalPassMetrics::Write() {
   };
   fmt::format_to(it,
                  "{{\"schema\":2,\"kind\":\"passes\",\"titleId\":\"{:08X}\","
+                 "\"cpuBackend\":\"{}\","
                  "\"time\":{},\"device\":\"{}\",\"scale\":[{},{}],"
                  "\"timing\":{},",
-                 title_id_, int64_t(::time(nullptr)), device_model_,
-                 cache ? cache->draw_resolution_scale_x() : 1,
+                 title_id_, cpu_backend_, int64_t(::time(nullptr)),
+                 device_model_, cache ? cache->draw_resolution_scale_x() : 1,
                  cache ? cache->draw_resolution_scale_y() : 1,
                  samples_ ? "true" : "false");
   write_frame(0);

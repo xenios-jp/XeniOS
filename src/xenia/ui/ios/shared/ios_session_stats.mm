@@ -8,6 +8,7 @@
  */
 
 #import "xenia/ui/ios/shared/ios_session_stats.h"
+#include "xenia/ui/ios/shared/ios_session_cpu.h"
 
 #import "xenia/ui/ios/shared/ios_fault_record.h"
 
@@ -509,6 +510,7 @@ NSMutableDictionary* RecordLocked(NSString* end) {
   if (const uint32_t title_id = g_title_id.load(std::memory_order_relaxed)) {
     record[@"titleId"] = [NSString stringWithFormat:@"%08X", title_id];
   }
+  record[@"cpuBackend"] = @(xe::ui::CurrentSessionCPUName());
   record[@"durationS"] = @(lround(TicksToSeconds(mach_absolute_time() - g_begin_ticks)));
   record[@"activeS"] =
       @(lround(TicksToSeconds(g_active_ticks.load(std::memory_order_relaxed))));

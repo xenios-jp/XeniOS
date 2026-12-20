@@ -29,6 +29,7 @@
 #import "xenia/ui/ios/shared/ios_fault_record.h"
 #import "xenia/ui/ios/shared/ios_online_features.h"
 #import "xenia/ui/ios/shared/ios_session_stats.h"
+#include "xenia/ui/ios/shared/ios_session_cpu.h"
 #import "xenia/ui/ios/shared/ios_state_reporting.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
@@ -96,20 +97,23 @@ void NoteLaunchLog() {
     NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
     NSMutableArray* log = [NSMutableArray arrayWithArray:[defaults arrayForKey:kLaunchLogKey] ?: @[]];
     const uint32_t title_id = g_title_id.load(std::memory_order_relaxed);
+    NSString* cpu = @(xe::ui::CurrentSessionCPUName());
     NSDictionary* last = log.lastObject;
     if ([last isKindOfClass:[NSDictionary class]] &&
         [last[@"launch"] isEqual:g_launch_id]) {
-      // This launch's entry keeps its start time; it only learns the game.
-      if (!title_id || [last[@"title"] isEqual:@(title_id)]) {
+      // A second session of the same game may use a different CPU.
+      if ([last[@"title"] isEqual:@(title_id)] && [last[@"cpuBackend"] isEqual:cpu]) {
         return;
       }
       NSMutableDictionary* updated = [NSMutableDictionary dictionaryWithDictionary:last];
       updated[@"title"] = @(title_id);
+      updated[@"cpuBackend"] = cpu;
       log[log.count - 1] = updated;
     } else {
       [log addObject:@{
         @"launch" : g_launch_id,
         @"title" : @(title_id),
+        @"cpuBackend" : cpu,
         @"at" : @([NSDate date].timeIntervalSince1970),
         @"header" : xe_ios_diagnostics_envelope_header(),
       }];
@@ -264,9 +268,14 @@ void QueuePreviousLaunch(NSDictionary* previous_marker, BOOL diagnostics_were_on
   if ([previous_marker[@"version"] isKindOfClass:[NSString class]]) {
     crash[@"appVersion"] = previous_marker[@"version"];
   }
+  // A checkpoint belongs to the previous session, never to the CPU
+  // selected for the current launch.
+  if (session[@"cpuBackend"]) {
+    crash[@"cpuBackend"] = session[@"cpuBackend"];
+  }
   // The running game's version, changed settings and JIT mode.
   if ([previous_marker[@"details"] isKindOfClass:[NSDictionary class]]) {
-    for (NSString* key in @[ @"settings", @"gameVersion", @"jit" ]) {
+    for (NSString* key in @[ @"settings", @"gameVersion", @"jit", @"cpuBackend" ]) {
       if (id value = previous_marker[@"details"][key]) {
         crash[key] = value;
       }
@@ -323,6 +332,7 @@ void HandleBackendFailure(xe::BackendFailure failure, uint32_t guest_address, bo
     return;
   }
   xe_ios_fault_record_note_event(XeIOSEventJitFailure);
+  const auto mode = xe::ui::ios_session_cpu.load(std::memory_order_acquire);
   const uint32_t title_id = g_title_id.load(std::memory_order_relaxed);
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
     @autoreleasepool {
@@ -330,6 +340,10 @@ void HandleBackendFailure(xe::BackendFailure failure, uint32_t guest_address, bo
       NSMutableDictionary* record = [NSMutableDictionary dictionary];
       record[@"source"] = @"app";
       record[@"type"] = @"backend";
+      // A64 can fail while setting up its code cache, before a game starts.
+      record[@"cpuBackend"] = mode == xe::ui::IOSSessionCPU::kUnknown
+                                   ? @"jit"
+                                   : @(xe::ui::SessionCPUName(mode));
       record[@"failure"] = name;
       record[@"continued"] = @(continues);
       if (guest_address) {
@@ -702,20 +716,25 @@ void xe_ios_diagnostics_note_game_running(BOOL running) {
   xe_ios_fault_record_note_event(running ? XeIOSEventGameStart : XeIOSEventGameStop);
   if (running) {
     g_backend_failures_seen.store(0, std::memory_order_relaxed);
+    xe_ios_fault_record_note_cpu();
+    xe_ios_session_note_crash_details(@{@"cpuBackend" : @(xe::ui::CurrentSessionCPUName())});
+    NoteLaunchLog();
     if (xe_ios_diagnostics_upload_allowed()) {
       xe_ios_session_stats_begin();
     }
     return;
   }
   g_title_id.store(0, std::memory_order_relaxed);
-  NoteLaunchLog();
   xe_ios_fault_record_note_title(0);
-  xe_ios_session_note_crash_details(nil);
   ReportTitleState(0);
   if (NSDictionary* session = xe_ios_session_stats_end()) {
     xe_ios_diagnostics_enqueue(@"session", session);
     xe_ios_diagnostics_upload_pending();
   }
+  xe::ui::ios_session_cpu.store(xe::ui::IOSSessionCPU::kUnknown, std::memory_order_release);
+  xe_ios_fault_record_note_cpu();
+  xe_ios_session_note_crash_details(nil);
+  NoteLaunchLog();
   if (void (^handler)(void) = g_session_end_handler.load(std::memory_order_acquire)) {
     handler();
   }
@@ -789,9 +808,12 @@ void xe_ios_diagnostics_note_game_details(NSString* game_version) {
   if (game_version.length) {
     details[@"gameVersion"] = game_version;
   }
-  details[@"jit"] = xe::cpu::backend::IOSJitMemory::UsesTXMPreparation() ? @"txm"
-                    : xe_is_cs_debugged()                                 ? @"debugger"
-                                                                          : @"none";
+  details[@"cpuBackend"] = @(xe::ui::CurrentSessionCPUName());
+  if ([details[@"cpuBackend"] isEqual:@"jit"]) {
+    details[@"jit"] = xe::cpu::backend::IOSJitMemory::UsesTXMPreparation() ? @"txm"
+                      : xe_is_cs_debugged()                                 ? @"debugger"
+                                                                            : @"none";
+  }
   xe_ios_session_note_crash_details(details);
 }
 
@@ -827,6 +849,9 @@ void xe_ios_diagnostics_note_metrickit_crash(NSDictionary* body, NSDate* begin, 
   }
   NSMutableDictionary* crash = [NSMutableDictionary dictionaryWithDictionary:body];
   crash[@"launchId"] = entry[@"launch"];
+  if (entry[@"cpuBackend"]) {
+    crash[@"cpuBackend"] = entry[@"cpuBackend"];
+  }
   if (const uint32_t title_id = [entry[@"title"] unsignedIntValue]) {
     crash[@"titleId"] = [NSString stringWithFormat:@"%08X", title_id];
   }

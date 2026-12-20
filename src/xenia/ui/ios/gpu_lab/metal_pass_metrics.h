@@ -132,6 +132,7 @@ class MetalPassMetrics : public MetalPassObserver, public MetalSwapObserver {
   MetalCommandProcessor& command_processor_;
   MTL::Device* device_;
   uint32_t title_id_;
+  const char* cpu_backend_;
   std::filesystem::path file_;
   std::chrono::seconds interval_;
   MTL::CounterSampleBuffer* samples_ = nullptr;

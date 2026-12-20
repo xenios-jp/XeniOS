@@ -216,6 +216,13 @@ struct XeniOSCrashReporter: CrashReporterExtension {
     if !launchId.isEmpty {
       body["launchId"] = launchId
     }
+    if context.version >= 2 {
+      switch context.cpu_backend {
+      case 1: body["cpuBackend"] = "jit"
+      case 2: body["cpuBackend"] = "interpreter"
+      default: break
+      }
+    }
     if context.title_id != 0 {
       body["titleId"] = String(format: "%08X", context.title_id)
     }

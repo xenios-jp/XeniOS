@@ -70,6 +70,7 @@
 #include "xenia/ui/ios/shared/ios_diagnostics.h"
 #include "xenia/ui/ios/shared/ios_diagnostics_outbox.h"
 #include "xenia/ui/ios/shared/ios_host_capabilities.h"
+#include "xenia/ui/ios/shared/ios_session_cpu.h"
 #include "xenia/ui/ios/shared/ios_idle_timer.h"
 #include "xenia/ui/ios/shared/ios_live_social_bridge.h"
 #include "xenia/ui/ios/shared/ios_microphone.h"
@@ -291,7 +292,9 @@ void SavePatchStates(const std::filesystem::path& storage_root,
     }];
   }
   if (unavailable.count) {
-    xe_ios_diagnostics_enqueue(@"patches", @{@"patches" : unavailable});
+    xe_ios_diagnostics_enqueue(@"patches", @{
+      @"patches" : unavailable, @"cpuBackend" : @(ui::CurrentSessionCPUName())
+    });
   }
 }
 
@@ -3153,6 +3156,9 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
       static_cast<ui::IOSWindowedAppContext&>(app_context()).SetProfileServicesReady(true);
     };
 
+    // The CPU preference may still be "any" after an automatic fallback.
+    ui::ios_session_cpu.store(ui::SessionCPUForBackend(emulator_->processor()->backend()->name()),
+                              std::memory_order_release);
     xe_ios_session_note_game_running(YES);
     // Pauses (a covered or backgrounded scene) apply from here on, not only once the title is up:
     // LaunchPath starts the guest threads and the GPU.

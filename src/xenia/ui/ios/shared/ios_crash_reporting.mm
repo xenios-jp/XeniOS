@@ -871,13 +871,18 @@ NSString* ReportContext(NSDictionary* details, NSArray* patches, NSString* times
   [text appendFormat:@"Device: %@%@, %@ %ld.%ld.%ld\n", name,
                      [name isEqualToString:model] ? @"" : [NSString stringWithFormat:@" (%@)", model],
                      os, (long)v.majorVersion, (long)v.minorVersion, (long)v.patchVersion];
-#if TARGET_OS_MACCATALYST
-  [text appendFormat:@"CPU: A64 JIT; GPU: %s\n", cvars::gpu.c_str()];
-#else
-  // How the JIT got its memory: "txm", "debugger" or "none".
-  [text appendFormat:@"CPU: A64 JIT (memory: %@); GPU: %s\n", details[@"jit"] ?: @"?",
-                     cvars::gpu.c_str()];
+  NSString* cpu = @"Unknown";
+  if ([details[@"cpuBackend"] isEqual:@"interpreter"]) {
+    cpu = @"PowerPC interpreter";
+  } else if ([details[@"cpuBackend"] isEqual:@"jit"]) {
+    cpu = @"A64 JIT";
+#if !TARGET_OS_MACCATALYST
+    if (details[@"jit"]) {
+      cpu = [cpu stringByAppendingFormat:@" (memory: %@)", details[@"jit"]];
+    }
 #endif
+  }
+  [text appendFormat:@"CPU: %@; GPU: %s\n", cpu, cvars::gpu.c_str()];
   if ([details[@"gameVersion"] isKindOfClass:[NSString class]]) {
     [text appendFormat:@"Game version: %@\n", details[@"gameVersion"]];
   }

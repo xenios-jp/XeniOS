@@ -8,6 +8,7 @@
  */
 
 #import "xenia/ui/ios/shared/ios_fault_record.h"
+#include "xenia/ui/ios/shared/ios_session_cpu.h"
 
 #include <fcntl.h>
 #include <mach-o/dyld.h>
@@ -533,6 +534,11 @@ NSArray<NSDictionary*>* xe_ios_fault_record_events(void) {
 
 void xe_ios_fault_record_note_title(uint32_t title_id) {
   __atomic_store_n(&xe_ios_crash_context.title_id, title_id, __ATOMIC_RELAXED);
+}
+
+void xe_ios_fault_record_note_cpu(void) {
+  const auto mode = xe::ui::ios_session_cpu.load(std::memory_order_acquire);
+  __atomic_store_n(&xe_ios_crash_context.cpu_backend, static_cast<uint32_t>(mode), __ATOMIC_RELAXED);
 }
 
 void xe_ios_fault_record_note_jit_range(uint64_t base, uint64_t size) {
