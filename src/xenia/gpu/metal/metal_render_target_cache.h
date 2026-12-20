@@ -530,13 +530,6 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   bool PostPassResolvesWrite(uint32_t start, uint32_t length) const;
   // Runs it, in guest order.
   void FlushPostPassResolves(MTL::CommandBuffer* command_buffer);
-  // Before the pass with the encoder and the descriptor ends: draws the clears
-  // left to its end that only clear part of attachments of the pass, needing
-  // no transfer, into it, rather than in passes of their own that load and
-  // store the attachments again. The rest stays for FlushPostPassResolves.
-  void PerformPostPassResolveClearsInPass(
-      MTL::RenderCommandEncoder* encoder,
-      MTL::RenderPassDescriptor* pass_descriptor);
 
   // Render encoder state the transfer draws overwrite when they are encoded
   // into the guest's own render pass.
@@ -565,6 +558,17 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
       kDrawPassTransferEncoderMutationFragmentSlot1 = 1u << 9;
   static constexpr DrawPassTransferEncoderMutationMask
       kDrawPassTransferEncoderMutationFragmentTextures = 1u << 10;
+  // Before the pass with the encoder and the descriptor ends: draws the clears
+  // left to its end that only clear part of attachments of the pass, needing
+  // no transfer, into it, rather than in passes of their own that load and
+  // store the attachments again. The rest stays for FlushPostPassResolves.
+  void PerformPostPassResolveClearsInPass(
+      MTL::RenderCommandEncoder* encoder,
+      MTL::RenderPassDescriptor* pass_descriptor,
+      DrawPassTransferEncoderMutationMask* mutations = nullptr);
+  // False if anything besides clears must still happen at the pass end
+  // or a store already marked dead could drop a following draw.
+  bool CanDrawAfterResolveClears() const;
 
   bool HasPendingDrawPassTransfers() const {
     return pending_draw_pass_transfer_mask_ != 0;
@@ -1125,9 +1129,12 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // The resolve's clear as draws into the open pass, if it only clears part of
   // attachments of the pass, needs no transfer, and the store plan doesn't
   // drop them. False if not done.
-  bool PerformResolveClearInPass(const draw_util::ResolveInfo& resolve_info,
-                                 MTL::RenderCommandEncoder* encoder,
-                                 MTL::RenderPassDescriptor* pass_descriptor);
+  // The encoder state it changes is added to the mutations.
+  bool PerformResolveClearInPass(
+      const draw_util::ResolveInfo& resolve_info,
+      MTL::RenderCommandEncoder* encoder,
+      MTL::RenderPassDescriptor* pass_descriptor,
+      DrawPassTransferEncoderMutationMask* mutations = nullptr);
   struct PostPassResolve {
     draw_util::ResolveInfo resolve_info;
     // The whole resolve, rather than only its clear.

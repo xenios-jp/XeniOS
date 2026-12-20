@@ -262,6 +262,9 @@ class MetalCommandProcessor : public CommandProcessor,
   // Encodes transfers held behind clear quads into the open pass, or runs
   // them standalone if they don't belong to it.
   bool EncodeHeldDrawPassTransfers();
+  // Lets a pass kept open for resolves only take the next draw after drawing
+  // the resolve clears left to its end into it (IssueDraw).
+  bool TakeDrawsAfterResolveClears();
   // Memory exports are guest-visible writes, which a skipped draw or the
   // placeholder loses, a draw with a stand-in wait reason would be changed for
   // good by one, and a counted draw in strict mode needs the guest's exact
@@ -278,6 +281,13 @@ class MetalCommandProcessor : public CommandProcessor,
       MTL::Texture* depth_texture, MTL::Texture* stencil_texture,
       MTL::RenderPassDescriptor** pass_descriptor_out);
   void NoteDepthClearInRenderEncoder();
+  // A transfer into an open guest encoder runs with the encode queue drained.
+  // Keep the guest state cache in sync for draws that follow the transfer.
+  void SetTransferRasterizerState(MTL::RenderCommandEncoder* encoder);
+  void SetTransferDepthStencilState(MTL::RenderCommandEncoder* encoder,
+                                    MTL::DepthStencilState* state);
+  // Tile resolves write through tile buffer slot 1 at offset zero.
+  void SetTileResolveDestination(MTL::Buffer* buffer);
   // Whether an occlusion report or a VIZ query counts the samples of the draw
   // being issued.
   bool IsDrawCountedByQuery() const;
@@ -352,8 +362,8 @@ class MetalCommandProcessor : public CommandProcessor,
   }
   // A tile dispatch replaced the render pipeline the guest's draws bound.
   void InvalidateRenderEncoderPipeline() {
-    InvalidateRenderEncoderStateAfterDrawPassTransfers(
-        MetalRenderTargetCache::kDrawPassTransferEncoderMutationPipeline);
+    // Tile buffers belong to a separate stage.
+    msl_bound_pipeline_state_ = nullptr;
   }
   void ResetRenderEncoderResourceUsage();
   void UseRenderEncoderResource(MTL::Resource* resource,
@@ -538,7 +548,8 @@ class MetalCommandProcessor : public CommandProcessor,
   // Drops the cached bindings and states the render target cache's transfer
   // draws overwrote while sharing the guest's render encoder.
   void InvalidateRenderEncoderStateAfterDrawPassTransfers(
-      MetalRenderTargetCache::DrawPassTransferEncoderMutationMask mutations);
+      MetalRenderTargetCache::DrawPassTransferEncoderMutationMask mutations,
+      bool clears_only = false);
   // Blocks until the given submission's command buffer has completed. The
   // submission must already be committed.
   void AwaitSubmissionCompletion(uint64_t submission);
@@ -1013,6 +1024,7 @@ class MetalCommandProcessor : public CommandProcessor,
   float msl_depth_bias_slope_ = 0.0f;
   MTL::DepthClipMode msl_depth_clip_mode_ = MTL::DepthClipModeClip;
   MTL::DepthStencilState* msl_depth_stencil_state_ = nullptr;
+  MTL::Buffer* tile_resolve_destination_ = nullptr;
   bool msl_stencil_reference_valid_ = false;
   uint32_t msl_stencil_reference_ = 0;
   // The buffers SetRenderEncoderBuffer bound to the low indices of each stage
@@ -1126,6 +1138,8 @@ class MetalCommandProcessor : public CommandProcessor,
   // Between render passes, at a draw about to begin a new one: performs the
   // commits left to a pass end.
   void CommitBetweenRenderPasses();
+  // Whether resolves the guest synced on at this draw last frame are pending.
+  bool IsGuestSyncSubmissionDue() const;
   // Signaled by the submission completion handler so waits for a specific
   // submission don't have to poll.
   std::mutex completion_mutex_;

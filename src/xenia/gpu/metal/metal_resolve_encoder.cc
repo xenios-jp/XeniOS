@@ -2382,7 +2382,7 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
   } else {
     encoder->setTileBytes(&constants, sizeof(constants), 0);
   }
-  encoder->setTileBuffer(staging ? staging : dest_buffer, 0, 1);
+  command_processor_.SetTileResolveDestination(staging ? staging : dest_buffer);
   for (uint32_t i = 0; i < kernel_refresh_count; ++i) {
     encoder->setTileTexture(kernel_refresh[i], i);
     command_processor_.UseRenderEncoderResource(kernel_refresh[i],

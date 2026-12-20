@@ -987,7 +987,9 @@ void MetalCommandProcessor::EncodeLoadInRenderPass(
                                                  false);
   }
   render_enc_.setRenderPipelineState(pipeline);
-  InvalidateRenderEncoderPipeline();
+  // Unlike a tile dispatch, this draw replaces guest vertex bindings.
+  InvalidateRenderEncoderStateAfterDrawPassTransfers(
+      MetalRenderTargetCache::kDrawPassTransferEncoderMutationPipeline);
   render_enc_.setVertexBuffer(constants, constants_offset, 0);
   render_enc_.setVertexBuffer(dest, 0, 1);
   render_enc_.setVertexBuffer(source, source_offset, 2);
@@ -2367,13 +2369,16 @@ void MetalCommandProcessor::CommitBetweenRenderPasses() {
     // Committed submissions run in order, so the GPU is idle once the one
     // before the open submission has completed.
     EndCommandBuffer(CommandBufferKind::kSubmissionAfterDrain);
-  } else if (resolve_unsubmitted_owner_ && !strip_merge_.recording() &&
-             std::find(guest_sync_pass_draws_last_frame_.begin(),
-                       guest_sync_pass_draws_last_frame_.end(),
-                       frame_draw_index_) !=
-                 guest_sync_pass_draws_last_frame_.end()) {
+  } else if (IsGuestSyncSubmissionDue()) {
     EndResolveSubmission();
   }
+}
+
+bool MetalCommandProcessor::IsGuestSyncSubmissionDue() const {
+  return resolve_unsubmitted_owner_ && !strip_merge_.recording() &&
+         std::binary_search(guest_sync_pass_draws_last_frame_.begin(),
+                            guest_sync_pass_draws_last_frame_.end(),
+                            frame_draw_index_);
 }
 
 MTL::CommandBuffer* MetalCommandProcessor::CreateAccountedCommandBuffer(
@@ -2860,8 +2865,8 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     return IssueCopy();
   }
   // A pass kept open for resolves only ends before anything draws, with the
-  // resolve work left to its end.
-  if (RenderEncoderResolveOnly()) {
+  // resolve work left to its end, unless that is only clears it can draw now.
+  if (RenderEncoderResolveOnly() && !TakeDrawsAfterResolveClears()) {
     EndRenderEncoder();
   }
   scene_upscale_.OnDraw(regs, primitive_type, index_count,
@@ -3246,9 +3251,13 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   // encoded first. First-use clears still keep the encoder eager, except for
   // clear quads. Queries are opened around guest draws, not around the
   // preceding ownership transfers.
+  // If the next draw switches attachments at a predicted sync point,
+  // close the old pass here. Waiting until BeginCommandBuffer would skip
+  // the between-pass submit and the sync could split the new pass.
   if (current_render_encoder_ && render_target_cache_ &&
       (render_target_cache_->PendingDrawPassTransfersPrepareable() ||
-       render_target_cache_->clear_quad_written_mask()) &&
+       render_target_cache_->clear_quad_written_mask() ||
+       IsGuestSyncSubmissionDue()) &&
       !render_target_cache_->IsRenderPassDescriptorCompatible(
           current_render_pass_descriptor_, 1)) {
     EndRenderEncoder();
@@ -5175,6 +5184,7 @@ void MetalCommandProcessor::DrainCommandBufferAutoreleasePool() {
 }
 
 void MetalCommandProcessor::ResetMslRenderEncoderStateCache() {
+  tile_resolve_destination_ = nullptr;
   msl_bound_pipeline_state_ = nullptr;
   msl_viewport_valid_ = false;
   msl_scissor_valid_ = false;
@@ -5188,7 +5198,8 @@ void MetalCommandProcessor::ResetMslRenderEncoderStateCache() {
 }
 
 void MetalCommandProcessor::InvalidateRenderEncoderStateAfterDrawPassTransfers(
-    MetalRenderTargetCache::DrawPassTransferEncoderMutationMask mutations) {
+    MetalRenderTargetCache::DrawPassTransferEncoderMutationMask mutations,
+    bool clears_only) {
   if (!mutations) {
     return;
   }
@@ -5196,7 +5207,8 @@ void MetalCommandProcessor::InvalidateRenderEncoderStateAfterDrawPassTransfers(
   if (mutations & RTC::kDrawPassTransferEncoderMutationPipeline) {
     msl_bound_pipeline_state_ = nullptr;
   }
-  if (mutations & RTC::kDrawPassTransferEncoderMutationDepthStencil) {
+  if (!clears_only &&
+      (mutations & RTC::kDrawPassTransferEncoderMutationDepthStencil)) {
     msl_depth_stencil_state_ = nullptr;
   }
   if (mutations & RTC::kDrawPassTransferEncoderMutationStencilReference) {
@@ -5210,6 +5222,15 @@ void MetalCommandProcessor::InvalidateRenderEncoderStateAfterDrawPassTransfers(
   }
   if (mutations & RTC::kDrawPassTransferEncoderMutationRasterizer) {
     msl_rasterizer_state_valid_ = false;
+  }
+  if (clears_only) {
+    // Partial resolve clears use a generated full-screen triangle and
+    // fragment constants in slot zero. They bind no other buffers.
+    if (mutations & RTC::kDrawPassTransferEncoderMutationFragmentSlot0) {
+      render_encoder_buffers_[size_t(RenderEncoderStage::kFragment)][0].valid =
+          false;
+    }
+    return;
   }
   // Transfer draws bind their own descriptor heap and argument buffer at the
   // Metal Shader Converter's bind points, which the mask doesn't name.
@@ -5376,6 +5397,71 @@ void MetalCommandProcessor::NoteDepthClearInRenderEncoder() {
       RTC::kDrawPassTransferEncoderMutationScissor |
       RTC::kDrawPassTransferEncoderMutationRasterizer |
       RTC::kDrawPassTransferEncoderMutationFragmentSlot0);
+}
+
+void MetalCommandProcessor::SetTileResolveDestination(MTL::Buffer* buffer) {
+  if (buffer != tile_resolve_destination_) {
+    current_render_encoder_->setTileBuffer(buffer, 0, 1);
+    tile_resolve_destination_ = buffer;
+  }
+}
+
+void MetalCommandProcessor::SetTransferRasterizerState(
+    MTL::RenderCommandEncoder* encoder) {
+  // A transfer leaves front-face winding alone. If it was unknown, the
+  // first guest draw still needs to establish the complete state.
+  const bool valid = msl_rasterizer_state_valid_;
+  if (!valid || msl_cull_mode_ != MTL::CullModeNone) {
+    encoder->setCullMode(MTL::CullModeNone);
+  }
+  if (!valid || msl_fill_mode_ != MTL::TriangleFillModeFill) {
+    encoder->setTriangleFillMode(MTL::TriangleFillModeFill);
+  }
+  if (!valid || msl_depth_bias_constant_ || msl_depth_bias_slope_) {
+    encoder->setDepthBias(0.0f, 0.0f, 0.0f);
+  }
+  if (!valid || msl_depth_clip_mode_ != MTL::DepthClipModeClip) {
+    encoder->setDepthClipMode(MTL::DepthClipModeClip);
+  }
+  msl_cull_mode_ = MTL::CullModeNone;
+  msl_fill_mode_ = MTL::TriangleFillModeFill;
+  msl_depth_bias_constant_ = 0.0f;
+  msl_depth_bias_slope_ = 0.0f;
+  msl_depth_clip_mode_ = MTL::DepthClipModeClip;
+}
+
+void MetalCommandProcessor::SetTransferDepthStencilState(
+    MTL::RenderCommandEncoder* encoder, MTL::DepthStencilState* state) {
+  if (encoder != current_render_encoder_) {
+    encoder->setDepthStencilState(state);
+  } else if (state != msl_depth_stencil_state_) {
+    encoder->setDepthStencilState(state);
+    msl_depth_stencil_state_ = state;
+  }
+}
+
+bool MetalCommandProcessor::TakeDrawsAfterResolveClears() {
+  if (!render_target_cache_ || !pending_shader_done_fence_ranges_.empty() ||
+      render_target_cache_->HasPendingDrawPassTransfers() ||
+      !render_target_cache_->CanDrawAfterResolveClears()) {
+    return false;
+  }
+  // Apply the same index budget as for a tile resolve without clears.
+  render_encoder_resolve_only_ = false;
+  if (!CanKeepRenderPassAfterTileResolve(true)) {
+    render_encoder_resolve_only_ = true;
+    return false;
+  }
+  // Clear draws must not contribute samples to the guest query.
+  CloseQuerySegment();
+  DrainEncodeQueue();
+  MetalRenderTargetCache::DrawPassTransferEncoderMutationMask mutations =
+      MetalRenderTargetCache::kDrawPassTransferEncoderMutationNone;
+  render_target_cache_->PerformPostPassResolveClearsInPass(
+      current_render_encoder_, current_render_pass_descriptor_, &mutations);
+  InvalidateRenderEncoderStateAfterDrawPassTransfers(mutations, true);
+  render_encoder_resolve_only_ = render_target_cache_->HasPostPassResolves();
+  return !render_encoder_resolve_only_;
 }
 
 bool MetalCommandProcessor::EncodeHeldDrawPassTransfers() {

@@ -3954,7 +3954,8 @@ bool MetalRenderTargetCache::PerformResolveClear(
 bool MetalRenderTargetCache::PerformResolveClearInPass(
     const draw_util::ResolveInfo& resolve_info,
     MTL::RenderCommandEncoder* encoder,
-    MTL::RenderPassDescriptor* pass_descriptor) {
+    MTL::RenderPassDescriptor* pass_descriptor,
+    DrawPassTransferEncoderMutationMask* mutations) {
   if (!resolve_info.IsClearingDepth() && !resolve_info.IsClearingColor()) {
     return false;
   }
@@ -4066,12 +4067,18 @@ bool MetalRenderTargetCache::PerformResolveClearInPass(
                             : resolve_info.rb_color_clear;
     }
   }
+  DrawPassTransferEncoderMutationMask clear_mutations =
+      kDrawPassTransferEncoderMutationNone;
   if (!PerformTransfersAndResolveClears(
           1 + xenos::kMaxColorRenderTargets, render_targets, transfers, nullptr,
-          clear_values, &clear_rectangle, nullptr, encoder, pass_descriptor)) {
+          clear_values, &clear_rectangle, nullptr, encoder, pass_descriptor,
+          &clear_mutations)) {
     XELOGE(
         "MetalRenderTargetCache: a resolve clear left to the end of the pass "
         "failed in the pass");
+  }
+  if (mutations) {
+    *mutations |= clear_mutations;
   }
   ++pass_stats_.in_pass_resolve_clears;
   return true;
@@ -4405,7 +4412,8 @@ void MetalRenderTargetCache::EncodePostPassTileResolveCopies(
 
 void MetalRenderTargetCache::PerformPostPassResolveClearsInPass(
     MTL::RenderCommandEncoder* encoder,
-    MTL::RenderPassDescriptor* pass_descriptor) {
+    MTL::RenderPassDescriptor* pass_descriptor,
+    DrawPassTransferEncoderMutationMask* mutations) {
   if (post_pass_resolves_.empty() || !encoder || !pass_descriptor ||
       flushing_post_pass_resolves_ || IsDrawResolutionScaled() ||
       HasPendingDrawPassTransfers()) {
@@ -4439,7 +4447,7 @@ void MetalRenderTargetCache::PerformPostPassResolveClearsInPass(
       if (!overlaps) {
         SetStripMergeResolveBottom(resolve.strip_merge_resolve_bottom);
         done = PerformResolveClearInPass(resolve.resolve_info, encoder,
-                                         pass_descriptor);
+                                         pass_descriptor, mutations);
       }
     }
     copy_before |= resolve.copy;
@@ -4455,6 +4463,19 @@ void MetalRenderTargetCache::PerformPostPassResolveClearsInPass(
   post_pass_resolves_ = std::move(left);
   SetStripMergeResolveBottom(strip_merge_bottom);
   flushing_post_pass_resolves_ = false;
+}
+
+bool MetalRenderTargetCache::CanDrawAfterResolveClears() const {
+  if (post_pass_resolves_.empty() || !post_pass_tile_resolve_copies_.empty() ||
+      !dead_store_render_targets_.empty() || IsDrawResolutionScaled()) {
+    return false;
+  }
+  for (const PostPassResolve& queued : post_pass_resolves_) {
+    if (queued.copy) {
+      return false;
+    }
+  }
+  return true;
 }
 
 void MetalRenderTargetCache::FlushPostPassResolves(

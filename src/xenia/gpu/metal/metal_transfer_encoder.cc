@@ -1666,12 +1666,7 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
         }
         // Whatever the guest left on the encoder must not cull, wireframe or
         // depth-bias the full-viewport transfer draws.
-        transfer_encoder->setCullMode(MTL::CullModeNone);
-        transfer_encoder->setTriangleFillMode(MTL::TriangleFillModeFill);
-        transfer_encoder->setDepthBias(0.0f, 0.0f, 0.0f);
-        transfer_encoder->setDepthClipMode(MTL::DepthClipModeClip);
-        mark_encoder_mutation(
-            MetalRenderTargetCache::kDrawPassTransferEncoderMutationRasterizer);
+        command_processor_.SetTransferRasterizerState(transfer_encoder);
         return transfer_encoder;
       }
       MTL::RenderPassDescriptor* rp =
@@ -1837,7 +1832,8 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
             TransferClearDepthConstants constants = {};
             constants.depth = 0.0f;
             encoder->setRenderPipelineState(clear_pipeline);
-            encoder->setDepthStencilState(stencil_clear_state);
+            command_processor_.SetTransferDepthStencilState(
+                encoder, stencil_clear_state);
             encoder->setStencilReferenceValue(0);
             encoder->setFragmentBytes(&constants, sizeof(constants), 0);
             mark_encoder_mutation(
@@ -1891,7 +1887,7 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
         };
         auto bind_transfer_depth_state = [&](MTL::DepthStencilState* state) {
           if (last_transfer_depth_state != state) {
-            encoder->setDepthStencilState(state);
+            command_processor_.SetTransferDepthStencilState(encoder, state);
             mark_encoder_mutation(
                 MetalRenderTargetCache::
                     kDrawPassTransferEncoderMutationDepthStencil);
@@ -2381,7 +2377,8 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
         return false;
       }
       clear_encoder->setRenderPipelineState(clear_pipeline);
-      clear_encoder->setDepthStencilState(no_depth_state);
+      command_processor_.SetTransferDepthStencilState(clear_encoder,
+                                                      no_depth_state);
       clear_encoder->setFragmentBytes(&decoded.float_constants,
                                       sizeof(decoded.float_constants), 0);
       mark_encoder_mutation(
@@ -2422,7 +2419,8 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
             TransferClearDepthConstants constants = {};
             constants.depth = depth_host_clear_value;
             clear_encoder->setRenderPipelineState(clear_pipeline);
-            clear_encoder->setDepthStencilState(clear_state);
+            command_processor_.SetTransferDepthStencilState(clear_encoder,
+                                                            clear_state);
             clear_encoder->setStencilReferenceValue(uint32_t(clear_value) &
                                                     0xFF);
             clear_encoder->setFragmentBytes(&constants, sizeof(constants), 0);
@@ -2468,7 +2466,8 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
                 continue;
               }
               clear_encoder->setRenderPipelineState(clear_pipeline);
-              clear_encoder->setDepthStencilState(no_depth_state);
+              command_processor_.SetTransferDepthStencilState(clear_encoder,
+                                                              no_depth_state);
               if (clear_use_uint) {
                 clear_encoder->setFragmentBytes(
                     &decoded.uint_constants, sizeof(decoded.uint_constants), 0);
