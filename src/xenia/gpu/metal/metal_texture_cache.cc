@@ -950,7 +950,6 @@ MetalTextureCache::AcquireResolveRefreshStorage(MTL::Texture* write_view) {
   if (!like) {
     return nullptr;
   }
-  FreeResolveRefreshStorage(false);
   for (auto it = resolve_refresh_storage_pool_.begin();
        it != resolve_refresh_storage_pool_.end(); ++it) {
     const MTL::Texture* texture = (*it)->texture;
@@ -1265,21 +1264,6 @@ void MetalTextureCache::ReleaseResolveRefreshStorage(
   resolve_refresh_storage_retired_.emplace_back(
       command_processor_ ? command_processor_->GetCurrentSubmission() : 0,
       std::move(storage));
-}
-
-void MetalTextureCache::FreeResolveRefreshStorage(bool all) {
-  if (all) {
-    resolve_refresh_storage_pool_.clear();
-    resolve_refresh_storage_retired_.clear();
-    return;
-  }
-  if (resolve_refresh_storage_retired_.empty() || !command_processor_) {
-    return;
-  }
-  const uint64_t completed = command_processor_->GetCompletedSubmission();
-  std::erase_if(resolve_refresh_storage_retired_, [&](const auto& retired) {
-    return retired.first <= completed;
-  });
 }
 
 void MetalTextureCache::BeginUploadCommandBufferBatch() {
@@ -3039,7 +3023,8 @@ void MetalTextureCache::Shutdown() {
   AbortUploadCommandBufferBatch(false);
 
   ClearCache();
-  FreeResolveRefreshStorage(true);
+  resolve_refresh_storage_pool_.clear();
+  resolve_refresh_storage_retired_.clear();
 
   for (size_t i = 0; i < kLoadShaderCount; ++i) {
     if (load_pipelines_[i]) {
@@ -3145,6 +3130,11 @@ void MetalTextureCache::CompletedSubmissionUpdated(
     uint64_t completed_submission_index) {
   SCOPE_profile_cpu_f("gpu");
   TextureCache::CompletedSubmissionUpdated(completed_submission_index);
+  // In-pass loads can replace images every frame without ever acquiring
+  // resolve storage. Release their old images once the last user has finished.
+  std::erase_if(resolve_refresh_storage_retired_, [&](const auto& retired) {
+    return retired.first <= completed_submission_index;
+  });
   if (scaled_resolve_retired_buffers_.empty()) {
     return;
   }

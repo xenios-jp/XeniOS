@@ -622,13 +622,11 @@ class MetalTextureCache : public TextureCache {
   // authoritative objects and rejects ambiguous aliases.
   MetalTexture* resolve_refresh_first_ = nullptr;
   MetalTexture* resolve_refresh_last_ = nullptr;
-  // Free ResolveRefreshStorage, and those released beyond the pool's size,
-  // freed once the submission that may use them has completed.
+  // Reusable resolve images and images awaiting their last GPU submission.
   std::vector<std::unique_ptr<ResolveRefreshStorage>>
       resolve_refresh_storage_pool_;
   std::vector<std::pair<uint64_t, std::unique_ptr<ResolveRefreshStorage>>>
       resolve_refresh_storage_retired_;
-  void FreeResolveRefreshStorage(bool all);
   // Whether a texture with this key is created writable and inventoried as a
   // resolve refresh destination: an enabled format in the exact tiled 2D
   // single-level shape a 1x resolve can write.
