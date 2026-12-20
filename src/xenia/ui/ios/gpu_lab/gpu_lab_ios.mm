@@ -701,7 +701,8 @@ typedef NS_ENUM(NSInteger, XeniaGpuLabSection) {
                                            handler:^(__kindof UIAction* action) {
                                              [self openTrace:path];
                                            }];
-      UIAction* share = [UIAction actionWithTitle:@"Send to Mac / Share"
+      NSString* share_title = xe_host_is_mac() ? @"Share…" : @"Send to Mac / Share";
+      UIAction* share = [UIAction actionWithTitle:share_title
                                             image:[UIImage systemImageNamed:@"square.and.arrow.up"]
                                        identifier:nil
                                           handler:^(__kindof UIAction* action) {
@@ -915,8 +916,8 @@ typedef NS_ENUM(NSInteger, XeniaGpuLabSection) {
   UIAlertController* alert = [UIAlertController
       alertControllerWithTitle:@"Only for your own devices"
                        message:@"This frame contains the game's graphics code and data, which "
-                               @"belong to the game's publisher. Send it only to your own Mac or "
-                               @"devices — don't share it with others or post it online."
+                               @"belong to the game's publisher. Send it only to your own devices. "
+                               @"Don't share it with others or post it online."
                 preferredStyle:UIAlertControllerStyleAlert];
   [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
                                             style:UIAlertActionStyleCancel
