@@ -1059,8 +1059,9 @@ class MetalCommandProcessor : public CommandProcessor,
   // completion_mutex_.
   std::vector<uint64_t> completed_out_of_order_;
   std::atomic<uint64_t> failed_submissions_{0};
+  bool CanKeepPassForTraceRestore(uint32_t start, uint32_t length) const;
   // Scratch for TracePlaybackWillWriteMemory.
-  std::vector<MTL::CommandBuffer*> await_all_side_command_buffers_;
+  std::vector<MTL::CommandBuffer*> trace_restore_buffers_;
   std::atomic<uint32_t> pending_completion_handlers_{0};
   // Command buffers that finished with anything but Completed, and the kinds
   // already logged (bits 0-31: error codes, 32-63: other statuses), so each

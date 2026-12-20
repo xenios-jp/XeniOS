@@ -120,9 +120,12 @@ class MetalBufferHazards {
 
   // Forgets the accesses of the command buffers the GPU has completed.
   void Retire();
-  // Includes ended encoders in command buffers that have not been committed.
-  bool HasPendingAccess(uint32_t start, uint32_t length) const;
-  // Writes only, as HasPendingAccess.
+  // Collect unfinished command buffers accessing the range. Return false if
+  // an overlapping access hasn't been submitted yet. The buffers stay
+  // retained until Retire.
+  bool TryCollectPendingAccesses(uint32_t start, uint32_t length,
+                                 std::vector<MTL::CommandBuffer*>& out) const;
+  // Includes writes in command buffers that have not been committed.
   bool HasPendingWrite(uint32_t start, uint32_t length) const;
   // Writes by ended encoders of command buffers not committed yet. A command
   // buffer committed before them would read the range too early; writes of

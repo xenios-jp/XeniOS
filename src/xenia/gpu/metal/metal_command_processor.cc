@@ -454,45 +454,65 @@ MetalCommandProcessor::SpirvArgumentBufferPage::~SpirvArgumentBufferPage() {
   }
 }
 
+bool MetalCommandProcessor::CanKeepPassForTraceRestore(uint32_t start,
+                                                       uint32_t length) const {
+  // Keep this optimization to short passes. Removing a store and reload
+  // in long multisampled passes can change individual samples. The draw
+  // limit is a conservative replay heuristic, not a Metal hardware limit.
+  constexpr uint32_t kMaxDraws = 256;
+  if (!current_render_encoder_ ||
+      frame_draw_index_ - render_encoder_frame_draw_index_ > kMaxDraws ||
+      TileResolveWritesOverlap(start, length)) {
+    return false;
+  }
+  // Fence writes still queued for the pass end have no hazard records yet.
+  for (const auto& fence : pending_shader_done_fence_ranges_) {
+    uint64_t address = uint64_t(fence.base_address_dwords) << 2;
+    if (start < address + fence.size_bytes &&
+        address < uint64_t(start) + length) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void MetalCommandProcessor::TracePlaybackWillWriteMemory(uint32_t base_ptr,
                                                          uint32_t length) {
   resolve_writes_.Read(base_ptr, length);
   if (!shared_memory_ || !shared_memory_->is_zero_copy() || !length) {
     return;
   }
-  // A resolve left to the end of the open pass writes there only when the
-  // submission ends, so it has to land before the restore too.
-  const bool post_pass_write =
-      render_target_cache_ &&
-      render_target_cache_->PostPassResolvesWrite(base_ptr, length);
+  // An earlier submission may still be using the recorded bytes while an
+  // unrelated pass is open. Wait for the buffers that touch those bytes.
+  // Open encoders publish their accesses to the tracker only when they end,
+  // so check them separately and submit any work we still need to wait for.
   auto* hazards = shared_memory_->hazards();
-  // The open encoders publish their accesses to the tracker only when they
-  // end: the render pass, and the compute encoder resolves and texture loads
-  // share.
-  if (post_pass_write || !hazards ||
+  const bool submit =
+      !hazards ||
+      (render_target_cache_ &&
+       render_target_cache_->PostPassResolvesWrite(base_ptr, length)) ||
       render_encoder_shared_memory_hazards_.HasAccess(base_ptr, length) ||
       shared_compute_hazards_.HasAccess(base_ptr, length) ||
-      hazards->HasPendingAccess(base_ptr, length)) {
-    // Submission alone does not keep the GPU from seeing a later CPU restore.
-    // Consume this recorded version before overwriting aliased guest RAM.
-    int64_t wait_start_ns = GetSteadyTimeNs();
-    AwaitAllQueueOperationsCompletion();
-    // Texture loads that could not use the main command buffer are committed
-    // in command buffers of their own, which no submission number names, and
-    // with zero-copy they read guest memory when the GPU runs them. The
-    // hazard tracker holds every command buffer that accesses the shared
-    // memory buffer. Only here: nothing during play waits for them.
-    if (shared_memory_ && shared_memory_->hazards()) {
-      await_all_side_command_buffers_.clear();
-      shared_memory_->hazards()->GetCommittedUnfinished(
-          nullptr, await_all_side_command_buffers_);
-      for (MTL::CommandBuffer* command_buffer :
-           await_all_side_command_buffers_) {
-        command_buffer->waitUntilCompleted();
-      }
-    }
-    NoteGpuWait(GpuWaitReason::kTracePlayback, wait_start_ns);
+      !hazards->TryCollectPendingAccesses(base_ptr, length,
+                                          trace_restore_buffers_);
+  if (!submit && trace_restore_buffers_.empty()) {
+    return;
   }
+  int64_t wait_start_ns = GetSteadyTimeNs();
+  if (submit || !CanKeepPassForTraceRestore(base_ptr, length)) {
+    AwaitAllQueueOperationsCompletion();
+    // Texture uploads can use side command buffers without a submission
+    // number. Collect them after the submission has committed those loads.
+    trace_restore_buffers_.clear();
+    if (shared_memory_ && shared_memory_->hazards()) {
+      shared_memory_->hazards()->GetCommittedUnfinished(nullptr,
+                                                        trace_restore_buffers_);
+    }
+  }
+  for (MTL::CommandBuffer* command_buffer : trace_restore_buffers_) {
+    command_buffer->waitUntilCompleted();
+  }
+  NoteGpuWait(GpuWaitReason::kTracePlayback, wait_start_ns);
 }
 
 bool MetalCommandProcessor::TracePlaybackCanSkipUnchangedWrite(

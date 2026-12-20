@@ -289,16 +289,18 @@ MetalBufferHazards::~MetalBufferHazards() {
   free_fences_.clear();
 }
 
-bool MetalBufferHazards::HasPendingAccess(uint32_t start,
-                                          uint32_t length) const {
+bool MetalBufferHazards::TryCollectPendingAccesses(
+    uint32_t start, uint32_t length,
+    std::vector<MTL::CommandBuffer*>& out) const {
+  out.clear();
   if (!length || start >= buffer_size_) {
-    return false;
+    return true;
   }
   uint32_t end =
       uint32_t(std::min(uint64_t(start) + length, uint64_t(buffer_size_)));
   if (!AnyBlock(read_blocks_, start, end) &&
       !AnyBlock(write_blocks_, start, end)) {
-    return false;
+    return true;
   }
   for (const auto& group : groups_) {
     auto status = group->command_buffer->status();
@@ -313,10 +315,13 @@ bool MetalBufferHazards::HasPendingAccess(uint32_t start,
                          });
     };
     if (overlaps(group->reads) || overlaps(group->writes)) {
-      return true;
+      if (status < MTL::CommandBufferStatusCommitted) {
+        return false;
+      }
+      out.push_back(group->command_buffer);
     }
   }
-  return false;
+  return true;
 }
 
 bool MetalBufferHazards::HasPendingWrite(uint32_t start,
