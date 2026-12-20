@@ -1187,9 +1187,7 @@ void SpirvShaderTranslator::StartTranslation() {
   }
 
   // Use structured selections and loops only if the whole guest CFG nests.
-  cf_structured_ =
-      !is_pixel_shader() && features_.structured_vertex_control_flow &&
-      !current_shader().label_addresses().empty() && StructurizeControlFlow();
+  cf_structured_ = CanUseStructuredControlFlow(current_shader());
 
   // Open the main loop.
   spv::Block& main_loop_pre_header = *builder_->getBuildPoint();
@@ -4512,8 +4510,12 @@ void SpirvShaderTranslator::StartFragmentShaderInMain() {
   }
 }
 
-bool SpirvShaderTranslator::StructurizeControlFlow() {
-  const Shader& shader = current_shader();
+bool SpirvShaderTranslator::CanUseStructuredControlFlow(const Shader& shader) {
+  if (shader.type() != xenos::ShaderType::kVertex ||
+      !features_.structured_vertex_control_flow ||
+      shader.label_addresses().empty()) {
+    return false;
+  }
   uint32_t cf_count = shader.cf_pair_index_bound() * 2;
   const uint32_t* ucode_dwords = shader.ucode_data().data();
   std::vector<ucode::ControlFlowInstruction> cf_instructions;
@@ -4710,7 +4712,12 @@ spv::Id SpirvShaderTranslator::LoadLoopConstant(uint32_t loop_constant_index) {
   spv::Id loop_constants_specialized =
       main_fetch_state_[kFetchStateLoopConstantsBinding +
                         (loop_constant_index >> 2)];
-  if (loop_constants_specialized != spv::NoResult) {
+  // Export draws must wait for an exact shader. With structured vertex
+  // loops, load their changing counts from the draw's bool/loop buffer so a
+  // new count doesn't need another pipeline. Keep the program counter switch
+  // and pixel paths specialized for correct loop-relative addressing.
+  if (loop_constants_specialized != spv::NoResult &&
+      !(cf_structured_ && current_translation().specialization())) {
     return builder_->createCompositeExtract(
         loop_constants_specialized, type_uint_, loop_constant_index & 3);
   }

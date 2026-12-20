@@ -808,6 +808,10 @@ class SpirvShaderTranslator : public ShaderTranslator {
   uint64_t GetDefaultPixelShaderModification(
       uint32_t dynamic_addressable_register_count) const override;
 
+  // The control flow test used by translation, also for a host loading a
+  // cached shader without translating its SPIR-V. Uses translator scratch.
+  bool CanUseStructuredControlFlow(const Shader& shader);
+
   // Feature set the translator emits for, so host helper shaders (e.g. the
   // built-in geometry shader) can match the SPIR-V version and float controls.
   const Features& features() const { return features_; }
@@ -1077,10 +1081,6 @@ class SpirvShaderTranslator : public ShaderTranslator {
   bool UsesMainSwitch() const {
     return !cf_structured_ && !current_shader().label_addresses().empty();
   }
-  // Checks if the whole control flow program can be emitted as structured
-  // SPIR-V selections and loops, and if so, gathers what the control flow
-  // instructions need to emit.
-  bool StructurizeControlFlow();
   // Checks the instructions in [begin, end). Jumps and loops in the range must
   // stay within it, though they may also go to end_aliases, which lead to the
   // same place as `end` - the merges of if-else constructs whose then parts end

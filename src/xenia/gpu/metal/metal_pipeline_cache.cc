@@ -696,6 +696,14 @@ MetalPipelineCache::TranslateAndCompileHostShader(
   if (!translation) {
     return ShaderCompileStatus::kFailed;
   }
+  // Match LoadLoopConstant even on a library cache hit, where there is no
+  // SPIR-V to inspect. Only vertex export profiles use this path.
+  if (translation->specialization() &&
+      translation->shader().constant_register_map().loop_bitmap) {
+    static_cast<MetalShader::MetalTranslation*>(translation)
+        ->SetDynamicLoopConstants(
+            translator.CanUseStructuredControlFlow(translation->shader()));
+  }
   // Shader dumps and bisection want the translation itself.
   const bool cacheable =
       cvars::dump_shaders.empty() && shader_library_cache_.is_open();
@@ -2885,6 +2893,12 @@ uint64_t MetalPipelineCache::PopulatePipelineCompileRequest(
       bool_constants[i] =
           regs.values[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 + i] &
           constants.bool_bitmap[i];
+    }
+    if (static_cast<const MetalShader::MetalTranslation*>(translation)
+            ->dynamic_loop_constants()) {
+      // PipelineDescription starts zeroed. The loop buffer now supplies
+      // these words and their values must not split the pipeline key.
+      return;
     }
     uint32_t loops = constants.loop_bitmap;
     uint32_t i;

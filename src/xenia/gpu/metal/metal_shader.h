@@ -63,6 +63,10 @@ class MetalShader : public SpirvShader {
     // constant values, so a generic library would be compiled to go unused.
     void SetBakesOnly(uint32_t used_buffer_mask);
     bool bakes_only() const { return bakes_only_; }
+    void SetDynamicLoopConstants(bool dynamic) {
+      dynamic_loop_constants_ = dynamic;
+    }
+    bool dynamic_loop_constants() const { return dynamic_loop_constants_; }
     // Whether pipelines can be made of it: it has its function, or is one that
     // bakes only.
     bool is_ready() const { return metal_function_ != nullptr || bakes_only_; }
@@ -111,6 +115,7 @@ class MetalShader : public SpirvShader {
     MTL::Function* metal_function_ = nullptr;
     std::string entry_point_name_;
     bool bakes_only_ = false;
+    bool dynamic_loop_constants_ = false;
     // Atomic for NewGenericLibrary, which a pipeline thread calls while draws
     // read the mask.
     mutable std::atomic<uint32_t> used_buffer_mask_{~uint32_t(0)};
