@@ -4414,6 +4414,8 @@ void MetalRenderTargetCache::PerformPostPassResolveClearsInPass(
     MTL::RenderCommandEncoder* encoder,
     MTL::RenderPassDescriptor* pass_descriptor,
     DrawPassTransferEncoderMutationMask* mutations) {
+  // An unmatched copy still needs the original samples.
+  resolve_encoder_.FlushTileResolve(encoder);
   if (post_pass_resolves_.empty() || !encoder || !pass_descriptor ||
       flushing_post_pass_resolves_ || IsDrawResolutionScaled() ||
       HasPendingDrawPassTransfers()) {

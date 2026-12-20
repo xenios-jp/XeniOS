@@ -1678,7 +1678,8 @@ const char* const kTileResolveKernelNames[] = {"8888",
                                                "RGB10Average2",
                                                "FloatToHalf2",
                                                "RG16ToR16F",
-                                               "FloatToHalf4"};
+                                               "FloatToHalf4",
+                                               "8888Pair"};
 
 // The largest tile area Metal allows at each sample count (Metal feature set
 // tables) - a 4x pass with 32x32 tiles hung the GPU without validation.
@@ -1771,6 +1772,15 @@ MTL::RenderPipelineState* MetalResolveEncoder::GetOrCreateTileResolvePipeline(
   }
   tile_resolve_pipelines_.emplace(key, pipeline);
   return pipeline;
+}
+
+void MetalResolveEncoder::FlushTileResolve(MTL::RenderCommandEncoder* encoder) {
+  if (pending_tile_.encoder) {
+    assert_true(encoder == pending_tile_.encoder);
+    encoder->dispatchThreadsPerTile(
+        MTL::Size::Make(encoder->tileWidth(), encoder->tileHeight(), 1));
+    pending_tile_ = {};
+  }
 }
 
 const char* MetalResolveEncoder::TileResolveInOpenPass(
@@ -2364,6 +2374,54 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
     hazards->Access(dest_start, dest_length, true);
   }
 
+  // A color clear either ends the pass or leaves it resolve-only. In the
+  // latter case there can be no more draws or texture loads. Its clear stays
+  // queued until after our dispatch. The planner has checked the second
+  // resolve against that queued clear and TileResolveWritesOverlap above
+  // has ruled out overlapping guest destinations.
+  const bool eligible =
+      kernel == TileResolveKernel::k8888 && sample_count == 2 && !stage &&
+      !constants.dest_array && resolve_info.IsClearingColor() &&
+      !resolve_info.IsClearingDepth() && kernel_refresh_count <= 1;
+  const bool hold =
+      eligible && color_index == 1 && !post_pass_resolves_count &&
+      !command_processor_.RenderEncoderResolveOnly() &&
+      !sampled_refresh_count && textures.color[2] &&
+      textures.color[2]->pixelFormat() == source_format &&
+      command_processor_.frame_draw_index() ==
+          command_processor_.render_encoder_frame_draw_index() + 1;
+  bool paired = false;
+  if (pending_tile_.encoder) {
+    auto& a = pending_tile_.constants;
+    auto* first = pending_tile_.refresh.get();
+    auto* second = kernel_refresh[0];
+    if (eligible && color_index == 2 && post_pass_resolves_count == 1 &&
+        command_processor_.RenderEncoderResolveOnly() &&
+        encoder == pending_tile_.encoder && dest_buffer == pending_tile_.dest &&
+        constants.sample == a.sample && constants.origin[0] == a.origin[0] &&
+        constants.origin[1] == a.origin[1] && constants.size[0] == a.size[0] &&
+        constants.size[1] == a.size[1] && second &&
+        (!first || first->rootResource() != second->rootResource())) {
+      auto* combined = GetOrCreateTileResolvePipeline(
+          pass_descriptor, 1, TileResolveKernel::k8888Pair, sample_count,
+          first ? 2 : 1);
+      if (combined &&
+          tile_width * tile_height <=
+              combined->maxTotalThreadsPerThreadgroup() &&
+          std::max<NS::UInteger>(
+              combined->imageblockSampleLength() * tile_width * tile_height,
+              combined->imageblockMemoryLength(
+                  MTL::Size::Make(tile_width, tile_height, 1))) *
+                  sample_count <=
+              device_->maxThreadgroupMemoryLength()) {
+        pipeline = combined;
+        paired = true;
+      }
+    }
+    if (!paired) {
+      FlushTileResolve(encoder);
+    }
+  }
   encoder->setRenderPipelineState(pipeline);
   command_processor_.InvalidateRenderEncoderPipeline();
   MTL::Buffer* deferred = nullptr;
@@ -2378,13 +2436,16 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
         mem + offsetof(TileResolveConstants, skip_guest_store));
     command_processor_.resolve_writes().SetFlag(
         word, 1, !refresh_scratch && !refresh_swap);
-    encoder->setTileBuffer(deferred, offset, 0);
+    encoder->setTileBuffer(deferred, offset, paired ? 2 : 0);
   } else {
-    encoder->setTileBytes(&constants, sizeof(constants), 0);
+    encoder->setTileBytes(&constants, sizeof(constants), paired ? 2 : 0);
   }
-  command_processor_.SetTileResolveDestination(staging ? staging : dest_buffer);
+  if (!paired) {
+    command_processor_.SetTileResolveDestination(staging ? staging
+                                                         : dest_buffer);
+  }
   for (uint32_t i = 0; i < kernel_refresh_count; ++i) {
-    encoder->setTileTexture(kernel_refresh[i], i);
+    encoder->setTileTexture(kernel_refresh[i], paired ? 1 : i);
     command_processor_.UseRenderEncoderResource(kernel_refresh[i],
                                                 MTL::ResourceUsageWrite);
   }
@@ -2424,7 +2485,20 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       *has_refresh_copy_out = true;
     }
   }
-  encoder->dispatchThreadsPerTile(MTL::Size::Make(tile_width, tile_height, 1));
+  if (hold) {
+    pending_tile_.encoder = encoder;
+    pending_tile_.dest = dest_buffer;
+    if (kernel_refresh_count) {
+      pending_tile_.refresh = NS::RetainPtr(kernel_refresh[0]);
+    }
+    pending_tile_.constants = constants;
+  } else {
+    encoder->dispatchThreadsPerTile(
+        MTL::Size::Make(tile_width, tile_height, 1));
+    if (paired) {
+      pending_tile_ = {};
+    }
+  }
   keep_source_out = rg16_to_r16f || float_to_fixed;
   command_processor_.SetRenderEncoderTileMemberClass(member_class);
   return nullptr;

@@ -154,6 +154,7 @@ class MetalResolveEncoder {
   void ReleaseTileResolveStaging(MTL::Buffer* staging);
   // Frees the staging buffers no tile resolve took in the last frame.
   void TrimTileResolveStaging();
+  void FlushTileResolve(MTL::RenderCommandEncoder* encoder);
 
   // Selects the compute pipeline for resolving out of the EDRAM buffer.
   MTL::ComputePipelineState* GetEdramResolvePipeline(
@@ -215,6 +216,7 @@ class MetalResolveEncoder {
     kFloatToHalf2,
     kRG16ToR16F,
     kFloatToHalf4,
+    k8888Pair,
     kCount,
     kFirstConversion = k16_16_16_16,
   };
@@ -233,6 +235,15 @@ class MetalResolveEncoder {
   MTL::RenderPipelineState* GetOrCreateTileResolvePipeline(
       MTL::RenderPassDescriptor* pass_descriptor, uint32_t color_index,
       TileResolveKernel kernel, uint32_t sample_count, uint32_t refresh_count);
+
+  // The first resolve has bound its resources. Only the dispatch is pending,
+  // and only in a pass that must end before another draw.
+  struct PendingTileResolve {
+    MTL::RenderCommandEncoder* encoder = nullptr;
+    MTL::Buffer* dest = nullptr;
+    NS::SharedPtr<MTL::Texture> refresh;
+    TileResolveConstants constants{};
+  } pending_tile_;
 
   MetalRenderTargetCache& render_target_cache_;
   MetalCommandProcessor& command_processor_;

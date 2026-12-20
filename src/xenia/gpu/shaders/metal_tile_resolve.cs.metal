@@ -553,6 +553,48 @@ constant bool xe_tile_resolve_refresh_1 = xe_tile_resolve_refresh_count > 1u;
 constant bool xe_tile_resolve_refresh_2 = xe_tile_resolve_refresh_count > 2u;
 constant bool xe_tile_resolve_refresh_3 = xe_tile_resolve_refresh_count > 3u;
 
+// Both copies take the same sample at the same position. Each keeps its
+// independent guest address, endian conversion and optional dead-store flag.
+struct XeTileResolvePair {
+  float4 first [[color(1)]];
+  float4 second [[color(2)]];
+};
+
+kernel void xe_tile_resolve_8888Pair_1(
+    imageblock<XeTileResolvePair, imageblock_layout_implicit> pixels,
+    constant XeTileResolveConstants& a [[buffer(0)]],
+    device uint* dest [[buffer(1)]],
+    constant XeTileResolveConstants& b [[buffer(2)]],
+    texture2d_array<uint, access::write> first
+        [[texture(0), function_constant(xe_tile_resolve_refresh_1)]],
+    texture2d_array<uint, access::write> second [[texture(1)]],
+    ushort2 in_tile [[thread_position_in_threadgroup]],
+    uint2 pixel [[thread_position_in_grid]]) {
+  uint2 p = pixel - a.origin;
+  if (any(p >= a.size)) {
+    return;
+  }
+  auto data = pixels.read(in_tile, a.sample, imageblock_data_rate::sample);
+  if (a.skip_guest_store <= uint(xe_tile_resolve_refresh_1)) {
+    uint v = XeTileResolveSwapRedBlue(a, XeTileResolvePack_8888(data.first, a));
+    if (xe_tile_resolve_refresh_1) {
+      uint2 texel = p + a.refresh_offset;
+      if (all(texel < a.refresh_size)) {
+        first.write(XeTileResolveRefreshTexel(v), texel, 0);
+      }
+    }
+    if (!a.skip_guest_store) XeTileResolveStore(a, dest, p, v);
+  }
+  if (b.skip_guest_store <= 1u) {
+    uint v = XeTileResolveSwapRedBlue(b, XeTileResolvePack_8888(data.second, b));
+    uint2 texel = p + b.refresh_offset;
+    if (all(texel < b.refresh_size)) {
+      second.write(XeTileResolveRefreshTexel(v), texel, 0);
+    }
+    if (!b.skip_guest_store) XeTileResolveStore(b, dest, p, v);
+  }
+}
+
 #define XE_TILE_RESOLVE(kernel_name, member_type, read, index)                \
   struct XeTileResolvePixel_##kernel_name##_##index {                         \
     member_type color [[color(index)]];                                       \
