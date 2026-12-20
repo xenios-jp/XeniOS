@@ -95,8 +95,9 @@ class KeyboardInputDriver final : public InputDriver {
   void OnChar(ui::KeyEvent& e);
   void ClearPressedKeys();
 
-  xe::global_critical_region global_critical_region_;
-
+  // Focus changes run on the UI thread even when guest dispatch is paused.
+  // Releasing keys must not wait for the emulator's global critical region.
+  xe_mutex keys_lock_;
   std::queue<KeyEvent> key_events_;
   std::vector<KeyBinding> key_bindings_;
   // Held keys and whether shift was down at their press.

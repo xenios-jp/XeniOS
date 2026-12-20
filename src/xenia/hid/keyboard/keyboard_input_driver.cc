@@ -515,6 +515,7 @@ X_RESULT KeyboardInputDriver::GetState(uint32_t user_index,
   int16_t thumb_ry = 0;
 
   if (window()->HasFocus()) {
+    std::lock_guard guard(keys_lock_);
     for (const KeyBinding& b : key_bindings_) {
       if (b.is_pressed) {
         switch (b.output_key) {
@@ -650,7 +651,7 @@ X_RESULT KeyboardInputDriver::GetKeystroke(uint32_t user_index, uint32_t flags,
 
   // Pop from the queue. A release is sent only for a press the title received,
   // and repeats of a press it didn't receive aren't a new press.
-  auto global_lock = global_critical_region_.Acquire();
+  std::lock_guard guard(keys_lock_);
   KeyEvent evt;
   do {
     if (key_events_.empty()) {
@@ -737,7 +738,7 @@ void KeyboardInputDriver::KeyboardWindowInputListener::OnLostFocus(
 void KeyboardInputDriver::ClearPressedKeys() {
   // Releases happening to another focused window aren't seen as KeyUp here;
   // clear all bindings on focus loss to avoid stuck keys on refocus.
-  auto global_lock = global_critical_region_.Acquire();
+  std::lock_guard guard(keys_lock_);
   for (auto& b : key_bindings_) {
     b.is_pressed = false;
   }
@@ -752,7 +753,7 @@ void KeyboardInputDriver::ClearPressedKeys() {
 }
 
 void KeyboardInputDriver::DiscardKeystrokes() {
-  auto global_lock = global_critical_region_.Acquire();
+  std::lock_guard guard(keys_lock_);
   // Releases of presses the title received are kept so they still pair.
   std::queue<KeyEvent> releases;
   for (; !key_events_.empty(); key_events_.pop()) {
@@ -765,13 +766,13 @@ void KeyboardInputDriver::DiscardKeystrokes() {
 }
 
 void KeyboardInputDriver::ResetKeystrokes() {
-  auto global_lock = global_critical_region_.Acquire();
+  std::lock_guard guard(keys_lock_);
   key_events_ = {};
   delivered_.clear();
 }
 
 void KeyboardInputDriver::OnKey(ui::KeyEvent& e, bool is_down) {
-  auto global_lock = global_critical_region_.Acquire();
+  std::lock_guard guard(keys_lock_);
 
   // Ignore releases and repeats of keys whose press another listener handled.
   // A held key keeps the shift state of its press so it maps to one binding
@@ -820,7 +821,7 @@ void KeyboardInputDriver::OnChar(ui::KeyEvent& e) {
     return;
   }
   // WM_CHAR convention: OnKeyChar's virtual_key carries the unicode codepoint.
-  auto global_lock = global_critical_region_.Acquire();
+  std::lock_guard guard(keys_lock_);
   if (key_events_.empty()) {
     return;
   }
