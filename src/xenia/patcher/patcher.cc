@@ -459,7 +459,7 @@ bool InsideCode(const PatchFileEntry& file, const PatchInfoEntry& patch,
                 const PatchSymbols& symbols) {
   for (const std::string& name : patch.code) {
     const PatchCode& code = file.code.at(name);
-    const uint64_t base = symbols.at(name);
+    const uint64_t base = symbols.at(name).bits;
     for (const PatchDataEntry& data : patch.patch_data) {
       const std::string_view head = SymbolName(data.symbol);
       if ((head == name || code.symbols.contains(std::string(head))) &&

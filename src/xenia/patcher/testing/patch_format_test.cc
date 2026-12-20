@@ -119,6 +119,156 @@ PatchFileEntry Read(std::string_view text) {
       .ReadPatchFromString("ABCD0001 - Test Game.patch.toml", text);
 }
 
+TEST_CASE("Patch reads follow a field across builds", "[patcher]") {
+  auto file = Read(R"toml(
+title_name = "Fields"
+title_id = "ABCD0001"
+hash = "0123456789ABCDEF"
+[symbols]
+field = { base = "load", at = 2, read = "s16" }
+load = { pattern = "80 7F ?? ?? 2F 83 00 00" }
+[[patch]]
+name = "Use field"
+[[patch.asm]]
+at = "load+8"
+code = "lwz r4, lo(field)(r31)"
+[[patch.be32]]
+address = "load+16+field"
+value = "field+4"
+)toml");
+  REQUIRE(file.patch_info.size() == 1);
+  for (int offset : {0x128, 0x134, -8}) {
+    uint8_t data[] = {
+        0x80, 0x7f, uint8_t(offset >> 8), uint8_t(offset), 0x2f, 0x83, 0, 0};
+    PatchSymbols symbols;
+    REQUIRE(
+        ResolveSymbols({data, 0x82000000, sizeof(data)}, file.symbols, symbols)
+            .empty());
+    auto patch = file.patch_info.front();
+    REQUIRE(patch.patch_data.size() == 2);
+    REQUIRE(ResolveDataAddresses(patch, symbols, nullptr));
+    for (const auto& e : patch.patch_data) {
+      if (e.value_kind == PatchValueKind::kLow) {
+        CHECK(e.data.patch_data ==
+              std::vector<uint8_t>{0x80, 0x9f, data[2], data[3]});
+      } else {
+        CHECK(e.address == 0x82000010u + offset);
+        CHECK(e.data.patch_data ==
+              std::vector<uint8_t>{
+                  uint8_t((offset + 4) >> 24), uint8_t((offset + 4) >> 16),
+                  uint8_t((offset + 4) >> 8), uint8_t(offset + 4)});
+      }
+    }
+  }
+}
+
+TEST_CASE("Typed reads preserve bits and fail closed", "[patcher]") {
+  const std::string header = R"(
+title_name = "Values"
+title_id = "ABCD0001"
+[builds]
+stock = {hash = "0123456789ABCDEF"}
+[symbols]
+)";
+  const uint8_t data[] = {0xff, 0x80, 0x12, 0x34, 0x56,
+                          0x78, 0x90, 0xab, 0xff, 0x80};
+  PatchImage image{data, 0x1000, sizeof(data)};
+  PatchSymbols symbols;
+  for (std::string type : {"be8", "be16", "be32", "be64", "s8", "s16", "s32",
+                           "s64", "f32", "f64"}) {
+    const auto write = type.starts_with("s") ? "be" + type.substr(1) : type;
+    auto file = Read(header + "v = {stock = 0x1000, read = \"" + type +
+                     "\"}\n[[patch]]\nname = \"Copy\"\n[[patch." + write +
+                     "]]\naddress = 0x1000\nvalue = \"v\"\n");
+    REQUIRE(ResolveSymbols(image, file.symbols, symbols, "stock").empty());
+    REQUIRE(file.patch_info.size() == 1);
+    auto& patch = file.patch_info.front();
+    REQUIRE(patch.patch_data.size() == 1);
+    REQUIRE(ResolveDataAddresses(patch, symbols, nullptr));
+    const auto& bytes = patch.patch_data[0].data.patch_data;
+    CHECK(bytes == std::vector<uint8_t>(data, data + bytes.size()));
+  }
+  auto file = Read(header + R"(
+dup = {pattern = "FF 80"}
+field = {base = "dup", read = "be16"}
+over = {pattern = "90 AB", at = 1, read = "be32"}
+cycle = {base = "cycle", read = "be8"}
+float = {stock = 0x1000, read = "f32"}
+wide = {stock = 0x1000, read = "be16"}
+[[patch]]
+name = "Bad"
+[[patch.be8]]
+address = 0x1000
+value = "wide"
+[[patch.f64]]
+address = 0x1000
+value = "float"
+)");
+  symbols.clear();
+  auto failures = ResolveSymbols(image, file.symbols, symbols, "stock");
+  CHECK(failures.at("field").is_ambiguous);
+  CHECK(failures.contains("over"));
+  CHECK(failures.contains("cycle"));
+  CHECK_FALSE(EvaluateAddress("float", symbols));
+  REQUIRE(file.patch_info.size() == 1);
+  uint32_t failed = 0;
+  CHECK_FALSE(ResolveDataAddresses(file.patch_info.front(), symbols, nullptr,
+                                   "stock", &failed));
+  CHECK(failed == 2);
+  CHECK(Read(header + "bad = { stock = 1, read = \"be24\" }").title_id ==
+        uint32_t(-1));
+}
+
+TEST_CASE("Optional string terminators count toward expect", "[patcher]") {
+  const std::string header = R"(
+title_name = "Strings"
+title_id = "ABCD0001"
+hash = "0123456789ABCDEF"
+[[patch]]
+name = "Text"
+)";
+  auto file = Read(header + R"(
+[[patch.string]]
+address = 1
+value = "A"
+[[patch.string]]
+address = 2
+value = "A"
+null_terminated = true
+expect = "41 00"
+[[patch.string]]
+address = 3
+value = "A\u0000"
+null_terminated = true
+[[patch.string]]
+address = 4
+value = ""
+null_terminated = true
+[[patch.u16string]]
+address = 5
+value = "A"
+null_terminated = true
+expect = "?? ?? 00 00"
+)");
+  REQUIRE(file.patch_info.size() == 1);
+  const auto& entries = file.patch_info[0].patch_data;
+  REQUIRE(entries.size() == 5);
+  CHECK(entries[0].data.patch_data == std::vector<uint8_t>{65});
+  CHECK(entries[1].data.patch_data == std::vector<uint8_t>{65, 0});
+  CHECK(entries[2].data.patch_data == entries[1].data.patch_data);
+  CHECK(entries[3].data.patch_data == std::vector<uint8_t>{0});
+  REQUIRE(entries[4].data.patch_data.size() == 4);
+  CHECK(entries[4].data.patch_data[2] == 0);
+  CHECK(entries[4].data.patch_data[3] == 0);
+  for (const auto* bad : {"[[patch.string]]\nvalue = \"A\"\nexpect = \"41\"",
+                          "[[patch.be8]]\nvalue = 1"}) {
+    auto invalid =
+        Read(header + bad + "\naddress = 1\nnull_terminated = true\n");
+    REQUIRE(invalid.patch_info.size() == 1);
+    CHECK(invalid.patch_info[0].is_unreadable);
+  }
+}
+
 TEST_CASE("Patch files of the new format", "[patcher]") {
   const PatchFileEntry file = Read(kGame);
   REQUIRE(file.title_id == 0xABCD0001u);
@@ -296,6 +446,52 @@ const PatchApplyState& StateOf(const Run& run, std::string_view name) {
   }
   FAIL("no state for " << name);
   return run.states[0];
+}
+
+TEST_CASE("Reads use the original module and keep failed patches atomic",
+          "[patcher]") {
+  const auto run = Start(R"(
+title_name = "Test Game"
+title_ids = ["ABCD0001", "ABCD0002"]
+[builds]
+base = {hash = "0123456789ABCDEF"}
+[symbols]
+start = {base = 0x90010010}
+original = {pattern = "7C 08 02 A6", read = "be32"}
+missing = {base = "start", at = 239, read = "be16"}
+[[patch]]
+name = "Replace"
+is_enabled = true
+[[patch.be32]]
+address = "start"
+value = 0x60000000
+[[patch]]
+name = "Copy"
+is_enabled = true
+[[patch.be32]]
+address = "start+4"
+value = "original"
+[[patch.string]]
+address = "start+8"
+value = "ABC"
+null_terminated = true
+expect = "00 00 00 00"
+[[patch]]
+name = "Outside"
+is_enabled = true
+[[patch.be32]]
+address = "start+12"
+value = 1
+[[patch.be16]]
+address = "start+16"
+value = "missing"
+)",
+                         0x0123456789ABCDEFull);
+  CHECK(run.words[4] == 0x60000000u);
+  CHECK(run.words[5] == 0x7C0802A6u);
+  CHECK(run.words[6] == 0x41424300u);
+  CHECK(run.words[7] == 0u);
+  CHECK(StateOf(run, "Outside").failure == PatchFailure::kSymbol);
 }
 
 TEST_CASE("Patches apply whole or not at all, per build", "[patcher]") {

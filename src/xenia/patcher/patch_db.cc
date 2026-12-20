@@ -588,14 +588,38 @@ bool PatchDB::ReadPatchData(std::vector<PatchDataEntry>& patch_data,
     }
 
     const auto int_value = value_field->value_exact<int64_t>();
-    const auto string_value = value_field->value_exact<std::string>();
+    auto string_value = value_field->value_exact<std::string>();
+    const auto type = data_type.second.type;
+    if (const auto* flag = table->get("null_terminated")) {
+      if (!flag->is_boolean() || !string_value ||
+          (type != PatchDataType::kString &&
+           type != PatchDataType::kU16String)) {
+        XELOGW("PatchDB: null_terminated requires a string and a boolean flag");
+        return false;
+      }
+      if (flag->as_boolean()->get() &&
+          (string_value->empty() || string_value->back() != 0)) {
+        string_value->push_back(0);
+      }
+    }
+    const bool symbolic = alloc_size && string_value.has_value();
+    if (symbolic) {
+      if (string_value->empty() ||
+          (!std::isalpha(uint8_t(string_value->front())) &&
+           string_value->front() != '_') ||
+          table->contains("aspect") || table->contains("value_medium") ||
+          table->contains("value_original")) {
+        XELOGW("PatchDB: invalid symbolic value in {}", data_type.first);
+        return false;
+      }
+    }
 
     switch (data_type.second.type) {
       case PatchDataType::kBE8:
       case PatchDataType::kBE16:
       case PatchDataType::kBE32:
       case PatchDataType::kBE64:
-        if (!int_value) {
+        if (!int_value && !symbolic) {
           XELOGW(
               "PatchDB: {} value for address {:08X} is not an integer! "
               "Skipping",
@@ -619,24 +643,24 @@ bool PatchDB::ReadPatchData(std::vector<PatchDataEntry>& patch_data,
 
     switch (data_type.second.type) {
       case PatchDataType::kBE8: {
-        uint16_t value = static_cast<uint16_t>(*int_value);
+        uint16_t value = static_cast<uint16_t>(int_value.value_or(0));
         patch_data.push_back({address, PatchDataValue(alloc_size, value)});
         break;
       }
       case PatchDataType::kBE16: {
-        uint16_t value = static_cast<uint16_t>(*int_value);
+        uint16_t value = static_cast<uint16_t>(int_value.value_or(0));
         patch_data.push_back(
             {address, PatchDataValue(alloc_size, xe::byte_swap(value))});
         break;
       }
       case PatchDataType::kBE32: {
-        uint32_t value = static_cast<uint32_t>(*int_value);
+        uint32_t value = static_cast<uint32_t>(int_value.value_or(0));
         patch_data.push_back(
             {address, PatchDataValue(alloc_size, xe::byte_swap(value))});
         break;
       }
       case PatchDataType::kBE64: {
-        uint64_t value = static_cast<uint64_t>(*int_value);
+        uint64_t value = static_cast<uint64_t>(int_value.value_or(0));
         patch_data.push_back(
             {address, PatchDataValue(alloc_size, xe::byte_swap(value))});
         break;
@@ -718,7 +742,10 @@ bool PatchDB::ReadPatchData(std::vector<PatchDataEntry>& patch_data,
       return !text;
     };
     if (!ReadExpect(*table, entry.data.alloc_size, entry.expect,
-                    entry.expect_mask)) {
+                    entry.expect_mask) ||
+        ((*table)["null_terminated"].value_or(false) &&
+         table->contains("expect") &&
+         entry.expect.size() != entry.data.alloc_size)) {
       return bad("expect");
     }
     // b, bl, ha, lo or addr32: the value comes from a symbol of the build.
@@ -741,6 +768,16 @@ bool PatchDB::ReadPatchData(std::vector<PatchDataEntry>& patch_data,
     if (kinds > 1 || (kinds && entry.value_symbol.empty()) ||
         (branch && size != 4) || (kinds && size != 2 && size != 4)) {
       return bad("b, bl, ha, lo or addr32");
+    }
+    if (symbolic) {
+      if (kinds) {
+        return bad("symbolic value with relocation");
+      }
+      entry.value_kind =
+          type == PatchDataType::kF32 || type == PatchDataType::kF64
+              ? PatchValueKind::kFloat
+              : PatchValueKind::kInteger;
+      entry.value_symbol = *string_value;
     }
     if (auto aspect = table->get_as<std::string>("aspect");
         aspect &&
@@ -899,6 +936,38 @@ bool PatchDB::ReadSymbols(PatchFileEntry& patch_file,
           return false;
         }
       }
+      if ((table->contains("at") && !(*table)["at"].is_integer()) ||
+          (table->contains("pattern") && !(*table)["pattern"].is_string())) {
+        XELOGE("PatchDB: symbol {}: invalid pattern or offset", def.name);
+        return false;
+      }
+      if (table->contains("read")) {
+        auto name = (*table)["read"].value_exact<std::string>().value_or("");
+        const bool sign = name.starts_with("s");
+        if (sign) {
+          name = "be" + name.substr(1);
+        }
+        const auto it = patch_data_types_size_.find(name);
+        const bool fp = name == "f32" || name == "f64";
+        if (it == patch_data_types_size_.end() || !it->second.size ||
+            table->contains("ea")) {
+          XELOGE("PatchDB: symbol {}: invalid read", def.name);
+          return false;
+        }
+        def.read = {fp     ? PatchReadKind::kFloat
+                    : sign ? PatchReadKind::kSigned
+                           : PatchReadKind::kUnsigned,
+                    it->second.size};
+      }
+      // An integer named "base" is an address for a build named base.
+      if (table->contains("base") && !(*table)["base"].is_integer()) {
+        def.base = (*table)["base"].value_exact<std::string>().value_or("");
+        if (def.base.empty() || table->contains("pattern") ||
+            (table->contains("ea") && !(*table)["ea"].is_boolean())) {
+          XELOGE("PatchDB: symbol {}: invalid base", def.name);
+          return false;
+        }
+      }
       // An address for a named build: any other integer key.
       for (const auto& [build, value] : *table) {
         const std::string_view name = build.str();
@@ -913,12 +982,20 @@ bool PatchDB::ReadSymbols(PatchFileEntry& patch_file,
           def.per_build[std::string(name)] = uint32_t(*address);
         }
       }
-      if (def.pattern.empty() && def.per_build.empty()) {
+      if (!def.base.empty() && !def.per_build.empty()) {
+        XELOGE("PatchDB: symbol {}: base with build addresses", def.name);
+        return false;
+      }
+      if (def.base.empty() && def.pattern.empty() && def.per_build.empty()) {
         XELOGE("PatchDB: symbol {}: needs a pattern or an address per build",
                def.name);
         return false;
       }
-      def.offset = (*table)["at"].value<int64_t>().value_or(0);
+      def.offset = (*table)["at"].value_exact<int64_t>().value_or(0);
+      if (def.offset < -0xFFFFFFFFll || def.offset > 0xFFFFFFFFll) {
+        XELOGE("PatchDB: symbol {}: offset out of range", def.name);
+        return false;
+      }
       def.ea = (*table)["ea"].value<bool>().value_or(false);
     } else {
       XELOGE("PatchDB: symbol {}: needs a table", def.name);

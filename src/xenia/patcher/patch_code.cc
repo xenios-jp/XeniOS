@@ -219,52 +219,87 @@ std::optional<uint32_t> InstructionTarget(const PatchImage& image,
   return std::nullopt;
 }
 
-std::optional<uint32_t> EvaluateAddress(std::string_view text,
-                                        const PatchSymbols& symbols) {
-  text = Trim(text);
-  size_t split = text.find_first_of("+-", 1);
-  std::string_view head = Trim(text.substr(0, split));
-  int64_t value;
-  if (auto it = symbols.find(head); it != symbols.end()) {
-    value = it->second;
-  } else if (auto number = ParseNumber(head)) {
-    value = *number;
-  } else {
-    return std::nullopt;
-  }
-  while (split != std::string_view::npos) {
-    const char sign = text[split];
-    size_t next = text.find_first_of("+-", split + 1);
-    auto term = ParseNumber(Trim(text.substr(split + 1, next - split - 1)));
-    if (!term) {
+namespace {
+// Integer expressions use guest-sized terms. Keep signed offsets signed
+// until the final range check. Wider values can still be copied verbatim.
+std::optional<int64_t> EvaluateOffset(std::string_view text,
+                                      const PatchSymbols& symbols) {
+  int64_t value = 0;
+  char sign = '+';
+  for (;;) {
+    text = Trim(text);
+    const auto split = text.find_first_of("+-");
+    const auto token = Trim(text.substr(0, split));
+    int64_t term;
+    if (auto it = symbols.find(token); it != symbols.end()) {
+      const auto& symbol = it->second;
+      if (symbol.read.kind == PatchReadKind::kFloat ||
+          (symbol.read.kind != PatchReadKind::kSigned &&
+           symbol.bits > UINT32_MAX)) {
+        return std::nullopt;
+      }
+      term = int64_t(symbol.bits);
+    } else if (auto number = ParseNumber(token)) {
+      term = *number;
+    } else {
       return std::nullopt;
     }
-    value += sign == '+' ? *term : -*term;
-    split = next;
+    if (term < INT32_MIN || term > UINT32_MAX) {
+      return std::nullopt;
+    }
+    value += sign == '+' ? term : -term;
+    if (split == std::string_view::npos) {
+      return value;
+    }
+    sign = text[split];
+    text.remove_prefix(split + 1);
   }
-  if (value < 0 || value > 0xFFFFFFFFll) {
+}
+}  // namespace
+
+std::optional<uint32_t> EvaluateAddress(std::string_view text,
+                                        const PatchSymbols& symbols) {
+  const auto value = EvaluateOffset(text, symbols);
+  if (!value || *value < 0 || *value > UINT32_MAX) {
     return std::nullopt;
   }
-  return uint32_t(value);
+  return uint32_t(*value);
 }
 
 namespace {
-// "a", "a+8", or a difference "a-b" of two such: for lo of an offset from a
-// base register.
-std::optional<int64_t> EvaluateOffset(std::string_view text,
-                                      const PatchSymbols& symbols) {
-  if (auto whole = EvaluateAddress(text, symbols)) {
-    return int64_t(*whole);
-  }
-  for (size_t split = text.find('-', 1); split != std::string_view::npos;
-       split = text.find('-', split + 1)) {
-    const auto left = EvaluateAddress(text.substr(0, split), symbols);
-    const auto right = EvaluateAddress(text.substr(split + 1), symbols);
-    if (left && right) {
-      return int64_t(*left) - int64_t(*right);
+// Copy a captured value without converting floats through host arithmetic.
+bool ResolveValue(PatchDataEntry& entry, const PatchSymbols& symbols) {
+  auto& bytes = entry.data.patch_data;
+  const auto it = symbols.find(Trim(entry.value_symbol));
+  uint64_t bits;
+  if (entry.value_kind == PatchValueKind::kFloat) {
+    if (it == symbols.end() || it->second.read.kind != PatchReadKind::kFloat ||
+        it->second.read.size != bytes.size()) {
+      return false;
     }
+    bits = it->second.bits;
+  } else if (it != symbols.end() && it->second.read.size == 8 &&
+             it->second.read.kind != PatchReadKind::kFloat &&
+             bytes.size() == 8) {
+    bits = it->second.bits;
+  } else {
+    const auto value = EvaluateOffset(entry.value_symbol, symbols);
+    if (!value) {
+      return false;
+    }
+    if (bytes.size() < 8) {
+      const int64_t limit = int64_t{1} << (bytes.size() * 8);
+      if (*value < -limit / 2 || *value >= limit) {
+        return false;
+      }
+    }
+    bits = uint64_t(*value);
   }
-  return std::nullopt;
+  for (auto it = bytes.rbegin(); it != bytes.rend(); ++it) {
+    *it = uint8_t(bits);
+    bits >>= 8;
+  }
+  return true;
 }
 
 // Writes |low| (16 bits) into the low half of the big-endian word in |bytes|,
@@ -291,6 +326,10 @@ std::string ResolveEntry(PatchDataEntry& entry, const PatchSymbols& symbols) {
   }
   if (entry.value_kind == PatchValueKind::kNone) {
     return {};
+  }
+  if (entry.value_kind == PatchValueKind::kInteger ||
+      entry.value_kind == PatchValueKind::kFloat) {
+    return ResolveValue(entry, symbols) ? std::string() : entry.value_symbol;
   }
   std::vector<std::vector<uint8_t>*> arrays = {&entry.data.patch_data};
   if (!entry.medium.empty()) {
@@ -416,7 +455,50 @@ SymbolFailures ResolveSymbols(const PatchImage& image,
                               const std::vector<PatchSymbolDef>& defs,
                               PatchSymbols& symbols, std::string_view build) {
   SymbolFailures failures;
+  auto capture = [&](const PatchSymbolDef& def, int64_t address,
+                     bool fixed = false) {
+    if (address < 0 || address > UINT32_MAX) {
+      failures[def.name].why = "out of range";
+      return;
+    }
+    const uint32_t at = uint32_t(address);
+    const uint32_t size = def.read.size;
+    if (!fixed && def.ea) {
+      const auto target = InstructionTarget(image, at);
+      if (!target) {
+        failures[def.name].why =
+            fmt::format("no lis-based load or store at {:08X}", at);
+        return;
+      }
+      symbols[def.name] = *target;
+    } else if (!size) {
+      symbols[def.name] = at;
+    } else {
+      if (!image.data || !image.Contains(at, size) ||
+          address + size > 0x100000000ll) {
+        failures[def.name].why =
+            fmt::format("read outside module at {:08X}", at);
+        return;
+      }
+      const auto* data = image.data + (at - image.base);
+      uint64_t bits =
+          def.read.kind == PatchReadKind::kSigned && (data[0] & 0x80)
+              ? UINT64_MAX
+              : 0;
+      for (uint32_t i = 0; i < size; ++i) {
+        bits = (bits << 8) | data[i];
+      }
+      symbols[def.name] = PatchSymbol(bits, def.read);
+    }
+    failures.erase(def.name);
+  };
+  std::vector<const PatchSymbolDef*> derived;
   for (const PatchSymbolDef& def : defs) {
+    symbols.erase(def.name);
+    if (!def.base.empty()) {
+      derived.push_back(&def);
+      continue;
+    }
     std::string& why = failures[def.name].why;
     const auto own = def.per_build.find(std::string(build));
     if (!build.empty() && own != def.per_build.end()) {
@@ -433,18 +515,13 @@ SymbolFailures ResolveSymbols(const PatchImage& image,
             "the pattern isn't at {:08X}, the address for build {}", at, build);
         continue;
       }
-      symbols[def.name] = own->second;
+      capture(def, own->second, true);
     } else if (def.pattern.empty()) {
       why = "no address for this build";
       continue;
     } else {
       // Two, to tell "more than once" from "once".
       const auto matches = FindPattern(image, def.pattern, def.mask, 2);
-      const int64_t address =
-          matches.size() == 1 ? int64_t(matches[0]) + def.offset : -1;
-      const auto target = address >= 0 && def.ea
-                              ? InstructionTarget(image, uint32_t(address))
-                              : std::optional<uint32_t>(uint32_t(address));
       if (matches.size() != 1) {
         failures[def.name] = {
             matches.size() > 1,
@@ -452,16 +529,33 @@ SymbolFailures ResolveSymbols(const PatchImage& image,
                         matches.size() > 1 ? "+" : "")};
         continue;
       }
-      if (address < 0 || address > 0xFFFFFFFFll || !target) {
-        why = address < 0 || address > 0xFFFFFFFFll
-                  ? std::string("out of range")
-                  : fmt::format("no lis-based load or store at {:08X}",
-                                uint32_t(address));
-        continue;
-      }
-      symbols[def.name] = *target;
+      capture(def, int64_t(matches[0]) + def.offset);
     }
-    failures.erase(def.name);
+  }
+  // Resolve forward references without recursing on cyclic input.
+  while (!derived.empty()) {
+    const auto removed = std::erase_if(derived, [&](const PatchSymbolDef* def) {
+      if (const auto failed = failures.find(def->base);
+          failed != failures.end()) {
+        failures[def->name] = failed->second;
+      } else if (const auto base = symbols.find(def->base);
+                 base != symbols.end()) {
+        if (base->second.read.kind != PatchReadKind::kAddress) {
+          failures[def->name].why = "base is a captured value";
+        } else {
+          capture(*def, int64_t(base->second.bits) + def->offset);
+        }
+      } else {
+        return false;
+      }
+      return true;
+    });
+    if (!removed) {
+      for (const auto* def : derived) {
+        failures[def->name].why = "unknown or cyclic base " + def->base;
+      }
+      break;
+    }
   }
   return failures;
 }

@@ -64,7 +64,16 @@ std::vector<uint32_t> FindPattern(const PatchImage& image,
 std::optional<uint32_t> InstructionTarget(const PatchImage& image,
                                           uint32_t address);
 
-using PatchSymbols = std::map<std::string, uint32_t, std::less<>>;
+// Keep the original bits for exact float and 64-bit copies. Signed reads
+// are sign extended so a negative field displacement stays negative.
+struct PatchSymbol {
+  uint64_t bits;
+  PatchRead read;
+  PatchSymbol(uint32_t address = 0) : bits(address) {}
+  PatchSymbol(uint64_t value, PatchRead type) : bits(value), read(type) {}
+  bool operator==(const PatchSymbol&) const = default;
+};
+using PatchSymbols = std::map<std::string, PatchSymbol, std::less<>>;
 
 // Why a symbol didn't resolve.
 struct SymbolFailure {

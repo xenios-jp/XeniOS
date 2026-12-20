@@ -117,6 +117,8 @@ struct PatchPicture {
 // `b`, `bl`, `ha` or `lo` of a symbol, worked out when symbols are known.
 enum class PatchValueKind {
   kNone,
+  kInteger,  // A numeric value supplied by a symbol.
+  kFloat,
   kBranch,
   kBranchLink,
   kHigh,
@@ -163,6 +165,14 @@ struct PatchDataEntry {
       : address(memory_address), data(patch_data) {};
 };
 
+enum class PatchReadKind { kAddress, kUnsigned, kSigned, kFloat };
+
+struct PatchRead {
+  PatchReadKind kind = PatchReadKind::kAddress;
+  uint8_t size = 0;
+  bool operator==(const PatchRead&) const = default;
+};
+
 // [symbols]: a pattern found once in the module, plus |offset|, or with |ea|
 // the address the instruction there loads, stores or branches to; or an
 // address per build, where a pattern must still match.
@@ -173,6 +183,8 @@ struct PatchSymbolDef {
   int64_t offset = 0;
   bool ea = false;
   std::map<std::string, uint32_t> per_build;
+  std::string base;
+  PatchRead read;
 };
 
 // [[patch.expect_hash]]: the range must have one of |sha256s|; the entries in
