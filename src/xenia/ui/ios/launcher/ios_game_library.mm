@@ -33,6 +33,8 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
 #include "xenia/base/utf8.h"
+#include "xenia/kernel/title_id_utils.h"
+#include "xenia/kernel/xam/indie_game.h"
 #include "xenia/ui/ios/launcher/ios_content_management.h"
 #include "xenia/ui/ios/launcher/ios_game_library_store.h"
 #include "xenia/ui/ios/launcher/ios_library_walk.h"
@@ -82,6 +84,7 @@ bool IsDefaultXbePath(const std::filesystem::path& path) {
 
 bool IsLaunchableXContentDirectoryName(const std::string& name_lower) {
   return name_lower == "00004000" ||  // Installed Game / GOD
+         name_lower == "00005000" ||  // Xbox Original
          name_lower == "00007000" ||  // Xbox 360 Title
          name_lower == "00080000" ||  // Game Demo
          name_lower == "000d0000" ||  // XBLA
@@ -119,11 +122,21 @@ bool IsLikelyGodContainerFile(const std::filesystem::path& path) {
   if (path.has_extension()) {
     return false;
   }
+  // Console copies of XNA games have a 40-digit content ID plus a suffix.
+  if (path.parent_path().filename() == "00000002" &&
+      ToLowerAsciiCopy(path.parent_path().parent_path().filename().string()) == "584e07d2") {
+    return true;
+  }
   return LooksLikeHexContentFilename(path);
+}
+
+uint32_t IOSDiscoveredGame::content_title_id() const {
+  return content_type == XContentType::kMarketplaceContent ? kernel::kXN_2002 : title_id;
 }
 
 bool IsIOSLaunchableContentType(XContentType content_type) {
   switch (content_type) {
+    case XContentType::kXboxTitle:
     case XContentType::kInstalledGame:
     case XContentType::kXbox360Title:
     case XContentType::kArcadeTitle:
@@ -137,6 +150,8 @@ bool IsIOSLaunchableContentType(XContentType content_type) {
 
 std::string IOSContentTypeDisplayName(XContentType content_type) {
   switch (content_type) {
+    case XContentType::kXboxTitle:
+      return "Original Xbox";
     case XContentType::kArcadeTitle:
       return "XBLA";
     case XContentType::kGameDemo:
@@ -560,139 +575,99 @@ bool BuildDiscoveredGameFromPath(const std::filesystem::path& path, IOSDiscovere
 
   IOSDiscoveredGame game;
   game.path = path;
-  if (IsISOPath(path)) {
-    auto metadata = xe::vfs::ExtractIsoMetadata(path);
-    if (metadata.has_value()) {
-      game.system = IOSGameSystem::kXbox360;
-      game.title_id = metadata->title_id;
-      game.media_id = metadata->media_id;
-      game.disc_number = metadata->disc_number;
-      game.disc_count = metadata->disc_count;
-      NameGameFromItsExecutable(&game);
-      NameGameFromTitleID(&game);
-      EnsureDiscoveredGameDiscList(&game);
-      *game_out = std::move(game);
-      return true;
+  auto read_xbe = [&] {
+    // Preserve package metadata when the certificate or artwork is unavailable.
+    auto xbe = vfs::ExtractXbeMetadata(path);
+    if (!xbe || (!xbe->title_id && !game.original_xbox)) {
+      return;
     }
-
-    game.system = IOSGameSystem::kXbox360;
-    // An original Xbox disc has no default.xex: its title ID is in default.xbe.
-    // With it the game gets its cover, compatibility and saved data like the rest.
-    if (auto xbe = xe::vfs::ExtractXbeMetadata(path); xbe.has_value() && xbe->title_id) {
-      game.original_xbox = true;
+    game.original_xbox = true;
+    if (xbe->title_id) {
       game.title_id = xbe->title_id;
       game.disc_number = xbe->disc_number;
-      ImproveIOSGameTitle(&game, xbe->title_name, xe::app::GameTitleSource::kCertificate);
     }
-    NameGameFromTitleID(&game);
-    EnsureDiscoveredGameDiscList(&game);
-    *game_out = std::move(game);
-    return true;
-  }
+    ImproveIOSGameTitle(&game, xbe->title_name, app::GameTitleSource::kCertificate);
+    if (!xbe->icon_png.empty()) {
+      game.icon_data = std::move(xbe->icon_png);
+    }
+  };
+  auto apply_metadata = [&](const auto& metadata) {
+    game.title_id = metadata.title_id;
+    game.media_id = metadata.media_id;
+    game.disc_number = metadata.disc_number;
+    game.disc_count = metadata.disc_count;
+  };
 
-  if (IsZarPath(path)) {
-    auto metadata = xe::vfs::ExtractZarMetadata(path);
-    if (metadata.has_value()) {
-      game.system = IOSGameSystem::kXbox360;
-      game.title_id = metadata->title_id;
-      game.media_id = metadata->media_id;
-      game.disc_number = metadata->disc_number;
-      game.disc_count = metadata->disc_count;
+  const bool iso = IsISOPath(path);
+  if (iso || IsZarPath(path)) {
+    auto metadata = iso ? vfs::ExtractIsoMetadata(path) : vfs::ExtractZarMetadata(path);
+    if (metadata) {
+      apply_metadata(*metadata);
       NameGameFromItsExecutable(&game);
-      NameGameFromTitleID(&game);
-      EnsureDiscoveredGameDiscList(&game);
-      *game_out = std::move(game);
-      return true;
+    } else {
+      read_xbe();
     }
-
-    game.system = IOSGameSystem::kXbox360;
-    // An archive of an original Xbox disc, as for a disc image above.
-    if (auto xbe = xe::vfs::ExtractXbeMetadata(path); xbe.has_value() && xbe->title_id) {
-      game.original_xbox = true;
-      game.title_id = xbe->title_id;
-      game.disc_number = xbe->disc_number;
-      ImproveIOSGameTitle(&game, xbe->title_name, xe::app::GameTitleSource::kCertificate);
+  } else if (IsDefaultXexPath(path)) {
+    if (auto metadata = vfs::ExtractXexMetadata(path)) {
+      apply_metadata(*metadata);
     }
-    NameGameFromTitleID(&game);
-    EnsureDiscoveredGameDiscList(&game);
-    *game_out = std::move(game);
-    return true;
-  }
-
-  if (IsDefaultXexPath(path)) {
-    game.system = IOSGameSystem::kXbox360;
-    auto metadata = xe::vfs::ExtractXexMetadata(path);
-    if (metadata.has_value()) {
-      game.title_id = metadata->title_id;
-      game.media_id = metadata->media_id;
-      game.disc_number = metadata->disc_number;
-      game.disc_count = metadata->disc_count;
-    }
-    if (const uint32_t installs = xe::app::FindInstallDiscTitleId(path, game.title_id)) {
+    if (const uint32_t installs = app::FindInstallDiscTitleId(path, game.title_id)) {
       game.title_id = installs;
       game.install_disc = true;
     } else {
       NameGameFromItsExecutable(&game);
     }
-    NameGameFromTitleID(&game);
-    EnsureDiscoveredGameDiscList(&game);
-    *game_out = std::move(game);
-    return true;
-  }
-
-  // An original Xbox game copied out of its disc: a folder with default.xbe.
-  if (IsDefaultXbePath(path)) {
-    game.system = IOSGameSystem::kXbox360;
+  } else if (IsDefaultXbePath(path)) {
     game.original_xbox = true;
-    auto xbe = xe::vfs::ExtractXbeMetadata(path);
-    if (xbe.has_value()) {
-      game.title_id = xbe->title_id;
-      game.disc_number = xbe->disc_number;
+    read_xbe();
+  } else {
+    if (!IsLikelyGodContainerFile(path)) {
+      return false;
     }
-    if (xbe.has_value()) {
-      ImproveIOSGameTitle(&game, xbe->title_name, xe::app::GameTitleSource::kCertificate);
+    auto metadata = vfs::ExtractStfsMetadata(path);
+    if (!metadata) {
+      return false;
     }
-    NameGameFromTitleID(&game);
-    EnsureDiscoveredGameDiscList(&game);
-    *game_out = std::move(game);
-    return true;
+    if (IOSContentDataFileCount(path) > 0 && !HasContentSidecarDataDirectory(path)) {
+      XELOGW("iOS: Skipping XContent package missing .data sidecar: {}",
+             xe::strip_pii(xe::path_to_utf8(path)));
+      return false;
+    }
+    game.content_type = static_cast<XContentType>(metadata->content_type);
+    if (metadata->title_id == kernel::kXN_2002) {
+      // GameInfo.xml identifies each game. The package header names the launcher.
+      if (game.content_type != XContentType::kMarketplaceContent) {
+        return false;
+      }
+      auto indie = kernel::xam::ReadIndieGame(path);
+      if (!indie) {
+        return false;
+      }
+      game.content_type_name = "Indie Game";
+      game.title_id = indie->title_id;
+      game.icon_data = std::move(indie->icon);
+      ImproveIOSGameTitle(&game, indie->name.empty() ? metadata->display_name : indie->name,
+                          app::GameTitleSource::kPackage);
+    } else {
+      if (!IsIOSLaunchableContentType(game.content_type)) {
+        return false;
+      }
+      apply_metadata(*metadata);
+      game.content_type_name = IOSContentTypeDisplayName(game.content_type);
+      game.icon_data = std::move(metadata->icon_data);
+      ImproveIOSGameTitle(&game, metadata->title_name.empty() ? metadata->display_name
+                                                            : metadata->title_name,
+                          app::GameTitleSource::kPackage);
+      if (game.content_type == XContentType::kXboxTitle) {
+        game.original_xbox = true;
+        game.media_id = 0;
+        read_xbe();
+      } else {
+        NameGameFromItsExecutable(&game);
+      }
+    }
   }
-
-  if (!IsLikelyGodContainerFile(path)) {
-    return false;
-  }
-
-  auto metadata = xe::vfs::ExtractStfsMetadata(path);
-  if (!metadata.has_value()) {
-    return false;
-  }
-
-  if (xe::ui::IOSContentDataFileCount(path) > 0 && !HasContentSidecarDataDirectory(path)) {
-    XELOGW("iOS: Skipping XContent package missing .data sidecar: {}", xe::strip_pii(xe::path_to_utf8(path)));
-    return false;
-  }
-
-  xe::XContentType content_type = static_cast<xe::XContentType>(metadata->content_type);
-  if (!IsIOSLaunchableContentType(content_type)) {
-    return false;
-  }
-
-  game.system = IOSGameSystem::kXbox360;
-  game.content_type = content_type;
-  game.content_type_name = IOSContentTypeDisplayName(content_type);
-  game.title_id = metadata->title_id;
-  game.media_id = metadata->media_id;
-  game.disc_number = metadata->disc_number;
-  game.disc_count = metadata->disc_count;
-  // The game's name, not the package's own: an expansion disc's differs.
-  ImproveIOSGameTitle(&game,
-                      metadata->title_name.empty() ? metadata->display_name : metadata->title_name,
-                      xe::app::GameTitleSource::kPackage);
-  NameGameFromItsExecutable(&game);
   NameGameFromTitleID(&game);
-
-  game.icon_data = metadata->icon_data;
-
   EnsureDiscoveredGameDiscList(&game);
   *game_out = std::move(game);
   return true;

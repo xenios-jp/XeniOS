@@ -2328,6 +2328,7 @@ static bool XeJITUsable() {
     if (!game.content_type_name.empty() &&
         (game.content_type == xe::XContentType::kArcadeTitle ||
          game.content_type == xe::XContentType::kGameDemo ||
+         game.content_type == xe::XContentType::kMarketplaceContent ||
          game.content_type == xe::XContentType::kCommunityGame)) {
       [detail_parts addObject:ToNSString(game.content_type_name)];
     }

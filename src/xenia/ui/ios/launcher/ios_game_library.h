@@ -25,6 +25,9 @@ namespace xe {
 namespace ui {
 
 struct IOSDiscoveredGame {
+  // Indie games share the XNA launcher's update.
+  uint32_t content_title_id() const;
+
   std::filesystem::path path;
   std::string title;
   xe::app::GameTitleSource title_source = xe::app::GameTitleSource::kFileName;
