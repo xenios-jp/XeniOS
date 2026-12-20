@@ -132,6 +132,15 @@ class CommandProcessor {
   // Converts the reader's host pointer (+ offset) to a guest physical address.
   uint32_t GuestReadPtrOffset(int32_t offset = 0) const;
 
+  // The reader has already consumed the packet header. Its guest address
+  // is needed only for tracing. Avoid computing it for every packet when
+  // the backend and the address helper are compiled separately.
+  void TracePacketStart(uint32_t count) {
+    XE_UNLIKELY_IF(trace_writer_.is_open()) {
+      trace_writer_.WritePacketStart(GuestReadPtrOffset(-4), count);
+    }
+  }
+
  public:
   enum class SwapPostEffect {
     kNone,
