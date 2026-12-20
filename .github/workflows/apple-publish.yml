@@ -449,7 +449,15 @@ jobs:
           fi
           echo "XENIA_SHADER_CC=${GITHUB_WORKSPACE}/${tool}" >> "$GITHUB_ENV"
 
+      - name: Restore compiled Metal headers
+        id: metal-headers
+        uses: ./.github/actions/apple-shaders
+        with:
+          build-dir: build-ios
+
       - name: Configure the iOS build
+        env:
+          XENIA_CI_METAL_CACHE_HIT: ${{ steps.metal-headers.outputs.cache-hit }}
         shell: bash
         run: |
           set -euo pipefail
@@ -657,7 +665,15 @@ jobs:
           fi
           echo "XENIA_SHADER_CC=${GITHUB_WORKSPACE}/${tool}" >> "$GITHUB_ENV"
 
+      - name: Restore compiled Metal headers
+        id: metal-headers
+        uses: ./.github/actions/apple-shaders
+        with:
+          build-dir: build-macos
+
       - name: Configure the Mac Catalyst build
+        env:
+          XENIA_CI_METAL_CACHE_HIT: ${{ steps.metal-headers.outputs.cache-hit }}
         shell: bash
         run: |
           set -euo pipefail
