@@ -110,17 +110,27 @@ UIViewController* XeniaMainWindowLibraryController(UIViewController* root) {
 
 void XeniaMainWindowSetGameRunning(UIViewController* library, BOOL game_running) {
 #if TARGET_OS_MACCATALYST
-  UINavigationController* navigation = library.navigationController;
-  UIWindowScene* scene = library.view.window.windowScene;
-  if (!navigation) {
+  UITitlebar* titlebar = library.view.window.windowScene.titlebar;
+  if (!titlebar) {
     return;
   }
-  // No title bar over the game: the toolbar goes with the navigation bar it is made from, and
-  // the title with it, so the game runs to the window's top edge as before.
-  [navigation setNavigationBarHidden:game_running animated:NO];
-  if (scene) {
-    scene.titlebar.titleVisibility =
-        game_running ? UITitlebarTitleVisibilityHidden : UITitlebarTitleVisibilityVisible;
+  // Catalyst bridges the navigation bar to a native toolbar. Removing the bar
+  // during launch can tear down hosted views in the middle of layout. Leave
+  // the library's navigation hierarchy intact and override the toolbar for
+  // the duration of the game. A nil toolbar restores UIKit's automatic one.
+  if (game_running) {
+    // A toolbar search field lives in a separate window. End the search
+    // presentation before switching toolbars so it cannot take game input.
+    UISearchController* search = library.navigationItem.searchController;
+    [search.searchBar.searchTextField resignFirstResponder];
+    search.active = NO;
+    NSToolbar* toolbar = [[[NSToolbar alloc] initWithIdentifier:@"XeniaGameToolbar"] autorelease];
+    titlebar.toolbar = toolbar;
+    toolbar.visible = NO;
+    titlebar.titleVisibility = UITitlebarTitleVisibilityHidden;
+  } else {
+    titlebar.titleVisibility = UITitlebarTitleVisibilityVisible;
+    titlebar.toolbar = nil;
   }
 #else
   (void)library;

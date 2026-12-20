@@ -283,9 +283,9 @@ target_compile_options(xenia-ui-ios PRIVATE
   $<$<COMPILE_LANGUAGE:OBJCXX>:-Wno-nullability-completeness>
 )
 
-# A Mac's GPU core count (ios_picture.mm).
+# The Mac game toolbar (ios_main_window.mm) and GPU core count (ios_picture.mm).
 if(XE_IOS_CATALYST)
-  target_link_libraries(xenia-ui-ios PUBLIC "-framework IOKit")
+  target_link_libraries(xenia-ui-ios PUBLIC "-framework AppKit" "-framework IOKit")
 endif()
 
 # StateReporting (ios_state_reporting.mm) is new in iOS 27; the app runs on 26.
