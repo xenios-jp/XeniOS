@@ -1,0 +1,50 @@
+name: Apple shader headers
+description: Cache the Metal libraries embedded into the Apple applications
+inputs:
+  build-dir:
+    description: The CMake build directory for this platform
+    required: true
+outputs:
+  cache-hit:
+    description: Whether this checkout has an exact match for the generated headers
+    value: ${{ steps.headers.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Identify shader inputs and compilers
+      id: inputs
+      shell: bash
+      env:
+        SLANG_HASH: ${{ hashFiles('.slang/**') }}
+      run: |
+        set -euo pipefail
+        # Git trees include file names, additions, removals and shared includes.
+        # Keep the SDK selection and deployment target in the key via the
+        # workflow, alongside the actual SDK, Metal and host compiler versions.
+        if [[ -z "$SLANG_HASH" ]]; then
+          echo "::warning::Slang inputs unavailable, compiling shaders from source"
+          exit 0
+        fi
+        inputs="$RUNNER_TEMP/apple-shaders.txt"
+        {
+          git ls-tree HEAD -- src/xenia/{gpu,ui}/shaders third_party/fxaa \
+            src/xenia/{gpu,ui}/metal/CMakeLists.txt CMakeLists.txt cmake \
+            .github/workflows/apple-publish.yml .github/actions/apple-shaders
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-build-version
+          xcrun --sdk iphoneos metal --version | sed '/^InstalledDir:/d'
+          shasum -a 256 < "$XENIA_SHADER_CC"
+          echo "$SLANG_HASH"
+        } > "$inputs"
+        key="$(shasum -a 256 < "$inputs" | cut -d' ' -f1)"
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+
+    - name: Cache compiled Metal headers
+      id: headers
+      if: steps.inputs.outputs.key != ''
+      uses: actions/cache@v4
+      with:
+        # Keep just the generated headers. The build directory, depfiles and
+        # Ninja database are specific to the runner and checkout.
+        path: ${{ inputs.build-dir }}/generated/xenia/*/shaders/bytecode/metal/*.h
+        key: metal-headers-v1-${{ inputs.build-dir }}-${{ runner.arch }}-${{ steps.inputs.outputs.key }}

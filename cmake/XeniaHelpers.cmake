@@ -333,6 +333,12 @@ function(xe_shader_rules_metal target shader_dir)
     set(_out "${_bytecode_dir}/${_id}.h")
     set(_dep "${_out}.d")
     list(APPEND _outputs "${_out}")
+    # Fresh Apple CI checkouts may already have this header. A missing
+    # file still needs a normal build rule even on an exact cache hit.
+    if(XE_PLATFORM_IOS AND
+       "$ENV{XENIA_CI_METAL_CACHE_HIT}" STREQUAL "true" AND EXISTS "${_out}")
+      continue()
+    endif()
     add_custom_command(
       OUTPUT "${_out}"
       COMMAND $<TARGET_FILE:xenia-shader-cc> --msl ${_metal_platform_args} --depfile "${_dep}"
@@ -467,6 +473,12 @@ function(xe_shader_rules_slang target shader_dir)
     set(_out "${_bytecode_dir}/${_id}.h")
     set(_dep "${_out}.d")
     list(APPEND _outputs "${_out}")
+    # Fresh Apple CI checkouts may already have this header. A missing
+    # file still needs a normal build rule even on an exact cache hit.
+    if(ARG_TARGET STREQUAL "msl" AND XE_PLATFORM_IOS AND
+       "$ENV{XENIA_CI_METAL_CACHE_HIT}" STREQUAL "true" AND EXISTS "${_out}")
+      continue()
+    endif()
     add_custom_command(
       OUTPUT "${_out}"
       COMMAND ${CMAKE_COMMAND} -E env "SLANGC_PATH=${_slangc}"
