@@ -159,12 +159,18 @@ BOOL xe_ios_requires_debugger_broker(void) {
 }
 
 NSString* xe_jit_waiting_status_message(void) {
+#if XE_ARCH_ARM64
+  if (!xe_host_is_mac()) {
+    return NSLocalizedString(@"Using the slower interpreter.",
+                             @"Launcher notice when JIT is off");
+  }
+#endif
   return NSLocalizedString(@"Games need it to start.",
                            @"Guidance when JIT is not active");
 }
 
 NSString* xe_jit_not_detected_guidance_message(void) {
-  return NSLocalizedString(@"Games need JIT to run. Open StikDebug to turn it on, then start "
+  return NSLocalizedString(@"For better performance, open StikDebug to turn on JIT, then start "
                            @"the game.",
                            @"Guidance when JIT is not active before launching a game");
 }

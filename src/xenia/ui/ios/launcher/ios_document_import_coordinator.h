@@ -25,7 +25,7 @@
 - (UIViewController*)documentImportCoordinatorPresenter;
 - (BOOL)documentImportCoordinatorGameStopInProgress;
 - (BOOL)documentImportCoordinatorGameRunning;
-- (BOOL)documentImportCoordinatorJITAcquired;
+- (BOOL)documentImportCoordinatorCanLaunchGame;
 - (void)documentImportCoordinatorSetStatusText:(NSString*)text;
 - (std::filesystem::path)documentImportCoordinatorImportGameAtURL:(NSURL*)sourceURL
                                                             error:(NSError**)error;

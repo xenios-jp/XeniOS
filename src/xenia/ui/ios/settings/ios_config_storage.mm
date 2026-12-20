@@ -53,6 +53,8 @@ constexpr NSTimeInterval kXeniaPendingExternalLaunchTTLSeconds = 120.0;
 
 }  // namespace
 
+NSString* const kXeniaAutoBuiltInJITPreferenceKey = @"ios_auto_builtin_jit";
+NSString* const kXeniaInterpreterNoticeAccepted = @"XeniaInterpreterNoticeAccepted";
 NSString* const kXeniaAutoOpenStikDebugOnLaunchPreferenceKey = @"ios_auto_open_stikdebug_on_launch";
 NSString* const kXeniaStikDebugAutomationPromptAnsweredPreferenceKey =
     @"ios_stikdebug_automation_prompt_answered";
@@ -696,6 +698,8 @@ bool ResetAllIOSConfigToDefaults(void) {
     }
   }
   // iOS-only switches that live in NSUserDefaults rather than cvars.
+  [GetUserDefaults() removeObjectForKey:kXeniaAutoBuiltInJITPreferenceKey];
+  [GetUserDefaults() removeObjectForKey:kXeniaInterpreterNoticeAccepted];
   [GetUserDefaults() removeObjectForKey:kXeniaAutoOpenStikDebugOnLaunchPreferenceKey];
   [GetUserDefaults() removeObjectForKey:kXeniaStikDebugAutomationPromptAnsweredPreferenceKey];
   // Display scaling is a display setting; Stretch would otherwise keep letterboxing off after

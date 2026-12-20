@@ -283,11 +283,11 @@ NSArray<NSLayoutConstraint*>* CenteredInScroll(UIView* view, UIScrollView* scrol
 
   UILabel* summary = [[[UILabel alloc] init] autorelease];
   summary.text =
-      built_in_ ? NSLocalizedString(@"Games need JIT. XeniOS turns it on itself, with this "
+      built_in_ ? NSLocalizedString(@"JIT makes games run faster. XeniOS can turn it on with this "
                                     @"device's pairing file and LocalDevVPN. StikDebug works "
                                     @"too.",
                                     @"JIT sheet: one-line explanation, built-in JIT")
-                : NSLocalizedString(@"Games need JIT, and iOS only lets another app turn it on.",
+                : NSLocalizedString(@"JIT makes games run faster. Use a JIT tool to turn it on.",
                                     @"JIT sheet: one-line explanation");
   summary.textColor = [XeniaTheme textSecondary];
   summary.textAlignment = NSTextAlignmentCenter;

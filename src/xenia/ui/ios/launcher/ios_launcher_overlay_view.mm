@@ -1461,10 +1461,15 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _jitTitleLabel = [[UILabel alloc] init];
   _jitTitleLabel.text = NSLocalizedString(@"JIT Is Off", @"launcher overlay view: JIT card title");
   _jitStatusLabel = [[UILabel alloc] init];
-  _jitStatusLabel.text =
-      NSLocalizedString(@"Games need it to start.", @"launcher overlay view: JIT card detail");
+  _jitStatusLabel.text = xe_jit_waiting_status_message();
   _jitOpenButton = [xe_new_notice_action(NSLocalizedString(
-      @"Turn On", @"launcher overlay view: button that turns on JIT")) retain];
+      @"Turn On JIT", @"launcher overlay view: button that turns on JIT")) retain];
+  if (!xe_host_is_mac()) {
+    // The green accent can disappear against the library artwork.
+    UIButtonConfiguration* action = _jitOpenButton.configuration;
+    action.baseForegroundColor = [XeniaTheme textPrimary];
+    _jitOpenButton.configuration = action;
+  }
   _jitOpenButton.hidden = YES;  // Until `openStikDebugHandler` is set.
   [_jitOpenButton addTarget:self
                      action:@selector(openStikDebugTapped:)
@@ -2104,8 +2109,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   }
 }
 
-// One notice at a time, the one that stops games first: JIT, then the memory limit, and only
-// then the suggestion to make the library smaller.
+// Show one notice at a time, with the launch mode and memory limit ahead of storage tips.
 - (void)updateNoticeGroup {
   _jitWarningCard.hidden = _jitAcquired;
   _memoryWarningCard.hidden = _memoryEntitlementEnabled || !_jitAcquired;

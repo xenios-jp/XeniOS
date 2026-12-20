@@ -564,6 +564,8 @@ struct LaunchExtras {
   std::filesystem::path xbox_disc;
   // A GPU Lab replay to run in place of a game.
   std::function<void()> replay;
+  // Explicit for a user launch. Guest relaunches keep the current CPU.
+  std::optional<bool> use_interpreter;
 };
 
 // Internal pause reason, beside ui::IOSWindowedAppContext::EmulationPauseReason:
@@ -915,6 +917,12 @@ bool EmulatorAppIOS::OnInitialize() {
   config::game_config_suffix = ".xenios.config.toml";
 #endif
   config::SetupConfig(storage_root);
+#if XE_ARCH_ARM64
+  // The profile worker temporarily selects the null CPU. Remember the
+  // configured interpreter independently of that worker's setup.
+  static_cast<ui::IOSWindowedAppContext&>(app_context())
+      .set_interpreter_requested(cvars::cpu == "interp");
+#endif
 #if XE_PLATFORM_MACCATALYST
   // Builds before 2.3.0 (12010) wrote the desktop default, "tunnel", into a new xenios.config.toml,
   // which leaves the XeniOS account, friends and invites without the lobby. Once per install.
@@ -1374,7 +1382,7 @@ bool EmulatorAppIOS::OnInitialize() {
         }
       });
 
-  ios_context.set_game_launch_callback([this](const std::string& path) {
+  ios_context.set_game_launch_callback([this](const std::string& path, bool use_interpreter) {
     if (shutting_down_.load(std::memory_order_acquire)) {
       XELOGW("iOS: Ignoring game launch request while shutting down");
       return;
@@ -1406,6 +1414,10 @@ bool EmulatorAppIOS::OnInitialize() {
       }
     }
 
+    LaunchExtras extras;
+    if (!game_path.empty()) {
+      extras.use_interpreter = use_interpreter;
+    }
     bool should_queue_launch = false;
     {
       std::lock_guard<std::mutex> lock(launch_mutex_);
@@ -1425,7 +1437,7 @@ bool EmulatorAppIOS::OnInitialize() {
       }
       if (emulator_thread_running_.load(std::memory_order_acquire)) {
         queued_launch_path_ = game_path;
-        queued_launch_extras_ = {};
+        queued_launch_extras_ = std::move(extras);
         should_queue_launch = true;
       }
     }
@@ -1442,7 +1454,7 @@ bool EmulatorAppIOS::OnInitialize() {
     }
 
     const bool require_cpu_backend = !game_path.empty();
-    StartEmulatorThread(std::move(game_path), require_cpu_backend);
+    StartEmulatorThread(std::move(game_path), require_cpu_backend, std::move(extras));
   });
 
   ios_context.set_game_terminate_callback(
@@ -2976,16 +2988,19 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
     notify_game_exited();
   }};
 
-  const bool need_profile_mode_transition =
-      !emulator_initialized_.load(std::memory_order_acquire) ||
-      (require_cpu_backend && !emulator_cpu_initialized_.load(std::memory_order_acquire));
-
-  if (need_profile_mode_transition) {
-    if (emulator_initialized_.load(std::memory_order_acquire) &&
-        !emulator_cpu_initialized_.load(std::memory_order_acquire) && require_cpu_backend) {
+  // The worker owns the CPU. Only change backends after the previous title
+  // has finished, including when JIT was enabled during interpreter play.
+  const bool initialized = emulator_initialized_.load(std::memory_order_acquire);
+  const bool has_cpu = initialized && emulator_cpu_initialized_.load(std::memory_order_acquire);
+  const bool interpreting = has_cpu && emulator_->processor()->backend()->name() == "interp";
+  const bool use_interpreter =
+      require_cpu_backend && (cvars::cpu == "interp" || extras.use_interpreter.value_or(interpreting));
+  if (!initialized || (require_cpu_backend && (!has_cpu || interpreting != use_interpreter))) {
+    if (initialized) {
       XELOGI("iOS: Reinitializing emulator for game mode");
       static_cast<ui::IOSWindowedAppContext&>(app_context()).SetProfileServicesReady(false);
       emulator_->Shutdown();
+      subsystems_ready_ = false;
     }
 
     // Edge selects NullBackend for an unknown CPU when a backend isn't
@@ -2999,7 +3014,7 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
                          nullptr,  // No ImGui drawer on iOS for now.
                          require_cpu_backend, require_cpu_backend ? CreateAudioSystem : nullptr,
                          require_cpu_backend ? CreateGraphicsSystem : nullptr,
-                         require_cpu_backend ? CreateInputDrivers : nullptr);
+                         require_cpu_backend ? CreateInputDrivers : nullptr, use_interpreter);
     cvars::cpu = saved_cpu;
 
     if (XFAILED(setup_result)) {

@@ -144,7 +144,8 @@ void AdvancedSettingsDialog::LoadConfigValues() {
   config_vars_.reserve(total);
 
   for (const auto& [name, var] : *cvar::ConfigVars) {
-    if (var->is_transient() || var->category() == "Config") {
+    if (var->is_transient() || var->category() == "Config" ||
+        xe::ui::IsManualCPUSetting(name)) {
       continue;
     }
     VarInfo info;

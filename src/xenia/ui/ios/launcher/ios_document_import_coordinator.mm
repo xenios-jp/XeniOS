@@ -458,7 +458,7 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
                                           displayName]];
     return;
   }
-  if ([_host documentImportCoordinatorJITAcquired]) {
+  if ([_host documentImportCoordinatorCanLaunchGame]) {
     [_host documentImportCoordinatorLaunchGameAtPath:path displayName:displayName];
   } else {
     [_host documentImportCoordinatorSetStatusText:

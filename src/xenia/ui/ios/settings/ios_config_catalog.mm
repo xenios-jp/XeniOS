@@ -25,6 +25,7 @@
 
 #include "xenia/base/cvar.h"
 #include "xenia/ui/config_helpers.h"
+#import "xenia/ui/ios/launcher/ios_builtin_jit.h"
 #include "xenia/ui/ios/launcher/ios_dashboard.h"
 #include "xenia/ui/ios/launcher/ios_xefu.h"
 
@@ -657,13 +658,20 @@ static std::vector<IOSConfigSection> BuildSystemSections() {
   // What XeniOS does when it starts.
   IOSConfigSection automation;
   automation.title = "JIT";
-  AddUserDefaultBoolSetting(
-      automation.items, kXeniaAutoOpenStikDebugOnLaunchPreferenceKey,
-      "Turn On JIT Automatically",
-      "Opens StikDebug when XeniOS starts, to turn on JIT and come back. Needs StikDebug set "
-      "up with a pairing file.",
-      false);
   if (xe_host_needs_jit_helper()) {
+    if ([XeniaIOSBuiltInJIT isReadyToUse]) {
+      AddUserDefaultBoolSetting(
+          automation.items, kXeniaAutoBuiltInJITPreferenceKey, "Turn On JIT Automatically",
+          "Try the built-in helper when XeniOS opens. Turn this off to play without JIT "
+          "until you turn it on from the library.",
+          true);
+    } else {
+      AddUserDefaultBoolSetting(
+          automation.items, kXeniaAutoOpenStikDebugOnLaunchPreferenceKey,
+          "Open StikDebug Automatically",
+          "Open StikDebug when XeniOS starts to turn on JIT. Requires a pairing file.",
+          false);
+    }
     PushIfNotEmpty(sections, std::move(automation));
   }
 
@@ -981,6 +989,7 @@ std::vector<IOSConfigSection> BuildAllCvarSections() {
 
   for (const auto& [name, var] : *cvar::ConfigVars) {
     if (var->is_transient() || var->category() == "Config" || IOSConfigIsHiddenKey(name) ||
+        xe::ui::IsManualCPUSetting(name) ||
         (!has_hardware_keyboard && IOSConfigIsKeyboardDriverSetting(*var)) ||
         (!has_touch_screen && name.rfind("ios_touch_", 0) == 0) ||
         dynamic_cast<cvar::ConfigVar<std::filesystem::path>*>(var)) {

@@ -578,7 +578,7 @@ void GameConfigPanel::OnAdd() {
   std::vector<std::string> names;
   std::vector<std::string> display;
   for (auto& [name, var] : *cvar::ConfigVars) {
-    if (var->is_transient()) {
+    if (var->is_transient() || xe::ui::IsManualCPUSetting(name)) {
       continue;
     }
     if (existing.count(name)) {

@@ -24,6 +24,16 @@
 namespace xe {
 namespace ui {
 
+// Leave CPU selection to the launcher. On a Mac the interpreter is only
+// available by an explicit config file or command-line override.
+inline bool IsManualCPUSetting(const std::string& key) {
+#if XE_PLATFORM_APPLE
+  return key == "cpu" || key.starts_with("interp_");
+#else
+  return false;
+#endif
+}
+
 struct CvarAlias {
   std::string old_name;
   std::string old_value;

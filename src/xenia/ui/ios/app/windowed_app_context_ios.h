@@ -156,15 +156,18 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   void set_view_controller(UIViewController* vc) { view_controller_ = vc; }
 
   // Callback invoked when the user selects a game file to launch.
-  using GameLaunchCallback = std::function<void(const std::string&)>;
+  using GameLaunchCallback = std::function<void(const std::string&, bool)>;
   void set_game_launch_callback(GameLaunchCallback callback) {
     game_launch_callback_ = std::move(callback);
   }
-  void LaunchGame(const std::string& path) {
+  void LaunchGame(const std::string& path, bool use_interpreter = false) {
     if (game_launch_callback_) {
-      game_launch_callback_(path);
+      game_launch_callback_(path, use_interpreter);
     }
   }
+
+  void set_interpreter_requested(bool value) { interpreter_requested_ = value; }
+  bool interpreter_requested() const { return interpreter_requested_; }
 
   using ProfilesListCallback = std::function<std::vector<IOSProfileSummary>()>;
   using ProfileCreateCallback = std::function<uint64_t(const std::string&)>;
@@ -796,6 +799,7 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   UIViewController* view_controller_ = nullptr;
   hid::touch::IOSTouchRuntimeModel* touch_runtime_model_ = nullptr;
   GameLaunchCallback game_launch_callback_;
+  bool interpreter_requested_ = false;
   ProfilesListCallback profiles_list_callback_;
   ProfileCreateCallback profile_create_callback_;
   ProfileSignInCallback profile_sign_in_callback_;
