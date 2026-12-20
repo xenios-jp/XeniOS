@@ -1879,14 +1879,14 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
   label.accessibilityTraits = UIAccessibilityTraitHeader;
   UIView* balance = [[[UIView alloc] init] autorelease];
   balance.translatesAutoresizingMaskIntoConstraints = NO;
+  UIStackView* row =
+      [[[UIStackView alloc] initWithArrangedSubviews:@[ back, label, balance ]] autorelease];
   // As wide as the back button, so the title stays centred.
   if (xe_host_is_mac()) {
     [balance.widthAnchor constraintEqualToAnchor:back.widthAnchor].active = YES;
   } else {
     [balance.widthAnchor constraintEqualToConstant:S([XeniaTheme glassControlSize])].active = YES;
   }
-  UIStackView* row =
-      [[[UIStackView alloc] initWithArrangedSubviews:@[ back, label, balance ]] autorelease];
   row.axis = UILayoutConstraintAxisHorizontal;
   row.alignment = UIStackViewAlignmentCenter;
   [row.heightAnchor constraintGreaterThanOrEqualToConstant:S(36.0)].active = YES;
