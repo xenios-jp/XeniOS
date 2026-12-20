@@ -2819,37 +2819,22 @@ void Emulator::WaitUntilExit() {
 
 std::string Emulator::RemountAndResolveLaunchPath(
     const std::string& launch_path) {
-  // Normalize path separators for the platform
-  std::string normalized_path = launch_path;
-#if XE_PLATFORM_LINUX
-  // Convert backslashes to forward slashes for consistent paths on Linux
-  std::ranges::replace(normalized_path, '\\', '/');
-#endif
-
   if (kernel_state_->title_mount_path_.empty()) {
     return "";
   }
 
-  std::filesystem::path file_path = kernel_state_->title_mount_path_;
-
-  // Remove previous symbolic links.
-  // Some titles can provide root within specific directory.
-  kernel_state_->file_system()->UnregisterSymbolicLink(
-      kDefaultPartitionSymbolicLink);
-  kernel_state_->file_system()->UnregisterSymbolicLink(
-      kDefaultGameSymbolicLink);
-
-  file_path /= std::filesystem::path(normalized_path);
-
-  // Re-register symbolic links to point to the parent directory of the module
-  kernel_state_->file_system()->RegisterSymbolicLink(
-      kDefaultPartitionSymbolicLink, xe::path_to_utf8(file_path.parent_path()));
-  kernel_state_->file_system()->RegisterSymbolicLink(
-      kDefaultGameSymbolicLink, xe::path_to_utf8(file_path.parent_path()));
-  kernel_state_->title_mount_path_ = xe::utf8::canonicalize_guest_path(
-      xe::path_to_utf8(file_path.parent_path()));
-
-  return xe::path_to_utf8(file_path);
+  // GAME: follows the executable's directory, even on hosts where a
+  // backslash is a literal filename character.
+  const auto module =
+      xe::utf8::canonicalize_guest_path(xe::utf8::join_guest_paths(
+          kernel_state_->title_mount_path_, launch_path));
+  const auto directory = xe::utf8::find_base_guest_path(module);
+  for (auto link : {kDefaultPartitionSymbolicLink, kDefaultGameSymbolicLink}) {
+    file_system_->UnregisterSymbolicLink(link);
+    file_system_->RegisterSymbolicLink(link, directory);
+  }
+  kernel_state_->title_mount_path_ = directory;
+  return module;
 }
 
 std::string Emulator::FindLaunchModule() {
@@ -2866,15 +2851,10 @@ std::string Emulator::FindLaunchModule() {
   }
 
   if (!cvars::launch_module.empty()) {
-    std::string launch_module = cvars::launch_module;
-#if XE_PLATFORM_LINUX
-    // Convert backslashes to forward slashes for consistent paths on Linux
-    std::replace(launch_module.begin(), launch_module.end(), '\\', '/');
-#endif
-
-    // If the module is in a subdirectory, remount game:\ to that subdirectory
-    std::filesystem::path module_path(launch_module);
-    if (module_path.has_parent_path() && module_path.parent_path() != ".") {
+    const auto launch_module =
+        xe::utf8::fix_guest_path_separators(cvars::launch_module);
+    const auto parent = xe::utf8::find_base_guest_path(launch_module);
+    if (!parent.empty() && parent != ".") {
       std::string result = RemountAndResolveLaunchPath(launch_module);
       if (!result.empty()) {
         return result;
