@@ -23,6 +23,24 @@
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
 
+UIDocumentPickerViewController* XENewImportPicker(UIViewController* presenter,
+                                                  NSArray<UTType*>* types) {
+  // Keep the exception boundary around the system initializer alone. Do not
+  // enter import mode if UIKit cannot create the picker.
+  UIDocumentPickerViewController* picker = nil;
+  @try {
+    picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types];
+  } @catch (__unused NSException* exception) {
+    picker = nil;
+  }
+  if (!picker) {
+    XEPresentOKAlert(
+        presenter, NSLocalizedString(@"Could Not Open Files", @"File picker error"),
+        NSLocalizedString(@"Try opening Files, then try again.", @"File picker error"));
+  }
+  return picker;
+}
+
 NSString* ToNSString(const std::string& value) {
   return [NSString stringWithUTF8String:value.c_str()];
 }
@@ -55,13 +73,13 @@ UIColor* XEColorFromHexRGB(uint32_t rgb) {
                          alpha:1.0];
 }
 
-void XEApplyAccessibility(UIView* view, NSString* label, NSString* value,
-                          NSString* hint, UIAccessibilityTraits traits) {
+void XEApplyAccessibility(UIView* view, NSString* label, NSString* value, NSString* hint,
+                          UIAccessibilityTraits traits) {
   if (!view) {
     return;
   }
-  view.isAccessibilityElement = label.length > 0 || value.length > 0 ||
-                                hint.length > 0 || traits != UIAccessibilityTraitNone;
+  view.isAccessibilityElement =
+      label.length > 0 || value.length > 0 || hint.length > 0 || traits != UIAccessibilityTraitNone;
   view.accessibilityLabel = label;
   view.accessibilityValue = value;
   view.accessibilityHint = hint;
@@ -180,9 +198,8 @@ UIBarButtonItem* XEVisibleSheetCloseItem(UIViewController* presented) {
 
 @end
 
-void XEConfigureTaskSheet(UINavigationController* navigation_controller,
-                          UIView* host_view, CGSize preferred_size,
-                          BOOL prevent_interactive_dismissal) {
+void XEConfigureTaskSheet(UINavigationController* navigation_controller, UIView* host_view,
+                          CGSize preferred_size, BOOL prevent_interactive_dismissal) {
   if (!navigation_controller) {
     return;
   }
@@ -196,16 +213,14 @@ void XEConfigureTaskSheet(UINavigationController* navigation_controller,
 
   const BOOL landscape_presentation = bounds_size.width > bounds_size.height;
   // A Mac form sheet takes the window's full height; a page sheet keeps the size asked for.
-  navigation_controller.modalPresentationStyle = phone || xe_host_is_mac()
-                                                     ? UIModalPresentationPageSheet
-                                                     : UIModalPresentationFormSheet;
+  navigation_controller.modalPresentationStyle =
+      phone || xe_host_is_mac() ? UIModalPresentationPageSheet : UIModalPresentationFormSheet;
   UISheetPresentationController* sheet = navigation_controller.sheetPresentationController;
-  sheet.detents = landscape_presentation
-                     ? @[ [UISheetPresentationControllerDetent largeDetent] ]
-                     : @[
-                       [UISheetPresentationControllerDetent mediumDetent],
-                       [UISheetPresentationControllerDetent largeDetent]
-                     ];
+  sheet.detents =
+      landscape_presentation ? @[ [UISheetPresentationControllerDetent largeDetent] ] : @[
+        [UISheetPresentationControllerDetent mediumDetent],
+        [UISheetPresentationControllerDetent largeDetent]
+      ];
   sheet.prefersGrabberVisible = YES;
   sheet.prefersScrollingExpandsWhenScrolledToEdge = YES;
   if (phone) {
@@ -215,21 +230,18 @@ void XEConfigureTaskSheet(UINavigationController* navigation_controller,
   XEAddMacSheetKeys(navigation_controller);
 }
 
-void XEConfigureDestinationControllerPresentation(
-    UIViewController* view_controller, UIView* host_view,
-    CGSize preferred_size, BOOL prevent_interactive_dismissal) {
+void XEConfigureDestinationControllerPresentation(UIViewController* view_controller,
+                                                  UIView* host_view, CGSize preferred_size,
+                                                  BOOL prevent_interactive_dismissal) {
   if (!view_controller) {
     return;
   }
 
-  const CGSize bounds_size =
-      host_view ? host_view.bounds.size : UIScreen.mainScreen.bounds.size;
+  const CGSize bounds_size = host_view ? host_view.bounds.size : UIScreen.mainScreen.bounds.size;
   const UITraitCollection* traits =
       host_view ? host_view.traitCollection : UIScreen.mainScreen.traitCollection;
-  const BOOL compact_width =
-      traits.horizontalSizeClass == UIUserInterfaceSizeClassCompact;
-  const BOOL fullscreen =
-      UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPhone || compact_width;
+  const BOOL compact_width = traits.horizontalSizeClass == UIUserInterfaceSizeClassCompact;
+  const BOOL fullscreen = UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPhone || compact_width;
 
   CGSize content_size = preferred_size;
   if (CGSizeEqualToSize(content_size, CGSizeZero)) {
@@ -243,8 +255,7 @@ void XEConfigureDestinationControllerPresentation(
   }
 
   if ([view_controller isKindOfClass:[UINavigationController class]]) {
-    UINavigationController* navigation_controller =
-        (UINavigationController*)view_controller;
+    UINavigationController* navigation_controller = (UINavigationController*)view_controller;
     // Pages open with a large title on the leading edge, which folds into the bar on scroll.
     navigation_controller.navigationBar.prefersLargeTitles = YES;
   }
@@ -254,12 +265,10 @@ void XEConfigureDestinationControllerPresentation(
       fullscreen ? UIModalPresentationFullScreen : UIModalPresentationPageSheet;
   XEAddMacSheetKeys(view_controller);
 
-  UISheetPresentationController* sheet =
-      view_controller.sheetPresentationController;
+  UISheetPresentationController* sheet = view_controller.sheetPresentationController;
   if (sheet) {
     sheet.detents = @[ [UISheetPresentationControllerDetent largeDetent] ];
-    sheet.selectedDetentIdentifier =
-        UISheetPresentationControllerDetentIdentifierLarge;
+    sheet.selectedDetentIdentifier = UISheetPresentationControllerDetentIdentifierLarge;
     sheet.prefersGrabberVisible = NO;
     sheet.prefersScrollingExpandsWhenScrolledToEdge = YES;
     sheet.prefersEdgeAttachedInCompactHeight = NO;
@@ -267,11 +276,10 @@ void XEConfigureDestinationControllerPresentation(
   }
 }
 
-void XEConfigureDestinationPresentation(
-    UINavigationController* navigation_controller, UIView* host_view,
-    CGSize preferred_size, BOOL prevent_interactive_dismissal) {
-  XEConfigureDestinationControllerPresentation(navigation_controller, host_view,
-                                               preferred_size,
+void XEConfigureDestinationPresentation(UINavigationController* navigation_controller,
+                                        UIView* host_view, CGSize preferred_size,
+                                        BOOL prevent_interactive_dismissal) {
+  XEConfigureDestinationControllerPresentation(navigation_controller, host_view, preferred_size,
                                                prevent_interactive_dismissal);
 }
 
@@ -378,8 +386,7 @@ void xe_apply_glass_card_chrome(UIView* view, BOOL clear_variant) {
   view.layer.borderColor = xe_floating_window_border_color().CGColor;
   xe_install_chrome_backdrop(view, xe_make_chrome_visual_effect(clear_variant));
 
-  XeniaTraitObserverView* observer =
-      [[XeniaTraitObserverView alloc] initWithFrame:CGRectZero];
+  XeniaTraitObserverView* observer = [[XeniaTraitObserverView alloc] initWithFrame:CGRectZero];
   __unsafe_unretained UIView* weak_view = view;
   observer.onTraitChange = ^(UITraitCollection* __unused previous) {
     weak_view.layer.borderColor = xe_floating_window_border_color().CGColor;
@@ -400,12 +407,10 @@ void xe_apply_shadow_token(UIView* view, XeniaShadowElevation elevation) {
 
   // shadowColor is a frozen CGColor — refresh it on trait flips so the
   // dark/light alpha switch actually takes effect.
-  XeniaTraitObserverView* observer =
-      [[XeniaTraitObserverView alloc] initWithFrame:CGRectZero];
+  XeniaTraitObserverView* observer = [[XeniaTraitObserverView alloc] initWithFrame:CGRectZero];
   __unsafe_unretained UIView* weak_view = view;
   observer.onTraitChange = ^(UITraitCollection* __unused previous) {
-    weak_view.layer.shadowColor =
-        [XeniaTheme shadowColorForElevation:elevation].CGColor;
+    weak_view.layer.shadowColor = [XeniaTheme shadowColorForElevation:elevation].CGColor;
   };
   [view addSubview:observer];
   [observer release];
@@ -511,8 +516,7 @@ static void XEUpdateSafeAreaClose(UIViewController* view_controller) {
   UIBarButtonItem* close = objc_getAssociatedObject(view_controller, &kXESheetCloseKey);
   const UIEdgeInsets safe = navigation.view.safeAreaInsets;
   // A Mac's sheet closes with its Done button at the bottom (XESetSheetClose), never with a ✕.
-  const BOOL wanted =
-      !xe_host_is_mac() && close != nil && (safe.right > 0.0 || safe.left > 0.0);
+  const BOOL wanted = !xe_host_is_mac() && close != nil && (safe.right > 0.0 || safe.left > 0.0);
   UIButton* button = (UIButton*)[navigation.view viewWithTag:kXESafeCloseTag];
   const BOOL active = [objc_getAssociatedObject(view_controller, &kXESafeCloseActiveKey) boolValue];
   if (!wanted) {
@@ -567,10 +571,10 @@ static void XEUpdateSafeAreaClose(UIViewController* view_controller) {
 void XESetSheetClose(UIViewController* view_controller, id target, SEL action) {
   // On a Mac the item stays out of the bar: the sheet's Done (or Cancel) push button at the
   // bottom stands for it (XEAttachMacFormButtons) and follows its enabled state.
-  UIBarButtonItem* close = [[[XESheetCloseBarItem alloc]
-      initWithBarButtonSystemItem:UIBarButtonSystemItemClose
-                           target:target
-                           action:action] autorelease];
+  UIBarButtonItem* close =
+      [[[XESheetCloseBarItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
+                                                         target:target
+                                                         action:action] autorelease];
   close.accessibilityLabel = NSLocalizedString(@"Close", @"sheet close button");
   objc_setAssociatedObject(view_controller, &kXESheetCloseKey, close,
                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -636,9 +640,10 @@ void XEApplySheetHeader(UIViewController* view_controller) {
     }
     if (!objc_getAssociatedObject(view_controller, &kXESheetActionsKey)) {
       // Items the page set directly become its extra actions.
-      objc_setAssociatedObject(view_controller, &kXESheetActionsKey,
-                               view_controller.navigationItem.rightBarButtonItems.reverseObjectEnumerator.allObjects,
-                               OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+      objc_setAssociatedObject(
+          view_controller, &kXESheetActionsKey,
+          view_controller.navigationItem.rightBarButtonItems.reverseObjectEnumerator.allObjects,
+          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     XESetSheetClose(view_controller, root_close.target, root_close.action);
     return;
@@ -781,15 +786,15 @@ void XEFitMacSheetToTable(UIViewController* page, CGFloat width) {
   // the bar.
   const UIEdgeInsets adjusted = table.adjustedContentInset;
   const CGFloat height =
-      adjusted.top > 0.0
-          ? std::ceil(MAX(adjusted.top - bar, 0.0) + content + adjusted.bottom)
-          : std::ceil(content + table.contentInset.top + table.contentInset.bottom +
-                      page.additionalSafeAreaInsets.bottom);
+      adjusted.top > 0.0 ? std::ceil(MAX(adjusted.top - bar, 0.0) + content + adjusted.bottom)
+                         : std::ceil(content + table.contentInset.top + table.contentInset.bottom +
+                                     page.additionalSafeAreaInsets.bottom);
   // No taller than the window leaves room for (XEFitSheetToWindow).
   const CGFloat window = navigation.presentingViewController.view.window.bounds.size.height;
   const CGFloat tallest = window > 0.0 ? MIN(640.0, MAX(window - 48.0, 320.0)) : 640.0;
-  const CGSize size = CGSizeMake(navigation.preferredContentSize.width ?: (width ?: kXEMacSheetWidthRegular),
-                                 MIN(MAX(height, 200.0), tallest));
+  const CGSize size =
+      CGSizeMake(navigation.preferredContentSize.width ?: (width ?: kXEMacSheetWidthRegular),
+                 MIN(MAX(height, 200.0), tallest));
   if (std::fabs(navigation.preferredContentSize.height - size.height) >= 1.0) {
     navigation.preferredContentSize = size;
   }
@@ -823,9 +828,9 @@ UIButton* XESetFormCancel(UIViewController* view_controller, NSString* title, id
   }
   UIButton* old = objc_getAssociatedObject(view_controller, &kXEFormCancelKey);
   [old removeFromSuperview];
-  UIButton* cancel = xe_mac_push_button(
-      title ?: NSLocalizedString(@"Cancel", @"Mac sheet: button that closes it"),
-      XEMacButtonRoleNormal, nil);
+  UIButton* cancel =
+      xe_mac_push_button(title ?: NSLocalizedString(@"Cancel", @"Mac sheet: button that closes it"),
+                         XEMacButtonRoleNormal, nil);
   [cancel addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
   objc_setAssociatedObject(view_controller, &kXEFormCancelKey, cancel,
                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -859,10 +864,10 @@ UIButton* XESetFormCommit(UIViewController* view_controller, NSString* title, id
   config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
   config.titleTextAttributesTransformer =
       ^NSDictionary<NSAttributedStringKey, id>*(NSDictionary<NSAttributedStringKey, id>* in) {
-        NSMutableDictionary* out = [[in mutableCopy] autorelease];
-        out[NSFontAttributeName] = xe_form_font(UIFontTextStyleBody, 17.0, UIFontWeightSemibold);
-        return out;
-      };
+    NSMutableDictionary* out = [[in mutableCopy] autorelease];
+    out[NSFontAttributeName] = xe_form_font(UIFontTextStyleBody, 17.0, UIFontWeightSemibold);
+    return out;
+  };
   UIButton* button = xe_make_button(config, nil);
   // White with black text; dimmed, not grey, while it can't be used.
   button.configurationUpdateHandler = ^(UIButton* b) {
@@ -948,7 +953,9 @@ static void XEAttachMacFormButtons(UIViewController* view_controller) {
     // bottom right as AppKit puts it.
     button = xe_mac_push_button(NSLocalizedString(@"Done", @"Mac sheet: button that closes it"),
                                 XEMacButtonRoleDefault, nil);
-    [button addTarget:close.target action:close.action forControlEvents:UIControlEventTouchUpInside];
+    [button addTarget:close.target
+                  action:close.action
+        forControlEvents:UIControlEventTouchUpInside];
     button.enabled = close.enabled;
     objc_setAssociatedObject(view_controller, &kXEFormCommitKey, button,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1000,9 +1007,9 @@ static void XEAttachMacFormButtons(UIViewController* view_controller) {
       [bar.leadingAnchor constraintEqualToAnchor:host.leadingAnchor],
       [bar.trailingAnchor constraintEqualToAnchor:host.trailingAnchor],
       [bar.bottomAnchor constraintEqualToAnchor:host.bottomAnchor],
-      [bar.topAnchor constraintEqualToAnchor:host.keyboardLayoutGuide.topAnchor
-                                    constant:-(kXEMacSheetButtonHeight +
-                                               2.0 * kXEMacSheetButtonMargin)],
+      [bar.topAnchor
+          constraintEqualToAnchor:host.keyboardLayoutGuide.topAnchor
+                         constant:-(kXEMacSheetButtonHeight + 2.0 * kXEMacSheetButtonMargin)],
     ]];
   }
   UIView* trailing = nil;
@@ -1062,15 +1069,16 @@ void XEAttachFormCommit(UIViewController* view_controller) {
     [host addSubview:button];
     // Pushed or popped to: fade in with the slide. Presented: it rides in with the sheet.
     id<UIViewControllerTransitionCoordinator> coordinator = view_controller.transitionCoordinator;
-    const BOOL presenting = view_controller.isBeingPresented ||
-                            view_controller.navigationController.isBeingPresented;
+    const BOOL presenting =
+        view_controller.isBeingPresented || view_controller.navigationController.isBeingPresented;
     if (coordinator.isAnimated && !presenting) {
       button.alpha = 0.0;
-      [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext>
-                                                    __unused context) {
-        button.alpha = 1.0;
-      }
-                                   completion:nil];
+      [coordinator
+          animateAlongsideTransition:^(
+              id<UIViewControllerTransitionCoordinatorContext> __unused context) {
+            button.alpha = 1.0;
+          }
+                          completion:nil];
     } else {
       button.alpha = 1.0;
     }
@@ -1140,10 +1148,11 @@ void XEFormCommitWillDisappear(UIViewController* view_controller) {
     [button removeFromSuperview];
     return;
   }
-  [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext>
-                                                __unused context) {
-    button.alpha = 0.0;
-  }
+  [coordinator
+      animateAlongsideTransition:^(
+          id<UIViewControllerTransitionCoordinatorContext> __unused context) {
+        button.alpha = 0.0;
+      }
       completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
         if (context.isCancelled) {
           button.alpha = 1.0;  // The swipe back was let go: the page stays.
@@ -1420,8 +1429,8 @@ static BOOL XEMacFormIsFirstSection(UITableView* table, NSInteger section) {
 }
 
 - (void)tableView:(UITableView* __unused)tableView
-  willDisplayCell:(UITableViewCell*)cell
-forRowAtIndexPath:(NSIndexPath* __unused)indexPath {
+      willDisplayCell:(UITableViewCell*)cell
+    forRowAtIndexPath:(NSIndexPath* __unused)indexPath {
   // A cell the page made clear on purpose (a heading drawn as a row) stays clear.
   if (self.glassStyle &&
       !(cell.backgroundColor && CGColorGetAlpha(cell.backgroundColor.CGColor) == 0.0)) {
@@ -1464,8 +1473,8 @@ forRowAtIndexPath:(NSIndexPath* __unused)indexPath {
 // iPhone and iPad. A page with footer views of its own returns super's for the other sections.
 - (UIView*)tableView:(UITableView*)tableView viewForFooterInSection:(NSInteger)section {
   id<UITableViewDataSource> source = tableView.dataSource;
-  if (!xe_host_is_mac() ||
-      ![source respondsToSelector:@selector(tableView:titleForFooterInSection:)]) {
+  if (!xe_host_is_mac() || ![source respondsToSelector:@selector(tableView:
+                                                           titleForFooterInSection:)]) {
     return nil;
   }
   return xe_table_footer_view(tableView, [source tableView:tableView
@@ -1647,9 +1656,8 @@ UIImage* XERowSymbolImage(NSString* symbol, UIColor* state_color) {
     // sidebar: the table's margins already hold it, so the header's own mustn't add it again.
     // In line with the group titles.
     self.insetsLayoutMarginsFromSafeArea = NO;
-    self.layoutMargins =
-        UIEdgeInsetsMake(0, table.layoutMargins.left + kXEMacFormRowInset, 0,
-                         table.layoutMargins.right + kXEMacFormRowInset);
+    self.layoutMargins = UIEdgeInsetsMake(0, table.layoutMargins.left + kXEMacFormRowInset, 0,
+                                          table.layoutMargins.right + kXEMacFormRowInset);
   } else {
     self.layoutMargins =
         UIEdgeInsetsMake(0, table.layoutMargins.left + 4.0, 0, table.layoutMargins.right);

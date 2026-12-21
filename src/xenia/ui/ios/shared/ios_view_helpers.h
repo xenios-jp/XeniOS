@@ -23,6 +23,11 @@
 
 NSString* ToNSString(const std::string& value);
 
+// Returns a retained picker, or shows an error and returns nil if Files is unavailable.
+@class UTType;
+UIDocumentPickerViewController* XENewImportPicker(UIViewController* presenter,
+                                                  NSArray<UTType*>* types) NS_RETURNS_RETAINED;
+
 // A size for people: "None" for 0 (NSByteCountFormatter says "Zero KB"), else the file-size
 // style ("7.06 GB").
 NSString* XEFormatByteCount(uint64_t bytes);

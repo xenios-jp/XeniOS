@@ -117,8 +117,11 @@ NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
 }
 
 - (void)presentFolderPicker {
-  UIDocumentPickerViewController* picker =
-      [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ UTTypeFolder ]];
+  UIDocumentPickerViewController* picker = XENewImportPicker(self, @[ UTTypeFolder ]);
+  if (!picker) {
+    relinking_ = NO;
+    return;
+  }
   picker.delegate = self;
   picker.allowsMultipleSelection = NO;
   [self presentViewController:picker animated:YES completion:nil];
@@ -333,10 +336,9 @@ NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
   }
   cell.detailTextLabel.textColor =
       folder.available ? [XeniaTheme textSecondary] : [XeniaTheme statusWarning];
-  cell.imageView.image =
-      folder.available ? XERowSymbolImage(@"folder.fill", nil)
-                       : XERowSymbolImage(@"exclamationmark.triangle.fill",
-                                              [XeniaTheme statusWarning]);
+  cell.imageView.image = folder.available ? XERowSymbolImage(@"folder.fill", nil)
+                                          : XERowSymbolImage(@"exclamationmark.triangle.fill",
+                                                             [XeniaTheme statusWarning]);
   cell.selectionStyle =
       folder.available ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
   cell.accessibilityTraits =

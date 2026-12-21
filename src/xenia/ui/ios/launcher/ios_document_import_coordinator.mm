@@ -60,9 +60,8 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
 }
 
 - (void)refreshImportedGamesWithCompletion:(void (^)(void))completion {
-  if ([_host
-          respondsToSelector:@selector(
-                                 documentImportCoordinatorRefreshImportedGamesWithCompletion:)]) {
+  if ([_host respondsToSelector:@selector
+             (documentImportCoordinatorRefreshImportedGamesWithCompletion:)]) {
     [_host documentImportCoordinatorRefreshImportedGamesWithCompletion:completion];
     return;
   }
@@ -75,8 +74,8 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
 
 - (void)refreshImportedGamesWithScannedGamesCompletion:
     (void (^)(const std::vector<xe::ui::IOSDiscoveredGame>& games))completion {
-  if ([_host respondsToSelector:@selector(
-                                    documentImportCoordinatorRefreshImportedGamesWithScannedGamesCompletion:)]) {
+  if ([_host respondsToSelector:@selector
+             (documentImportCoordinatorRefreshImportedGamesWithScannedGamesCompletion:)]) {
     [_host documentImportCoordinatorRefreshImportedGamesWithScannedGamesCompletion:completion];
     return;
   }
@@ -90,13 +89,13 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
 }
 
 - (void)promptForZarConversionAfterAddingPath:(const std::filesystem::path&)path
-                                        games:
-                                            (const std::vector<xe::ui::IOSDiscoveredGame>&)games
+                                        games:(const std::vector<xe::ui::IOSDiscoveredGame>&)games
                               externalLibrary:(BOOL)externalLibrary
                                    completion:(void (^)(BOOL conversionChosen))completion {
-  if ([_host respondsToSelector:@selector(
-                                    documentImportCoordinatorPromptForZarConversionAfterAddingPath:
-                                    scannedGames:externalLibrary:completion:)]) {
+  if ([_host respondsToSelector:@selector
+             (documentImportCoordinatorPromptForZarConversionAfterAddingPath:
+                                                                scannedGames:externalLibrary
+                                                                            :completion:)]) {
     [_host documentImportCoordinatorPromptForZarConversionAfterAddingPath:path
                                                              scannedGames:games
                                                           externalLibrary:externalLibrary
@@ -133,7 +132,10 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
   XELOGI("iOS library action: presenting game import picker");
 
   UIDocumentPickerViewController* picker =
-      [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:content_types];
+      XENewImportPicker([_host documentImportCoordinatorPresenter], content_types);
+  if (!picker) {
+    return;
+  }
   picker.delegate = self;
   picker.allowsMultipleSelection = YES;  // Saves come in any number.
   picker.shouldShowFileExtensions = YES;
@@ -152,9 +154,12 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
   XELOGI("iOS library action: presenting external folder picker");
 
   // A Mac's only Add item: it takes saves too (packages, zips), any number at once.
-  UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc]
-      initForOpeningContentTypes:xe_host_is_mac() ? @[ UTTypeFolder, UTTypeData ]
-                                                  : @[ UTTypeFolder ]];
+  UIDocumentPickerViewController* picker =
+      XENewImportPicker([_host documentImportCoordinatorPresenter],
+                        xe_host_is_mac() ? @[ UTTypeFolder, UTTypeData ] : @[ UTTypeFolder ]);
+  if (!picker) {
+    return;
+  }
   picker.delegate = self;
   picker.allowsMultipleSelection = xe_host_is_mac();
   picker.shouldShowFileExtensions = YES;
@@ -198,9 +203,11 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
 }
 
 - (void)presentTouchLayoutImportPickerFromViewController:(UIViewController*)presenter {
+  UIDocumentPickerViewController* picker = XENewImportPicker(presenter, @[ UTTypeData ]);
+  if (!picker) {
+    return;
+  }
   _mode = IOSDocumentImportMode::kTouchLayoutImport;
-  UIDocumentPickerViewController* picker =
-      [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ UTTypeData ]];
   picker.delegate = self;
   picker.allowsMultipleSelection = NO;
   picker.shouldShowFileExtensions = YES;
@@ -444,18 +451,20 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
   }
   if (!listed) {
     [_host documentImportCoordinatorSetStatusText:
-               [NSString stringWithFormat:NSLocalizedString(@"Imported %@.",
-                                                            @"document import coordinator: label text"),
-                                          displayName]];
+               [NSString
+                   stringWithFormat:NSLocalizedString(@"Imported %@.",
+                                                      @"document import coordinator: label text"),
+                                    displayName]];
     return;
   }
   if ([_host documentImportCoordinatorGameRunning] ||
       [_host documentImportCoordinatorGameStopInProgress]) {
     // Opening a file must not replace a running game (unsaved progress).
     [_host documentImportCoordinatorSetStatusText:
-               [NSString stringWithFormat:NSLocalizedString(@"Imported %@.",
-                                                            @"document import coordinator: label text"),
-                                          displayName]];
+               [NSString
+                   stringWithFormat:NSLocalizedString(@"Imported %@.",
+                                                      @"document import coordinator: label text"),
+                                    displayName]];
     return;
   }
   if ([_host documentImportCoordinatorCanLaunchGame]) {
@@ -483,8 +492,8 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
 }
 
 - (void)offerOpenedDocumentURL:(NSURL*)url openInPlace:(BOOL)openInPlace {
-  const BOOL is_inbox_copy = xe::ui::IsPathInIOSDocumentsInbox(
-      std::filesystem::path([url.path UTF8String]));
+  const BOOL is_inbox_copy =
+      xe::ui::IsPathInIOSDocumentsInbox(std::filesystem::path([url.path UTF8String]));
   XELOGI("iOS: Opened document {} (in place: {}, inbox copy: {})",
          xe::strip_pii(url.path ? [url.path UTF8String] : ""), openInPlace ? "yes" : "no",
          is_inbox_copy ? "yes" : "no");
