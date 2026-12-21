@@ -381,6 +381,12 @@ static std::vector<IOSConfigSection> BuildDisplaySections() {
                      "60). Lower limits run cooler and save battery. Also in the pause menu.",
                      0, std::move(limits), "FPS");
   }
+  AddBoolSetting(display.items, "fps_overlay", "FPS Counter",
+                 "Shows the frame rate and frame time over the game. Also in the pause menu.",
+                 false);
+  AddChoiceSetting(display.items, IOSConfigControlType::kChoiceInt32, "fps_overlay_corner",
+                   "FPS Counter Position", "Where the FPS counter sits on the screen.", 0,
+                   {{"Top Left", 0}, {"Top Right", 1}, {"Bottom Left", 2}, {"Bottom Right", 3}});
   AddStringChoiceSetting(
       display.items, "screen_fill_detail", "Picture Quality",
       "For games with a Picture setting: how much sharper than the console they draw. "
