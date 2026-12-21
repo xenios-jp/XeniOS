@@ -348,13 +348,13 @@ uint32_t InstalledTitleUpdateNumber(const std::filesystem::path& folder,
   return newest;
 }
 
-const TitleUpdateDownload* FindNewerTitleUpdate(
-    const TitleUpdateDownloads& downloads, const TitleUpdateRelease& release,
-    uint32_t installed) {
-  const TitleUpdateDownload* newest = nullptr;
+const KnownTitleUpdate* FindNewerTitleUpdate(const KnownTitleUpdates& index,
+                                             const TitleUpdateRelease& release,
+                                             uint32_t installed) {
+  const KnownTitleUpdate* newest = nullptr;
   auto consider = [&](uint32_t media_id) {
-    const auto updates = downloads.find(media_id);
-    if (updates == downloads.end()) {
+    const auto updates = index.find(media_id);
+    if (updates == index.end()) {
       return;
     }
     for (const auto& update : updates->second) {

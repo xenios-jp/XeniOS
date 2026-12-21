@@ -38,11 +38,8 @@ wxString CheckTitleUpdatePackage(wxWindow* parent,
                                  const std::filesystem::path& game,
                                  uint32_t version);
 
-// Offers to install a title update for |release|, the game at |game| called
-// |name|, into |folder|, which holds the update numbered |installed|, saying
-// whether a newer one is known to exist: xboxunity.net's, looked up only when
-// asked, or a package from disk. At launch it can also stop the offers for the
-// game. True when one got installed.
+// Offers to install a local package for this release. At launch the user
+// can also stop offers for this game. Returns true after installation.
 bool ShowTitleUpdateDialog(wxWindow* parent, const TitleUpdateRelease& release,
                            uint32_t installed,
                            const std::filesystem::path& game,

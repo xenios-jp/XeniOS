@@ -1847,10 +1847,6 @@ msgstr "نظام کا فونٹ: %s (SIL Open Font License 1.1)"
 msgid "%s doesn't fit this release of the game."
 msgstr "%s گیم کے اس ورژن سے مطابقت نہیں رکھتا۔"
 
-#: src/xenia/ui/title_update_dialog_wx.cc:65
-msgid "%s has no newer title update for this release of %s."
-msgstr "%s پر %s کے اس ورژن کے لیے کوئی نئی ٹائٹل اپڈیٹ نہیں ہے۔"
-
 #: src/xenia/ui/title_update_dialog_wx.cc:108
 msgid "%s is damaged."
 msgstr "%s خراب ہے۔"
@@ -1872,10 +1868,6 @@ msgstr "ابھی نہیں(&N)"
 msgid "Checking the title update..."
 msgstr "ٹائٹل اپڈیٹ کی جانچ ہو رہی ہے…"
 
-#: src/xenia/ui/title_update_dialog_wx.cc:218
-msgid "Checking xboxunity.net..."
-msgstr "xboxunity.net چیک کیا جا رہا ہے…"
-
 #: src/xenia/ui/title_update_dialog_wx.cc:364
 msgid "Copying the title update..."
 msgstr "ٹائٹل اپڈیٹ کاپی ہو رہی ہے…"
@@ -1883,10 +1875,6 @@ msgstr "ٹائٹل اپڈیٹ کاپی ہو رہی ہے…"
 #: src/xenia/ui/title_update_dialog_wx.cc:201
 msgid "Don't ask again for this game"
 msgstr "اس گیم کے لیے دوبارہ نہ پوچھیں"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:276
-msgid "Downloading the title update..."
-msgstr "ٹائٹل اپڈیٹ ڈاؤن لوڈ ہو رہی ہے…"
 
 #: src/xenia/ui/title_update_dialog_wx.cc:193
 msgid "Install from File..."
@@ -1899,18 +1887,6 @@ msgstr "ٹائٹل اپڈیٹس پیش کریں:"
 #: src/xenia/ui/title_update_dialog_wx.cc:338
 msgid "Select a title update package"
 msgstr "ٹائٹل اپڈیٹ کا پیکیج منتخب کریں"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:311
-msgid "The downloaded title update is damaged."
-msgstr "ڈاؤن لوڈ کردہ ٹائٹل اپڈیٹ خراب ہے۔"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:304
-msgid "The downloaded title update isn't the one this game needs."
-msgstr "ڈاؤن لوڈ کردہ ٹائٹل اپڈیٹ وہ نہیں ہے جس کی اس گیم کو ضرورت ہے۔"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:320
-msgid "The title update couldn't be downloaded."
-msgstr "ٹائٹل اپڈیٹ ڈاؤن لوڈ نہیں ہو سکی۔"
 
 #: src/xenia/ui/title_update_dialog_wx.cc:323
 #: src/xenia/ui/title_update_dialog_wx.cc:403
@@ -1925,26 +1901,6 @@ msgstr "ٹائٹل اپڈیٹ محفوظ نہیں ہو سکی۔"
 msgid "Title Update"
 msgstr "ٹائٹل اپڈیٹ"
 
-#: src/xenia/ui/title_update_dialog_wx.cc:246
-msgid "xboxunity.net couldn't be reached."
-msgstr "xboxunity.net تک رسائی نہیں ہو سکی۔"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:240
-msgid "xboxunity.net's answer couldn't be read."
-msgstr "xboxunity.net کا جواب پڑھا نہیں جا سکا۔"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:243
-msgid "xboxunity.net's answer couldn't be saved."
-msgstr "xboxunity.net کا جواب محفوظ نہیں کیا جا سکا۔"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:54
-msgid "Title update %u for %s is available (%s)."
-msgstr "ٹائٹل اپڈیٹ %u برائے %s دستیاب ہے (%s)۔"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:56
-msgid "A title update for %s is available (%s)."
-msgstr "%s کے لیے ایک ٹائٹل اپڈیٹ دستیاب ہے (%s)۔"
-
 #: src/xenia/ui/title_update_dialog_wx.cc:170
 msgid "A title update may be available for %s."
 msgstr "%s کے لیے ایک ٹائٹل اپڈیٹ دستیاب ہو سکتی ہے۔"
@@ -1952,11 +1908,3 @@ msgstr "%s کے لیے ایک ٹائٹل اپڈیٹ دستیاب ہو سکتی �
 #: src/xenia/ui/title_update_dialog_wx.cc:173
 msgid "No newer title update is known for this release of %s."
 msgstr "%s کے اس ورژن کے لیے کوئی نئی ٹائٹل اپڈیٹ معلوم نہیں ہے۔"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:182
-msgid "Check for Updates"
-msgstr "اپڈیٹس چیک کریں"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:253
-msgid "Download"
-msgstr "ڈاؤن لوڈ کریں"

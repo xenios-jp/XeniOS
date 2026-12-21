@@ -9,9 +9,7 @@
 
 #include "xenia/ui/title_update_dialog_wx.h"
 
-#include <algorithm>
 #include <chrono>
-#include <cstdio>
 #include <functional>
 #include <future>
 #include <string>
@@ -20,7 +18,6 @@
 #include <wx/checkbox.h>
 #include <wx/dialog.h>
 #include <wx/filedlg.h>
-#include <wx/filename.h>
 #include <wx/msgdlg.h>
 #include <wx/progdlg.h>
 #include <wx/sizer.h>
@@ -34,54 +31,12 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
 #include "xenia/config.h"
-#include "xenia/ui/http_download.h"
 #include "xenia/vfs/devices/xcontent_container_device.h"
 
 namespace xe {
 namespace app {
 
 namespace {
-
-constexpr char kXboxUnity[] = "xboxunity.net";
-// Far more than any title's list of updates takes.
-constexpr size_t kMaxUpdateListSize = 1024 * 1024;
-
-wxString AvailableText(const TitleUpdateDownload& update,
-                       const wxString& name) {
-  const wxString size =
-      wxFileName::GetHumanReadableSize(wxULongLong(update.size));
-  return update.tu
-             ? wxString::Format(_("Title update %u for %s is available (%s)."),
-                                update.tu, name, size)
-             : wxString::Format(_("A title update for %s is available (%s)."),
-                                name, size);
-}
-
-wxString NoneText(const wxString& name) {
-  return wxString::Format(
-      _("%s has no newer title update for this release of %s."), kXboxUnity,
-      name);
-}
-
-// The file's text, empty when it can't be read or is longer than |limit|.
-std::string ReadText(const std::filesystem::path& path, size_t limit) {
-  std::string text;
-  FILE* file = xe::filesystem::OpenFile(path, "rb");
-  if (!file) {
-    return text;
-  }
-  char buffer[4096];
-  size_t count;
-  while (text.size() <= limit &&
-         (count = std::fread(buffer, 1, sizeof(buffer), file)) != 0) {
-    text.append(buffer, count);
-  }
-  std::fclose(file);
-  if (text.size() > limit) {
-    text.clear();
-  }
-  return text;
-}
 
 // Runs |work| on another thread under a pulsing progress dialog so the window
 // keeps responding while it reads a package, which can be gigabytes.
@@ -124,9 +79,6 @@ class TitleUpdateDialog : public wxDialog {
   bool dont_ask_again() const { return dont_ask_ && dont_ask_->IsChecked(); }
 
  private:
-  void CheckXboxUnity();
-  // Installs |update| when it's the one this release needs, else says why.
-  void Download(const TitleUpdateDownload& update);
   void InstallFromFile();
   // Moves the checked package at |staged| into the updates' folder, named by
   // its content id. Empty when it's there, else why it isn't.
@@ -135,14 +87,8 @@ class TitleUpdateDialog : public wxDialog {
   void Fail(const wxString& message);
 
   TitleUpdateRelease release_;
-  uint32_t installed_;
   std::filesystem::path game_;
-  wxString name_;
   std::filesystem::path folder_;
-  TitleUpdateDownloads unity_downloads_;
-  const TitleUpdateDownload* unity_update_ = nullptr;
-  wxStaticText* unity_text_;
-  wxButton* unity_button_;
   wxCheckBox* dont_ask_ = nullptr;
 };
 
@@ -152,46 +98,26 @@ TitleUpdateDialog::TitleUpdateDialog(
     const std::filesystem::path& folder, bool at_launch)
     : wxDialog(parent, wxID_ANY, _("Title Update")),
       release_(release),
-      installed_(installed),
       game_(game),
-      name_(name),
       folder_(folder) {
   const int gap = FromDIP(8);
   const int wrap = FromDIP(440);
   auto* sizer = new wxBoxSizer(wxVERTICAL);
 
-  // The launch offer comes up for a title known for other releases too.
-  const bool maybe_available =
-      at_launch || FindNewerTitleUpdate(GetKnownTitleUpdates(release.title_id),
-                                        release, installed);
+  const bool maybe_available = FindNewerTitleUpdate(
+      GetKnownTitleUpdates(release.title_id), release, installed);
   auto* known_text = new wxStaticText(
       this, wxID_ANY,
       maybe_available
-          ? wxString::Format(_("A title update may be available for %s."),
-                             name_)
+          ? wxString::Format(_("A title update may be available for %s."), name)
           : wxString::Format(
                 _("No newer title update is known for this release of %s."),
-                name_));
+                name));
   known_text->Wrap(wrap);
   sizer->Add(known_text, 0, wxLEFT | wxRIGHT | wxTOP, gap * 2);
-  unity_text_ = new wxStaticText(this, wxID_ANY, wxString());
-  sizer->Add(unity_text_, 0, wxLEFT | wxRIGHT | wxTOP, gap * 2);
-  unity_text_->Hide();
-
-  auto* sources = new wxBoxSizer(wxHORIZONTAL);
-  unity_button_ = new wxButton(this, wxID_ANY, _("Check for Updates"));
-  unity_button_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-    if (unity_update_) {
-      Download(*unity_update_);
-    } else {
-      CheckXboxUnity();
-    }
-  });
-  sources->Add(unity_button_);
   auto* file = new wxButton(this, wxID_ANY, _("Install from File..."));
   file->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { InstallFromFile(); });
-  sources->Add(file, 0, wxLEFT, gap);
-  sizer->Add(sources, 0, wxLEFT | wxRIGHT | wxTOP, gap * 2);
+  sizer->Add(file, 0, wxLEFT | wxRIGHT | wxTOP, gap * 2);
 
   auto* bottom = new wxBoxSizer(wxHORIZONTAL);
   if (at_launch) {
@@ -204,132 +130,9 @@ TitleUpdateDialog::TitleUpdateDialog(
       new wxButton(this, wxID_CANCEL, at_launch ? _("&Not Now") : _("&Close")));
   sizer->Add(bottom, 0, wxEXPAND | wxALL, gap * 2);
 
-  unity_button_->SetDefault();
+  file->SetDefault();
   SetSizerAndFit(sizer);
   CentreOnParent();
-}
-
-void TitleUpdateDialog::CheckXboxUnity() {
-  const auto list_path = folder_.parent_path() / "title_update_list.partial";
-  ui::DownloadResult result;
-  {
-    wxProgressDialog progress(_("Title Update"), _("Checking xboxunity.net..."),
-                              100, this,
-                              wxPD_APP_MODAL | wxPD_CAN_ABORT | wxPD_AUTO_HIDE);
-    result = ui::DownloadFile(
-        XboxUnityTitleUpdatesUrl(release_.title_id), list_path,
-        [&progress](uint64_t, uint64_t) { return progress.Pulse(); });
-  }
-  std::optional<TitleUpdateDownloads> listed;
-  if (result == ui::DownloadResult::kSuccess) {
-    listed =
-        ParseXboxUnityTitleUpdates(ReadText(list_path, kMaxUpdateListSize));
-  }
-  std::error_code ec;
-  std::filesystem::remove(list_path, ec);
-  if (result == ui::DownloadResult::kCancelled) {
-    return;
-  }
-
-  wxString text;
-  if (!listed) {
-    switch (result) {
-      case ui::DownloadResult::kSuccess:
-        text = _("xboxunity.net's answer couldn't be read.");
-        break;
-      case ui::DownloadResult::kWriteFailed:
-        text = _("xboxunity.net's answer couldn't be saved.");
-        break;
-      default:
-        text = _("xboxunity.net couldn't be reached.");
-        break;
-    }
-  } else {
-    unity_downloads_ = std::move(*listed);
-    unity_update_ =
-        FindNewerTitleUpdate(unity_downloads_, release_, installed_);
-    if (unity_update_) {
-      text = AvailableText(*unity_update_, name_);
-      unity_button_->SetLabel(_("Download"));
-    } else {
-      text = NoneText(name_);
-      unity_button_->Disable();
-    }
-  }
-  unity_text_->SetLabel(text);
-  unity_text_->Wrap(FromDIP(440));
-  unity_text_->Show();
-  GetSizer()->SetSizeHints(this);
-  Layout();
-}
-
-void TitleUpdateDialog::Download(const TitleUpdateDownload& update) {
-  std::error_code ec;
-  std::filesystem::create_directories(folder_, ec);
-  // Downloaded beside the updates' folder, where nothing takes it for one.
-  const auto partial_path = folder_.parent_path() / "title_update.partial";
-  ui::DownloadResult result;
-  {
-    wxProgressDialog progress(_("Title Update"),
-                              _("Downloading the title update..."), 100, this,
-                              wxPD_APP_MODAL | wxPD_CAN_ABORT | wxPD_AUTO_HIDE);
-    result = ui::DownloadFile(
-        update.url, partial_path,
-        [&progress, &update](uint64_t received, uint64_t size) {
-          size = size ? size : std::max<uint64_t>(update.size, 1);
-          return progress.Update(
-              int(std::min(received * 100 / size, uint64_t(99))));
-        });
-  }
-  wxString failure;
-  switch (result) {
-    case ui::DownloadResult::kSuccess: {
-      const auto header =
-          vfs::XContentContainerDevice::ReadContainerHeader(partial_path);
-      // An early update's header has no version so its patch says which
-      // release it's for.
-      const uint32_t number =
-          PackageTitleUpdateNumber(partial_path, release_.version);
-      const bool expected =
-          header && header->content_header.is_magic_valid() &&
-          header->content_metadata.content_type == XContentType::kInstaller &&
-          header->content_metadata.execution_info.title_id ==
-              release_.title_id &&
-          std::filesystem::file_size(partial_path, ec) == update.size &&
-          number && (!update.tu || number == update.tu);
-      if (!expected) {
-        failure =
-            _("The downloaded title update isn't the one this game "
-              "needs.");
-        break;
-      }
-      if (!WithProgress<bool>(this, _("Checking the title update..."), [&]() {
-            return IsPackageComplete(partial_path);
-          })) {
-        failure = _("The downloaded title update is damaged.");
-        break;
-      }
-      failure = Install(partial_path, *header);
-      break;
-    }
-    case ui::DownloadResult::kCancelled:
-      break;
-    case ui::DownloadResult::kFailed:
-      failure = _("The title update couldn't be downloaded.");
-      break;
-    case ui::DownloadResult::kWriteFailed:
-      failure = _("The title update couldn't be saved.");
-      break;
-  }
-  std::filesystem::remove(partial_path, ec);
-  if (result == ui::DownloadResult::kCancelled) {
-    return;
-  }
-  if (!failure.empty()) {
-    Fail(failure);
-    return;
-  }
-  EndModal(wxID_OK);
 }
 
 void TitleUpdateDialog::InstallFromFile() {

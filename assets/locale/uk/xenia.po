@@ -1851,10 +1851,6 @@ msgstr "Системний шрифт: %s (SIL Open Font License 1.1)"
 msgid "%s doesn't fit this release of the game."
 msgstr "%s не підходить для цього випуску гри."
 
-#: src/xenia/ui/title_update_dialog_wx.cc:65
-msgid "%s has no newer title update for this release of %s."
-msgstr "На сайті %s немає новішого оновлення для цього випуску гри %s."
-
 #: src/xenia/ui/title_update_dialog_wx.cc:108
 msgid "%s is damaged."
 msgstr "Файл %s пошкоджено."
@@ -1876,10 +1872,6 @@ msgstr "&Не зараз"
 msgid "Checking the title update..."
 msgstr "Триває перевірка оновлення гри…"
 
-#: src/xenia/ui/title_update_dialog_wx.cc:218
-msgid "Checking xboxunity.net..."
-msgstr "Триває перевірка xboxunity.net…"
-
 #: src/xenia/ui/title_update_dialog_wx.cc:364
 msgid "Copying the title update..."
 msgstr "Триває копіювання оновлення гри…"
@@ -1887,10 +1879,6 @@ msgstr "Триває копіювання оновлення гри…"
 #: src/xenia/ui/title_update_dialog_wx.cc:201
 msgid "Don't ask again for this game"
 msgstr "Більше не питати для цієї гри"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:276
-msgid "Downloading the title update..."
-msgstr "Триває завантаження оновлення гри…"
 
 #: src/xenia/ui/title_update_dialog_wx.cc:193
 msgid "Install from File..."
@@ -1903,18 +1891,6 @@ msgstr "Пропонувати оновлення ігор:"
 #: src/xenia/ui/title_update_dialog_wx.cc:338
 msgid "Select a title update package"
 msgstr "Виберіть пакет оновлення гри"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:311
-msgid "The downloaded title update is damaged."
-msgstr "Завантажене оновлення гри пошкоджене."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:304
-msgid "The downloaded title update isn't the one this game needs."
-msgstr "Завантажене оновлення не підходить для цієї гри."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:320
-msgid "The title update couldn't be downloaded."
-msgstr "Не вдалося завантажити оновлення гри."
 
 #: src/xenia/ui/title_update_dialog_wx.cc:323
 #: src/xenia/ui/title_update_dialog_wx.cc:403
@@ -1929,26 +1905,6 @@ msgstr "Не вдалося зберегти оновлення гри."
 msgid "Title Update"
 msgstr "Оновлення гри"
 
-#: src/xenia/ui/title_update_dialog_wx.cc:246
-msgid "xboxunity.net couldn't be reached."
-msgstr "Не вдалося підключитися до xboxunity.net."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:240
-msgid "xboxunity.net's answer couldn't be read."
-msgstr "Не вдалося прочитати відповідь xboxunity.net."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:243
-msgid "xboxunity.net's answer couldn't be saved."
-msgstr "Не вдалося зберегти відповідь xboxunity.net."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:54
-msgid "Title update %u for %s is available (%s)."
-msgstr "Оновлення %u для гри %s доступне (%s)."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:56
-msgid "A title update for %s is available (%s)."
-msgstr "Оновлення для гри %s доступне (%s)."
-
 #: src/xenia/ui/title_update_dialog_wx.cc:170
 msgid "A title update may be available for %s."
 msgstr "Для гри %s може бути доступне оновлення."
@@ -1956,11 +1912,3 @@ msgstr "Для гри %s може бути доступне оновлення."
 #: src/xenia/ui/title_update_dialog_wx.cc:173
 msgid "No newer title update is known for this release of %s."
 msgstr "Для цього випуску гри %s новіші оновлення невідомі."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:182
-msgid "Check for Updates"
-msgstr "Перевірити оновлення"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:253
-msgid "Download"
-msgstr "Завантажити"

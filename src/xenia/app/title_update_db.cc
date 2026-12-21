@@ -10,9 +10,10 @@
 #include "xenia/app/title_update_db.h"
 
 #include <charconv>
+#include <optional>
+#include <string_view>
 
 #include "rapidjson/document.h"
-#include "third_party/fmt/include/fmt/format.h"
 
 #include "xenia/base/embedded_bundle.h"
 #include "xenia/base/logging.h"
@@ -24,7 +25,7 @@ namespace app {
 
 namespace {
 
-using UpdateIndex = std::unordered_map<uint32_t, TitleUpdateDownloads>;
+using UpdateIndex = std::unordered_map<uint32_t, KnownTitleUpdates>;
 
 std::optional<uint32_t> ParseHex32(std::string_view hex) {
   uint32_t value = 0;
@@ -62,51 +63,7 @@ std::optional<uint32_t> ParseVersion(std::string_view text) {
   return version;
 }
 
-std::optional<uint64_t> ParseDecimal(std::string_view text) {
-  uint64_t value = 0;
-  const auto result =
-      std::from_chars(text.data(), text.data() + text.size(), value);
-  if (text.empty() || result.ec != std::errc() ||
-      result.ptr != text.data() + text.size()) {
-    return std::nullopt;
-  }
-  return value;
-}
-
-std::optional<std::string_view> StringMember(const rapidjson::Value& object,
-                                             const char* name) {
-  if (!object.IsObject()) {
-    return std::nullopt;
-  }
-  const auto member = object.FindMember(name);
-  if (member == object.MemberEnd() || !member->value.IsString()) {
-    return std::nullopt;
-  }
-  return std::string_view(member->value.GetString(),
-                          member->value.GetStringLength());
-}
-
-// A decimal number given either as a JSON number or as a string.
-std::optional<uint64_t> NumberMember(const rapidjson::Value& object,
-                                     const char* name) {
-  if (!object.IsObject()) {
-    return std::nullopt;
-  }
-  const auto member = object.FindMember(name);
-  if (member == object.MemberEnd()) {
-    return std::nullopt;
-  }
-  if (member->value.IsUint64()) {
-    return member->value.GetUint64();
-  }
-  if (!member->value.IsString()) {
-    return std::nullopt;
-  }
-  return ParseDecimal(std::string_view(member->value.GetString(),
-                                       member->value.GetStringLength()));
-}
-
-std::optional<TitleUpdateDownload> ParseUpdate(const rapidjson::Value& entry) {
+std::optional<KnownTitleUpdate> ParseUpdate(const rapidjson::Value& entry) {
   if (!entry.IsObject()) {
     return std::nullopt;
   }
@@ -114,7 +71,7 @@ std::optional<TitleUpdateDownload> ParseUpdate(const rapidjson::Value& entry) {
   if (base_version == entry.MemberEnd() || !base_version->value.IsString()) {
     return std::nullopt;
   }
-  TitleUpdateDownload update;
+  KnownTitleUpdate update;
   const auto version = ParseVersion(std::string_view(
       base_version->value.GetString(), base_version->value.GetStringLength()));
   if (!version) {
@@ -174,83 +131,11 @@ const UpdateIndex& GetUpdateIndex() {
 
 }  // namespace
 
-const TitleUpdateDownloads& GetKnownTitleUpdates(uint32_t title_id) {
-  static const TitleUpdateDownloads none;
+const KnownTitleUpdates& GetKnownTitleUpdates(uint32_t title_id) {
+  static const KnownTitleUpdates none;
   const auto& index = GetUpdateIndex();
   const auto it = index.find(title_id);
   return it == index.end() ? none : it->second;
-}
-
-std::string XboxUnityTitleUpdatesUrl(uint32_t title_id) {
-  return fmt::format(
-      "https://xboxunity.net/Resources/Lib/TitleUpdateInfo.php?titleid={:08X}",
-      title_id);
-}
-
-std::optional<TitleUpdateDownloads> ParseXboxUnityTitleUpdates(
-    std::string_view json) {
-  rapidjson::Document doc;
-  // Iterative, since the answer comes off the network and nesting deep enough
-  // would overflow the stack of the recursive parser.
-  doc.Parse<rapidjson::kParseIterativeFlag>(json.data(), json.size());
-  if (doc.HasParseError() || !doc.IsObject()) {
-    return std::nullopt;
-  }
-  TitleUpdateDownloads downloads;
-  const auto medias = doc.FindMember("MediaIDS");
-  if (medias == doc.MemberEnd()) {
-    // What a title without updates gets.
-    const auto updates = doc.FindMember("Updates");
-    if (updates != doc.MemberEnd() && updates->value.IsArray() &&
-        updates->value.Empty()) {
-      return downloads;
-    }
-    return std::nullopt;
-  }
-  if (!medias->value.IsArray()) {
-    return std::nullopt;
-  }
-  size_t listed = 0;
-  for (const auto& media : medias->value.GetArray()) {
-    if (!media.IsObject()) {
-      continue;
-    }
-    const auto updates = media.FindMember("Updates");
-    if (updates == media.MemberEnd() || !updates->value.IsArray()) {
-      continue;
-    }
-    listed += updates->value.Size();
-    const auto media_id = StringMember(media, "MediaID");
-    const auto parsed_media_id =
-        media_id ? ParseHex32(*media_id) : std::nullopt;
-    if (!parsed_media_id) {
-      continue;
-    }
-    for (const auto& entry : updates->value.GetArray()) {
-      const auto id = NumberMember(entry, "TitleUpdateID");
-      const auto tu = NumberMember(entry, "Version");
-      const auto base_version = StringMember(entry, "BaseVersion");
-      // In KiB, which a package's 4 KiB blocks make exact.
-      const auto size_kib = NumberMember(entry, "Size");
-      const auto base = base_version ? ParseHex32(*base_version) : std::nullopt;
-      if (!id || !tu || *tu > UINT32_MAX || !base || !size_kib ||
-          *size_kib > UINT64_MAX / 1024) {
-        continue;
-      }
-      TitleUpdateDownload update;
-      update.tu = uint32_t(*tu);
-      update.base_version = *base;
-      update.size = *size_kib * 1024;
-      update.url = fmt::format(
-          "https://xboxunity.net/Resources/Lib/TitleUpdate.php?tuid={}", *id);
-      downloads[*parsed_media_id].push_back(std::move(update));
-    }
-  }
-  // Updates listed in a shape this doesn't read aren't the same as none.
-  if (listed && downloads.empty()) {
-    return std::nullopt;
-  }
-  return downloads;
 }
 
 }  // namespace app

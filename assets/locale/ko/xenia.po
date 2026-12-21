@@ -1848,10 +1848,6 @@ msgstr "시스템 글꼴: %s (SIL Open Font License 1.1)"
 msgid "%s doesn't fit this release of the game."
 msgstr "%s은(는) 이 버전의 게임용이 아닙니다."
 
-#: src/xenia/ui/title_update_dialog_wx.cc:65
-msgid "%s has no newer title update for this release of %s."
-msgstr "%s에는 이 버전의 %s용 새 게임 업데이트가 없습니다."
-
 #: src/xenia/ui/title_update_dialog_wx.cc:108
 msgid "%s is damaged."
 msgstr "%s이(가) 손상되었습니다."
@@ -1873,10 +1869,6 @@ msgstr "지금 안 함(&N)"
 msgid "Checking the title update..."
 msgstr "게임 업데이트 확인 중…"
 
-#: src/xenia/ui/title_update_dialog_wx.cc:218
-msgid "Checking xboxunity.net..."
-msgstr "xboxunity.net 확인 중…"
-
 #: src/xenia/ui/title_update_dialog_wx.cc:364
 msgid "Copying the title update..."
 msgstr "게임 업데이트 복사 중…"
@@ -1884,10 +1876,6 @@ msgstr "게임 업데이트 복사 중…"
 #: src/xenia/ui/title_update_dialog_wx.cc:201
 msgid "Don't ask again for this game"
 msgstr "이 게임에 대해 다시 묻지 않음"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:276
-msgid "Downloading the title update..."
-msgstr "게임 업데이트 다운로드 중…"
 
 #: src/xenia/ui/title_update_dialog_wx.cc:193
 msgid "Install from File..."
@@ -1900,18 +1888,6 @@ msgstr "게임 업데이트 제안:"
 #: src/xenia/ui/title_update_dialog_wx.cc:338
 msgid "Select a title update package"
 msgstr "게임 업데이트 패키지 선택"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:311
-msgid "The downloaded title update is damaged."
-msgstr "다운로드한 게임 업데이트가 손상되었습니다."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:304
-msgid "The downloaded title update isn't the one this game needs."
-msgstr "다운로드한 게임 업데이트는 이 게임에 필요한 업데이트가 아닙니다."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:320
-msgid "The title update couldn't be downloaded."
-msgstr "게임 업데이트를 다운로드하지 못했습니다."
 
 #: src/xenia/ui/title_update_dialog_wx.cc:323
 #: src/xenia/ui/title_update_dialog_wx.cc:403
@@ -1926,26 +1902,6 @@ msgstr "게임 업데이트를 저장하지 못했습니다."
 msgid "Title Update"
 msgstr "게임 업데이트"
 
-#: src/xenia/ui/title_update_dialog_wx.cc:246
-msgid "xboxunity.net couldn't be reached."
-msgstr "xboxunity.net에 연결하지 못했습니다."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:240
-msgid "xboxunity.net's answer couldn't be read."
-msgstr "xboxunity.net의 응답을 읽지 못했습니다."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:243
-msgid "xboxunity.net's answer couldn't be saved."
-msgstr "xboxunity.net의 응답을 저장하지 못했습니다."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:54
-msgid "Title update %u for %s is available (%s)."
-msgstr "게임 업데이트 %u (%s용)을(를) 다운로드할 수 있습니다 (%s)."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:56
-msgid "A title update for %s is available (%s)."
-msgstr "%s용 게임 업데이트를 다운로드할 수 있습니다 (%s)."
-
 #: src/xenia/ui/title_update_dialog_wx.cc:170
 msgid "A title update may be available for %s."
 msgstr "%s용 게임 업데이트가 있을 수 있습니다."
@@ -1953,11 +1909,3 @@ msgstr "%s용 게임 업데이트가 있을 수 있습니다."
 #: src/xenia/ui/title_update_dialog_wx.cc:173
 msgid "No newer title update is known for this release of %s."
 msgstr "이 버전의 %s용 새 게임 업데이트는 알려져 있지 않습니다."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:182
-msgid "Check for Updates"
-msgstr "업데이트 확인"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:253
-msgid "Download"
-msgstr "다운로드"

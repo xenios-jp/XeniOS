@@ -4741,12 +4741,7 @@ void EmulatorWindow::OfferTitleUpdate(const std::filesystem::path& path) {
                                                       XContentType::kInstaller);
   const uint32_t installed =
       InstalledTitleUpdateNumber(folder, release->version);
-  // A title known for other releases only is offered too while none is
-  // installed, since xboxunity.net can have one for this release.
-  std::error_code ec;
-  if (!FindNewerTitleUpdate(known, *release, installed) &&
-      std::filesystem::exists(folder, ec) &&
-      !std::filesystem::is_empty(folder, ec)) {
+  if (!FindNewerTitleUpdate(known, *release, installed)) {
     return;
   }
 

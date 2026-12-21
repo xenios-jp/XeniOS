@@ -35,10 +35,6 @@ msgstr ""
 msgid "%s doesn't fit this release of the game."
 msgstr ""
 
-#: src/xenia/ui/title_update_dialog_wx.cc:62
-msgid "%s has no newer title update for this release of %s."
-msgstr ""
-
 #: src/xenia/ui/game_info_panel_wx.cc:912
 msgid "%s is a different kind of content."
 msgstr ""
@@ -141,10 +137,6 @@ msgstr ""
 
 #: src/xenia/ui/quick_settings_dialog_wx.cc:211
 msgid "60Hz"
-msgstr ""
-
-#: src/xenia/ui/title_update_dialog_wx.cc:56
-msgid "A title update for %s is available (%s)."
 msgstr ""
 
 #: src/xenia/ui/title_update_dialog_wx.cc:170
@@ -322,17 +314,9 @@ msgstr ""
 msgid "Change Icon..."
 msgstr ""
 
-#: src/xenia/ui/title_update_dialog_wx.cc:182
-msgid "Check for Updates"
-msgstr ""
-
 #: src/xenia/ui/title_update_dialog_wx.cc:306
 #: src/xenia/ui/title_update_dialog_wx.cc:433
 msgid "Checking the title update..."
-msgstr ""
-
-#: src/xenia/ui/title_update_dialog_wx.cc:216
-msgid "Checking xboxunity.net..."
 msgstr ""
 
 #: src/xenia/ui/profile_editor_dialog_wx.cc:83
@@ -496,10 +480,6 @@ msgstr ""
 msgid "Don't ask again for this game"
 msgstr ""
 
-#: src/xenia/ui/title_update_dialog_wx.cc:253
-msgid "Download"
-msgstr ""
-
 #: src/xenia/app/emulator_window.cc:1288
 msgid "Download && Install..."
 msgstr ""
@@ -526,10 +506,6 @@ msgstr ""
 
 #: src/xenia/app/emulator_window.cc:2687
 msgid "Downloading the system update..."
-msgstr ""
-
-#: src/xenia/ui/title_update_dialog_wx.cc:274
-msgid "Downloading the title update..."
 msgstr ""
 
 #: src/xenia/app/emulator_window.cc:471
@@ -1661,14 +1637,6 @@ msgstr ""
 msgid "The downloaded file failed integrity verification and was discarded."
 msgstr ""
 
-#: src/xenia/ui/title_update_dialog_wx.cc:309
-msgid "The downloaded title update is damaged."
-msgstr ""
-
-#: src/xenia/ui/title_update_dialog_wx.cc:302
-msgid "The downloaded title update isn't the one this game needs."
-msgstr ""
-
 #: src/xenia/ui/redist_installer_wx.cc:680
 msgid "The installed Microsoft Visual C++ runtime %u.%u.%u is older than the %u.%u this build of Xenia requires. Download the latest from Microsoft now (~25 MB) and install?"
 msgstr ""
@@ -1683,10 +1651,6 @@ msgstr ""
 msgid ""
 "The system files are installed in:\n"
 "%s"
-msgstr ""
-
-#: src/xenia/ui/title_update_dialog_wx.cc:318
-msgid "The title update couldn't be downloaded."
 msgstr ""
 
 #: src/xenia/ui/title_update_dialog_wx.cc:321
@@ -1744,10 +1708,6 @@ msgstr ""
 #: src/xenia/app/emulator_window.cc:4202
 #: src/xenia/ui/game_list_panel_wx.cc:510
 msgid "Title not found"
-msgstr ""
-
-#: src/xenia/ui/title_update_dialog_wx.cc:54
-msgid "Title update %u for %s is available (%s)."
 msgstr ""
 
 #: src/xenia/ui/patches_panel_wx.cc:92
@@ -1928,17 +1888,5 @@ msgstr ""
 
 #: src/xenia/ui/redist_installer_wx.cc:640
 msgid "vulkan-1.dll not found, required for the Vulkan graphics backend. Download now (~20 MB)?"
-msgstr ""
-
-#: src/xenia/ui/title_update_dialog_wx.cc:244
-msgid "xboxunity.net couldn't be reached."
-msgstr ""
-
-#: src/xenia/ui/title_update_dialog_wx.cc:238
-msgid "xboxunity.net's answer couldn't be read."
-msgstr ""
-
-#: src/xenia/ui/title_update_dialog_wx.cc:241
-msgid "xboxunity.net's answer couldn't be saved."
 msgstr ""
 

@@ -79,13 +79,13 @@ TitleUpdateFit CheckTitleUpdateFit(const std::filesystem::path& package,
 uint32_t InstalledTitleUpdateNumber(const std::filesystem::path& folder,
                                     uint32_t version);
 
-// The newest of |downloads|, a title's, for |release| when it's newer than the
+// The newest of |index|, a title's, for |release| when it's newer than the
 // update numbered |installed|, from those listed for its media id and for any
 // media. An unnumbered one can't be compared so it's only offered when
 // |installed| is 0. Null when there's none.
-const TitleUpdateDownload* FindNewerTitleUpdate(
-    const TitleUpdateDownloads& downloads, const TitleUpdateRelease& release,
-    uint32_t installed);
+const KnownTitleUpdate* FindNewerTitleUpdate(const KnownTitleUpdates& index,
+                                             const TitleUpdateRelease& release,
+                                             uint32_t installed);
 
 }  // namespace app
 }  // namespace xe

@@ -1853,10 +1853,6 @@ msgstr "Carattere di sistema: %s (SIL Open Font License 1.1)"
 msgid "%s doesn't fit this release of the game."
 msgstr "%s non corrisponde a questa versione del gioco."
 
-#: src/xenia/ui/title_update_dialog_wx.cc:65
-msgid "%s has no newer title update for this release of %s."
-msgstr "%s non ha aggiornamenti del titolo più recenti per questa versione di %s."
-
 #: src/xenia/ui/title_update_dialog_wx.cc:108
 msgid "%s is damaged."
 msgstr "%s è danneggiato."
@@ -1878,10 +1874,6 @@ msgstr "Non &ora"
 msgid "Checking the title update..."
 msgstr "Verifica dell'aggiornamento del titolo in corso…"
 
-#: src/xenia/ui/title_update_dialog_wx.cc:218
-msgid "Checking xboxunity.net..."
-msgstr "Verifica su xboxunity.net in corso…"
-
 #: src/xenia/ui/title_update_dialog_wx.cc:364
 msgid "Copying the title update..."
 msgstr "Copia dell'aggiornamento del titolo in corso…"
@@ -1889,10 +1881,6 @@ msgstr "Copia dell'aggiornamento del titolo in corso…"
 #: src/xenia/ui/title_update_dialog_wx.cc:201
 msgid "Don't ask again for this game"
 msgstr "Non chiedere più per questo gioco"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:276
-msgid "Downloading the title update..."
-msgstr "Download dell'aggiornamento del titolo in corso…"
 
 #: src/xenia/ui/title_update_dialog_wx.cc:193
 msgid "Install from File..."
@@ -1905,18 +1893,6 @@ msgstr "Proponi aggiornamenti del titolo:"
 #: src/xenia/ui/title_update_dialog_wx.cc:338
 msgid "Select a title update package"
 msgstr "Seleziona un pacchetto di aggiornamento del titolo"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:311
-msgid "The downloaded title update is damaged."
-msgstr "L'aggiornamento del titolo scaricato è danneggiato."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:304
-msgid "The downloaded title update isn't the one this game needs."
-msgstr "L'aggiornamento del titolo scaricato non è quello richiesto da questo gioco."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:320
-msgid "The title update couldn't be downloaded."
-msgstr "Impossibile scaricare l'aggiornamento del titolo."
 
 #: src/xenia/ui/title_update_dialog_wx.cc:323
 #: src/xenia/ui/title_update_dialog_wx.cc:403
@@ -1931,26 +1907,6 @@ msgstr "Impossibile salvare l'aggiornamento del titolo."
 msgid "Title Update"
 msgstr "Aggiornamento del titolo"
 
-#: src/xenia/ui/title_update_dialog_wx.cc:246
-msgid "xboxunity.net couldn't be reached."
-msgstr "Impossibile raggiungere xboxunity.net."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:240
-msgid "xboxunity.net's answer couldn't be read."
-msgstr "Impossibile leggere la risposta di xboxunity.net."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:243
-msgid "xboxunity.net's answer couldn't be saved."
-msgstr "Impossibile salvare la risposta di xboxunity.net."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:54
-msgid "Title update %u for %s is available (%s)."
-msgstr "L'aggiornamento del titolo %u per %s è disponibile (%s)."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:56
-msgid "A title update for %s is available (%s)."
-msgstr "È disponibile un aggiornamento del titolo per %s (%s)."
-
 #: src/xenia/ui/title_update_dialog_wx.cc:170
 msgid "A title update may be available for %s."
 msgstr "Potrebbe essere disponibile un aggiornamento del titolo per %s."
@@ -1958,11 +1914,3 @@ msgstr "Potrebbe essere disponibile un aggiornamento del titolo per %s."
 #: src/xenia/ui/title_update_dialog_wx.cc:173
 msgid "No newer title update is known for this release of %s."
 msgstr "Non sono noti aggiornamenti del titolo più recenti per questa versione di %s."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:182
-msgid "Check for Updates"
-msgstr "Verifica aggiornamenti"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:253
-msgid "Download"
-msgstr "Scarica"

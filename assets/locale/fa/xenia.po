@@ -1848,10 +1848,6 @@ msgstr "قلم سیستم: %s (SIL Open Font License 1.1)"
 msgid "%s doesn't fit this release of the game."
 msgstr "%s با این نسخهٔ بازی مطابقت ندارد."
 
-#: src/xenia/ui/title_update_dialog_wx.cc:65
-msgid "%s has no newer title update for this release of %s."
-msgstr "%s به‌روزرسانی جدیدتری برای این نسخهٔ %s ندارد."
-
 #: src/xenia/ui/title_update_dialog_wx.cc:108
 msgid "%s is damaged."
 msgstr "%s خراب است."
@@ -1873,10 +1869,6 @@ msgstr "اکنون نه(&N)"
 msgid "Checking the title update..."
 msgstr "در حال بررسی به‌روزرسانی بازی…"
 
-#: src/xenia/ui/title_update_dialog_wx.cc:218
-msgid "Checking xboxunity.net..."
-msgstr "در حال جستجو در xboxunity.net…"
-
 #: src/xenia/ui/title_update_dialog_wx.cc:364
 msgid "Copying the title update..."
 msgstr "در حال کپی به‌روزرسانی بازی…"
@@ -1884,10 +1876,6 @@ msgstr "در حال کپی به‌روزرسانی بازی…"
 #: src/xenia/ui/title_update_dialog_wx.cc:201
 msgid "Don't ask again for this game"
 msgstr "برای این بازی دیگر سؤال نشود"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:276
-msgid "Downloading the title update..."
-msgstr "در حال دانلود به‌روزرسانی بازی…"
 
 #: src/xenia/ui/title_update_dialog_wx.cc:193
 msgid "Install from File..."
@@ -1900,18 +1888,6 @@ msgstr "پیشنهاد به‌روزرسانی‌های بازی:"
 #: src/xenia/ui/title_update_dialog_wx.cc:338
 msgid "Select a title update package"
 msgstr "انتخاب بستهٔ به‌روزرسانی بازی"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:311
-msgid "The downloaded title update is damaged."
-msgstr "به‌روزرسانی بازی دانلودشده خراب است."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:304
-msgid "The downloaded title update isn't the one this game needs."
-msgstr "به‌روزرسانی بازی دانلودشده همان به‌روزرسانی موردنیاز این بازی نیست."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:320
-msgid "The title update couldn't be downloaded."
-msgstr "دانلود به‌روزرسانی بازی ممکن نشد."
 
 #: src/xenia/ui/title_update_dialog_wx.cc:323
 #: src/xenia/ui/title_update_dialog_wx.cc:403
@@ -1926,26 +1902,6 @@ msgstr "ذخیرهٔ به‌روزرسانی بازی ممکن نشد."
 msgid "Title Update"
 msgstr "به‌روزرسانی بازی"
 
-#: src/xenia/ui/title_update_dialog_wx.cc:246
-msgid "xboxunity.net couldn't be reached."
-msgstr "دسترسی به xboxunity.net ممکن نشد."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:240
-msgid "xboxunity.net's answer couldn't be read."
-msgstr "خواندن پاسخ xboxunity.net ممکن نشد."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:243
-msgid "xboxunity.net's answer couldn't be saved."
-msgstr "ذخیرهٔ پاسخ xboxunity.net ممکن نشد."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:54
-msgid "Title update %u for %s is available (%s)."
-msgstr "به‌روزرسانی شمارهٔ %u برای %s (%s) در دسترس است."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:56
-msgid "A title update for %s is available (%s)."
-msgstr "یک به‌روزرسانی برای %s (%s) در دسترس است."
-
 #: src/xenia/ui/title_update_dialog_wx.cc:170
 msgid "A title update may be available for %s."
 msgstr "ممکن است به‌روزرسانی‌ای برای %s در دسترس باشد."
@@ -1953,11 +1909,3 @@ msgstr "ممکن است به‌روزرسانی‌ای برای %s در دستر
 #: src/xenia/ui/title_update_dialog_wx.cc:173
 msgid "No newer title update is known for this release of %s."
 msgstr "به‌روزرسانی جدیدتری برای این نسخهٔ %s شناخته نشده است."
-
-#: src/xenia/ui/title_update_dialog_wx.cc:182
-msgid "Check for Updates"
-msgstr "جستجوی به‌روزرسانی‌ها"
-
-#: src/xenia/ui/title_update_dialog_wx.cc:253
-msgid "Download"
-msgstr "دانلود"
