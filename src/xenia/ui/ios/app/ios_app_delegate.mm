@@ -120,8 +120,8 @@ void QuitMacApp() {
 void HandleMacQuitSignals() {
   for (int signal_number : {SIGTERM, SIGINT}) {
     signal(signal_number, SIG_IGN);
-    dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, signal_number,
-                                                      0, dispatch_get_main_queue());
+    dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, signal_number, 0,
+                                                      dispatch_get_main_queue());
     dispatch_source_set_event_handler(source, ^{
       XELOGI("iOS lifecycle: quitting on signal {}", signal_number);
       QuitMacApp();
@@ -250,9 +250,7 @@ void HandleMacQuitSignals() {
   vc.appContext = app_context_.get();
   app_context_->set_signin_ui_prompt_callback([vc](uint32_t user_index, uint32_t users_needed) {
     if ([NSThread isMainThread]) {
-      [vc presentSystemSigninPromptForUserIndex:user_index
-                                    usersNeeded:users_needed
-                                     completion:nil];
+      [vc presentSystemSigninPromptForUserIndex:user_index usersNeeded:users_needed completion:nil];
       return true;
     }
     __block BOOL success = NO;
@@ -550,11 +548,10 @@ void HandleMacQuitSignals() {
 }
 
 - (void)applicationWillTerminate:(UIApplication*)application {
+  // Arm the final deadline before touching the logger. The earlier teardown
+  // deadline can report a stall, but this one must work even if logging stalls.
+  xe_ios_exit_after(std::chrono::seconds(4), nullptr, nullptr);
   XELOGI("iOS lifecycle: applicationWillTerminate");
-  // iOS ends an app that takes 5 s to quit and reports it as a hang. Teardown has its own limit,
-  // but what runs around it (observers, destructors, exit handlers) can stall too.
-  xe_ios_exit_after(std::chrono::seconds(4), nullptr,
-                    []() { XELOGE("iOS: still quitting after 4 s; exiting"); });
   xe_ios_diagnostics_note_lifecycle(XeIOSEventWillTerminate);
   xe::ui::IOSLifecycleObserverRemove();
   // The app and its context stay allocated until the process exits: on a Mac, AppKit runs the

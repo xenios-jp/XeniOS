@@ -161,12 +161,10 @@ BOOL xe_ios_requires_debugger_broker(void) {
 NSString* xe_jit_waiting_status_message(void) {
 #if XE_ARCH_ARM64
   if (!xe_host_is_mac()) {
-    return NSLocalizedString(@"Using the slower interpreter.",
-                             @"Launcher notice when JIT is off");
+    return NSLocalizedString(@"Using the slower interpreter.", @"Launcher notice when JIT is off");
   }
 #endif
-  return NSLocalizedString(@"Games need it to start.",
-                           @"Guidance when JIT is not active");
+  return NSLocalizedString(@"Games need it to start.", @"Guidance when JIT is not active");
 }
 
 NSString* xe_jit_not_detected_guidance_message(void) {
@@ -579,8 +577,8 @@ void xe_ios_exit_after(std::chrono::milliseconds delay, std::function<bool()> do
     }
     if (deadline->last_words) {
       deadline->last_words();
+      xe::FlushLog();
     }
-    xe::FlushLog();
     _exit(0);
   };
   // pthread_create rather than std::thread, which throws on failure: this runs inside

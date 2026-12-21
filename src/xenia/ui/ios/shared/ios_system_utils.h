@@ -71,7 +71,8 @@ void xe_prepare_ios_default_cache_root(void);
 // Quitting: iOS ends an app that hasn't exited 5 s after it was asked to (0x8BADF00D). Calls
 // `last_words` (it logs where the teardown is) and exits after `delay`, unless `done` says by then
 // that the teardown finished. The wait is a thread of its own, so it still ends the process when
-// the main thread or the dispatch queues are stuck.
+// the main thread or the dispatch queues are stuck. With no callbacks, the deadline
+// exits without taking locks or waiting for the log sink.
 void xe_ios_exit_after(std::chrono::milliseconds delay, std::function<bool()> done,
                        std::function<void()> last_words);
 
