@@ -288,6 +288,26 @@ XE_INTERP_TAIL uint32_t slow(Context*, DispatchCache*, uint32_t pc, uint32_t,
                              uint32_t, Mapping) {
   return pc;
 }
+#if XE_PLATFORM_APPLE
+inline unsigned activity_group(Op op) {
+  return op == Op::kInvalid ? 6u : unsigned(ppc::GetOpcodeInfo(op).group);
+}
+#endif
+
+// Keep the decoder and thread-local lookups off the idle path. Each refill
+// reaches exactly one of the ordinary or specialized installation sites.
+inline void note_refill(DispatchCache* cache, uint32_t pc, uint32_t w,
+                        bool specialized) {
+#if XE_PLATFORM_APPLE
+  if (auto* s = activity::Recording()) {
+    ++s->refills;
+    ++s->decode[activity_group(ppc::LookupOpcode(w))];
+    s->specialized += specialized;
+    s->replacements +=
+        cache->entries[(pc >> 2) & DispatchCache::kEntryMask].fn != refill;
+  }
+#endif
+}
 inline uint32_t instruction(Context* c, uint32_t pc) {
   uint32_t v;
   std::memcpy(&v, c->virtual_membase + pc, 4);
@@ -344,6 +364,7 @@ XE_INTERP_TAIL uint32_t refill(Context* c, DispatchCache* cache, uint32_t pc,
   }
   if (stream && cache->use_whole_loops) {
     if (auto fn = whole_stream::build(c, cache, pc, ra)) {
+      note_refill(cache, pc, w, true);
       cache->entries[(pc >> 2) & DispatchCache::kEntryMask] = {fn, w};
       [[clang::musttail]] return fn(c, cache, pc, w, ra, bias);
     }
@@ -352,6 +373,7 @@ XE_INTERP_TAIL uint32_t refill(Context* c, DispatchCache* cache, uint32_t pc,
   if (((w >> 26) == 59 || (w & 0xfc0007ff) == 0x7c00042e || (w >> 26) == 7 ||
        (w >> 26) == 38 || (w & 0xfc0007ff) == 0x7c000670) &&
       cache->use_regions && scalar_region::install(c, cache, pc, w, ra)) {
+    note_refill(cache, pc, w, true);
     cache->entries[(pc >> 2) & DispatchCache::kEntryMask] = {
         scalar_region::execute, w};
     [[clang::musttail]] return scalar_region::execute(c, cache, pc, w, ra,
@@ -364,6 +386,7 @@ XE_INTERP_TAIL uint32_t refill(Context* c, DispatchCache* cache, uint32_t pc,
       ((short_path::followers[w >> 26] >> (bias.instruction(pc + 4) >> 26)) &
        1u)) {
     if (auto fn = short_path::build(cache, pc, w, ra, bias)) {
+      note_refill(cache, pc, w, true);
       cache->entries[(pc >> 2) & DispatchCache::kEntryMask] = {fn, w};
       [[clang::musttail]] return fn(c, cache, pc, w, ra, bias);
     }
@@ -384,12 +407,14 @@ XE_INTERP_TAIL uint32_t refill(Context* c, DispatchCache* cache, uint32_t pc,
         (second >> 27) == 5 ||
         ((second & ~0x200000u) == 0x7c0004ac && ra - pc >= 16)) {
       if (Handler fn = build_test(c, cache, pc, w)) {
+        note_refill(cache, pc, w, true);
         cache->entries[(pc >> 2) & DispatchCache::kEntryMask] = {fn, w};
         [[clang::musttail]] return fn(c, cache, pc, w, ra, bias);
       }
     }
   }
   if (!((heads >> (w >> 26)) & 1)) {
+    note_refill(cache, pc, w, false);
     [[clang::musttail]] return unchain(c, cache, pc, w, ra, bias);
   }
   if (cache->use_blocks && (pc & 4095) <= 4096 - 16 && ra - pc >= 16) {
@@ -432,10 +457,12 @@ XE_INTERP_TAIL uint32_t refill(Context* c, DispatchCache* cache, uint32_t pc,
       }
     }
     if (fn) {
+      note_refill(cache, pc, w, true);
       cache->entries[(pc >> 2) & DispatchCache::kEntryMask] = {fn, w};
       [[clang::musttail]] return fn(c, cache, pc, w, ra, bias);
     }
   }
+  note_refill(cache, pc, w, false);
   [[clang::musttail]] return unchain(c, cache, pc, w, ra, bias);
 }
 inline Handler dispatch(DispatchCache* cache, uint32_t pc, uint32_t w) {
@@ -2077,7 +2104,17 @@ XE_INTERP_TAIL uint32_t discover_loop(Context* c, DispatchCache* cache,
       pc < 0x90000000u && ra - next > pc - next &&
       ((live >> 26) == 32 || (live >> 26) == 7)) {
     auto plan = std::unique_ptr<WholeLoop>(new WholeLoop);
+#if XE_PLATFORM_APPLE
+    if (auto* sample = activity::Recording()) {
+      ++sample->loops;
+    }
+#endif
     if (whole_loop::build(c, *plan, next, pc, w)) {
+#if XE_PLATFORM_APPLE
+      if (auto* sample = activity::Recording()) {
+        ++sample->loop_installs;
+      }
+#endif
       auto& cached = cache->whole_loops[whole_loop::bucket(next)];
       if (cached && cached->pc != next) {
         // Re-arm a displaced back edge so it can learn a new plan later.

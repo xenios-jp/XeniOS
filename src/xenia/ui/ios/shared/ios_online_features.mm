@@ -29,7 +29,7 @@ NSString* const kChoiceShare = @"share";
 NSString* const kChoiceDontShare = @"dontShare";
 // The version of the Share Diagnostics notice (the sheet's text). Raise it when
 // what is sent or kept changes: a yes given under an older one is asked again.
-constexpr NSInteger kDiagnosticsNoticeVersion = 1;
+constexpr NSInteger kDiagnosticsNoticeVersion = 2;
 // Before diagnostics were opt-in: the switch (on unless set) and whether the
 // one-time diagnostics notice was answered. Read once by the migration.
 NSString* const kLegacyShareDiagnosticsKey = @"XeniaShareDiagnosticsEnabled";

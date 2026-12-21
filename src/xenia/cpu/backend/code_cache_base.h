@@ -32,6 +32,7 @@
 #include "xenia/base/mutex.h"
 #include "xenia/base/platform.h"
 #include "xenia/cpu/backend/code_cache.h"
+#include "xenia/cpu/cpu_activity.h"
 #include "xenia/cpu/function.h"
 
 #if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
@@ -578,6 +579,13 @@ class CodeCacheBase : public CodeCache {
 
       size_t high_mark = generated_code_offset_;
       CheckCapacity(high_mark);
+#if XE_PLATFORM_APPLE
+      if (activity::session.load(std::memory_order_relaxed)) {
+        activity::jit.used.store(high_mark, std::memory_order_relaxed);
+        activity::jit.capacity.store(kGeneratedCodeSize,
+                                     std::memory_order_relaxed);
+      }
+#endif
 
       generated_code_map_.emplace_back(
           (uint64_t(code_execute_address - generated_code_execute_base_)

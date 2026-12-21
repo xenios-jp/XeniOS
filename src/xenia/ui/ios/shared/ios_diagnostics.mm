@@ -482,18 +482,14 @@ void RunDebugTriggers() {
 
 + (NSString*)message {
   return NSLocalizedString(
-      @"This is off unless you turn it on.\n\n"
-      @"If you share, XeniOS sends a report when the app or a game crashes (where it stopped and "
-      @"the system's description of the crash) and a summary of each play session: the game's "
-      @"title ID, your device model, the system and XeniOS versions, performance figures (frame "
-      @"rate, load time, shader compiles, GPU errors, temperature, Low Power Mode, memory use), "
-      @"the settings you changed, and any patch that could not be applied (its name, the game's "
-      @"version and why). Every 5 minutes of play it also times how long one frame takes to "
-      @"draw, step by step, to show what slows a game down: numbers only, never pictures.\n\n"
-      @"It doesn't include your name, Apple Account, files or file names, and the server doesn't "
-      @"keep your IP address. Reports are deleted after 90 days and frame timings after 30; daily "
-      @"totals per game and device model are kept.\n\n"
-      @"You can change this any time in Settings > Privacy.",
+      @"Share crash reports and performance data to help fix crashes and make games run "
+      @"faster.\n\nWhat's sent: what happened when the app or a game crashed, which game you "
+      @"played, your device model and versions, and performance numbers such as frame rate, load "
+      @"times, CPU and memory use, and temperature. Settings > Privacy lists every item.\n\nNever "
+      @"sent: your name, Apple Account, files or location. The server doesn't keep your IP "
+      @"address. Reports are deleted within 90 days; only daily totals per game and device model "
+      @"are kept.\n\nThis stays off unless you turn it on, and you can turn it off any time in "
+      @"Settings > Privacy. Details: xenios.jp/privacy",
       @"Diagnostics question: what sharing sends and keeps");
 }
 
@@ -519,7 +515,7 @@ void RunDebugTriggers() {
   self.view.backgroundColor = [UIColor systemBackgroundColor];
 
   UILabel* title = [[[UILabel alloc] init] autorelease];
-  title.text = NSLocalizedString(@"Share Crash Reports and Performance Statistics?",
+  title.text = NSLocalizedString(@"Help Improve XeniOS?",
                                  @"Diagnostics question: title");
   title.numberOfLines = 0;
   title.textColor = [XeniaTheme textPrimary];

@@ -8,6 +8,7 @@
  */
 
 #include "xenia/cpu/processor.h"
+#include "xenia/cpu/cpu_activity.h"
 
 #include <algorithm>
 #include <condition_variable>
@@ -592,12 +593,23 @@ void Processor::InvalidateCodeRange(uint32_t address, uint32_t length) {
   }
   const uint32_t end = address + length - 1;
   auto global_lock = global_critical_region_.Acquire();
+#if XE_PLATFORM_APPLE
+  if (activity::session.load(std::memory_order_relaxed) &&
+      backend_->code_cache()) {
+    activity::jit.sweeps.fetch_add(1, std::memory_order_relaxed);
+  }
+#endif
   const uint64_t sweep_count = code_sweep_count_.fetch_add(1) + 1;
   RecordSweptCode(address, length);
   auto forget = [this, address, end](Function* function) {
     if (!function) {
       return;
     }
+#if XE_PLATFORM_APPLE
+    if (activity::session.load(std::memory_order_relaxed) &&
+        backend_->code_cache())
+      activity::jit.invalidated.fetch_add(1, std::memory_order_relaxed);
+#endif
     // The entry is what a call looks up, but the module would hand back the
     // same already defined symbol and never compile the new code.
     if (function->module()) {
@@ -826,6 +838,12 @@ Function* Processor::ResolveFunction(uint32_t address) {
         // The module would hand back the same already defined symbol.
         module->ForgetSymbol(address);
         if (attempt < kMaxCompileAttempts) {
+#if XE_PLATFORM_APPLE
+          if (activity::session.load(std::memory_order_relaxed) &&
+              backend_->code_cache()) {
+            activity::jit.retries.fetch_add(1, std::memory_order_relaxed);
+          }
+#endif
           sweep_count = BeginCompile();
           continue;
         }
@@ -866,6 +884,9 @@ size_t Processor::ResolveFunctionsInParallel(
   size_t resolved = 0;
   auto work = [&]() {
     std::vector<uint32_t> found;
+#if XE_PLATFORM_APPLE
+    activity::PrecompileScope precompile;
+#endif
     std::unique_lock<std::mutex> guard(lock);
     while (true) {
       cv.wait(guard, [&]() { return !addresses.empty() || !active; });
@@ -991,12 +1012,19 @@ bool Processor::DemandFunction(Function* function) {
       static_cast<DynamicCodeModule*>(module)->BoundFunction(
           static_cast<GuestFunction*>(function));
     }
+#if XE_PLATFORM_APPLE
+    const uint64_t compile_begin =
+        backend_->code_cache() ? activity::BeginCompile() : 0;
+#endif
     if (!frontend_->DefineFunction(static_cast<GuestFunction*>(function),
                                    debug_info_flags_)) {
       function->set_status(Symbol::Status::kFailed);
       return false;
     }
 
+#if XE_PLATFORM_APPLE
+    activity::EndCompile(compile_begin);
+#endif
     // Before we give the symbol back to the rest, let the debugger know.
     OnFunctionDefined(function);
 

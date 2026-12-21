@@ -1136,7 +1136,9 @@ titleForFooterInSection:(NSInteger)section {
     return NSLocalizedString(
         @"Off unless you turn it on. Sends crash reports and performance details: device "
         @"model, iOS version, XeniOS version, the game's title ID, frame rate, load time, "
-        @"shader compiles, GPU errors, temperature, memory use and the settings you changed. "
+        @"shader compiles, CPU time and time spent waiting, counts and times of system calls and "
+        @"code compiles, GPU errors, temperature, memory use, the settings you changed and patches "
+        @"that couldn't be applied. "
         @"Frame Timing measures how long one frame takes to draw, step by step, every 5 minutes "
         @"of play, at most 12 frames per game a day: numbers only, never pictures. It is sent "
         @"with Share Diagnostics. Never your files, file names, Apple Account or location. Logs are only sent when you share them yourself. Turning this off "

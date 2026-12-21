@@ -8,6 +8,7 @@
  */
 
 #include "xenia/kernel/xboxkrnl/xboxkrnl_video.h"
+#include "xenia/cpu/cpu_activity.h"
 
 #include <atomic>
 
@@ -19,6 +20,12 @@
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_rtl.h"
 #include "xenia/xbox.h"
+
+#if XE_PLATFORM_APPLE
+namespace xe::kernel {
+void SampleGuestSwap(uint64_t token);
+}
+#endif
 
 DEFINE_int32(
     video_standard, 1,
@@ -513,6 +520,13 @@ void VdSwap_entry(
   buffer_ptr.Zero(64 * 4);
   if (auto graphics_system = kernel_state()->emulator()->graphics_system()) {
     graphics_system->NoteSwapRequested();
+#if XE_PLATFORM_APPLE
+    xe::cpu::activity::FirstSwap();
+    if (const auto token =
+            xe::cpu::activity::gate.load(std::memory_order_relaxed)) {
+      xe::kernel::SampleGuestSwap(token);
+    }
+#endif
   }
 
   uint32_t offset = 0;

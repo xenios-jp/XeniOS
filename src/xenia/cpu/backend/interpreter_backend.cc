@@ -8,6 +8,7 @@
  */
 
 #include "xenia/base/platform.h"
+#include "xenia/cpu/cpu_activity.h"
 #if XE_ARCH_ARM64
 #include "xenia/cpu/backend/interpreter_backend.h"
 
@@ -342,6 +343,15 @@ bool InterpreterBackend::Execute(Context* c, uint32_t pc, uint32_t ra) {
 #endif
     w = load<uint32_t>(c, pc);
     op = ppc::LookupOpcode(w);
+#if XE_PLATFORM_APPLE && defined(__clang__) && __has_attribute(musttail)
+    // Count instructions actually executed by the generic interpreter,
+    // including guarded exits that bypass the slow dispatch target.
+    if (cache) {
+      if (auto* sample = activity::Recording()) {
+        ++sample->slow[activity_group(op)];
+      }
+    }
+#endif
     const unsigned d = (w >> 21) & 31, a = (w >> 16) & 31, b = (w >> 11) & 31,
                    z = (w >> 6) & 31;
     const uint64_t imm = int16_t(w);

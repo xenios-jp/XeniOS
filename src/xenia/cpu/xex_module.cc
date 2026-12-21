@@ -8,6 +8,7 @@
  */
 
 #include "xenia/cpu/xex_module.h"
+#include "xenia/cpu/cpu_activity.h"
 
 #include <algorithm>
 #include <array>
@@ -1998,6 +1999,9 @@ void XexModule::PrecompileDiscoveredFunctions() {
          elapsed.count());
 }
 void XexModule::PrecompileKnownFunctions() {
+#if XE_PLATFORM_APPLE
+  activity::PrecompileScope precompile;
+#endif
   if (!EarlyPrecompilationEnabled()) {
     return;
   }

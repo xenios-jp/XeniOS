@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include "xenia/base/platform.h"
+#include "xenia/cpu/cpu_activity.h"
 #if XE_ARCH_AMD64
 #include "xenia/cpu/backend/x64/x64_code_cache.h"
 #elif XE_ARCH_ARM64
@@ -1420,3 +1421,134 @@ TEST_CASE("STACKPOINT_DESCRIBES_ITS_OWN_FRAME", "[backend]") {
 
   memory->SystemHeapFree(stack_address);
 }
+
+#if XE_PLATFORM_APPLE
+namespace xe::cpu::activity {
+TEST_CASE("CPU sampling keeps only complete intervals", "[cpu][metrics]") {
+  Begin();
+  int thread = 0, other = 0;
+  Request();
+  const auto pending = gate.load();
+  Swap(0, &thread, pending);
+  auto token = gate.load();
+  REQUIRE(Recording() != nullptr);
+  ++Recording()->refills;
+  SECTION("a different submitting guest cancels the window") {
+    Swap(0, &other, token);
+  }
+  SECTION("migration cancels the window") { Swap(1, &thread, token); }
+  SECTION("an old measurement cannot close a newer request") {
+    Request();
+    auto next = gate.load();
+    Finish(token);
+    CHECK(gate.load() == next);
+  }
+  SECTION("the clock budget rejects an incomplete swap") {
+    reads = kMaxReads;
+    Swap(0, &thread, token);
+    CHECK(Snapshot().limited == 1);
+  }
+  SECTION("expensive frames can report one complete interval") {
+    reads = kMaxReads - 2;
+    Swap(0, &thread, token);
+    CHECK(Snapshot().completed == 1);
+    CHECK(Snapshot().swaps == 1);
+    CHECK(Snapshot().refills == 1);
+  }
+  SECTION("other guest work does not enter the count") {
+    Switch<false>(&thread);
+    Switch<true>(&other);
+    CHECK(Recording() == nullptr);
+    Switch<true>(&thread);
+    CHECK(Recording() != nullptr);
+    for (unsigned i = 0; i < kIntervals; ++i) {
+      Swap(0, &thread, token);
+    }
+    CHECK(Snapshot().swaps == kIntervals);
+    CHECK(Snapshot().refills == 1);
+  }
+  Stop();
+  CHECK(Recording() == nullptr);
+  CHECK(!gate.load());
+  CHECK(!session.load());
+  CHECK(!BeginCompile());
+  CHECK(Snapshot().completed + Snapshot().limited <= Snapshot().requests);
+}
+
+TEST_CASE("CPU metrics isolate fibers and limit kernel clocks",
+          "[cpu][metrics]") {
+  Begin();
+  int guest = 0, other = 0;
+  Request();
+  Swap(0, &guest, gate.load());
+  const auto token = gate.load();
+  ObserveWorkers(token, 0b101101);
+  ObserveWorkers(token, 0b010001);
+  ObserveWorkers(token - 256, 63);
+  {
+    Service outer;
+    Service nested;
+    Switch<false>(&guest);
+    Switch<true>(&other);
+    Service unrelated;
+    Switch<true>(&guest);
+  }
+  CHECK(Recording()->timed_calls == 1);
+  CHECK(Recording()->kernel_calls == 1);
+  for (int i = 0; i < 30; ++i) {
+    Service call;
+  }
+  CHECK(Recording()->kernel_calls == 31);
+  CHECK(Recording()->timed_calls == 16);
+  Recording()->decode[3] = 23;
+  Recording()->slow[2] = 5;
+  for (unsigned i = 0; i < kIntervals; ++i) {
+    Swap(0, &guest, token);
+  }
+  auto sample = Snapshot();
+  CHECK(sample.ticks == 2);
+  CHECK(sample.running[0] == 2);
+  CHECK(sample.running[1] == 0);
+  CHECK(sample.running[5] == 1);
+  CHECK(sample.kernel_ns <= sample.cpu_ns);
+  CHECK(sample.decode[3] == 23);
+  CHECK(sample.slow[2] == 5);
+  Request();
+  Swap(0, &guest, gate.load());
+  ObserveWorkers(gate.load(), 63);
+  Swap(1, &guest, gate.load());
+  CHECK(Snapshot().ticks == 2);
+  Stop();
+  Begin();
+  CHECK(Snapshot().kernel_calls == 0);
+  CHECK(Snapshot().ticks == 0);
+  Stop();
+}
+
+TEST_CASE("JIT activity separates first use and cache growth",
+          "[cpu][metrics]") {
+  Begin();
+  {
+    PrecompileScope scope;
+    EndCompile(BeginCompile());
+  }
+  jit.used = 8192;
+  FirstSwap();
+  jit.used += 32;
+  FirstSwap();
+  EndCompile(BeginCompile());
+  CHECK(jit.before.functions.load() == 1);
+  CHECK(jit.before.precompiled.load() == 1);
+  CHECK(jit.after.functions.load() == 1);
+  CHECK(jit.after.precompiled.load() == 0);
+  CHECK(jit.first_swap_used.load() == 8192);
+  Stop();
+  Begin();
+  CHECK(!jit.before.functions.load());
+  CHECK(!jit.after.functions.load());
+  CHECK(!jit.first_swap_used.load());
+  CHECK(!Snapshot().requests);
+  Stop();
+}
+}  // namespace xe::cpu::activity
+#endif

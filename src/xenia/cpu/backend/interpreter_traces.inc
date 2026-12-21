@@ -1219,6 +1219,11 @@ __attribute__((noinline)) uint64_t record(Context* c, DispatchCache* cache,
                                           uint32_t head, uint32_t ra,
                                           uint32_t origin) {
   auto plan = std::unique_ptr<TracePlan>(new TracePlan);
+#if XE_PLATFORM_APPLE
+  if (auto* sample = activity::Recording()) {
+    ++sample->traces;
+  }
+#endif
   auto& t = *plan;
   t.gi[0] = t.gi[1] = t.fi[0] = t.fi[1] = none;
   t.head = head;
@@ -1266,6 +1271,11 @@ __attribute__((noinline)) uint64_t record(Context* c, DispatchCache* cache,
       // Even if the transfer builder has not yet installed its handler,
       // leave an unrolled copy intact. Resume before the current word.
       if (++lines == 4) {
+#if XE_PLATFORM_APPLE
+        if (auto* s = activity::Recording()) {
+          ++s->trace_copy;
+        }
+#endif
         return result;
       }
     } else {
@@ -1275,6 +1285,11 @@ __attribute__((noinline)) uint64_t record(Context* c, DispatchCache* cache,
     bool branch = false;
     const Step* table = decode(temp, branch);
     if (!table) {
+#if XE_PLATFORM_APPLE
+      if (auto* s = activity::Recording()) {
+        ++s->trace_decode;
+      }
+#endif
       break;
     }
     Node pair[2] = {temp, {stop, &t, pc + 4, 0, 0, none, none, none, none}};
@@ -1284,6 +1299,11 @@ __attribute__((noinline)) uint64_t record(Context* c, DispatchCache* cache,
     normalize(pair[0]);
     result = table[0](c, cache, pair, ra, {0, 0}, {0, 0}, cache->mapping());
     if (!(result & resume)) {
+#if XE_PLATFORM_APPLE
+      if (auto* s = activity::Recording()) {
+        ++s->trace_exit;
+      }
+#endif
       break;
     }
     if (leader) {
@@ -1325,6 +1345,11 @@ __attribute__((noinline)) uint64_t record(Context* c, DispatchCache* cache,
     auto& prior = cache->traces[owner];
     // Do not displace the new owner on the next access to an alias.
     prior = std::move(plan);
+#if XE_PLATFORM_APPLE
+    if (auto* sample = activity::Recording()) {
+      ++sample->trace_installs;
+    }
+#endif
   }
   return result;
 }
@@ -1357,6 +1382,11 @@ XE_INTERP_TAIL uint32_t begin(Context* c, DispatchCache* cache, uint32_t head,
         continue;
       }
       entry = {run, word, idx};
+#if XE_PLATFORM_APPLE
+      if (auto* sample = activity::Recording()) {
+        ++sample->trace_reuses;
+      }
+#endif
       [[clang::musttail]] return run(c, cache, head, word, ra, bias);
     }
   }

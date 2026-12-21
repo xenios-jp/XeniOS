@@ -8,6 +8,7 @@
  */
 
 #include "xenia/kernel/guest_scheduler.h"
+#include "xenia/cpu/cpu_activity.h"
 
 #include <algorithm>
 #include <string>
@@ -57,6 +58,11 @@ namespace kernel {
 // Logical CPU index of the host thread currently executing, or -1 on any
 // non-dispatch thread. Set by each CPU's RunLoop.
 static thread_local int t_current_cpu = -1;
+#if XE_PLATFORM_APPLE
+void SampleGuestSwap(uint64_t token) {
+  cpu::activity::Swap(t_current_cpu, XThread::GetCurrentThread(), token);
+}
+#endif
 
 // Set while a shared I/O worker is inside a queued call, so code reached from
 // it can tell it is not on a guest thread.
@@ -857,6 +863,11 @@ void GuestScheduler::LinkHeadLocked(XThread*& head, XThread*& tail,
 }
 
 void GuestScheduler::LinkReadyLocked(Cpu& cpu, XThread* thread, bool at_head) {
+#if XE_PLATFORM_APPLE
+  if (uint64_t ready = xe::cpu::activity::Ready(thread)) {
+    xe::cpu::activity::ready_at.store(ready, std::memory_order_relaxed);
+  }
+#endif
   auto& links = thread->scheduler_links();
   int prio = ClampPriority(thread->priority());
   links.queued_prio = prio;
@@ -1095,7 +1106,20 @@ void GuestScheduler::SwitchTo(XThread* next) {
   // misattributes but still records.
   void* fiber_log = links.profiler_log;
   void* dispatch_log = fiber_log ? Profiler::SwapThreadLog(fiber_log) : nullptr;
+#if XE_PLATFORM_APPLE
+  if (xe::cpu::activity::target.load(std::memory_order_relaxed) == next)
+      [[unlikely]] {
+    xe::cpu::activity::Switch<true>(next, xe::cpu::activity::ready_at.exchange(
+                                              0, std::memory_order_relaxed));
+  }
+#endif
   next->dispatch_fiber()->SwitchTo();
+#if XE_PLATFORM_APPLE
+  if (xe::cpu::activity::target.load(std::memory_order_relaxed) == next)
+      [[unlikely]] {
+    xe::cpu::activity::Switch<false>(next);
+  }
+#endif
   if (fiber_log) {
     Profiler::SwapThreadLog(dispatch_log);
   }
@@ -1711,6 +1735,9 @@ bool GuestScheduler::BlockCurrentThread(uint64_t deadline_ms,
     }
     // Park self (running, in no list) on this CPU's blocked list.
     links.blocked = true;
+#if XE_PLATFORM_APPLE
+    xe::cpu::activity::Block(self);
+#endif
     links.preempted = false;
     links.repoll_preempt = false;
     links.unyielded_quanta = 0;
@@ -2468,6 +2495,18 @@ void GuestScheduler::WatchdogLoop() {
 
     uint64_t now = Clock::host_tick_count_raw();
     std::lock_guard<std::mutex> lock(lock_);
+#if XE_PLATFORM_APPLE
+    if (auto token = cpu::activity::gate.load(std::memory_order_relaxed)) {
+      static_assert(kMaxCpus == 6);
+      unsigned mask = 0;
+      for (int i = 0; i < kMaxCpus; ++i) {
+        if (cpus_[i].current_thread) {
+          mask |= 1u << i;
+        }
+      }
+      cpu::activity::ObserveWorkers(token, mask);
+    }
+#endif
     for (int i = 0; i < kMaxCpus; ++i) {
       XThread* running = cpus_[i].current_thread;
       if (running && now >= cpus_[i].quantum_deadline_tick) {

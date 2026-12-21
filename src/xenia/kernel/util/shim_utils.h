@@ -19,6 +19,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/string_buffer.h"
+#include "xenia/cpu/cpu_activity.h"
 #include "xenia/cpu/export_resolver.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/kernel/invocation_capture.h"
@@ -563,6 +564,9 @@ struct ExportRegistrerHelper {
         new cpu::Export(ORDINAL, xe::cpu::Export::Type::kFunction, name, TAGS);
     struct X {
       static void Trampoline(PPCContext* ppc_context) {
+#if XE_PLATFORM_APPLE
+        cpu::activity::Service service;
+#endif
         const bool captured = XE_UNLIKELY(
             capturing_context.load(std::memory_order_relaxed) == ppc_context);
         if (captured) {

@@ -8,6 +8,7 @@
  */
 
 #import "xenia/ui/ios/shared/ios_session_stats.h"
+#include "xenia/cpu/cpu_activity.h"
 #include "xenia/ui/ios/shared/ios_session_cpu.h"
 
 #import "xenia/ui/ios/shared/ios_fault_record.h"
@@ -393,8 +394,8 @@ void CloseWindowLocked(uint64_t window_ticks, NSProcessInfoThermalState thermal)
   window.gpu_busy = Thousandths(gpu_busy);
   window.cpu = Thousandths(1 - std::min(1.0, double(window_gpu_wait) / window_active));
   window.guest_wait = Thousandths(std::min(1.0, double(window_guest_wait) / window_ticks));
-  window.gpu_ms10 = static_cast<uint16_t>(
-      std::min(window_gpu_busy_ns / 1e5 / window_frames, 65535.0));
+  window.gpu_ms10 =
+      static_cast<uint16_t>(std::min(window_gpu_busy_ns / 1e5 / window_frames, 65535.0));
   window.compiles = static_cast<uint16_t>(std::min<uint64_t>(window_compiles, UINT16_MAX));
   window.thermal = static_cast<uint8_t>(thermal);
   window.storage_loading = activity.storage_loading.load(std::memory_order_relaxed);
@@ -433,9 +434,9 @@ void AddWindowsLocked(NSMutableDictionary* record) {
   for (size_t i = 0; i < g_window_count; ++i) {
     held_one_blank += g_windows[i].median_ms < blank_ms * kMissedTargetRatio;
   }
-  const double target_ms =
-      g_window_count && held_one_blank >= g_window_count * kHeldTargetShare ? blank_ms
-                                                                              : blank_ms * 2;
+  const double target_ms = g_window_count && held_one_blank >= g_window_count * kHeldTargetShare
+                               ? blank_ms
+                               : blank_ms * 2;
   const double missed_ms = target_ms * kMissedTargetRatio;
   const uint32_t baseline = BaselineGpuMs10Locked();
   uint32_t missed = 0, gpu = 0, cpu = 0, mixed = 0, serialized = 0, stutter = 0, throttled = 0;
@@ -492,6 +493,88 @@ NSString* UTCDay(time_t time) {
   return @(day);
 }
 
+// Build the record on the session stats queue, never on a guest thread.
+// A completed window covers one to three consecutive swap intervals.
+constexpr unsigned kFirstCPUIntervalSeconds = 30;
+constexpr unsigned kCPUIntervalSeconds = 300;
+double g_next_cpu_sample_seconds = 0;
+
+NSDictionary* RecordCPUActivity() {
+  namespace m = xe::cpu::activity;
+  const auto backend = xe::ui::ios_session_cpu.load(std::memory_order_acquire);
+  if (backend == xe::ui::IOSSessionCPU::kUnknown) {
+    return nil;
+  }
+  const m::Totals t = m::Snapshot();
+  NSMutableDictionary* record = [NSMutableDictionary dictionary];
+  record[@"version"] = @2;
+  record[@"requests"] = @(t.requests);
+  record[@"completed"] = @(t.completed);
+  record[@"limited"] = @(t.limited);
+  if (t.completed) {
+    record[@"swaps"] = @(t.swaps);
+    record[@"wallUs"] = @(t.wall_ns / 1000);
+    record[@"cpuUs"] = @(t.cpu_ns / 1000);
+    record[@"readyUs"] = @(t.ready_ns / 1000);
+    record[@"blockedUs"] = @(t.blocked_ns / 1000);
+    record[@"resumes"] = @(t.resumes);
+    record[@"wakes"] = @(t.wakes);
+    record[@"workerTicks"] = @(t.ticks);
+    record[@"kernelCalls"] = @(t.kernel_calls);
+    record[@"kernelTimed"] = @(t.timed_calls);
+    record[@"kernelUs"] = @(t.kernel_ns / 1000);
+    record[@"busy0"] = @(t.running[0]);
+    record[@"busy1"] = @(t.running[1]);
+    record[@"busy2"] = @(t.running[2]);
+    record[@"busy3"] = @(t.running[3]);
+    record[@"busy4"] = @(t.running[4]);
+    record[@"busy5"] = @(t.running[5]);
+    if (backend == xe::ui::IOSSessionCPU::kInterpreter) {
+      record[@"refills"] = @(t.refills);
+      record[@"specialized"] = @(t.specialized);
+      record[@"traceDecodeStops"] = @(t.trace_decode);
+      record[@"traceExecutionStops"] = @(t.trace_exit);
+      record[@"traceCopyStops"] = @(t.trace_copy);
+      record[@"decodeBranch"] = @(t.decode[0]);
+      record[@"decodeControl"] = @(t.decode[1]);
+      record[@"decodeMemory"] = @(t.decode[2]);
+      record[@"decodeInteger"] = @(t.decode[3]);
+      record[@"decodeFloat"] = @(t.decode[4]);
+      record[@"decodeVector"] = @(t.decode[5]);
+      record[@"decodeOther"] = @(t.decode[6]);
+      record[@"slowBranch"] = @(t.slow[0]);
+      record[@"slowControl"] = @(t.slow[1]);
+      record[@"slowMemory"] = @(t.slow[2]);
+      record[@"slowInteger"] = @(t.slow[3]);
+      record[@"slowFloat"] = @(t.slow[4]);
+      record[@"slowVector"] = @(t.slow[5]);
+      record[@"slowOther"] = @(t.slow[6]);
+      record[@"replacements"] = @(t.replacements);
+      record[@"traceAttempts"] = @(t.traces);
+      record[@"traceInstalls"] = @(t.trace_installs);
+      record[@"traceReuses"] = @(t.trace_reuses);
+      record[@"loopAttempts"] = @(t.loops);
+      record[@"loopInstalls"] = @(t.loop_installs);
+    }
+  }
+  if (backend == xe::ui::IOSSessionCPU::kJit) {
+    const auto& j = m::jit;
+    record[@"earlyPrecompiled"] = @(j.before.precompiled.load());
+    record[@"latePrecompiled"] = @(j.after.precompiled.load());
+    record[@"earlyCompiles"] = @(j.before.functions.load());
+    record[@"lateCompiles"] = @(j.after.functions.load());
+    record[@"earlyCompileUs"] = @(j.before.ns.load() / 1000);
+    record[@"lateCompileUs"] = @(j.after.ns.load() / 1000);
+    record[@"cacheKiB"] = @(j.used.load() >> 10);
+    record[@"capacityKiB"] = @(j.capacity.load() >> 10);
+    record[@"firstSwapKiB"] = @(j.first_swap_used.load() >> 10);
+    record[@"sweeps"] = @(j.sweeps.load());
+    record[@"invalidated"] = @(j.invalidated.load());
+    record[@"retries"] = @(j.retries.load());
+  }
+  return record;
+}
+
 NSMutableDictionary* RecordLocked(NSString* end) {
   GpuFailureSummary failure;
   {
@@ -511,9 +594,11 @@ NSMutableDictionary* RecordLocked(NSString* end) {
     record[@"titleId"] = [NSString stringWithFormat:@"%08X", title_id];
   }
   record[@"cpuBackend"] = @(xe::ui::CurrentSessionCPUName());
+  if (NSDictionary* cpu = RecordCPUActivity()) {
+    record[@"cpuActivity"] = cpu;
+  }
   record[@"durationS"] = @(lround(TicksToSeconds(mach_absolute_time() - g_begin_ticks)));
-  record[@"activeS"] =
-      @(lround(TicksToSeconds(g_active_ticks.load(std::memory_order_relaxed))));
+  record[@"activeS"] = @(lround(TicksToSeconds(g_active_ticks.load(std::memory_order_relaxed))));
   record[@"frames"] = @(g_frames.load(std::memory_order_relaxed));
   if (const uint64_t first_frame = g_first_frame_ticks.load(std::memory_order_relaxed)) {
     record[@"firstFrameMs"] = @(llround(TicksToSeconds(first_frame) * 1000));
@@ -543,9 +628,8 @@ NSMutableDictionary* RecordLocked(NSString* end) {
   if (const uint32_t failures = g_backend_failures.load(std::memory_order_relaxed)) {
     record[@"backendFailures"] = @(failures);
   }
-  record[@"gpuErrors"] =
-      @(xe::gpu::metal::command_buffer_failures.load(std::memory_order_relaxed) -
-        g_begin_command_buffer_failures);
+  record[@"gpuErrors"] = @(xe::gpu::metal::command_buffer_failures.load(std::memory_order_relaxed) -
+                           g_begin_command_buffer_failures);
   if (failure.observed) {
     record[@"gpuFailure"] = @{
       @"observed" : @(failure.observed),
@@ -669,6 +753,11 @@ void SampleLocked(bool checkpoint) {
   }
   last_thermal = thermal;
   CloseWindowLocked(now - previous_sample_ticks, thermal);
+  const double active = TicksToSeconds(g_active_ticks.load(std::memory_order_relaxed));
+  if (checkpoint && active >= g_next_cpu_sample_seconds) {
+    g_next_cpu_sample_seconds = active + kCPUIntervalSeconds;
+    xe::cpu::activity::Request();
+  }
   if (info.lowPowerModeEnabled) {
     g_low_power_seconds += seconds;
   }
@@ -790,10 +879,9 @@ void xe_ios_session_stats_begin(void) {
     dispatch_resume(g_timer);
     // The system-wide pressure levels behind UIKit's memory warnings. A game
     // near its own limit on a calm system is covered by the 64 MB rule.
-    g_memory_source =
-        dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
-                               DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
-                               Queue());
+    g_memory_source = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
+        DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, Queue());
     dispatch_source_set_event_handler(g_memory_source, ^{
       ++g_memory_warnings;
       xe_ios_fault_record_note_event(XeIOSEventMemoryWarning);
@@ -809,6 +897,8 @@ void xe_ios_session_stats_begin(void) {
       g_gpu_failures = {};
       g_gpu_failures.start = g_begin_ticks;
     }
+    g_next_cpu_sample_seconds = kFirstCPUIntervalSeconds;
+    xe::cpu::activity::Begin();
     g_running.store(true, std::memory_order_release);
     xe::gpu::metal::gpu_failure_observer.store(NoteGpuFailure, std::memory_order_release);
     WriteCheckpointLocked();
@@ -827,6 +917,7 @@ NSDictionary* xe_ios_session_stats_end(void) {
     }
     xe::gpu::metal::gpu_failure_observer.store(nullptr, std::memory_order_release);
     g_running.store(false, std::memory_order_relaxed);
+    xe::cpu::activity::Stop();
     StopSourcesLocked();
     SampleLocked(false);
     record = [RecordLocked(@"normal") retain];
@@ -840,15 +931,14 @@ void xe_ios_session_stats_discard(void) {
     if (g_running.load(std::memory_order_relaxed)) {
       xe::gpu::metal::gpu_failure_observer.store(nullptr, std::memory_order_release);
       g_running.store(false, std::memory_order_relaxed);
+      xe::cpu::activity::Stop();
       StopSourcesLocked();
     }
     [[NSFileManager defaultManager] removeItemAtPath:CheckpointPath() error:nil];
   });
 }
 
-BOOL xe_ios_session_stats_running(void) {
-  return g_running.load(std::memory_order_relaxed);
-}
+BOOL xe_ios_session_stats_running(void) { return g_running.load(std::memory_order_relaxed); }
 
 void xe_ios_session_stats_note_halted_faults(uint32_t count) {
   if (g_running.load(std::memory_order_relaxed)) {
@@ -888,8 +978,8 @@ void xe_ios_session_stats_note_guest_frame(void) {
     ++bucket;
   }
   g_counts[bucket].fetch_add(1, std::memory_order_relaxed);
-  g_window_counts[std::min<uint64_t>(interval / g_ticks_per_ms, kWindowBucketCount - 1)]
-      .fetch_add(1, std::memory_order_relaxed);
+  g_window_counts[std::min<uint64_t>(interval / g_ticks_per_ms, kWindowBucketCount - 1)].fetch_add(
+      1, std::memory_order_relaxed);
   g_frames.fetch_add(1, std::memory_order_relaxed);
   g_active_ticks.fetch_add(interval, std::memory_order_relaxed);
   if (interval > g_long_ticks) {
