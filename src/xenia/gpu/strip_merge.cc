@@ -19,6 +19,7 @@
 #include "xenia/base/memory.h"
 #include "xenia/base/xxhash.h"
 #include "xenia/gpu/draw_util.h"
+#include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/shader.h"
 #include "xenia/gpu/texture_info.h"
@@ -91,6 +92,11 @@ PacketPolicy GetPacketPolicy(uint32_t opcode) {
     case xenos::PM4_DRAW_INDX_2:
       return PacketPolicy::kRecord;
     case xenos::PM4_VIZ_QUERY:
+      // With visibility tests disabled this only sets the event initiator.
+      // Still compare the packet across strips. Keep rejecting conditional
+      // draws and queries that actually count samples.
+      return cvars::occlusion_query_viz ? PacketPolicy::kViolation
+                                        : PacketPolicy::kRecord;
     case xenos::PM4_EVENT_WRITE_ZPD:
     case xenos::PM4_DRAW_INDX_BIN:
     case xenos::PM4_DRAW_INDX_2_BIN:
