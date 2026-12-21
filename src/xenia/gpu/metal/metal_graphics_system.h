@@ -10,6 +10,7 @@
 #ifndef XENIA_GPU_METAL_GRAPHICS_SYSTEM_H
 #define XENIA_GPU_METAL_GRAPHICS_SYSTEM_H
 
+#include <atomic>
 #include <memory>
 
 #include "xenia/gpu/command_processor.h"
@@ -24,6 +25,15 @@ class MetalGraphicsSystem : public GraphicsSystem {
   ~MetalGraphicsSystem();
 
   static bool IsAvailable();
+
+  // Completion callbacks cannot tear down their own queue. Let the title
+  // owner handle loss of Metal access on its normal stop path.
+  void NotifyAccessRevoked() {
+    access_revoked_.store(true, std::memory_order_relaxed);
+  }
+  bool access_revoked() const {
+    return access_revoked_.load(std::memory_order_relaxed);
+  }
 
   // Commits the open command buffer and blocks until every submitted command
   // buffer has completed. Call only on |command_processor|'s worker thread
@@ -46,6 +56,9 @@ class MetalGraphicsSystem : public GraphicsSystem {
 
  protected:
   std::unique_ptr<CommandProcessor> CreateCommandProcessor() override;
+
+ private:
+  std::atomic<bool> access_revoked_{false};
 };
 
 }  // namespace metal

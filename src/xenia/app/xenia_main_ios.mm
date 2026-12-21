@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -24,7 +25,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <chrono>
 #include <set>
 #include <sstream>
 #include <string>
@@ -39,9 +39,9 @@
 #include "rapidjson/stringbuffer.h"
 #include "rapidjson/writer.h"
 
+#include "xenia/app/copy_patch_store.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
-#include "xenia/app/copy_patch_store.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
 #include "xenia/base/threading.h"
@@ -70,13 +70,13 @@
 #include "xenia/ui/ios/shared/ios_diagnostics.h"
 #include "xenia/ui/ios/shared/ios_diagnostics_outbox.h"
 #include "xenia/ui/ios/shared/ios_host_capabilities.h"
-#include "xenia/ui/ios/shared/ios_session_cpu.h"
 #include "xenia/ui/ios/shared/ios_idle_timer.h"
 #include "xenia/ui/ios/shared/ios_live_social_bridge.h"
 #include "xenia/ui/ios/shared/ios_microphone.h"
 #include "xenia/ui/ios/shared/ios_online_features.h"
 #include "xenia/ui/ios/shared/ios_party_voice.h"
 #include "xenia/ui/ios/shared/ios_profile_data.h"
+#include "xenia/ui/ios/shared/ios_session_cpu.h"
 #include "xenia/ui/ios/shared/ios_session_stats.h"
 #include "xenia/ui/ios/shared/ios_system_utils.h"
 #include "xenia/ui/ios/shared/ios_theme_controls.h"
@@ -168,7 +168,6 @@ std::string DisplayNameForPatchFile(const patcher::PatchSourceFile& bundled) {
   return patcher::PatchDisplayName(bundled);
 }
 
-
 // The patch checks of the library's copies (app::CopyPatchStore): one store, kept with the
 // caches; a page that opens checks its copy at once, and after a scan every copy is checked one at
 // a time at low priority, paused while a game runs, a scan reads the library or the app is in the
@@ -206,7 +205,9 @@ struct IOSCopyPatchChecks {
     // The version, never the path.
     XELOGI("Patch check: {:08X} {:016X} {} in {} ms ({})", check.title_id, check.module_hash,
            app::CopyCheckFailureName(check.failure), ms,
-           !ran ? "kept" : (changed && *changed) ? "checked, changed" : "checked");
+           !ran                    ? "kept"
+           : (changed && *changed) ? "checked, changed"
+                                   : "checked");
     return check;
   }
 };
@@ -292,9 +293,10 @@ void SavePatchStates(const std::filesystem::path& storage_root,
     }];
   }
   if (unavailable.count) {
-    xe_ios_diagnostics_enqueue(@"patches", @{
-      @"patches" : unavailable, @"cpuBackend" : @(ui::CurrentSessionCPUName())
-    });
+    xe_ios_diagnostics_enqueue(
+        @"patches",
+        @{@"patches" : unavailable,
+          @"cpuBackend" : @(ui::CurrentSessionCPUName())});
   }
 }
 
@@ -522,19 +524,17 @@ class HardwareKeyboardInputDriver final : public hid::InputDriver {
   }
   X_RESULT GetCapabilities(uint32_t slot, uint32_t flags,
                            hid::X_INPUT_CAPABILITIES* caps) override {
-    return present_ ? keyboard_->GetCapabilities(slot, flags, caps)
-                                           : X_ERROR_DEVICE_NOT_CONNECTED;
+    return present_ ? keyboard_->GetCapabilities(slot, flags, caps) : X_ERROR_DEVICE_NOT_CONNECTED;
   }
   X_RESULT GetState(uint32_t slot, hid::X_INPUT_STATE* state) override {
-    return present_ ? keyboard_->GetState(slot, state)
-                                           : X_ERROR_DEVICE_NOT_CONNECTED;
+    return present_ ? keyboard_->GetState(slot, state) : X_ERROR_DEVICE_NOT_CONNECTED;
   }
   X_RESULT SetState(uint32_t slot, hid::X_INPUT_VIBRATION* vibration) override {
     return keyboard_->SetState(slot, vibration);
   }
   X_RESULT GetKeystroke(uint32_t slot, uint32_t flags, hid::X_INPUT_KEYSTROKE* keystroke) override {
     return present_ ? keyboard_->GetKeystroke(slot, flags, keystroke)
-                                           : X_ERROR_DEVICE_NOT_CONNECTED;
+                    : X_ERROR_DEVICE_NOT_CONNECTED;
   }
   // Passthrough makes the driver a keyboard, which xam counts as connected in every slot.
   hid::InputType GetInputType() const override {
@@ -816,12 +816,12 @@ class EmulatorAppIOS final : public xe::ui::WindowedApp {
   id thermal_observer_ = nil;
   dispatch_queue_t pause_queue_ = nullptr;
   std::mutex pause_state_mutex_;
-  bool pause_game_running_ = false;                     // pause_state_mutex_
-  std::shared_ptr<GpuPauseHold> gpu_pause_hold_;       // pause_state_mutex_
-  bool pause_applied_ = false;                         // pause_queue_ only
-  std::atomic<bool> pause_applied_visible_{false};     // mirrors pause_applied_
-  uint64_t live_settings_generation_ = 0;              // main thread only
-  std::thread pause_stress_thread_;                    // XENIA_PAUSE_STRESS_MS, debug
+  bool pause_game_running_ = false;                 // pause_state_mutex_
+  std::shared_ptr<GpuPauseHold> gpu_pause_hold_;    // pause_state_mutex_
+  bool pause_applied_ = false;                      // pause_queue_ only
+  std::atomic<bool> pause_applied_visible_{false};  // mirrors pause_applied_
+  uint64_t live_settings_generation_ = 0;           // main thread only
+  std::thread pause_stress_thread_;                 // XENIA_PAUSE_STRESS_MS, debug
   std::atomic<bool> pause_stress_stop_{false};
 
   // Stop watchdog (S17). The state outlives the app object for a delayed block.
@@ -1109,64 +1109,64 @@ bool EmulatorAppIOS::OnInitialize() {
   // 2. We queue the resolved target and preserve launch metadata in cvars.
   // 3. XamLoaderLaunchTitle then terminates the current title.
   // 4. Emulator thread exit triggers StartQueuedLaunchIfIdle().
-  emulator_->set_on_launch_new_title([this](const std::string& host_path,
-                                            const std::string& launch_module, uint32_t launch_flags,
-                                            const std::string& launch_data_hex,
-                                            const std::string& xbox_disc,
-                                            const std::string& package) {
-    if (shutting_down_.load(std::memory_order_acquire)) {
-      XELOGW("iOS: Ignoring title relaunch request while shutting down");
-      return;
-    }
+  emulator_->set_on_launch_new_title(
+      [this](const std::string& host_path, const std::string& launch_module, uint32_t launch_flags,
+             const std::string& launch_data_hex, const std::string& xbox_disc,
+             const std::string& package) {
+        if (shutting_down_.load(std::memory_order_acquire)) {
+          XELOGW("iOS: Ignoring title relaunch request while shutting down");
+          return;
+        }
 
-    std::filesystem::path relaunch_target;
-    if (!host_path.empty()) {
-      relaunch_target = std::filesystem::path(host_path);
-    }
-    if (!launch_module.empty()) {
-      std::filesystem::path launch_module_path(launch_module);
-      const std::string relaunch_extension = relaunch_target.extension().string();
-      const bool relaunch_target_is_xex = xe_strcasecmp(relaunch_extension.c_str(), ".xex") == 0;
-      std::error_code relaunch_target_error;
-      const bool relaunch_target_is_directory =
-          std::filesystem::is_directory(relaunch_target, relaunch_target_error);
-      if (relaunch_target.empty()) {
-        relaunch_target = launch_module_path;
-      } else if (relaunch_target_is_xex) {
-        relaunch_target = relaunch_target.parent_path() / launch_module_path;
-      } else if (relaunch_target_is_directory) {
-        relaunch_target = relaunch_target / launch_module_path;
-      }
-      // Otherwise the target is a container (a GoD or STFS package, .iso or
-      // .zar) with the module inside it: launch the container, and its launch
-      // finds the module from cvars::launch_module, set below.
-    }
-    relaunch_target = relaunch_target.lexically_normal();
-    if (relaunch_target.empty()) {
-      XELOGW("iOS: Ignoring title relaunch request with empty target "
-             "(host_path='{}', launch_module='{}')",
-             xe::strip_pii(host_path), xe::strip_pii(launch_module));
-      return;
-    }
+        std::filesystem::path relaunch_target;
+        if (!host_path.empty()) {
+          relaunch_target = std::filesystem::path(host_path);
+        }
+        if (!launch_module.empty()) {
+          std::filesystem::path launch_module_path(launch_module);
+          const std::string relaunch_extension = relaunch_target.extension().string();
+          const bool relaunch_target_is_xex =
+              xe_strcasecmp(relaunch_extension.c_str(), ".xex") == 0;
+          std::error_code relaunch_target_error;
+          const bool relaunch_target_is_directory =
+              std::filesystem::is_directory(relaunch_target, relaunch_target_error);
+          if (relaunch_target.empty()) {
+            relaunch_target = launch_module_path;
+          } else if (relaunch_target_is_xex) {
+            relaunch_target = relaunch_target.parent_path() / launch_module_path;
+          } else if (relaunch_target_is_directory) {
+            relaunch_target = relaunch_target / launch_module_path;
+          }
+          // Otherwise the target is a container (a GoD or STFS package, .iso or
+          // .zar) with the module inside it: launch the container, and its launch
+          // finds the module from cvars::launch_module, set below.
+        }
+        relaunch_target = relaunch_target.lexically_normal();
+        if (relaunch_target.empty()) {
+          XELOGW("iOS: Ignoring title relaunch request with empty target "
+                 "(host_path='{}', launch_module='{}')",
+                 xe::strip_pii(host_path), xe::strip_pii(launch_module));
+          return;
+        }
 
-    {
-      std::lock_guard<std::mutex> lock(launch_mutex_);
-      queued_launch_path_ = relaunch_target;
-      queued_launch_extras_ = {package, xbox_disc.empty() ? std::filesystem::path()
-                                                          : std::filesystem::path(xbox_disc)};
-    }
+        {
+          std::lock_guard<std::mutex> lock(launch_mutex_);
+          queued_launch_path_ = relaunch_target;
+          queued_launch_extras_ = {package, xbox_disc.empty() ? std::filesystem::path()
+                                                              : std::filesystem::path(xbox_disc)};
+        }
 
-    cvars::launch_module = launch_module;
-    cvars::launch_flags = launch_flags;
-    cvars::launch_data = launch_data_hex;
+        cvars::launch_module = launch_module;
+        cvars::launch_flags = launch_flags;
+        cvars::launch_data = launch_data_hex;
 
-    RequestGameStop("Title relaunch");
+        RequestGameStop("Title relaunch");
 
-    XELOGI("iOS: Queued title relaunch target='{}' module='{}' flags={} "
-           "data_len={} package='{}' xbox_disc={}",
-           xe::strip_pii(xe::path_to_utf8(relaunch_target)), xe::strip_pii(launch_module),
-           launch_flags, launch_data_hex.size(), package, !xbox_disc.empty());
-  });
+        XELOGI("iOS: Queued title relaunch target='{}' module='{}' flags={} "
+               "data_len={} package='{}' xbox_disc={}",
+               xe::strip_pii(xe::path_to_utf8(relaunch_target)), xe::strip_pii(launch_module),
+               launch_flags, launch_data_hex.size(), package, !xbox_disc.empty());
+      });
 
   emulator_->on_launch.AddListener([](uint32_t title_id, const std::string_view title_name) {
     if (title_id == 0 || title_name.empty()) {
@@ -1724,11 +1724,11 @@ bool EmulatorAppIOS::OnInitialize() {
       summary.signed_in_slot = slot;
       summary.picture = profile_manager->GetAccountIcon(xuid);
       // Every avatar of this profile shows its picture.
-      xe_set_profile_picture(
-          [NSString stringWithUTF8String:summary.gamertag.c_str()],
-          summary.picture.empty()
-              ? nil
-              : [NSData dataWithBytes:summary.picture.data() length:summary.picture.size()]);
+      xe_set_profile_picture([NSString stringWithUTF8String:summary.gamertag.c_str()],
+                             summary.picture.empty()
+                                 ? nil
+                                 : [NSData dataWithBytes:summary.picture.data()
+                                                  length:summary.picture.size()]);
       profiles.push_back(std::move(summary));
     }
     std::sort(profiles.begin(), profiles.end(),
@@ -1852,8 +1852,7 @@ bool EmulatorAppIOS::OnInitialize() {
     };
     live_host.profiles_busy = [this]() {
       return !static_cast<ui::IOSWindowedAppContext&>(app_context()).ProfileServicesReady() ||
-             !emulator_ || !emulator_->kernel_state() ||
-             !emulator_->kernel_state()->xam_state();
+             !emulator_ || !emulator_->kernel_state() || !emulator_->kernel_state()->xam_state();
     };
     live_host.enable_online = [this](uint64_t xuid) {
       if (!emulator_ || !emulator_->kernel_state() || !emulator_->kernel_state()->xam_state()) {
@@ -2112,9 +2111,9 @@ bool EmulatorAppIOS::OnInitialize() {
         std::make_unique<app::CopyPatchStore>(xe_get_ios_caches_path() / "patch-checks.json");
     checks->folders = [this]() {
       std::lock_guard<std::mutex> lock(launch_mutex_);
-      return std::make_pair(IOSPatchesDirectory(GetStorageRootForCallbacks()),
-                            emulator_ ? emulator_->content_root() / "0000000000000000"
-                                      : std::filesystem::path());
+      return std::make_pair(
+          IOSPatchesDirectory(GetStorageRootForCallbacks()),
+          emulator_ ? emulator_->content_root() / "0000000000000000" : std::filesystem::path());
     };
     checks->game_running = [this]() { return emulator_ && emulator_->is_title_open(); };
     xe_ios_track_app_state();
@@ -2643,25 +2642,26 @@ void EmulatorAppIOS::ArmStopWatchdog() {
   auto watchdog = stop_watchdog_;
   const int64_t delay_ns =
       std::chrono::duration_cast<std::chrono::nanoseconds>(kStopWatchdogDelay).count();
-  dispatch_after(
-      dispatch_time(DISPATCH_TIME_NOW, delay_ns), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        std::lock_guard<std::mutex> lock(watchdog->mutex);
-        // |this| is valid while |alive|: OnDestroy clears it under this mutex.
-        if (!watchdog->alive || stop_epoch_.load(std::memory_order_acquire) != epoch ||
-            !game_stop_requested_.load(std::memory_order_acquire) ||
-            !emulator_thread_running_.load(std::memory_order_acquire)) {
-          return;
-        }
-        XELOGW("iOS: stopping the game has taken more than {} s", kStopWatchdogDelay.count());
-        app_context().CallInUIThread([this, watchdog, epoch]() {
-          std::lock_guard<std::mutex> lock(watchdog->mutex);
-          if (!watchdog->alive || stop_epoch_.load(std::memory_order_acquire) != epoch ||
-              !game_stop_requested_.load(std::memory_order_acquire)) {
-            return;
-          }
-          static_cast<ui::IOSWindowedAppContext&>(app_context()).NotifyGameStopStuck();
-        });
-      });
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay_ns),
+                 dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                   std::lock_guard<std::mutex> lock(watchdog->mutex);
+                   // |this| is valid while |alive|: OnDestroy clears it under this mutex.
+                   if (!watchdog->alive || stop_epoch_.load(std::memory_order_acquire) != epoch ||
+                       !game_stop_requested_.load(std::memory_order_acquire) ||
+                       !emulator_thread_running_.load(std::memory_order_acquire)) {
+                     return;
+                   }
+                   XELOGW("iOS: stopping the game has taken more than {} s",
+                          kStopWatchdogDelay.count());
+                   app_context().CallInUIThread([this, watchdog, epoch]() {
+                     std::lock_guard<std::mutex> lock(watchdog->mutex);
+                     if (!watchdog->alive || stop_epoch_.load(std::memory_order_acquire) != epoch ||
+                         !game_stop_requested_.load(std::memory_order_acquire)) {
+                       return;
+                     }
+                     static_cast<ui::IOSWindowedAppContext&>(app_context()).NotifyGameStopStuck();
+                   });
+                 });
 }
 
 bool EmulatorAppIOS::RequestGameStop(const char* reason) {
@@ -2711,8 +2711,8 @@ void EmulatorAppIOS::ClearPresenterForTitleExit() {
   }
 }
 
-void EmulatorAppIOS::StartEmulatorThread(std::filesystem::path game_path,
-                                         bool require_cpu_backend, LaunchExtras extras) {
+void EmulatorAppIOS::StartEmulatorThread(std::filesystem::path game_path, bool require_cpu_backend,
+                                         LaunchExtras extras) {
   {
     std::lock_guard<std::mutex> lock(launch_mutex_);
     pending_worker_launch_.emplace(std::move(game_path), require_cpu_backend, std::move(extras));
@@ -2780,8 +2780,8 @@ void EmulatorAppIOS::StartQueuedLaunchIfIdle() {
         postNotificationName:XeniaIOSTitleWillStartNotification
                       object:nil
                     userInfo:@{
-                      XeniaIOSTitlePathKey : [NSString
-                          stringWithUTF8String:xe::path_to_utf8(*queued_path).c_str()]
+                      XeniaIOSTitlePathKey :
+                              [NSString stringWithUTF8String:xe::path_to_utf8(*queued_path).c_str()]
                           ?: @""
                     }];
   }
@@ -2997,7 +2997,8 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
   const bool has_cpu = initialized && emulator_cpu_initialized_.load(std::memory_order_acquire);
   const bool interpreting = has_cpu && emulator_->processor()->backend()->name() == "interp";
   const bool use_interpreter =
-      require_cpu_backend && (cvars::cpu == "interp" || extras.use_interpreter.value_or(interpreting));
+      require_cpu_backend &&
+      (cvars::cpu == "interp" || extras.use_interpreter.value_or(interpreting));
   if (!initialized || (require_cpu_backend && (!has_cpu || interpreting != use_interpreter))) {
     if (initialized) {
       XELOGI("iOS: Reinitializing emulator for game mode");
@@ -3211,7 +3212,16 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
     // Hold the main thread object while waiting. Both user stop requests and
     // guest dashboard requests are serviced here, on a non-guest thread.
     auto main_thread = emulator_->kernel_state()->GetThreadByID(emulator_->main_thread_id());
+    auto* metal = g_graphics_is_metal.load(std::memory_order_acquire)
+                      ? static_cast<gpu::metal::MetalGraphicsSystem*>(emulator_->graphics_system())
+                      : nullptr;
+    bool access_revoked = false;
     while (main_thread && !game_stop_requested_.load(std::memory_order_acquire)) {
+      if (metal && metal->access_revoked()) {
+        access_revoked = true;
+        RequestGameStop("Metal access revoked");
+        break;
+      }
       const auto result =
           xe::threading::Wait(main_thread->wait_handle(), false, std::chrono::milliseconds(50));
       if (result == xe::threading::WaitResult::kSuccess ||
@@ -3223,6 +3233,10 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
     XELOGI("iOS: Game execution finished (exit wait completed)");
 
     teardown_title_session();
+    if (access_revoked) {
+      notify_game_exited(
+          "The system stopped GPU access. Quit and reopen XeniOS before trying again.");
+    }
   }
 }
 

@@ -2501,6 +2501,10 @@ void MetalCommandProcessor::LogCommandBufferFailure(
     const uint64_t code = status == MTL::CommandBufferStatusError && error
                               ? uint64_t(error->code())
                               : 255;
+    if (code == MTL::CommandBufferErrorAccessRevoked) {
+      static_cast<MetalGraphicsSystem*>(graphics_system())
+          ->NotifyAccessRevoked();
+    }
     RecordGpuFailure(
         code < 255 ? uint32_t(code) : 255, uint32_t(kind),
         command_buffer->GPUEndTime() > command_buffer->GPUStartTime());
