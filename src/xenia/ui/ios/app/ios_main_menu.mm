@@ -263,7 +263,7 @@ void XeniaBuildMainMenu(id<UIMenuBuilder> builder) {
                                 XeniaMenuLink(NSLocalizedString(@"XeniOS Website",
                                                                 @"Main menu: opens xenios.jp"),
                                               @"https://xenios.jp"),
-                                XeniaMenuLink(@"Discord", @"https://discord.gg/QwcTtNKTGf"),
+                                XeniaMenuLink(@"Discord", @"https://xenios.jp/discord"),
                                 XeniaMenuLink(@"GitHub", @"https://github.com/xenios-jp/XeniOS"),
                               ];
                             }];

@@ -16,7 +16,7 @@ improvements are intended to flow back upstream over time.
   <a href="https://xenios.jp/docs">Docs</a> ◦
   <a href="https://xenios.jp/faq">FAQ</a> ◦
   <a href="https://xenios.jp/compatibility">Compatibility</a> ◦
-  <a href="https://discord.gg/QwcTtNKTGf">Discord</a> ◦
+  <a href="https://xenios.jp/discord">Discord</a> ◦
   <a href="https://github.com/xenios-jp/XeniOS/issues">Issues</a>
 </p>
 
@@ -87,7 +87,7 @@ performance, UI polish, compatibility coverage, packaging, and tooling.
 
 Start with the
 [XeniOS issue tracker](https://github.com/xenios-jp/XeniOS/issues),
-join the [XeniOS Discord](https://discord.gg/QwcTtNKTGf), check
+join the [XeniOS Discord](https://xenios.jp/discord), check
 [CONTRIBUTING.md](.github/CONTRIBUTING.md), and coordinate before starting
 larger work.
 

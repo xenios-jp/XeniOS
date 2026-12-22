@@ -1911,7 +1911,7 @@ titleForFooterInSection:(NSInteger)section {
                                                @"the Discord link")
                                 symbolName:@"bubble.left.and.bubble.right.fill"
                                  tintColor:nil
-                                       url:@"https://discord.gg/QwcTtNKTGf"],
+                                       url:@"https://xenios.jp/discord"],
                    [self linkItemWithTitle:@"GitHub"
                                   subtitle:NSLocalizedString(
                                                @"Source code and issues.",

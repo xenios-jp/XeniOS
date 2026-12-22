@@ -19,7 +19,7 @@
 namespace {
 
 // Where Need Help? goes: the community's JIT setup help.
-NSString* const kJITHelpURL = @"https://discord.gg/QwcTtNKTGf";
+NSString* const kJITHelpURL = @"https://xenios.jp/discord";
 
 // A step's text with the app and button names in bold, as the mockup sets them.
 NSAttributedString* StepText(NSString* text, NSArray<NSString*>* bold_parts) {
