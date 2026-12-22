@@ -1897,7 +1897,7 @@ titleForFooterInSection:(NSInteger)section {
                                                @"Ko-fi, Kofi, Donate, Tip",
                                                @"settings hub view controller: search words for "
                                                @"the Support link")
-                                symbolName:@"heart.fill"
+                                symbolName:@"SettingsLinkKoFi"
                                  tintColor:nil
                                        url:@"https://ko-fi.com/xenios"],
                    [self linkItemWithTitle:NSLocalizedString(@"Discord",
@@ -1909,7 +1909,7 @@ titleForFooterInSection:(NSInteger)section {
                                                @"Chat, Server, Help",
                                                @"settings hub view controller: search words for "
                                                @"the Discord link")
-                                symbolName:@"bubble.left.and.bubble.right.fill"
+                                symbolName:@"SettingsLinkDiscord"
                                  tintColor:nil
                                        url:@"https://xenios.jp/discord"],
                    [self linkItemWithTitle:@"GitHub"
@@ -1920,7 +1920,7 @@ titleForFooterInSection:(NSInteger)section {
                                                @"Source, Code, Bug, Issue",
                                                @"settings hub view controller: search words for "
                                                @"the GitHub link")
-                                symbolName:@"chevron.left.forwardslash.chevron.right"
+                                symbolName:@"SettingsLinkGitHub"
                                  tintColor:nil
                                        url:@"https://github.com/xenios-jp/XeniOS"],
                    [self linkItemWithTitle:NSLocalizedString(@"Website",

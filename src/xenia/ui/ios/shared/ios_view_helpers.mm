@@ -1546,13 +1546,14 @@ UIImage* XERowSymbolImage(NSString* symbol, UIColor* state_color) {
   }
   const CGFloat side = mac ? 20.0 : 29.0;
   const CGFloat glyph_max = mac ? 16.0 : 22.0;
-  UIImage* glyph =
-      [[UIImage systemImageNamed:symbol
-               withConfiguration:[UIImageSymbolConfiguration
-                                     configurationWithPointSize:mac ? 13.0 : 19.0
-                                                         weight:UIImageSymbolWeightMedium]]
-          imageWithTintColor:color
-               renderingMode:UIImageRenderingModeAlwaysOriginal];
+  UIImage* source =
+      [UIImage systemImageNamed:symbol
+              withConfiguration:[UIImageSymbolConfiguration
+                                    configurationWithPointSize:mac ? 13.0 : 19.0
+                                                        weight:UIImageSymbolWeightMedium]]
+          ?: [UIImage imageNamed:symbol];
+  UIImage* glyph = [source imageWithTintColor:color
+                                renderingMode:UIImageRenderingModeAlwaysOriginal];
   UIGraphicsImageRenderer* renderer =
       [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side)] autorelease];
   UIImage* image = [renderer imageWithActions:^(UIGraphicsImageRendererContext* __unused context) {

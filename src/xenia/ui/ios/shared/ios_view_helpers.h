@@ -136,7 +136,8 @@ void xe_apply_shadow_token(UIView* view, XeniaShadowElevation elevation);
 
 // A row's leading symbol: a bare 22-pt SF Symbol in white 85%, in a 29-pt box so row text
 // lines up. Pass |state_color| only when the row carries a state (destructive, warning, the
-// mint accent); nil otherwise. Autoreleased, cached per symbol and colour.
+// mint accent); nil otherwise. |symbol| may also name a one-colour image in the asset catalog,
+// such as a service's mark. Autoreleased, cached per symbol and colour.
 UIImage* XERowSymbolImage(NSString* symbol, UIColor* state_color);
 
 // The controller to present on above |root|: the top of its presentation chain, stopping below
