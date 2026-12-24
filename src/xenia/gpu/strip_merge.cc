@@ -254,10 +254,16 @@ void StripMerge::BeginSession(uint64_t bin_select) {
     ++frame_sessions_;
   }
   session_order_ = frame_session_order_++;
-  const SessionSlot& slot = slots_[slot_];
-  if (slot.dormant_sessions) {
-    // Its last learning sessions all failed: only where it ends is tracked
-    // (and whether it draws), no packet is recorded.
+  SessionSlot& slot = slots_[slot_];
+  if (slot.dormant_sessions ||
+      cooldown_sessions_ >= kCooldownRecordedSessions) {
+    // Its last learning sessions all failed, or merging is paused for longer
+    // than it takes to learn: only where it ends is tracked (and whether it
+    // draws), no packet is recorded.
+    if (cooldown_sessions_ >= kCooldownRecordedSessions) {
+      // The sessions in a row it had verified end here.
+      slot.verified_sessions = 0;
+    }
     recording_ = false;
     dormant_ = true;
     BeginStrip(bin_select);
@@ -281,6 +287,11 @@ void StripMerge::BeginSession(uint64_t bin_select) {
     // Verify the game still draws the strips the same way.
     may_merge = false;
     merged_since_learning_ = 0;
+    // The sessions since the last failure went well: shorter pauses again.
+    if (later_strip_failures_) {
+      --later_strip_failures_;
+    }
+    first_strip_failures_ = 0;
   }
   // The later bands start from the carry: without one (the first merged
   // session, or after a recovery) they would start with what the first strip
@@ -411,7 +422,9 @@ void StripMerge::EndSession() {
           "Strip merge: {} (strip {}) in a merged session, the frame may be "
           "wrong; merging paused",
           failure_reason_, failure_strip_);
-      cooldown_sessions_ = kCooldownSessions + 1;
+      cooldown_sessions_ = (kCooldownSessions << later_strip_failures_) + 1;
+      later_strip_failures_ =
+          std::min(later_strip_failures_ + 1, kMaxLaterStripCooldownShift);
       verified_sessions_ = 0;
       outcome = "merged, failed";
     } else {
@@ -422,7 +435,9 @@ void StripMerge::EndSession() {
         "Strip merge: {} in the merged first strip, recovered; merging "
         "paused",
         failure_reason_);
-    cooldown_sessions_ = kCooldownSessions + 1;
+    cooldown_sessions_ = (kCooldownSessions << first_strip_failures_) + 1;
+    first_strip_failures_ =
+        std::min(first_strip_failures_ + 1, kMaxFirstStripCooldownShift);
     verified_sessions_ = 0;
     outcome = "recovered";
   } else {
@@ -527,7 +542,9 @@ void StripMerge::EndDormantSession() {
     if (strip_count_ >= 2) {
       slot.previous_strip_bits_union = strip_bits_union_;
     }
-    --slot.dormant_sessions;
+    if (slot.dormant_sessions) {
+      --slot.dormant_sessions;
+    }
   }
   if (cvars::strip_merge_log) {
     XELOGI("Strip merge: session {} dormant strips {} draws {}", sessions_,

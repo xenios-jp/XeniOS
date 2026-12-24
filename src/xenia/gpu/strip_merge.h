@@ -79,7 +79,8 @@ class TraceWriter;
 // - A check failing in the merged first strip recovers: its band 0 becomes the
 //   EDRAM, and the later strips run normally. A failure in a later strip of a
 //   merged session (only possible if the game changed what it draws between
-//   strips) may leave that frame wrong, and pauses merging.
+//   strips) may leave that frame wrong. Both pause merging, for longer each
+//   time it happens again.
 class StripMerge {
  public:
   // Also the most bands a strip-merged render target has. A larger frame takes
@@ -331,8 +332,15 @@ class StripMerge {
   static constexpr uint32_t kLearnSessions = 2;
   // Merged sessions between two verifying (unmerged) ones.
   static constexpr uint32_t kRelearnInterval = 300;
-  // Tiling sessions run unmerged after a merged one failed a check.
+  // Tiling sessions run unmerged after a merged one failed a check, twice as
+  // many after each further failure: up to 1,920 if the first strip failed and
+  // the session recovered, 7,680 if a later one did and the frame may be wrong.
   static constexpr uint32_t kCooldownSessions = 120;
+  static constexpr uint32_t kMaxFirstStripCooldownShift = 4;
+  static constexpr uint32_t kMaxLaterStripCooldownShift = 6;
+  // The packets of a paused session aren't recorded while at least this many
+  // are left: the last ones learn for the merging after them.
+  static constexpr uint32_t kCooldownRecordedSessions = 4;
   // Learning sessions of a frame's tiling pass that fail in a row (or find
   // another layout each time) before that pass runs unrecorded for a while:
   // 16 sessions the first time, twice as many after each failing relearn, at
@@ -582,6 +590,10 @@ class StripMerge {
 
   // The layout merged sessions use, fixed by the first one.
   Layout layout_;
+  // Failures of merged sessions in a later and in the first strip, for the
+  // length of the next pause.
+  uint32_t later_strip_failures_ = 0;
+  uint32_t first_strip_failures_ = 0;
   // Sessions left before merging may resume after a failure.
   uint32_t cooldown_sessions_ = 0;
   uint64_t sessions_ = 0;
