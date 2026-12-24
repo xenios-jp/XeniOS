@@ -433,7 +433,8 @@ inline void vector_dot(vec128_t& dest, Op op, const vec128_t& x,
       vcvt_f64_f32(vget_low_f32(u)) * vcvt_f64_f32(vget_low_f32(t));
   float64x2_t hi = vcvt_high_f64_f32(u) * vcvt_high_f64_f32(t);
   if (op == Op::vmsum3fp128) {
-    hi[1] = 0;
+    // Keeps the sign if the other products are all -0.
+    hi[1] = -0.0;
   }
   double sum = vaddvq_f64(lo + hi);
   float dot = float(std::bit_cast<double>(std::bit_cast<uint64_t>(sum) &
