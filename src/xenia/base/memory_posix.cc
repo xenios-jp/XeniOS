@@ -13,6 +13,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstdio>
@@ -559,28 +560,29 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path,
   oflag |= O_CREAT | O_EXCL;
 
 #if XE_PLATFORM_MAC || XE_PLATFORM_MACCATALYST
-  std::string shm_name = "/" + path.filename().string();
-  if (shm_name.size() > 30) {
-    std::size_t h = std::hash<std::string>{}(shm_name);
-    char hash_buf[24];
-    std::snprintf(hash_buf, sizeof(hash_buf), "/%016zx", h);
-    shm_name = hash_buf;
-  }
-  int ret = shm_open(shm_name.c_str(), oflag, 0600);
+  // Every mapping gets its own name, so that two running copies, or one started
+  // while the last one is still closing, never meet at the same name.
+  static std::atomic<uint32_t> next_shm_index{0};
+  char shm_name[32];
+  int ret;
+  do {
+    std::snprintf(shm_name, sizeof(shm_name), "/xenia_%d_%u", int(getpid()),
+                  next_shm_index.fetch_add(1));
+    ret = shm_open(shm_name, oflag, 0600);
+  } while (ret < 0 && errno == EEXIST);
   if (ret < 0) {
     XELOGE("shm_open({}) failed: {} ({})", shm_name, strerror(errno), errno);
     return kFileMappingHandleInvalid;
   }
+  // The descriptor keeps the object alive, so drop the name now. Nothing
+  // else can open it and nothing leaks if we die without unwinding.
+  shm_unlink(shm_name);
   if (ftruncate(ret, length) < 0) {
     XELOGE("ftruncate({}, 0x{:X}) failed: {} ({})", shm_name, length,
            strerror(errno), errno);
     close(ret);
-    shm_unlink(shm_name.c_str());
     return kFileMappingHandleInvalid;
   }
-  // The descriptor keeps the object alive, so drop the name now. Nothing
-  // else can open it and nothing leaks if we die without unwinding.
-  shm_unlink(shm_name.c_str());
   return ret;
 #else
   auto full_path = "/" / path;
