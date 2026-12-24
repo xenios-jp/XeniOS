@@ -237,11 +237,13 @@ const char* BoolForLog(bool value) { return value ? "true" : "false"; }
 std::mutex g_location_cache_mutex;
 std::vector<IOSExternalLibraryLocation> g_location_cache;
 bool g_location_cache_valid = false;
+uint64_t g_location_changes = 0;  // Folders linked and unlinked.
 
 void InvalidateExternalLibraryLocationCache() {
   std::lock_guard<std::mutex> lock(g_location_cache_mutex);
   g_location_cache.clear();
   g_location_cache_valid = false;
+  ++g_location_changes;
 }
 
 // The folders on servers that couldn't be opened, by saved path: whether a call that timed out is
@@ -269,35 +271,17 @@ void CloseHeldExternalLibraryFolder(NSString* path) {
     return;
   }
   std::lock_guard<std::mutex> lock(g_held_folders_mutex);
-  for (auto it = g_held_folders.begin(); it != g_held_folders.end(); ++it) {
-    if ([it->path isEqualToString:path]) {
-      [it->url stopAccessingSecurityScopedResource];
-      [it->path release];
-      [it->url release];
-      g_held_folders.erase(it);
-      return;
+  for (auto it = g_held_folders.begin(); it != g_held_folders.end();) {
+    // One that moved is still held under the path it was saved with before.
+    if (![it->path isEqualToString:path] && ![it->url.path isEqualToString:path]) {
+      ++it;
+      continue;
     }
+    [it->url stopAccessingSecurityScopedResource];
+    [it->path release];
+    [it->url release];
+    it = g_held_folders.erase(it);
   }
-}
-
-// Opens the folder and keeps it open. A folder held before under this path is
-// replaced without being closed, as that would close the new one too.
-bool HoldExternalLibraryFolder(NSString* path, NSURL* url) {
-  const bool granted = [url startAccessingSecurityScopedResource];
-  if (![path isKindOfClass:[NSString class]]) {
-    return granted;
-  }
-  std::lock_guard<std::mutex> lock(g_held_folders_mutex);
-  for (HeldExternalLibraryFolder& held : g_held_folders) {
-    if ([held.path isEqualToString:path]) {
-      [url retain];
-      [held.url release];
-      held.url = url;
-      return granted;
-    }
-  }
-  g_held_folders.push_back({[path copy], [url retain]});
-  return granted;
 }
 
 // Where a folder is now: a held one can be at another path than its saved one. Doesn't look at it.
@@ -618,6 +602,38 @@ NSURL* ResolveExternalLibraryBookmark(NSDictionary* record,
   return url;
 }
 
+// Opens the folder and keeps it open. A folder held before under this path is
+// replaced without being closed, as that would close the new one too. False, and closed again,
+// if the record (nil for a folder being linked) was unlinked while its server was asked.
+bool HoldExternalLibraryFolder(NSString* path, NSURL* url, NSDictionary* record, bool* granted) {
+  *granted = [url startAccessingSecurityScopedResource];
+  if (![path isKindOfClass:[NSString class]]) {
+    return true;
+  }
+  std::lock_guard<std::mutex> lock(g_held_folders_mutex);
+  if (record && ![ExternalLibraryLocationRecords() containsObject:record]) {
+    // Not closed if it was linked again or its record renewed: that would close it there too.
+    const std::string url_path = StableExternalLibraryPath(url.path);
+    for (const HeldExternalLibraryFolder& held : g_held_folders) {
+      if (StableExternalLibraryPath(held.url.path) == url_path) {
+        return true;
+      }
+    }
+    [url stopAccessingSecurityScopedResource];
+    return false;
+  }
+  for (HeldExternalLibraryFolder& held : g_held_folders) {
+    if ([held.path isEqualToString:path]) {
+      [url retain];
+      [held.url release];
+      held.url = url;
+      return true;
+    }
+  }
+  g_held_folders.push_back({[path copy], [url retain]});
+  return true;
+}
+
 // Tries the saved bookmarks only, and keeps the folder open.
 NSURL* ResolveExternalLibraryBookmarks(NSDictionary* record, NSError** error) {
   // Resolving a network folder's bookmark asks the server: never on the main
@@ -639,8 +655,10 @@ NSURL* ResolveExternalLibraryBookmarks(NSDictionary* record, NSError** error) {
       if (!url) {
         continue;
       }
-      const bool granted =
-          HoldExternalLibraryFolder([record objectForKey:kExternalLibraryPathKey], url);
+      bool granted = false;
+      if (!HoldExternalLibraryFolder(saved_path, url, record, &granted)) {
+        return nil;
+      }
       XELOGI("iOS: Linked folder bookmark ({}; {}) resolved: stale {}, security-scoped {}",
              style.name, resolution.name, BoolForLog(stale), BoolForLog(granted));
       if (stale) {
@@ -1247,6 +1265,22 @@ static NSDictionary* CreateExternalLibraryRecord(NSURL* folder_url, NSError** er
   return new_record;
 }
 
+// Closes the folders that are no longer in the list. Only after it is saved: a server's late
+// answer looks there whether to keep the folder open.
+static void SaveExternalLibraryRecords(NSArray<NSDictionary*>* records) {
+  NSArray<NSDictionary*>* old_records = ExternalLibraryLocationRecords();
+  [[NSUserDefaults standardUserDefaults] setObject:records
+                                            forKey:kExternalLibraryLocationsDefaultsKey];
+  NSArray* paths = [records valueForKey:kExternalLibraryPathKey];
+  for (NSDictionary* record in old_records) {
+    NSString* path = [record objectForKey:kExternalLibraryPathKey];
+    if (![paths containsObject:path]) {
+      CloseHeldExternalLibraryFolder(path);
+    }
+  }
+  InvalidateExternalLibraryLocationCache();
+}
+
 static void SaveExternalLibraryRecord(NSDictionary* new_record) {
   // Picking a folder again replaces its record. A share has a new path after
   // each reconnect, which ends the old one, so it is matched by name.
@@ -1261,9 +1295,6 @@ static void SaveExternalLibraryRecord(NSDictionary* new_record) {
       continue;
     }
     if (StableExternalLibraryPath(existing_path) == stable_path) {
-      if (![existing_path isEqualToString:path]) {
-        CloseHeldExternalLibraryFolder(existing_path);
-      }
       [records removeObjectAtIndex:static_cast<NSUInteger>(i)];
     }
   }
@@ -1273,15 +1304,14 @@ static void SaveExternalLibraryRecord(NSDictionary* new_record) {
     std::lock_guard<std::mutex> lock(g_unopened_folders_mutex);
     g_unopened_folders.erase([path UTF8String]);
   }
-  [[NSUserDefaults standardUserDefaults] setObject:records
-                                            forKey:kExternalLibraryLocationsDefaultsKey];
-  InvalidateExternalLibraryLocationCache();
+  SaveExternalLibraryRecords(records);
 }
 
 void LinkIOSExternalLibraryLocation(NSURL* folder_url,
                                     void (^completion)(BOOL linked, NSError* error)) {
   // Opened before anything else, and kept open.
-  const bool granted = HoldExternalLibraryFolder(folder_url.path, folder_url);
+  bool granted = false;
+  HoldExternalLibraryFolder(folder_url.path, folder_url, nil, &granted);
   const auto start = std::chrono::steady_clock::now();
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     NSError* error = nil;
@@ -1340,6 +1370,11 @@ void DropIOSGamesOfDisconnectedFolders(std::vector<IOSDiscoveredGame>* games) {
 
 std::vector<IOSExternalLibraryLocation> ListIOSExternalLibraryLocations() {
   std::vector<IOSExternalLibraryLocation> locations;
+  uint64_t changes;
+  {
+    std::lock_guard<std::mutex> lock(g_location_cache_mutex);
+    changes = g_location_changes;
+  }
   for (NSDictionary* record in ExternalLibraryLocationRecords()) {
     if (![record isKindOfClass:[NSDictionary class]]) {
       continue;
@@ -1362,10 +1397,14 @@ std::vector<IOSExternalLibraryLocation> ListIOSExternalLibraryLocations() {
   }
   {
     std::lock_guard<std::mutex> lock(g_location_cache_mutex);
-    g_location_cache = locations;
-    g_location_cache_valid = true;
+    if (changes == g_location_changes) {
+      g_location_cache = locations;
+      g_location_cache_valid = true;
+      return locations;
+    }
   }
-  return locations;
+  // A folder was linked or unlinked meanwhile.
+  return ListIOSExternalLibraryLocations();
 }
 
 bool CachedIOSExternalLibraryLocations(std::vector<IOSExternalLibraryLocation>* locations_out) {
@@ -1450,7 +1489,6 @@ BOOL RemoveIOSExternalLibraryLocationForPath(const std::filesystem::path& path,
       NSString* name = ExternalLibraryRecordName(record, url);
       *removedName = [[name copy] autorelease];
     }
-    CloseHeldExternalLibraryFolder([record objectForKey:kExternalLibraryPathKey]);
     [records removeObjectAtIndex:static_cast<NSUInteger>(i)];
     removed = YES;
   }
@@ -1468,9 +1506,7 @@ BOOL RemoveIOSExternalLibraryLocationForPath(const std::filesystem::path& path,
     return NO;
   }
 
-  [[NSUserDefaults standardUserDefaults] setObject:records
-                                            forKey:kExternalLibraryLocationsDefaultsKey];
-  InvalidateExternalLibraryLocationCache();
+  SaveExternalLibraryRecords(records);
   XELOGI("iOS: Removed external library location for {}", xe::strip_pii(path.string()));
   return YES;
 }
@@ -1517,7 +1553,6 @@ BOOL RemoveIOSExternalLibraryLocationAtRoot(const std::filesystem::path& path,
       NSString* name = ExternalLibraryRecordName(record, url);
       *removedName = [[name copy] autorelease];
     }
-    CloseHeldExternalLibraryFolder([record objectForKey:kExternalLibraryPathKey]);
     [records removeObjectAtIndex:static_cast<NSUInteger>(i)];
     removed = YES;
   }
@@ -1535,9 +1570,7 @@ BOOL RemoveIOSExternalLibraryLocationAtRoot(const std::filesystem::path& path,
     return NO;
   }
 
-  [[NSUserDefaults standardUserDefaults] setObject:records
-                                            forKey:kExternalLibraryLocationsDefaultsKey];
-  InvalidateExternalLibraryLocationCache();
+  SaveExternalLibraryRecords(records);
   XELOGI("iOS: Removed external library location rooted at {}", xe::strip_pii(path.string()));
   return YES;
 }
