@@ -507,10 +507,8 @@ void MetalPipelineCache::Shutdown() {
               std::end(finite_multiply_last_shader_), nullptr);
     std::fill(std::begin(finite_multiply_last_info_),
               std::end(finite_multiply_last_info_), nullptr);
-    draw_exact_analyses_.clear();
-    draw_exact_last_shader_ = nullptr;
-    draw_exact_last_analysis_ = nullptr;
   }
+  draw_exactness_cache_.Clear();
   for (RecentShaderLoad& recent : recent_shader_loads_) {
     recent = RecentShaderLoad();
   }
@@ -1412,21 +1410,9 @@ MetalPipelineCache::GetFiniteMultiplyInfo(const Shader& shader) const {
   return found->second;
 }
 
-const SpirvShaderTranslator::DrawExactAnalysis&
-MetalPipelineCache::GetDrawExactAnalysis(const Shader& shader) const {
-  {
-    std::lock_guard<std::mutex> lock(shader_analysis_mutex_);
-    if (draw_exact_last_shader_ == &shader) {
-      return *draw_exact_last_analysis_;
-    }
-    auto found = draw_exact_analyses_.find(&shader);
-    if (found != draw_exact_analyses_.end()) {
-      draw_exact_last_shader_ = &shader;
-      draw_exact_last_analysis_ = &found->second;
-      return found->second;
-    }
-  }
-  SpirvShaderTranslator::DrawExactAnalysis analysis;
+void MetalPipelineCache::AnalyzeDrawExactness(
+    const Shader& shader,
+    SpirvShaderTranslator::DrawExactAnalysis& analysis_out) const {
   // The same conditions as in the translator.
   if (spirv_translator_features_.optimize_finite_multiplication &&
       spirv_translator_features_.fetch_state_function_constants &&
@@ -1434,22 +1420,31 @@ MetalPipelineCache::GetDrawExactAnalysis(const Shader& shader) const {
       cvars::alu_round_toward_zero &&
       !spirv_translator_features_.rounding_mode_rtz_float32 &&
       cvars::alu_rtz_draw_exact) {
-    SpirvShaderTranslator::AnalyzeDrawExactness(shader, analysis);
+    SpirvShaderTranslator::AnalyzeDrawExactness(shader, analysis_out);
   }
-  std::lock_guard<std::mutex> lock(shader_analysis_mutex_);
-  auto found = draw_exact_analyses_.emplace(&shader, std::move(analysis)).first;
-  draw_exact_last_shader_ = &shader;
-  draw_exact_last_analysis_ = &found->second;
-  return found->second;
+}
+
+const SpirvShaderTranslator::DrawExactAnalysis&
+MetalPipelineCache::GetDrawExactAnalysis(const Shader& shader) const {
+  return draw_exactness_cache_.GetAnalysis(
+      shader, [&](SpirvShaderTranslator::DrawExactAnalysis& analysis) {
+        AnalyzeDrawExactness(shader, analysis);
+      });
 }
 
 void MetalPipelineCache::UpdateDrawExactness(
-    const Shader& vertex_shader,
+    MetalShader& vertex_shader,
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result) {
   draw_exact_shader_ = &vertex_shader;
   draw_exact_flags_ = 0;
   draw_exact_key_flags_ = 0;
-  const auto& analysis = GetDrawExactAnalysis(vertex_shader);
+  const DrawExactnessCache::Kept& kept = draw_exactness_cache_.Get(
+      vertex_shader, vertex_shader.ucode_data_hash(),
+      vertex_shader.draw_exactness(),
+      [&](SpirvShaderTranslator::DrawExactAnalysis& analysis) {
+        AnalyzeDrawExactness(vertex_shader, analysis);
+      });
+  const SpirvShaderTranslator::DrawExactAnalysis& analysis = *kept.analysis;
   if (!analysis.flag_count) {
     std::memset(draw_exact_estimates_, 0, sizeof(draw_exact_estimates_));
     return;
@@ -1484,21 +1479,8 @@ void MetalPipelineCache::UpdateDrawExactness(
   // per set of flags would have draws wait for new pipelines whenever those
   // values change, so the pipelines are for the flags all the draws of the
   // shader have had, which only ever lose bits.
-  std::lock_guard<std::mutex> lock(draw_exact_stable_flags_mutex_);
-  DrawExactStableFlags& stable =
-      draw_exact_stable_flags_[vertex_shader.ucode_data_hash()];
-  uint32_t stable_flags = stable.flags & draw_exact_flags_;
-  if (stable_flags != stable.flags) {
-    stable.flags = stable_flags;
-    stable.settled_draws = 0;
-  } else if (stable.settled_draws < UINT32_MAX) {
-    ++stable.settled_draws;
-  }
-  // Draws in a row that must agree before their flags key pipelines.
-  constexpr uint32_t kDrawExactSettledDraws = 32;
-  if (stable.settled_draws >= kDrawExactSettledDraws) {
-    draw_exact_key_flags_ = stable_flags;
-  }
+  draw_exact_key_flags_ =
+      DrawExactnessCache::NoteDraw(*kept.stable, draw_exact_flags_);
 }
 
 uint64_t MetalPipelineCache::GetFiniteMultiplyRequirements(
@@ -2026,11 +2008,8 @@ const char* MetalPipelineCache::QueueStoredPipeline(
           description.vertex_finite_multiply_state[1] >> 1) {
     // What the draws of the vertex shader had proven when this was stored:
     // settled already, and still only used where a draw proves as much.
-    std::lock_guard<std::mutex> lock(draw_exact_stable_flags_mutex_);
-    DrawExactStableFlags& stable =
-        draw_exact_stable_flags_[description.vertex_shader_hash];
-    stable.flags &= draw_exact_flags;
-    stable.settled_draws = UINT32_MAX;
+    draw_exactness_cache_.NoteStored(description.vertex_shader_hash,
+                                     draw_exact_flags);
   }
   // Reject stored descriptions from removed tessellation paths (1 = MSL, 2 =
   // MSC mesh).

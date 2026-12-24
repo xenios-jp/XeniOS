@@ -215,7 +215,7 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
       reg::RB_DEPTHCONTROL normalized_depth_control,
       uint32_t normalized_color_mask) const;
   void UpdateDrawExactness(
-      const Shader& vertex_shader,
+      MetalShader& vertex_shader,
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result);
   Shader::Translation* GetOrCreateHostTranslation(
       SpirvShader& shader, uint64_t modification, bool allow_async,
@@ -359,11 +359,6 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
     uint64_t direct_constants[4] = {};
   };
 
-  struct DrawExactStableFlags {
-    uint32_t flags = UINT32_MAX;
-    uint32_t settled_draws = 0;
-  };
-
   enum CompileStage : size_t {
     kCompileStageTranslate,      // Guest ucode to SPIR-V.
     kCompileStageLibraryCached,  // A metallib from shader_libraries.bin.
@@ -448,6 +443,9 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
   MTL::RenderPipelineState* FindBuiltPipelineState(uint64_t key);
   void GetFiniteMultiplyState(const Shader::Translation* translation,
                               const RegisterFile& regs, uint32_t* state) const;
+  void AnalyzeDrawExactness(
+      const Shader& shader,
+      SpirvShaderTranslator::DrawExactAnalysis& analysis_out) const;
   const SpirvShaderTranslator::DrawExactAnalysis& GetDrawExactAnalysis(
       const Shader& shader) const;
   void SetPipelineFunctionConstants(PipelineCompileRequest& request,
@@ -508,17 +506,10 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
       finite_multiply_requirements_;
   mutable const Shader* finite_multiply_last_shader_[2] = {};
   mutable const FiniteMultiplyInfo* finite_multiply_last_info_[2] = {};
-  mutable std::unordered_map<const Shader*,
-                             SpirvShaderTranslator::DrawExactAnalysis>
-      draw_exact_analyses_;
-  mutable const Shader* draw_exact_last_shader_ = nullptr;
-  mutable const SpirvShaderTranslator::DrawExactAnalysis*
-      draw_exact_last_analysis_ = nullptr;
+  mutable DrawExactnessCache draw_exactness_cache_;
   const Shader* draw_exact_shader_ = nullptr;
   uint32_t draw_exact_flags_ = 0;
   uint32_t draw_exact_key_flags_ = 0;
-  std::unordered_map<uint64_t, DrawExactStableFlags> draw_exact_stable_flags_;
-  std::mutex draw_exact_stable_flags_mutex_;
   float draw_exact_estimates_
       [SpirvShaderTranslator::DrawExactAnalysis::kMaxEstimates] = {};
 

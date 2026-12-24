@@ -3092,8 +3092,8 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   if (!primitive_processing_result.host_draw_vertex_count) {
     return true;
   }
-  pipeline_cache_->UpdateDrawExactness(*vertex_shader,
-                                       primitive_processing_result);
+  pipeline_cache_->UpdateDrawExactness(
+      *static_cast<MetalShader*>(vertex_shader), primitive_processing_result);
   if (primitive_processing_result.host_vertex_shader_type ==
       Shader::HostVertexShaderType::kMemExportCompute) {
     primitive_processing_result.host_vertex_shader_type =

@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "xenia/gpu/metal/draw_exactness_cache.h"
 #include "xenia/gpu/spirv_shader.h"
 #include "xenia/gpu/spirv_shader_translator.h"
 #include "xenia/ui/metal/metal_api.h"
@@ -121,8 +122,14 @@ class MetalShader : public SpirvShader {
     mutable std::atomic<uint32_t> used_buffer_mask_{~uint32_t(0)};
   };
 
+  // Only for the thread that draws.
+  DrawExactnessCache::Kept& draw_exactness() { return draw_exactness_; }
+
  protected:
   Translation* CreateTranslationInstance(uint64_t modification) override;
+
+ private:
+  DrawExactnessCache::Kept draw_exactness_;
 };
 
 }  // namespace metal
