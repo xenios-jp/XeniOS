@@ -247,6 +247,8 @@ class GuestScheduler {
   // the preemption accuracy is worth on a mobile SoC.
   static constexpr uint64_t kMinWatchdogPeriodUs = 250;
 
+  class DispatchWake;
+
   // Per-CPU dispatch state, each driven by its own host thread. Ready and
   // blocked fibers are intrusive FIFOs linked through
   // XThread::scheduler_links().ready_next (a thread is in at most one list).
@@ -268,7 +270,7 @@ class GuestScheduler {
     XThread* exited_thread = nullptr;
     std::unique_ptr<xe::threading::Thread> host_thread;
     std::unique_ptr<xe::threading::Fiber> idle_fiber;
-    std::unique_ptr<xe::threading::Event> ready_event;
+    std::unique_ptr<DispatchWake> ready_event;
     // Hint read lock-free by WakeAll so it only wakes CPUs with a parked
     // waiter. A stale value costs a spurious wake or one backoff interval.
     std::atomic<bool> has_blocked{false};
@@ -278,8 +280,8 @@ class GuestScheduler {
     // Makes RunLoop re-poll blocked waiters now instead of on the backoff
     // timer. Set by WakeAll, consumed lock-free by RunLoop.
     std::atomic<bool> repoll_now{false};
-    // True while RunLoop sleeps in a ready_event wait. Wakers skip the
-    // SetEvent syscall otherwise, a busy dispatch thread re-checks its queues
+    // True while RunLoop sleeps in a ready_event wait. Wakers skip
+    // the wake-up otherwise, a busy dispatch thread re-checks its queues
     // anyway. RunLoop re-checks them after setting this, so a wake that only
     // saw it false is never slept through.
     std::atomic<bool> parked{false};

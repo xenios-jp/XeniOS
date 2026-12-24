@@ -10,7 +10,15 @@
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/cpu/cpu_activity.h"
 
+#include "xenia/base/platform.h"
+
+#if XE_PLATFORM_APPLE
+#include <dispatch/dispatch.h>
+#endif
+
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -264,6 +272,50 @@ static double CalibrateTicksPerUs() {
   return per_us;
 }
 
+// What an idle dispatch thread sleeps on, an auto-reset event with one waiter.
+// Setting it while it is set already costs one atomic exchange, and on Apple
+// platforms waiting and waking go to the kernel only to really sleep or wake,
+// without the mutex and condition variable of a threading::Event.
+class GuestScheduler::DispatchWake {
+ public:
+#if XE_PLATFORM_APPLE
+  DispatchWake() : semaphore_(dispatch_semaphore_create(0)) {}
+  ~DispatchWake() { dispatch_release(semaphore_); }
+
+  void Set() {
+    if (!set_.exchange(true)) {
+      dispatch_semaphore_signal(semaphore_);
+    }
+  }
+  void Wait() { WaitUntil(DISPATCH_TIME_FOREVER); }
+  void Wait(std::chrono::nanoseconds timeout) {
+    WaitUntil(dispatch_time(DISPATCH_TIME_NOW, timeout.count()));
+  }
+
+ private:
+  void WaitUntil(dispatch_time_t time) {
+    // After a timeout a Set may still be on its way, its signal then ends the
+    // next wait.
+    if (!dispatch_semaphore_wait(semaphore_, time)) {
+      set_.exchange(false);
+    }
+  }
+
+  std::atomic<bool> set_{false};
+  dispatch_semaphore_t semaphore_;
+#else
+  void Set() { event_->Set(); }
+  void Wait() { xe::threading::Wait(event_.get(), false); }
+  void Wait(std::chrono::milliseconds timeout) {
+    xe::threading::Wait(event_.get(), false, timeout);
+  }
+
+ private:
+  std::unique_ptr<xe::threading::Event> event_ =
+      xe::threading::Event::CreateAutoResetEvent(false);
+#endif
+};
+
 GuestScheduler::GuestScheduler(KernelState* kernel_state)
     : kernel_state_(kernel_state),
       resume_event_(xe::threading::Event::CreateManualResetEvent(true)) {}
@@ -311,7 +363,7 @@ void GuestScheduler::EnsureStarted() {
   }
 
   for (int i = 0; i < kMaxCpus; ++i) {
-    cpus_[i].ready_event = xe::threading::Event::CreateAutoResetEvent(false);
+    cpus_[i].ready_event = std::make_unique<DispatchWake>();
   }
   thaw_event_ = xe::threading::Event::CreateManualResetEvent(true);
   if (quantum_ticks_) {
@@ -1991,13 +2043,12 @@ void GuestScheduler::RunLoop(int cpu_index) {
     }
     if (!have_blocked) {
       if (dispatched_any_.load()) {
-        xe::threading::Wait(cpu.ready_event.get(), false);
+        cpu.ready_event->Wait();
         cpu.parked.store(false);
         continue;
       }
       // Nothing has ever run, so poll instead of sleeping forever and say so.
-      xe::threading::Wait(cpu.ready_event.get(), false,
-                          std::chrono::seconds(1));
+      cpu.ready_event->Wait(std::chrono::seconds(1));
       cpu.parked.store(false);
       bool warned = false;
       if (!dispatched_any_.load() &&
@@ -2011,8 +2062,7 @@ void GuestScheduler::RunLoop(int cpu_index) {
     now = Clock::QueryHostUptimeMillis();
     uint64_t due = cpu.next_timed_repoll_ms;
     uint64_t sleep_ms = due > now ? due - now : 0;
-    xe::threading::Wait(cpu.ready_event.get(), false,
-                        std::chrono::milliseconds(sleep_ms));
+    cpu.ready_event->Wait(std::chrono::milliseconds(sleep_ms));
     cpu.parked.store(false);
     stats_.idle_wakes.fetch_add(1, std::memory_order_relaxed);
   }
