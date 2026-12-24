@@ -2926,6 +2926,11 @@ bool MetalRenderTargetCache::TryResolveDirectly(
       resolved_directly = true;
     }
   }
+  if (strip_merge_resolve_bottom() && strip_merge()->failed()) {
+    // By a resolve left to the end of the pass, so this one's rows count no
+    // more.
+    return false;
+  }
   if (!resolved_directly) {
     // The compute resolve places refreshed texels in 32-column steps.
     if (refresh_target.destinations[0].offset_x & 31) {
@@ -3121,6 +3126,12 @@ bool MetalRenderTargetCache::ResolveWithInfo(
     MTL::CommandBuffer* command_buffer) {
   written_address = 0;
   written_length = 0;
+  // A strip-own resolve of every strip's rows, once the merge failed: only the
+  // first strip's own, as the later strips run normally.
+  if (strip_merge_resolve_bottom() && strip_merge()->failed()) {
+    resolve_info.LimitToFirstStrip(strip_merge()->layout().band_rows);
+    SetStripMergeResolveBottom(0);
+  }
   // Transfers held behind clear quads go into the pass that drew the quads,
   // before the resolve plans its stores.
   if (DrawPassTransfersHeldInPass() &&
@@ -3249,6 +3260,21 @@ bool MetalRenderTargetCache::ResolveWithInfo(
   uint32_t dump_base, dump_row_length_used, dump_rows, dump_pitch;
   resolve_info.GetCopyEdramTileSpan(dump_base, dump_row_length_used, dump_rows,
                                     dump_pitch);
+  // The merge failed before this resolve wrote anything.
+  auto resolve_first_strip = [&]() {
+    end_tile_pass("strip_merge_failed");
+    return ResolveWithInfo(resolve_info, true, written_address, written_length,
+                           command_buffer);
+  };
+  if (strip_merge_resolve_bottom()) {
+    // Fails the merge unless one strip-merged render target has all of it.
+    std::vector<ResolveCopyDumpRectangle> rectangles;
+    GetResolveCopyRectanglesToDump(dump_base, dump_row_length_used, dump_rows,
+                                   dump_pitch, rectangles);
+    if (strip_merge()->failed()) {
+      return resolve_first_strip();
+    }
+  }
 
   draw_util::ResolveCopyShaderConstants copy_constants;
   uint32_t group_count_x = 0, group_count_y = 0;
@@ -3283,6 +3309,17 @@ bool MetalRenderTargetCache::ResolveWithInfo(
       draw_resolution_scaled, dest_rows_alias, command_buffer, tile_pass_open,
       transfers_flushed, clear_left_to_pass_end, refresh_target);
 
+  if (!resolved_directly && strip_merge_resolve_bottom()) {
+    // The EDRAM buffer can't hold rows past the EDRAM size. The merge may also
+    // have failed as the pass ended, ahead of this resolve.
+    if (uint64_t(dump_rows - 1) * dump_pitch + dump_row_length_used >
+        edram_tile_count()) {
+      strip_merge()->Fail("a resolve of every strip not done directly");
+    }
+    if (strip_merge()->failed()) {
+      return resolve_first_strip();
+    }
+  }
   if (!resolved_directly) {
     DumpRenderTargets(dump_base, dump_row_length_used, dump_rows, dump_pitch,
                       command_buffer);

@@ -21,6 +21,7 @@
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/memory.h"
+#include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/registers.h"
@@ -466,6 +467,19 @@ class Game : public StripMerge::Backend {
       if (strip_merge->recording()) {
         bottom = strip_merge->NoteResolve(trace_writer_, clear_bottom);
       }
+      if (bottom) {
+        // Every strip's rows, to be cut back to the first strip's.
+        REQUIRE(draw_util::GetResolveInfo(
+            regs, *memory_, trace_writer_, 1, 1, xenos::kEdramTileCount, false,
+            false, all_strips_resolve, bottom, clear_bottom));
+        const uint32_t window_br = regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR];
+        regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR] =
+            guest_regs_[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR];
+        REQUIRE(draw_util::GetResolveInfo(regs, *memory_, trace_writer_, 1, 1,
+                                          xenos::kEdramTileCount, false, false,
+                                          first_strip_resolve));
+        regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR] = window_br;
+      }
       resolved_rows.push_back(bottom);
       resolve_window_bottoms.push_back(
           regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR] >> 16);
@@ -584,6 +598,8 @@ class Game : public StripMerge::Backend {
   // Of the last frame.
   std::vector<Covered> covered, counted;
   std::vector<uint32_t> resolved_rows, resolve_window_bottoms;
+  // The merged first strip's last resolve, and as the strip's own.
+  draw_util::ResolveInfo all_strips_resolve, first_strip_resolve;
   uint32_t merged_draws = 0, skipped_draws = 0, recorded_packets = 0;
   // Of all frames.
   uint32_t begins = 0, ends = 0, seeds = 0, carry_drops = 0;
@@ -720,6 +736,24 @@ TEST_CASE("strip_merge_failure_at_a_resolve", "[strip_merge]") {
   REQUIRE(game.resolved_rows == std::vector<uint32_t>{0, 0, 0});
   REQUIRE(game.resolve_window_bottoms == std::vector<uint32_t>{256, 512, 720});
   game.RequireCovered(scene);
+}
+
+TEST_CASE("strip_merge_resolve_cut_to_the_first_strip", "[strip_merge]") {
+  // What the first strip resolves once a merged resolve can't be done.
+  Game game;
+  Game::Scene scene = game.BasicScene();
+  REQUIRE(game.FramesUntilMerged(scene) == kFirstMerged);
+  draw_util::ResolveInfo cut = game.all_strips_resolve;
+  const draw_util::ResolveInfo& own = game.first_strip_resolve;
+  REQUIRE(cut.height_div_8 * 8 == 720);
+  REQUIRE(own.height_div_8 * 8 == 256);
+  REQUIRE(cut.copy_dest_extent_length > own.copy_dest_extent_length);
+  cut.LimitToFirstStrip(256);
+  REQUIRE(cut.height_div_8 == own.height_div_8);
+  REQUIRE(cut.copy_dest_base == own.copy_dest_base);
+  REQUIRE(cut.copy_dest_extent_start == own.copy_dest_extent_start);
+  REQUIRE(cut.copy_dest_extent_length == own.copy_dest_extent_length);
+  REQUIRE(cut.strip_merge_clear_bottom == 0);
 }
 
 TEST_CASE("strip_merge_pauses", "[strip_merge]") {

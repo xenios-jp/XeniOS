@@ -2071,6 +2071,23 @@ ResolveCopyShaderIndex ResolveInfo::GetCopyShader(
   return shader;
 }
 
+uint32_t ResolveInfo::GetCopyDestRowsLength(uint32_t rows) const {
+  return rows * (copy_dest_coordinate_info.pitch_aligned_div_32
+                 << xenos::kTextureTileWidthHeightLog2)
+         << GetResolveDownscalePixelSizeLog2(copy_dest_info);
+}
+
+void ResolveInfo::LimitToFirstStrip(uint32_t rows) {
+  strip_merge_clear_bottom = 0;
+  height_div_8 =
+      std::min(height_div_8, rows >> xenos::kResolveAlignmentPixelsLog2);
+  if (copy_dest_extent_length) {
+    copy_dest_extent_length = std::min(
+        copy_dest_extent_length,
+        copy_dest_base + GetCopyDestRowsLength(rows) - copy_dest_extent_start);
+  }
+}
+
 bool ResolveInfo::CopyDestRowsAlias() const {
   uint32_t width = coordinate_info.width_div_8
                    << xenos::kResolveAlignmentPixelsLog2;

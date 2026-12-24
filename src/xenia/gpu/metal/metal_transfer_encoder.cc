@@ -492,40 +492,6 @@ void MetalTransferEncoder::DumpRenderTargets(
   std::vector<MetalRenderTargetCache::ResolveCopyDumpRectangle> rectangles;
   render_target_cache_.GetResolveCopyRectanglesToDump(
       dump_base, dump_row_length_used, dump_rows, dump_pitch, rectangles);
-  if (render_target_cache_.strip_merge_resolve_bottom() && dump_pitch &&
-      uint64_t(dump_rows - 1) * dump_pitch + dump_row_length_used >
-          render_target_cache_.edram_tile_count()) {
-    // A resolve of every strip of a merged session, past the EDRAM size: the
-    // EDRAM buffer can hold only the first strip's rows. The later strips
-    // run normally after the failure and resolve their own rows.
-    for (MetalRenderTargetCache::ResolveCopyDumpRectangle& rectangle :
-         rectangles) {
-      RenderTargetKey rectangle_key = rectangle.render_target->key();
-      if (!rectangle_key.strip_merged) {
-        continue;
-      }
-      uint32_t rt_row_first = ((dump_base - rectangle_key.base_tiles) &
-                               (render_target_cache_.edram_tile_count() - 1)) /
-                                  dump_pitch +
-                              rectangle.row_first;
-      uint32_t band_tile_rows =
-          render_target_cache_.strip_merge_bands_.tile_rows;
-      uint32_t rows_in_band =
-          rt_row_first < band_tile_rows ? band_tile_rows - rt_row_first : 0;
-      if (rectangle.rows > rows_in_band) {
-        rectangle.rows = rows_in_band;
-        rectangle.row_last_end = dump_row_length_used;
-      }
-    }
-    rectangles.erase(
-        std::remove_if(
-            rectangles.begin(), rectangles.end(),
-            [](const MetalRenderTargetCache::ResolveCopyDumpRectangle&
-                   rectangle) { return !rectangle.rows; }),
-        rectangles.end());
-    render_target_cache_.strip_merge()->Fail(
-        "a resolve of every strip not done directly");
-  }
   // Merge adjacent rectangles of the same source to dispatch fewer times.
   // Restrict the proof to one physical EDRAM period, so combining dispatches
   // cannot turn ordered writes to the same physical tile into concurrent ones.

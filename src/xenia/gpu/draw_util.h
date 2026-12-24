@@ -879,6 +879,14 @@ struct ResolveInfo {
       ResolveCopyShaderConstants& constants_out, uint32_t& group_count_x_out,
       uint32_t& group_count_y_out) const;
 
+  // The length in bytes of a number of rows of a 2D destination, a multiple of
+  // 32 rows.
+  uint32_t GetCopyDestRowsLength(uint32_t rows) const;
+
+  // Leaves only the first rows, a multiple of 32, of a resolve extended to
+  // every strip's rows (strip_merge.h), as without the extension.
+  void LimitToFirstStrip(uint32_t rows);
+
   // The height in pixels of a row of the destination's macro tiles.
   uint32_t GetCopyDestMacroTileRowHeight() const {
     return copy_dest_info.copy_dest_array ? 16 : 32;
