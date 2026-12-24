@@ -565,6 +565,11 @@ void MetalCommandProcessor::InitializeTrace() {
     abandon_trace("the queued ownership transfers could not be completed");
     return;
   }
+  // The snapshot reads the EDRAM's rows of every owner. The copies into the
+  // twins have to land with the rest below.
+  if (render_target_cache_) {
+    render_target_cache_->MaterializeStripMergeTwins("the EDRAM snapshot");
+  }
 
   // Neither download is bracketed by a submission of its own, so everything in
   // flight has to have landed before they read what the GPU wrote.
@@ -605,6 +610,7 @@ bool MetalCommandProcessor::DumpEdramSnapshotToFile(
   if (!render_target_cache_->FlushPendingDrawPassTransfers()) {
     return false;
   }
+  render_target_cache_->MaterializeStripMergeTwins("the EDRAM snapshot");
   // As in InitializeTrace, the download reads what everything in flight wrote.
   EndCommandBuffer();
   if (submission_current_) {

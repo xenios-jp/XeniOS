@@ -643,6 +643,13 @@ void RenderTargetCache::MaterializeStripMergeTwin(RenderTargetKey key,
   MergeSameOwnershipRanges();
 }
 
+void RenderTargetCache::MaterializeStripMergeTwins(const char* reason) {
+  PruneStripMergePending();
+  while (!strip_merge_pending_.empty()) {
+    MaterializeStripMergeTwin(strip_merge_pending_.front().key, reason);
+  }
+}
+
 bool RenderTargetCache::ReplaceOwnershipKey(RenderTargetKey key,
                                             RenderTargetKey replacement) {
   bool replaced = false;

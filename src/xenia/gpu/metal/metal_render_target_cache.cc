@@ -1618,7 +1618,21 @@ MTL::ComputePipelineState* MetalRenderTargetCache::GetOrCreateDumpPipeline(
 }
 
 void MetalRenderTargetCache::DumpAllRenderTargetsToEdram() {
-  DumpRenderTargets(0, edram_tile_count(), 1, edram_tile_count());
+  // The clears still deferred go into the command buffer of the dump, after all
+  // the work the callers have awaited. In the open one, committed later, they
+  // would run after the dump has read the render targets.
+  ScopedAutoreleasePool autorelease_pool;
+  MTL::CommandBuffer* cmd = command_processor_.CreateAccountedCommandBuffer(
+      MetalCommandProcessor::CommandBufferKind::kRenderTargetDump);
+  if (!cmd) {
+    XELOGE(
+        "MetalRenderTargetCache::DumpAllRenderTargetsToEdram: no command "
+        "buffer");
+    return;
+  }
+  DumpRenderTargets(0, edram_tile_count(), 1, edram_tile_count(), cmd);
+  command_processor_.CommitAndAwait(
+      cmd, MetalCommandProcessor::GpuWaitReason::kDump);
 }
 
 bool MetalRenderTargetCache::BeginEdramSnapshotReadback() {

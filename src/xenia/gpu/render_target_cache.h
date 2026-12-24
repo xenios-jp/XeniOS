@@ -381,6 +381,9 @@ class RenderTargetCache {
     strip_merge_resolve_bottom_ = bottom;
     strip_merge_resolve_clear_bottom_ = clear_bottom;
   }
+  // Every strip-merged render target an ended session left in the EDRAM
+  // ownership moves into its twin. The backend has ended its passes.
+  void MaterializeStripMergeTwins(const char* reason);
 
  protected:
   RenderTargetCache(const RegisterFile& register_file, const Memory& memory,

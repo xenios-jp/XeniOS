@@ -2758,11 +2758,7 @@ bool RenderTargetCache::InitializeTraceSubmitDownloads() {
   }
   if (GetPath() == Path::kHostRenderTargets) {
     // The dump reads the EDRAM's rows of every owner.
-    PruneStripMergePending();
-    while (!strip_merge_pending_.empty()) {
-      MaterializeStripMergeTwin(strip_merge_pending_.front().key,
-                                "the EDRAM snapshot");
-    }
+    MaterializeStripMergeTwins("the EDRAM snapshot");
     DumpAllRenderTargetsToEdram();
   }
   return BeginEdramSnapshotReadback();
