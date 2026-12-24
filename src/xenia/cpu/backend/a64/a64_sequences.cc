@@ -4877,12 +4877,13 @@ void EmitVmxFma(A64Emitter& e, const Args& i, bool subtract) {
     }
     e.fmla(VReg(2).s4, VReg(a).s4, VReg(c).s4);
 
-    // Negate before the fixup, never after: the fixup overwrites every NaN
-    // lane, and hardware leaves a NaN result's sign alone.
-    if (i.instr->flags & ARITHMETIC_NEGATE_RESULT) {
+    // Negate before the fixup, never after: the fixup sets every NaN lane, and
+    // hardware leaves a NaN result's sign alone.
+    const bool negated = i.instr->flags & ARITHMETIC_NEGATE_RESULT;
+    if (negated) {
       e.fneg(VReg(2).s4, VReg(2).s4);
     }
-    FixupVmxNan_V128_Fma(e, a, c, b, tmp, qs);
+    FixupVmxNan_V128_Fma(e, a, c, b, tmp, qs, negated);
 
     // Flush output denormals.
     if (!e.IsFeatureEnabled(xe::arm64::kA64FZFlushesInputs)) {

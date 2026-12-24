@@ -70,3 +70,13 @@ test_vnmsubfp128_7:
   vnmsubfp128 v3, v4, v5, v3
   blr
   #_ REGISTER_OUT v3 [C0C00000, C0C00000, C0C00000, C0C00000]
+
+test_vnmsubfp128_8:
+  # A NaN from the operation itself (0 * inf, inf - inf) is the default QNaN,
+  # not negated. One from an operand keeps its sign.
+  #_ REGISTER_IN v3 [3F000000, 7F800000, 3F800000, FFC00001]
+  #_ REGISTER_IN v4 [00000000, 7F800000, 7F800000, 3F800000]
+  #_ REGISTER_IN v5 [7F800000, 3F800000, 80000000, 3F800000]
+  vnmsubfp128 v3, v4, v5, v3
+  blr
+  #_ REGISTER_OUT v3 [7FC00000, 7FC00000, 7FC00000, FFC00001]

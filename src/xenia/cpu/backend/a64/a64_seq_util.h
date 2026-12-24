@@ -711,27 +711,28 @@ inline void PrepareVmxFmaSources(A64Emitter& e, const T1& op1, const T2& op2,
 
 // Fix PPC NaN propagation for a V128 FMA result (3 source operands).
 // Hardware returns the first NaN in A, B, C order, quieted, and the HIR
-// operands are (A, C, B). An invalid operation with no NaN operand needs
-// nothing: ARM's default NaN is already the one PPC produces.
+// operands are (A, C, B). An invalid operation with no NaN operand gives ARM's
+// default NaN, which is the one PPC produces, but |negated| results had its
+// sign flipped with the others'.
 // Expects v2 = the FMA result and a, c, b holding the (flushed) sources.
 // A test of the result skips the fixup unless some lane is NaN. tmp must
 // differ from a, c, b, v2 and every live allocated register; qs
 // is written only after the sources die. Modifies v2 in place.
 inline void FixupVmxNanLanes_V128_Fma(A64Emitter& e, int a, int c, int b,
-                                      int tmp, int qs);
+                                      int tmp, int qs, bool negated);
 inline void FixupVmxNan_V128_Fma(A64Emitter& e, int a, int c, int b, int tmp,
-                                 int qs) {
+                                 int qs, bool negated) {
   using namespace Xbyak_aarch64;
   auto& done = e.NewCachedLabel();
   if (cvars::a64_vmx_fma_minmax_nan_in_tail) {
     // FMINV returns a NaN if any lane is one, which one compare of it with
     // itself tells, and the fixup, which changes nothing unless some lane is
     // a NaN, sits in the tail.
-    auto& nan_lane = e.AddToTail(
-        [a, c, b, tmp, qs, &done](A64Emitter& e, Xbyak_aarch64::Label&) {
-          FixupVmxNanLanes_V128_Fma(e, a, c, b, tmp, qs);
-          e.b(done);
-        });
+    auto& nan_lane = e.AddToTail([a, c, b, tmp, qs, negated, &done](
+                                     A64Emitter& e, Xbyak_aarch64::Label&) {
+      FixupVmxNanLanes_V128_Fma(e, a, c, b, tmp, qs, negated);
+      e.b(done);
+    });
     e.fminv(SReg(tmp), VReg(2).s4);
     e.fcmp(SReg(tmp), SReg(tmp));
     e.b(VS, nan_lane);
@@ -742,14 +743,21 @@ inline void FixupVmxNan_V128_Fma(A64Emitter& e, int a, int c, int b, int tmp,
   e.uminv(SReg(tmp), VReg(tmp).s4);               // 0 iff any lane is NaN
   e.fmov(WReg(0), SReg(tmp));
   e.cbnz_near(WReg(0), done);
-  FixupVmxNanLanes_V128_Fma(e, a, c, b, tmp, qs);
+  FixupVmxNanLanes_V128_Fma(e, a, c, b, tmp, qs, negated);
   e.L(done);
 }
 
 // The fixup itself, for a result with a NaN lane.
 inline void FixupVmxNanLanes_V128_Fma(A64Emitter& e, int a, int c, int b,
-                                      int tmp, int qs) {
+                                      int tmp, int qs, bool negated) {
   using namespace Xbyak_aarch64;
+  if (negated) {
+    // Clear the sign of every NaN; those of the operands come next.
+    e.fcmeq(VReg(tmp).s4, VReg(2).s4, VReg(2).s4);
+    e.mvn(VReg(tmp).b16, VReg(tmp).b16);
+    e.shl(VReg(tmp).s4, VReg(tmp).s4, 31);
+    e.bic(VReg(2).b16, VReg(2).b16, VReg(tmp).b16);
+  }
   // Lowest priority first (C, B, A) so an earlier operand overwrites. BIF
   // inserts an operand wherever its self-compare is false, which is exactly
   // where it is NaN.

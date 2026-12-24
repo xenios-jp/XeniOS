@@ -432,7 +432,7 @@ std::vector<uint32_t> RunNanMatrix3(NanMatrixOp3 op) {
   return results;
 }
 
-void CheckFmaNanMatrix(NanMatrixOp3 op) {
+void CheckFmaNanMatrix(NanMatrixOp3 op, bool negated = false) {
   std::vector<uint32_t> results = RunNanMatrix3(op);
   const size_t n = kNanMatrixLaneCount;
   const size_t triples = n * n * n;
@@ -451,8 +451,15 @@ void CheckFmaNanMatrix(NanMatrixOp3 op) {
     } else if (IsNanBits(c)) {
       expected = c | 0x00400000;
     } else if (IsNanBits(results[triple])) {
-      // The default NaN, with the sign the negated forms give it.
-      expected = 0x7FC00000 | (results[triple] & 0x80000000);
+      // The default NaN, which the negated forms don't negate.
+      expected = 0x7FC00000;
+#if !XE_ARCH_ARM64
+      // The x64 JIT leaves the CPU's own FFC00000 in the other forms, as
+      // correcting it makes vmaddfp too slow.
+      if (!negated) {
+        expected |= results[triple] & 0x80000000;
+      }
+#endif
     }
     if (results[triple] != expected && !wrong++) {
       first_wrong[0] = a;
@@ -502,9 +509,11 @@ TEST_CASE("VMX_FMA_NAN_MATRIX", "[instr]") {
     });
   }
   SECTION("mul_sub_negated") {
-    CheckFmaNanMatrix([](HIRBuilder& b, Value* a, Value* c, Value* bb) {
-      return b.MulSub(a, c, bb, /*negate_result=*/true);
-    });
+    CheckFmaNanMatrix(
+        [](HIRBuilder& b, Value* a, Value* c, Value* bb) {
+          return b.MulSub(a, c, bb, /*negate_result=*/true);
+        },
+        /*negated=*/true);
   }
   SECTION("mul_sub") {
     CheckFmaNanMatrix([](HIRBuilder& b, Value* a, Value* c, Value* bb) {
