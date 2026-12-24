@@ -10,6 +10,7 @@
 #ifndef XENIA_GPU_METAL_METAL_BUFFER_HAZARDS_H_
 #define XENIA_GPU_METAL_METAL_BUFFER_HAZARDS_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -89,14 +90,32 @@ class MetalBufferHazards {
       uint32_t start;
       uint32_t end;
     };
+    // Most ranges of an encoder are only looked at when it ends, so they're
+    // kept as they come and put in order when something reads them.
+    class RangeSet {
+     public:
+      bool empty() const { return sorted_.empty() && added_.empty(); }
+      void Clear();
+      void Add(uint32_t start, uint32_t end);
+      bool Overlaps(uint32_t start, uint32_t end) const {
+        return !empty() && OverlapsAny(start, end);
+      }
+      // Sorted and disjoint.
+      const std::vector<Range>& Get() const;
+
+     private:
+      // Up to this many added ranges are inserted one by one.
+      static constexpr size_t kMaxInsertedRanges = 8;
+
+      bool OverlapsAny(uint32_t start, uint32_t end) const;
+
+      mutable std::vector<Range> sorted_;
+      mutable std::vector<Range> added_;
+    };
     void BeginCommon(MetalBufferHazards& hazards,
                      MTL::CommandBuffer* command_buffer);
     void Wait(MTL::Fence* fence);
     void Deactivate();
-    static bool Overlaps(const std::vector<Range>& ranges, uint32_t start,
-                         uint32_t end);
-    static void Insert(std::vector<Range>& ranges, uint32_t start,
-                       uint32_t end);
     void assert_ended() const;
 
     MetalBufferHazards* hazards_ = nullptr;
@@ -105,10 +124,9 @@ class MetalBufferHazards {
     MetalRenderEncoderProxy* render_proxy_ = nullptr;
     MTL::ComputeCommandEncoder* compute_ = nullptr;
     MTL::BlitCommandEncoder* blit_ = nullptr;
-    // Sorted and disjoint.
-    std::vector<Range> reads_;
-    std::vector<Range> coarse_reads_;
-    std::vector<Range> writes_;
+    RangeSet reads_;
+    RangeSet coarse_reads_;
+    RangeSet writes_;
     std::vector<MTL::Fence*> waited_fences_;
   };
 

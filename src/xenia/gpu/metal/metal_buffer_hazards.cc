@@ -39,9 +39,9 @@ void MetalBufferHazards::Encoder::BeginCommon(
   render_proxy_ = nullptr;
   compute_ = nullptr;
   blit_ = nullptr;
-  reads_.clear();
-  coarse_reads_.clear();
-  writes_.clear();
+  reads_.Clear();
+  coarse_reads_.Clear();
+  writes_.Clear();
   waited_fences_.clear();
 }
 
@@ -66,8 +66,27 @@ void MetalBufferHazards::Encoder::Begin(MetalBufferHazards& hazards,
   blit_ = encoder;
 }
 
-bool MetalBufferHazards::Encoder::Overlaps(const std::vector<Range>& ranges,
-                                           uint32_t start, uint32_t end) {
+void MetalBufferHazards::Encoder::RangeSet::Clear() {
+  sorted_.clear();
+  added_.clear();
+}
+
+void MetalBufferHazards::Encoder::RangeSet::Add(uint32_t start, uint32_t end) {
+  if (!added_.empty()) {
+    // Draws often access the same range or the next one again.
+    Range& last = added_.back();
+    if (start <= last.end && end >= last.start) {
+      last.start = std::min(start, last.start);
+      last.end = std::max(end, last.end);
+      return;
+    }
+  }
+  added_.push_back(Range{start, end});
+}
+
+bool MetalBufferHazards::Encoder::RangeSet::OverlapsAny(uint32_t start,
+                                                        uint32_t end) const {
+  const std::vector<Range>& ranges = Get();
   // The first range ending after the start.
   auto it = std::upper_bound(
       ranges.begin(), ranges.end(), start,
@@ -75,24 +94,53 @@ bool MetalBufferHazards::Encoder::Overlaps(const std::vector<Range>& ranges,
   return it != ranges.end() && it->start < end;
 }
 
-void MetalBufferHazards::Encoder::Insert(std::vector<Range>& ranges,
-                                         uint32_t start, uint32_t end) {
-  // Merge with every range overlapping or adjacent to the new one.
-  auto first = std::lower_bound(
-      ranges.begin(), ranges.end(), start,
-      [](const Range& range, uint32_t value) { return range.end < value; });
-  auto last = first;
-  while (last != ranges.end() && last->start <= end) {
-    start = std::min(start, last->start);
-    end = std::max(end, last->end);
-    ++last;
+const std::vector<MetalBufferHazards::Encoder::Range>&
+MetalBufferHazards::Encoder::RangeSet::Get() const {
+  if (added_.empty()) {
+    return sorted_;
   }
-  if (first == last) {
-    ranges.insert(first, Range{start, end});
-    return;
+  if (added_.size() <= kMaxInsertedRanges) {
+    for (Range range : added_) {
+      // Merge with every range overlapping or adjacent to the new one.
+      auto first = std::lower_bound(
+          sorted_.begin(), sorted_.end(), range.start,
+          [](const Range& other, uint32_t value) { return other.end < value; });
+      auto last = first;
+      while (last != sorted_.end() && last->start <= range.end) {
+        range.start = std::min(range.start, last->start);
+        range.end = std::max(range.end, last->end);
+        ++last;
+      }
+      if (first == last) {
+        sorted_.insert(first, range);
+        continue;
+      }
+      *first = range;
+      sorted_.erase(first + 1, last);
+    }
+  } else {
+    auto starts_before = [](const Range& a, const Range& b) {
+      return a.start < b.start;
+    };
+    std::sort(added_.begin(), added_.end(), starts_before);
+    ptrdiff_t sorted_count = ptrdiff_t(sorted_.size());
+    sorted_.insert(sorted_.end(), added_.begin(), added_.end());
+    std::inplace_merge(sorted_.begin(), sorted_.begin() + sorted_count,
+                       sorted_.end(), starts_before);
+    // Merge the overlapping and adjacent ones.
+    size_t count = 1;
+    for (size_t i = 1; i < sorted_.size(); ++i) {
+      Range& last = sorted_[count - 1];
+      if (sorted_[i].start <= last.end) {
+        last.end = std::max(last.end, sorted_[i].end);
+      } else {
+        sorted_[count++] = sorted_[i];
+      }
+    }
+    sorted_.resize(count);
   }
-  *first = Range{start, end};
-  ranges.erase(first + 1, last);
+  added_.clear();
+  return sorted_;
 }
 
 void MetalBufferHazards::Encoder::Wait(MTL::Fence* fence) {
@@ -119,8 +167,8 @@ bool MetalBufferHazards::Encoder::HasAccess(uint32_t start,
   }
   uint32_t end = uint32_t(
       std::min(uint64_t(start) + length, uint64_t(hazards_->buffer_size_)));
-  return Overlaps(reads_, start, end) || Overlaps(coarse_reads_, start, end) ||
-         Overlaps(writes_, start, end);
+  return reads_.Overlaps(start, end) || coarse_reads_.Overlaps(start, end) ||
+         writes_.Overlaps(start, end);
 }
 
 bool MetalBufferHazards::Encoder::HasWriteAccess(uint32_t start,
@@ -130,7 +178,7 @@ bool MetalBufferHazards::Encoder::HasWriteAccess(uint32_t start,
   }
   uint32_t end = uint32_t(
       std::min(uint64_t(start) + length, uint64_t(hazards_->buffer_size_)));
-  return Overlaps(writes_, start, end);
+  return writes_.Overlaps(start, end);
 }
 
 bool MetalBufferHazards::Encoder::HasReadAccess(uint32_t start,
@@ -140,7 +188,7 @@ bool MetalBufferHazards::Encoder::HasReadAccess(uint32_t start,
   }
   uint32_t end = uint32_t(
       std::min(uint64_t(start) + length, uint64_t(hazards_->buffer_size_)));
-  return Overlaps(reads_, start, end);
+  return reads_.Overlaps(start, end);
 }
 
 bool MetalBufferHazards::Encoder::Access(uint32_t start, uint32_t length,
@@ -155,10 +203,10 @@ bool MetalBufferHazards::Encoder::Access(uint32_t start, uint32_t length,
   }
   uint32_t end = start + std::min(length, hazards.buffer_size_ - start);
 
-  bool conflict_within = Overlaps(writes_, start, end) ||
-                         (write && (Overlaps(reads_, start, end) ||
-                                    Overlaps(coarse_reads_, start, end)));
-  Insert(write ? writes_ : coarse_read ? coarse_reads_ : reads_, start, end);
+  bool conflict_within = writes_.Overlaps(start, end) ||
+                         (write && (reads_.Overlaps(start, end) ||
+                                    coarse_reads_.Overlaps(start, end)));
+  (write ? writes_ : coarse_read ? coarse_reads_ : reads_).Add(start, end);
 
   // A read waits for the earlier writes, a write for the earlier reads too.
   bool check_writes = AnyBlock(hazards.write_blocks_, start, end);
@@ -231,13 +279,13 @@ void MetalBufferHazards::Encoder::End() {
     }
     Group& group = hazards.GetGroup(command_buffer_);
     group.fences.push_back(fence);
-    for (const std::vector<Range>* reads : {&reads_, &coarse_reads_}) {
-      for (const Range& range : *reads) {
+    for (const RangeSet* reads : {&reads_, &coarse_reads_}) {
+      for (const Range& range : reads->Get()) {
         group.reads.push_back(Record{range.start, range.end, fence});
         hazards.CountBlocks(hazards.read_blocks_, range.start, range.end, 1);
       }
     }
-    for (const Range& range : writes_) {
+    for (const Range& range : writes_.Get()) {
       group.writes.push_back(Record{range.start, range.end, fence});
       hazards.CountBlocks(hazards.write_blocks_, range.start, range.end, 1);
     }
