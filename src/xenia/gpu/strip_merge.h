@@ -10,7 +10,6 @@
 #ifndef XENIA_GPU_STRIP_MERGE_H_
 #define XENIA_GPU_STRIP_MERGE_H_
 
-#include <bitset>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -438,7 +437,7 @@ class StripMerge {
     std::vector<uint32_t> own_float_registers;
     // Float constant vectors (vertex 0-255, pixel 256-511) the strip's packets
     // have set since the session began.
-    std::bitset<512> floats_written;
+    uint64_t floats_written[8] = {};
     uint32_t draws = 0;
     void Clear();
   };

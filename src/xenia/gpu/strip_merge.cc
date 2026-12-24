@@ -16,6 +16,7 @@
 #include "xenia/base/byte_order.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/math.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/xxhash.h"
 #include "xenia/gpu/draw_util.h"
@@ -194,7 +195,7 @@ void StripMerge::Strip::Clear() {
   own_draw_vertices.clear();
   own_shadow.clear();
   own_float_registers.clear();
-  floats_written.reset();
+  std::fill(std::begin(floats_written), std::end(floats_written), 0);
   draws = 0;
 }
 
@@ -1485,17 +1486,33 @@ bool StripMerge::GetRegisterWrites(uint32_t opcode,
 void StripMerge::NoteFloatWrites(uint32_t base, uint32_t count) {
   constexpr uint32_t kFirst = XE_GPU_REG_SHADER_CONSTANT_000_X;
   constexpr uint32_t kEnd = kFirst + 512 * 4;
-  uint32_t end = std::min(base + count, kEnd);
-  for (uint32_t reg = std::max(base, kFirst); reg < end; ++reg) {
-    strips_[strip_index_].floats_written.set((reg - kFirst) >> 2);
+  const uint32_t begin = std::max(base, kFirst);
+  const uint32_t end = std::min(base + count, kEnd);
+  if (begin >= end) {
+    return;
+  }
+  uint64_t* written = strips_[strip_index_].floats_written;
+  const uint32_t first_vector = (begin - kFirst) >> 2;
+  const uint32_t last_vector = (end - 1 - kFirst) >> 2;
+  for (uint32_t word = first_vector >> 6; word <= last_vector >> 6; ++word) {
+    uint64_t bits = ~uint64_t(0);
+    if (word == first_vector >> 6) {
+      bits &= ~uint64_t(0) << (first_vector & 63);
+    }
+    if (word == last_vector >> 6) {
+      bits &= ~uint64_t(0) >> (63 - (last_vector & 63));
+    }
+    written[word] |= bits;
   }
 }
 
 void StripMerge::MarkOwnStale(uint32_t base, uint32_t count) {
-  for (OwnLatest& own : strips_[strip_index_].own_shadow) {
-    if (own.reg >= base && own.reg - base < count) {
-      own.stale = true;
-    }
+  std::vector<OwnLatest>& own_shadow = strips_[strip_index_].own_shadow;
+  for (auto it = std::lower_bound(
+           own_shadow.begin(), own_shadow.end(), base,
+           [](const OwnLatest& own, uint32_t reg) { return own.reg < reg; });
+       it != own_shadow.end() && it->reg - base < count; ++it) {
+    it->stale = true;
   }
 }
 
@@ -1800,16 +1817,19 @@ uint64_t StripMerge::HashDrawState(const DrawInfo* draw) {
       if (indexed && first_vector) {
         return;
       }
-      const std::bitset<512>& written = strips_[strip_index_].floats_written;
+      const uint64_t* written =
+          strips_[strip_index_].floats_written + (first_vector >> 6);
       const uint64_t* read = shader->float_constants_with_effect();
-      for (uint32_t i = 0; i < 256; ++i) {
-        if ((read[i >> 6] >> (i & 63)) & 1) {
-          continue;
+      for (uint32_t word = 0; word < 4; ++word) {
+        uint64_t unread = ~read[word];
+        if (indexed) {
+          indexed_written[word] = unread & written[word];
+          unread &= ~written[word];
         }
-        if (indexed && written[i]) {
-          indexed_written[i >> 6] |= uint64_t(1) << (i & 63);
-        } else {
-          std::memset(floats + i * 4, 0, 4 * sizeof(uint32_t));
+        uint32_t bit;
+        while (xe::bit_scan_forward(unread, &bit)) {
+          unread &= unread - 1;
+          std::memset(floats + (word * 64 + bit) * 4, 0, 4 * sizeof(uint32_t));
         }
       }
     };
