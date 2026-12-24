@@ -2977,16 +2977,29 @@ bool MetalPipelineCache::LastPipelineFetchConstantsMatch(
   // The description reads the endian of the vertex shader's vertex fetch
   // constants, and the scale and decode bits of the shaders' texture fetch
   // constants, which are functions of the fetch constant's words alone.
-  const LastPipelineLookup& last = last_pipeline_lookup_;
+  LastPipelineLookup& last = last_pipeline_lookup_;
   const uint32_t* fetch = &regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0];
-  auto same_texture_words = [&](const Shader::Translation* translation) {
+  auto same_texture_bits = [&](const Shader::Translation* translation) {
+    const TextureCache& texture_cache = *command_processor_.texture_cache_;
     for (const Shader::TextureBinding& binding :
          translation->shader().texture_bindings()) {
-      uint32_t i = binding.fetch_constant * 6;
-      if (std::memcmp(fetch + i, last.fetch_constants.data() + i,
-                      6 * sizeof(uint32_t))) {
+      const uint32_t* words = fetch + binding.fetch_constant * 6;
+      uint32_t* last_words =
+          last.fetch_constants.data() + binding.fetch_constant * 6;
+      if (!std::memcmp(words, last_words, 6 * sizeof(uint32_t))) {
+        continue;
+      }
+      // Another texture, mostly of the same type and format and thus with the
+      // same bits.
+      if (((words[0] ^ last_words[0]) & 0x3) ||
+          ((words[1] ^ last_words[1]) & 0x3F) ||
+          texture_cache.GetFetchIntegerScaleBits(binding.fetch_constant) !=
+              last.texture_scale_bits[binding.fetch_constant] ||
+          texture_cache.GetFetchDecodeBits(binding.fetch_constant) !=
+              last.texture_decode_bits[binding.fetch_constant]) {
         return false;
       }
+      std::memcpy(last_words, words, 6 * sizeof(uint32_t));
     }
     return true;
   };
@@ -2998,12 +3011,12 @@ bool MetalPipelineCache::LastPipelineFetchConstantsMatch(
         return false;
       }
     }
-    if (!same_texture_words(vertex_translation)) {
+    if (!same_texture_bits(vertex_translation)) {
       return false;
     }
   }
   return !last.fragment_fetch_states_specialized ||
-         same_texture_words(pixel_translation);
+         same_texture_bits(pixel_translation);
 }
 
 bool MetalPipelineCache::LastPipelineLookupMatches(
@@ -3026,16 +3039,10 @@ bool MetalPipelineCache::LastPipelineLookupMatches(
       pixel_translation != last.pixel_translation ||
       &regs != cp.register_file_ || !cp.current_render_pass_descriptor_ ||
       cp.state_register_changes_ != last.state_register_changes ||
+      GetDrawExactKeyFlags(vertex_translation) != last.draw_exact_key_flags ||
       !same_formats() || storage_writer_.is_active() != last.storage_active ||
       (last.storage_active &&
        storage_writer_.storage_index() != last.storage_index)) {
-    return false;
-  }
-  // A lookup with proven exactness flags takes another route; such a lookup is
-  // never kept.
-  if (vertex_translation &&
-      draw_exact_shader_ == &vertex_translation->shader() &&
-      draw_exact_key_flags_) {
     return false;
   }
   if (cp.fetch_constant_changes_ != last.fetch_constant_changes) {
@@ -3068,6 +3075,57 @@ bool MetalPipelineCache::LastPipelineLookupMatches(
     last.float_constant_writes = cp.float_constant_writes_;
   }
   return true;
+}
+
+void MetalPipelineCache::RememberPipelineLookup(
+    const Shader::Translation* vertex_translation,
+    const Shader::Translation* pixel_translation, const RegisterFile& regs,
+    const PipelineCompileRequest& request, MTL::RenderPipelineState* pipeline) {
+  if (!command_processor_.current_render_pass_descriptor_ ||
+      &regs != command_processor_.register_file_) {
+    return;
+  }
+  LastPipelineLookup& last = last_pipeline_lookup_;
+  last.vertex_translation = vertex_translation;
+  last.pixel_translation = pixel_translation;
+  last.state_register_changes = command_processor_.state_register_changes_;
+  last.float_constant_writes = command_processor_.float_constant_writes_;
+  last.fetch_constant_changes = command_processor_.fetch_constant_changes_;
+  std::memcpy(last.fetch_constants.data(),
+              &regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0],
+              sizeof(last.fetch_constants));
+  for (const Shader::Translation* translation :
+       {vertex_translation, pixel_translation}) {
+    if (!translation) {
+      continue;
+    }
+    for (const Shader::TextureBinding& binding :
+         translation->shader().texture_bindings()) {
+      last.texture_scale_bits[binding.fetch_constant] =
+          command_processor_.texture_cache_->GetFetchIntegerScaleBits(
+              binding.fetch_constant);
+      last.texture_decode_bits[binding.fetch_constant] =
+          command_processor_.texture_cache_->GetFetchDecodeBits(
+              binding.fetch_constant);
+    }
+  }
+  last.formats = command_processor_.current_render_pass_pipeline_formats_;
+  last.vertex_finite_multiply_state[0] =
+      request.description.vertex_finite_multiply_state[0];
+  // The rest are the exactness flags.
+  last.vertex_finite_multiply_state[1] =
+      request.description.vertex_finite_multiply_state[1] & 1;
+  last.draw_exact_key_flags = GetDrawExactKeyFlags(vertex_translation);
+  std::memcpy(last.pixel_finite_multiply_state,
+              request.description.pixel_finite_multiply_state,
+              sizeof(last.pixel_finite_multiply_state));
+  last.vertex_fetch_states_specialized =
+      request.vertex_fetch_states_specialized;
+  last.fragment_fetch_states_specialized =
+      request.fragment_fetch_states_specialized;
+  last.storage_active = storage_writer_.is_active();
+  last.storage_index = storage_writer_.storage_index();
+  last.pipeline = pipeline;
 }
 
 MTL::RenderPipelineState* MetalPipelineCache::GetOrCreatePipelineState(
@@ -3139,7 +3197,9 @@ MTL::RenderPipelineState* MetalPipelineCache::GetOrCreatePipelineState(
     request.description.pixel_shader_modification = depth_modification.value;
     request.pipeline_key = request.description.GetHash();
   }
-  if (request.description.vertex_finite_multiply_state[1] & ~UINT32_C(1)) {
+  const bool any_proven =
+      (request.description.vertex_finite_multiply_state[1] & ~UINT32_C(1)) != 0;
+  if (any_proven) {
     // A pipeline for what the draws of the vertex shader have proven. It's
     // never waited for: built behind the draws, and until it's there the draw
     // goes on as if nothing were proven, which is always right.
@@ -3153,6 +3213,9 @@ MTL::RenderPipelineState* MetalPipelineCache::GetOrCreatePipelineState(
     if (proven) {
       if (exact_depth_function) {
         exact_depth_function->release();
+      } else if (proven_status == PipelineCompileStatus::kReady) {
+        RememberPipelineLookup(vertex_translation, pixel_translation, regs,
+                               request, proven);
       }
       if (compile_status_out) {
         *compile_status_out = proven_status;
@@ -3214,37 +3277,10 @@ MTL::RenderPipelineState* MetalPipelineCache::GetOrCreatePipelineState(
   }
   if (exact_depth_function) {
     exact_depth_function->release();
-  } else if (result && status == PipelineCompileStatus::kReady &&
-             command_processor_.current_render_pass_descriptor_ &&
-             &regs == command_processor_.register_file_ &&
-             !(request.description.vertex_finite_multiply_state[1] &
-               ~UINT32_C(1)) &&
-             !(vertex_translation &&
-               draw_exact_shader_ == &vertex_translation->shader() &&
-               draw_exact_key_flags_)) {
-    LastPipelineLookup& last = last_pipeline_lookup_;
-    last.vertex_translation = vertex_translation;
-    last.pixel_translation = pixel_translation;
-    last.state_register_changes = command_processor_.state_register_changes_;
-    last.float_constant_writes = command_processor_.float_constant_writes_;
-    last.fetch_constant_changes = command_processor_.fetch_constant_changes_;
-    std::memcpy(last.fetch_constants.data(),
-                &regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0],
-                sizeof(last.fetch_constants));
-    last.formats = command_processor_.current_render_pass_pipeline_formats_;
-    std::memcpy(last.vertex_finite_multiply_state,
-                request.description.vertex_finite_multiply_state,
-                sizeof(last.vertex_finite_multiply_state));
-    std::memcpy(last.pixel_finite_multiply_state,
-                request.description.pixel_finite_multiply_state,
-                sizeof(last.pixel_finite_multiply_state));
-    last.vertex_fetch_states_specialized =
-        request.vertex_fetch_states_specialized;
-    last.fragment_fetch_states_specialized =
-        request.fragment_fetch_states_specialized;
-    last.storage_active = storage_writer_.is_active();
-    last.storage_index = storage_writer_.storage_index();
-    last.pipeline = result;
+  } else if (result && status == PipelineCompileStatus::kReady && !any_proven) {
+    // With anything proven, the draw's own pipeline is still being built.
+    RememberPipelineLookup(vertex_translation, pixel_translation, regs, request,
+                           result);
   }
   return result;
 }

@@ -613,8 +613,12 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
     // The fetch constants when the pipeline was looked up, for the parts of
     // them the description reads.
     std::array<uint32_t, xenos::kTextureFetchConstantCount * 6> fetch_constants;
+    // Of the texture fetch constants the shaders use.
+    std::array<uint32_t, xenos::kTextureFetchConstantCount> texture_scale_bits;
+    std::array<uint32_t, xenos::kTextureFetchConstantCount> texture_decode_bits;
     uint32_t vertex_finite_multiply_state[2];
     uint32_t pixel_finite_multiply_state[2];
+    uint32_t draw_exact_key_flags;
     bool vertex_fetch_states_specialized;
     bool fragment_fetch_states_specialized;
     bool storage_active;
@@ -622,9 +626,21 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
     MTL::RenderPipelineState* pipeline;
   };
   LastPipelineLookup last_pipeline_lookup_ = {};
+  uint32_t GetDrawExactKeyFlags(
+      const Shader::Translation* vertex_translation) const {
+    return vertex_translation &&
+                   draw_exact_shader_ == &vertex_translation->shader()
+               ? draw_exact_key_flags_
+               : 0;
+  }
   bool LastPipelineFetchConstantsMatch(
       const Shader::Translation* vertex_translation,
       const Shader::Translation* pixel_translation, const RegisterFile& regs);
+  void RememberPipelineLookup(const Shader::Translation* vertex_translation,
+                              const Shader::Translation* pixel_translation,
+                              const RegisterFile& regs,
+                              const PipelineCompileRequest& request,
+                              MTL::RenderPipelineState* pipeline);
   bool LastPipelineLookupMatches(const Shader::Translation* vertex_translation,
                                  const Shader::Translation* pixel_translation,
                                  const RegisterFile& regs);
