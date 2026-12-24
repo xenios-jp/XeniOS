@@ -28,7 +28,6 @@
 #include "xenia/base/filesystem.h"
 #include "xenia/base/literals.h"
 #include "xenia/base/math.h"
-#include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/ring_buffer.h"
 #include "xenia/base/string.h"
@@ -104,7 +103,7 @@ namespace xe {
 
 class Logger;
 
-Logger* logger_ = nullptr;
+std::atomic<Logger*> logger_{nullptr};
 
 // Present-frame counter, advanced once per guest present. Stamped into each
 // log line at emit time.
@@ -623,9 +622,11 @@ class Logger {
     write_thread_->set_name("Logging Writer");
   }
 
-  ~Logger() {
+  // Writes what has been logged and ends the writer.
+  void Stop() {
     AppendLine(0, '\0', nullptr, 0, true);  // append a terminator
     xe::threading::Wait(write_thread_.get(), true);
+    FlushAllSinks();
   }
 
   void AddLogSink(std::unique_ptr<LogSink>&& sink) {
@@ -901,14 +902,13 @@ FILE* OpenLogFile(const std::filesystem::path& path, bool truncate) {
 #endif  // !XE_PLATFORM_ANDROID
 
 void InitializeLogging(const std::string_view app_name) {
-  auto mem = memory::AlignedAlloc<Logger>(0x10);
-  logger_ = new (mem) Logger(app_name);
+  Logger* logger = new Logger(app_name);
 
 #if XE_PLATFORM_ANDROID
   // TODO(Triang3l): Enable file logging, but not by default as logs may be
   // huge.
   if (cvars::log_to_logcat) {
-    logger_->AddLogSink(std::make_unique<AndroidLogSink>(app_name));
+    logger->AddLogSink(std::make_unique<AndroidLogSink>(app_name));
   }
 #else
   {
@@ -920,41 +920,45 @@ void InitializeLogging(const std::string_view app_name) {
       xe::filesystem::CreateParentFolder(cvars::log_file);
       log_path = cvars::log_file;
     }
-    logger_->AddLogSink(std::make_unique<FileLogSink>(
+    logger->AddLogSink(std::make_unique<FileLogSink>(
         OpenLogFile(log_path, !cvars::log_append), true,
         uint64_t(std::max(cvars::log_file_max_mb, 0)) << 20));
   }
 
   if (cvars::log_to_stdout || xe::IsUnattended()) {
-    logger_->AddLogSink(std::make_unique<FileLogSink>(stdout, false));
+    logger->AddLogSink(std::make_unique<FileLogSink>(stdout, false));
   }
 
   if (cvars::log_to_debugprint) {
-    logger_->AddLogSink(std::make_unique<DebugPrintLogSink>());
+    logger->AddLogSink(std::make_unique<DebugPrintLogSink>());
   }
 #endif  // XE_PLATFORM_ANDROID
+  logger_ = logger;
 }
 
 void ShutdownLogging() {
-  Logger* logger = logger_;
-  logger_ = nullptr;
-
-  logger->~Logger();
-  memory::AlignedFree(logger);
+  // Leaked, as other threads may still be inside AppendLine.
+  if (Logger* logger = logger_.exchange(nullptr)) {
+    logger->Stop();
+  }
 }
 
 void FlushLog() {
-  if (!logger_) {
+  Logger* logger = logger_;
+  if (!logger) {
     return;
   }
-  if (!logger_->IsWriteThread()) {
-    logger_->WaitUntilWritten();
+  if (!logger->IsWriteThread()) {
+    logger->WaitUntilWritten();
   }
   // Force flush all sinks
-  logger_->FlushAllSinks();
+  logger->FlushAllSinks();
 }
 
-bool IsLogWriterThread() { return logger_ && logger_->IsWriteThread(); }
+bool IsLogWriterThread() {
+  Logger* logger = logger_;
+  return logger && logger->IsWriteThread();
+}
 
 bool logging::ShouldLog(LogLevel log_level, uint32_t log_mask) {
   return static_cast<int32_t>(log_level) <= cvars::log_level &&
@@ -977,7 +981,8 @@ std::pair<char*, size_t> logging::internal::GetThreadBuffer() {
 XE_NOALIAS
 void logging::internal::AppendLogLine(LogLevel log_level,
                                       const char prefix_char, size_t written) {
-  if (!logger_ || !ShouldLog(log_level) || !written) {
+  Logger* logger = logger_;
+  if (!logger || !ShouldLog(log_level) || !written) {
     return;
   }
   if (written > sizeof(thread_log_buffer_)) {
@@ -987,17 +992,18 @@ void logging::internal::AppendLogLine(LogLevel log_level,
     std::memcpy(thread_log_buffer_ + written - kTruncated.size(),
                 kTruncated.data(), kTruncated.size());
   }
-  logger_->AppendLine(xe::threading::current_thread_id(), prefix_char,
-                      thread_log_buffer_, written);
+  logger->AppendLine(xe::threading::current_thread_id(), prefix_char,
+                     thread_log_buffer_, written);
 }
 
 void logging::AppendLogLine(LogLevel log_level, const char prefix_char,
                             const std::string_view str, uint32_t log_mask) {
-  if (!logger_ || !ShouldLog(log_level, log_mask) || !str.size()) {
+  Logger* logger = logger_;
+  if (!logger || !ShouldLog(log_level, log_mask) || !str.size()) {
     return;
   }
-  logger_->AppendLine(xe::threading::current_thread_id(), prefix_char,
-                      str.data(), str.size());
+  logger->AppendLine(xe::threading::current_thread_id(), prefix_char,
+                     str.data(), str.size());
 }
 
 void LogUIElement(const std::string_view kind, const std::string_view title,
