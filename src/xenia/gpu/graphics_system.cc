@@ -436,7 +436,10 @@ void GraphicsSystem::WriteRegister(uint32_t addr, uint32_t value) {
 
   switch (r) {
     case 0x01C5:  // CP_RB_WPTR
-      command_processor_->UpdateWritePointer(value);
+      // None after Shutdown, which leaves the register range mapped.
+      if (command_processor_) {
+        command_processor_->UpdateWritePointer(value);
+      }
       break;
     case 0x0F01:  // RB_BC_CONTROL
       break;
@@ -454,7 +457,7 @@ void GraphicsSystem::WriteRegister(uint32_t addr, uint32_t value) {
   if (register_value != value) {
     register_value = value;
     // CP_RB_WPTR, written for every submission, is no draw's state.
-    if (r != 0x01C5) {
+    if (r != 0x01C5 && command_processor_) {
       command_processor_->OnRegisterWrittenByCpu();
     }
   }
