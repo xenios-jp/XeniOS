@@ -30,6 +30,7 @@ namespace {
 const std::regex& kPlace = *new std::regex(
     "([A-Za-z_][A-Za-z0-9_.]*)?((?:[+-]" + kPlaceNumber + ")*)");
 const std::regex& kTerm = *new std::regex("[+-]" + kPlaceNumber);
+const std::regex& kAddress = *new std::regex(kPlaceNumber);
 const std::regex& kDifference =
     *new std::regex(R"((.+?[^+-])-([A-Za-z_][A-Za-z0-9_]*))");
 const std::regex& kLine =
@@ -82,8 +83,7 @@ Place ParsePlace(const std::string& text, const Labels& labels = {},
                  const Place& block = {}) {
   const std::string t = NoSpaces(text);
   std::smatch m;
-  if (static const std::regex kAddress(kPlaceNumber);
-      std::regex_match(t, kAddress)) {
+  if (std::regex_match(t, kAddress)) {
     return {"", Number(t)};
   }
   if (!std::regex_match(t, m, kPlace) || t.empty()) {
