@@ -555,10 +555,6 @@ class CodeCacheBase : public CodeCache {
     {
       auto global_lock = global_critical_region_.Acquire();
 
-#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
-      generated_code_offset_ =
-          ios_jit_memory_.AlignOffset(generated_code_offset_);
-#endif
       code_execute_address =
           generated_code_execute_base_ + generated_code_offset_;
       code_execute_address_out = code_execute_address;
@@ -817,7 +813,8 @@ class CodeCacheBase : public CodeCache {
 
   void EnsureCommitted(size_t high_mark) {
 #if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
-    // iOS maps the entire cache at initialization; write scopes manage W^X.
+    // iOS maps the entire cache at initialization and writes code through a
+    // second view.
     if (high_mark > kGeneratedCodeSize) {
       xe::FatalError("iOS JIT code cache exhausted.");
     }

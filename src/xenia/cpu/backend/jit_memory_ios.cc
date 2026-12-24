@@ -91,7 +91,6 @@ struct IOSJitMemory::Impl {
   uint8_t* execute = nullptr;
   uint8_t* write = nullptr;
   size_t size = 0;
-  bool persistent = false;
 
   static std::atomic<bool>& IOSExternalPrepareIssued() {
     static std::atomic<bool> issued{false};
@@ -238,7 +237,8 @@ struct IOSJitMemory::Impl {
       write_base = state.write_base;
       return true;
     }
-    if (!IsDebuggerAttached()) {
+    const bool prepare = IOSUseTXMBrokerPath();
+    if (prepare && !IsDebuggerAttached()) {
       // The prepare request would trap with no one to answer it. Fail the
       // setup instead, so the launcher can say how to turn JIT back on.
       XELOGE(
@@ -255,7 +255,8 @@ struct IOSJitMemory::Impl {
       return false;
     }
 
-    if (!MaybeRequestExternalJitPrepare(execute, size)) {
+    // Without TXM, having been debugged is enough to run the region's code.
+    if (prepare && !MaybeRequestExternalJitPrepare(execute, size)) {
       XELOGW("iOS JIT TXM: persistent external prepare request failed");
     }
 
@@ -277,9 +278,9 @@ struct IOSJitMemory::Impl {
     write_base = write;
     XELOGI(
         "iOS JIT persistent dual-mapping active: execute={:p} write={:p} "
-        "identity_checkable={}",
+        "prepared={} identity_checkable={}",
         static_cast<void*>(execute_base), static_cast<void*>(write_base),
-        state.identity_checkable);
+        prepare, state.identity_checkable);
     return true;
   }
 
@@ -544,86 +545,6 @@ struct IOSJitMemory::Impl {
     return true;
   }
 
-  static vm_prot_t ToMachProtectFlags(xe::memory::PageAccess access) {
-    switch (access) {
-      case xe::memory::PageAccess::kNoAccess:
-        return VM_PROT_NONE;
-      case xe::memory::PageAccess::kReadOnly:
-        return VM_PROT_READ;
-      case xe::memory::PageAccess::kReadWrite:
-        return VM_PROT_READ | VM_PROT_WRITE;
-      case xe::memory::PageAccess::kExecuteReadOnly:
-        return VM_PROT_READ | VM_PROT_EXECUTE;
-      case xe::memory::PageAccess::kExecuteReadWrite:
-        return VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE;
-      default:
-        assert_unhandled_case(access);
-        return VM_PROT_NONE;
-    }
-  }
-
-  static bool SetPageAlignedAccess(void* address, size_t length,
-                                   xe::memory::PageAccess access) {
-    uintptr_t aligned_start = 0;
-    size_t aligned_length = 0;
-    if (!GetPageAlignedGeneratedCodeRange(address, length, aligned_start,
-                                          aligned_length) ||
-        !aligned_length) {
-      return true;
-    }
-    return xe::memory::Protect(reinterpret_cast<void*>(aligned_start),
-                               aligned_length, access);
-  }
-
-  static bool SetPageAlignedAccessWithMaxProtRetry(
-      void* address, size_t length, xe::memory::PageAccess access) {
-    if (SetPageAlignedAccess(address, length, access)) {
-      return true;
-    }
-
-    uintptr_t aligned_start = 0;
-    size_t aligned_length = 0;
-    if (!GetPageAlignedGeneratedCodeRange(address, length, aligned_start,
-                                          aligned_length) ||
-        !aligned_length) {
-      return true;
-    }
-
-    constexpr vm_prot_t kMaxProtect =
-        VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE;
-    const kern_return_t max_result =
-        vm_protect(mach_task_self(), static_cast<vm_address_t>(aligned_start),
-                   aligned_length, TRUE, kMaxProtect);
-    if (max_result != KERN_SUCCESS) {
-      XELOGE(
-          "iOS JIT code cache: vm_protect max failed addr=0x{:X} len=0x{:X} "
-          "kr={}",
-          aligned_start, static_cast<uint32_t>(aligned_length), max_result);
-      return false;
-    }
-
-    const vm_prot_t target_protect = ToMachProtectFlags(access);
-    const kern_return_t protect_result =
-        vm_protect(mach_task_self(), static_cast<vm_address_t>(aligned_start),
-                   aligned_length, FALSE, target_protect);
-    if (protect_result != KERN_SUCCESS) {
-      XELOGE(
-          "iOS JIT code cache: vm_protect current failed addr=0x{:X} "
-          "len=0x{:X} prot=0x{:X} kr={}",
-          aligned_start, static_cast<uint32_t>(aligned_length),
-          static_cast<uint32_t>(target_protect), protect_result);
-      return false;
-    }
-    return true;
-  }
-
-  static bool AccessSatisfies(xe::memory::PageAccess actual,
-                              xe::memory::PageAccess desired) {
-    const uint32_t actual_bits = static_cast<uint32_t>(actual);
-    const uint32_t desired_bits = static_cast<uint32_t>(desired);
-    return (actual_bits & desired_bits) == desired_bits;
-  }
-
   // The prepare and detach requests are brk instructions that the attached JIT
   // tool handles. A tool that sets CS_DEBUGGED and then detaches leaves no one
   // to handle them, and the brk becomes a SIGTRAP crash with no message.
@@ -721,92 +642,6 @@ struct IOSJitMemory::Impl {
     }
     return RequestExternalJitPrepare(address, length);
   }
-
-  static bool SetPageAlignedAccessWithExternalPrepareFallback(
-      void* address, size_t length, xe::memory::PageAccess desired_access,
-      const char* transition_name) {
-    const bool use_txm_broker_path = IOSUseTXMBrokerPath();
-    if (use_txm_broker_path) {
-      if (SetPageAlignedAccessWithMaxProtRetry(address, length,
-                                               desired_access)) {
-        return true;
-      }
-    } else if (SetPageAlignedAccess(address, length, desired_access)) {
-      return true;
-    }
-
-    if (!use_txm_broker_path) {
-      const int ios_major_version = IOSProductMajorVersion();
-      if (ios_major_version > 0) {
-        XELOGW(
-            "iOS JIT mprotect flip: {} denied on iOS {} without RWX retry or "
-            "external brk fallback (non-broker path)",
-            transition_name, ios_major_version);
-      } else {
-        XELOGW(
-            "iOS JIT mprotect flip: {} denied without RWX retry or external "
-            "brk fallback (non-broker path)",
-            transition_name);
-      }
-      return false;
-    }
-
-    XELOGW(
-        "iOS JIT mprotect flip: {} denied, requesting external prepare via "
-        "brk #0xf00d (x16=1)",
-        transition_name);
-    if (!MaybeRequestExternalJitPrepare(address, length)) {
-      return false;
-    }
-
-    if (SetPageAlignedAccessWithMaxProtRetry(address, length, desired_access)) {
-      return true;
-    }
-
-    uintptr_t aligned_start = 0;
-    size_t aligned_length = 0;
-    if (!GetPageAlignedGeneratedCodeRange(address, length, aligned_start,
-                                          aligned_length) ||
-        !aligned_length) {
-      return true;
-    }
-
-    size_t query_length = 0;
-    xe::memory::PageAccess query_access = xe::memory::PageAccess::kNoAccess;
-    const bool query_ok = xe::memory::QueryProtect(
-        reinterpret_cast<void*>(aligned_start), query_length, query_access);
-    if (query_ok && AccessSatisfies(query_access, desired_access)) {
-      return true;
-    }
-
-    XELOGE(
-        "iOS JIT mprotect flip: external prepare did not yield {} mapping "
-        "addr=0x{:X} len=0x{:X} query_ok={} query_access={} query_len=0x{:X}",
-        transition_name, aligned_start, static_cast<uint32_t>(aligned_length),
-        query_ok, static_cast<uint32_t>(query_access),
-        static_cast<uint32_t>(query_length));
-    return false;
-  }
-
-  static bool RegionLockRead(void* address, size_t length) {
-    if (IOSUseTXMBrokerPath()) {
-      return SetPageAlignedAccessWithMaxProtRetry(
-          address, length, xe::memory::PageAccess::kReadOnly);
-    }
-    return SetPageAlignedAccess(address, length,
-                                xe::memory::PageAccess::kReadOnly);
-  }
-
-  static bool RegionUnlockWrite(void* address, size_t length) {
-    return SetPageAlignedAccessWithExternalPrepareFallback(
-        address, length, xe::memory::PageAccess::kReadWrite, "RW transition");
-  }
-
-  static bool RegionSetExec(void* address, size_t length) {
-    return SetPageAlignedAccessWithExternalPrepareFallback(
-        address, length, xe::memory::PageAccess::kExecuteReadOnly,
-        "RX transition");
-  }
 };
 
 IOSJitMemory::IOSJitMemory() : impl_(std::make_unique<Impl>()) {}
@@ -816,8 +651,6 @@ bool IOSJitMemory::UsesTXMPreparation() { return Impl::IOSUseTXMBrokerPath(); }
 void IOSJitMemory::SetExternalPrepareHook(ExternalPrepareHook hook) {
   external_prepare_hook.store(hook, std::memory_order_release);
 }
-
-bool IOSJitMemory::PacksCode() { return Impl::IOSUseTXMBrokerPath(); }
 
 bool IOSJitMemory::NeedsAttachedTool() {
   if (!Impl::IOSUseTXMBrokerPath()) {
@@ -831,14 +664,12 @@ bool IOSJitMemory::NeedsAttachedTool() {
 bool IOSJitMemory::ToolAttached() { return Impl::IsDebuggerAttached(); }
 
 IOSJitMemory::~IOSJitMemory() {
-  if (impl_->persistent) {
+  if (impl_->write) {
     auto& state = Impl::IOSPersistentGeneratedCodeMappingState();
     std::lock_guard<std::mutex> lock(state.mutex);
     // Preparation detaches the external debugger. Keep the prepared mapping
     // across sequential emulator instances, but never share it concurrently.
     state.in_use = false;
-  } else if (impl_->write) {
-    munmap(impl_->write, impl_->size);
   }
 }
 
@@ -848,72 +679,42 @@ bool IOSJitMemory::Initialize(size_t size, uint8_t*& execute_base,
     return false;
   }
   impl_->size = xe::round_up(size, xe::memory::page_size());
-  if (Impl::IOSUseTXMBrokerPath()) {
-    // Preparation is process-wide and one-shot. Do not silently allocate an
-    // unprepared fallback after the debugger has detached.
-    if (!Impl::AcquireIOSPersistentGeneratedCodeMapping(
-            impl_->execute, impl_->write, impl_->size)) {
-      return false;
-    }
-    impl_->persistent = true;
-  } else {
-    auto* mapping =
-        static_cast<uint8_t*>(mmap(nullptr, impl_->size, PROT_READ | PROT_WRITE,
-                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-    if (mapping == MAP_FAILED) {
-      XELOGE("Unable to allocate iOS JIT memory: {}", std::strerror(errno));
-      return false;
-    }
-    impl_->execute = impl_->write = mapping;
+  // The code region is always executable and never writable, and code is
+  // written through a second view of its memory. Changing the protection of
+  // its pages instead can report success on a device without TXM and leave them
+  // unusable, and the first guest call then faults forever.
+  if (!Impl::AcquireIOSPersistentGeneratedCodeMapping(
+          impl_->execute, impl_->write, impl_->size)) {
+    return false;
   }
   execute_base = impl_->execute;
   write_base = impl_->write;
   return true;
 }
 
-size_t IOSJitMemory::AlignOffset(size_t offset) const {
-  // A W^X permission change must not affect another live allocation.
-  return impl_->persistent ? offset
-                           : xe::round_up(offset, xe::memory::page_size());
-}
-
-bool IOSJitMemory::BeginWrite(void* address, size_t size) {
+bool IOSJitMemory::Contains(const void* address, size_t size) const {
   const uintptr_t offset = reinterpret_cast<uintptr_t>(address) -
                            reinterpret_cast<uintptr_t>(impl_->write);
-  if (offset > impl_->size || size > impl_->size - offset) {
-    return false;
-  }
-  return impl_->persistent || !size ||
-         (Impl::RegionLockRead(address, size) &&
-          Impl::RegionUnlockWrite(address, size));
+  return offset <= impl_->size && size <= impl_->size - offset;
 }
 
-bool IOSJitMemory::EndWrite(void* address, size_t size) {
+void IOSJitMemory::Flush(void* address, size_t size) {
   if (!size) {
-    return true;
+    return;
   }
   sys_dcache_flush(address, size);
-  auto* execute =
-      impl_->execute + (static_cast<uint8_t*>(address) - impl_->write);
-  if (!impl_->persistent && !Impl::RegionSetExec(execute, size)) {
-    return false;
-  }
-  sys_icache_invalidate(execute, size);
-  return true;
+  sys_icache_invalidate(
+      impl_->execute + (static_cast<uint8_t*>(address) - impl_->write), size);
 }
 
 IOSJitWriteScope::IOSJitWriteScope(IOSJitMemory& memory, void* address,
                                    size_t size)
     : memory_(memory), address_(address), size_(size) {
-  if (!memory_.BeginWrite(address_, size_)) {
-    xe::FatalError("Unable to make iOS JIT memory writable.");
+  if (!memory_.Contains(address_, size_)) {
+    xe::FatalError("iOS JIT code write outside the code region.");
   }
 }
 
-IOSJitWriteScope::~IOSJitWriteScope() {
-  if (!memory_.EndWrite(address_, size_)) {
-    xe::FatalError("Unable to make iOS JIT memory executable.");
-  }
-}
+IOSJitWriteScope::~IOSJitWriteScope() { memory_.Flush(address_, size_); }
 
 }  // namespace xe::cpu::backend

@@ -16,7 +16,7 @@
 
 namespace xe::cpu::backend {
 
-// Owns the iOS JIT mapping and its write/execute permission transitions.
+// Owns the iOS JIT region: an executable view and a separate writable one.
 // The code cache retains Edge's allocation, dispatch and unwind algorithms.
 class IOSJitMemory {
  public:
@@ -38,21 +38,18 @@ class IOSJitMemory {
   using ExternalPrepareHook = void (*)(bool preparing);
   static void SetExternalPrepareHook(ExternalPrepareHook hook);
 
-  // Code is packed only in the prepared persistent mapping; elsewhere every
-  // function takes its own page, so precompiling a whole executable would fill
-  // the cache.
-  static bool PacksCode();
   // Whether a game can only start while the JIT tool is attached: before the
   // one-time prepare of the code region in this process. ToolAttached says
   // whether it still is.
   static bool NeedsAttachedTool();
   static bool ToolAttached();
-  // Whether code is mapped through the JIT tool's TXM preparation (iOS 26 and
-  // later on devices with TXM) rather than toggled under a debugger.
+  // Whether the JIT tool has to prepare the code region (devices with TXM).
+  // Elsewhere having been debugged is enough.
   static bool UsesTXMPreparation();
-  size_t AlignOffset(size_t offset) const;
-  bool BeginWrite(void* address, size_t size);
-  bool EndWrite(void* address, size_t size);
+  // Whether [address, address + size) is in the writable view.
+  bool Contains(const void* address, size_t size) const;
+  // Makes code written at address in the writable view visible to execution.
+  void Flush(void* address, size_t size);
 
  private:
   struct Impl;
