@@ -388,6 +388,12 @@ bool MetalPresenter::CaptureGuestOutput(RawImage& image_out) {
 
   [copy_command_buffer commit];
   [copy_command_buffer waitUntilCompleted];
+  if (copy_command_buffer.status != MTLCommandBufferStatusCompleted) {
+    NSString* reason = copy_command_buffer.error.localizedDescription ?: @"unknown error";
+    XELOGE("Metal CaptureGuestOutput: The copy failed: {}", reason.UTF8String);
+    [readback_buffer release];
+    return false;
+  }
 
   void* buffer_contents = [readback_buffer contents];
   if (!buffer_contents) {
