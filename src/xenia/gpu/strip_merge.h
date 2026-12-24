@@ -296,11 +296,11 @@ class StripMerge {
   // A learning session is running.
   bool learning() const { return recording() && mode_ == Mode::kLearn; }
   // The strips have to be drawn where their bands are, the window offset in the
-  // viewport: the open session is merged or recovered from that. One leaving
-  // the carry draws as an unmerged one, at the frame's rows, so its frame is
-  // the same.
+  // viewport: the open session is merged. One leaving the carry, or the later
+  // strips of one that failed, draw as unmerged ones do, at the frame's rows,
+  // so their coordinates round the same.
   bool NeedsStripBands() const {
-    return session_open_ && mode_ != Mode::kLearn;
+    return session_open_ && mode_ == Mode::kMerged;
   }
   // A check failed in this session (a merged first strip keeps rendering
   // merged until it ends, then recovers).

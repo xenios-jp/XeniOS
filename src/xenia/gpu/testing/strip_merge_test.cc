@@ -487,6 +487,7 @@ class Game : public StripMerge::Backend {
     ++frame_number;
     draw_index_ = 0;
     merged_draws = 0;
+    band_draws = 0;
     skipped_draws = 0;
     recorded_packets = 0;
     counting_ = false;
@@ -573,6 +574,8 @@ class Game : public StripMerge::Backend {
     if (draw.left_out) {
       return;
     }
+    // Only a merged draw is placed where the strip's band is.
+    band_draws += strip_merge->NeedsStripBands();
     const uint32_t index = draw_index_++;
     bool replicate = false, first_band_only = false;
     const bool fail_here = strip_merge->merging() && index == fail_at;
@@ -699,7 +702,8 @@ class Game : public StripMerge::Backend {
   draw_util::ResolveInfo all_strips_resolve, first_strip_resolve;
   // Draw, strip, row and the age of the picture sampled there.
   std::vector<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>> sampled;
-  uint32_t merged_draws = 0, skipped_draws = 0, recorded_packets = 0;
+  uint32_t merged_draws = 0, band_draws = 0, skipped_draws = 0;
+  uint32_t recorded_packets = 0;
   // Of all frames.
   uint32_t begins = 0, ends = 0, seeds = 0, carry_drops = 0;
   uint32_t last_end_band = 0, last_end_band_tile_rows = 0;
@@ -838,6 +842,8 @@ TEST_CASE("strip_merge_failure_at_a_resolve", "[strip_merge]") {
   REQUIRE(game.FramesUntilMerged(scene) == kFirstMerged);
   game.fail_at_resolve = true;
   REQUIRE(!game.Frame(scene));
+  // The later strips' draws are placed as unmerged ones, to round alike.
+  REQUIRE(game.band_draws == 4);
   // Each strip its own rows, in its own window.
   REQUIRE(game.resolved_rows == std::vector<uint32_t>{0, 0, 0});
   REQUIRE(game.resolve_window_bottoms == std::vector<uint32_t>{256, 512, 720});
