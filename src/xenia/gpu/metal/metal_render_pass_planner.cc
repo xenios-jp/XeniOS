@@ -2841,8 +2841,10 @@ bool MetalRenderTargetCache::TryResolveDirectly(
   const auto& dest_coordinates = resolve_info.copy_dest_coordinate_info;
   auto* texture_cache = command_processor_.texture_cache();
   // The converting copies that apply the exponent bias themselves, before
-  // packing what the refresh writes.
+  // packing what the refresh writes, as all those into 8 and 16bpp do.
   const bool refresh_exp_bias =
+      copy_shader == draw_util::ResolveCopyShaderIndex::kFull8bpp ||
+      copy_shader == draw_util::ResolveCopyShaderIndex::kFull16bpp ||
       MetalResolveEncoder::SupportsDirectResolveRefreshExpBias(copy_shader,
                                                                copy_constants);
   if (texture_cache &&

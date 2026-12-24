@@ -565,8 +565,8 @@ bool MetalTextureCache::IsResolveRefreshKey(const TextureKey& key) const {
        !texture_util::GetPackedMipLevel(key.GetWidth(), key.GetHeight()))) {
     return false;
   }
-  // The resolve writes its texels as raw dwords, so only loaders that copy
-  // them unchanged into the image qualify, along with the supported depth
+  // The resolve writes its texels as raw bits, so only loaders that copy them
+  // unchanged into the image qualify, along with the supported depth
   // conversions performed by the resolve shader itself.
   const LoadShaderIndex load_shader = GetLoadShaderIndexForKey(key);
   if (load_shader == kLoadShaderIndexDepthUnorm ||
@@ -574,7 +574,9 @@ bool MetalTextureCache::IsResolveRefreshKey(const TextureKey& key) const {
     return true;
   }
   return FormatInfo::Get(key.format)->type == FormatType::kResolvable &&
-         (load_shader == kLoadShaderIndex32bpb ||
+         (load_shader == kLoadShaderIndex8bpb ||
+          load_shader == kLoadShaderIndex16bpb ||
+          load_shader == kLoadShaderIndex32bpb ||
           load_shader == kLoadShaderIndex64bpb);
 }
 
@@ -633,6 +635,10 @@ void MetalTextureCache::PrepareDirectResolveTextureRefresh(
   // The inventory only holds keys that passed IsResolveRefreshKey.
   const uint32_t bytes_per_block =
       depth ? 4 : FormatInfo::Get(format)->bytes_per_block();
+  // At 8 and 16bpp the tiled layout interleaves the bytes of neighboring 32x32
+  // tiles, so a base inside the texture isn't the start of a tile's rectangle,
+  // and a range of its memory may not be a band of whole rows.
+  const bool whole_tiles = bytes_per_block >= 4;
   // Do not issue concurrent writes through two views of the same storage.
   auto shares_storage = [&](MTL::Texture* write_view) {
     auto* root = GetRootTexture(write_view);
@@ -688,7 +694,8 @@ void MetalTextureCache::PrepareDirectResolveTextureRefresh(
           uint64_t(pitch) * FormatInfo::Get(key.format)->bytes_per_block();
       const uint64_t tile_bytes = uint64_t(32 * 32) * bytes_per_block;
       const uint64_t delta = base_address - texture_base;
-      if (!row_bytes || (pitch & 31) || delta % tile_bytes) {
+      if (!row_bytes || (pitch & 31) || delta % tile_bytes ||
+          (delta && !whole_tiles)) {
         continue;
       }
       const uint64_t offset_x =
@@ -706,7 +713,8 @@ void MetalTextureCache::PrepareDirectResolveTextureRefresh(
       if (texture->base_outdated(global_lock)) {
         const uint64_t outdated_sequence =
             texture->base_outdated_fire_sequence(global_lock);
-        if (!offset_x && width == aligned_width && !(height & 31) &&
+        if (whole_tiles && !offset_x && width == aligned_width &&
+            !(height & 31) &&
             uint64_t(length) == uint64_t(height) * row_bytes &&
             outdated_sequence != UINT64_MAX &&
             RefreshFiresWithin(global_lock, outdated_sequence, texture_base,
@@ -4554,6 +4562,12 @@ MTL::Texture* MetalTextureCache::MetalTexture::GetOrCreateResolveWriteView() {
   }
   MTL::PixelFormat view_format;
   switch (texture_cache_.GetLoadShaderIndexForKey(key())) {
+    case kLoadShaderIndex8bpb:
+      view_format = MTL::PixelFormatR8Uint;
+      break;
+    case kLoadShaderIndex16bpb:
+      view_format = MTL::PixelFormatR16Uint;
+      break;
     case kLoadShaderIndex32bpb:
       view_format = MTL::PixelFormatR32Uint;
       break;

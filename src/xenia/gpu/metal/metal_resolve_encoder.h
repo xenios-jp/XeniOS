@@ -280,6 +280,9 @@ class MetalResolveEncoder {
     kFromRenderTargetFast32bpp4x,
     kFromRenderTargetFast64bpp1x2x,
     kFromRenderTargetFast64bpp4x,
+    // At the end, as the resolve history has the indices of the others.
+    kFromRenderTargetFull8bppRefresh,
+    kFromRenderTargetFull16bppRefresh,
     kFromRenderTargetPipelineCount,
   };
   static constexpr size_t kFromRenderTargetMaxSources = 4;

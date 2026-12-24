@@ -44,11 +44,13 @@
 #include "xenia/gpu/shaders/bytecode/metal/resolve_fast_64bpp_4xmsaa_scaled_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_128bpp_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_16bpp_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_16bpp_refresh_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_32bpp_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_32bpp_refresh_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_64bpp_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_64bpp_refresh_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_8bpp_cs.h"
+#include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_8bpp_refresh_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_fast_32bpp_1x2xmsaa_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_fast_32bpp_4xmsaa_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_from_rt_fast_64bpp_1x2xmsaa_cs.h"
@@ -566,6 +568,8 @@ constexpr FromRenderTargetPipelineEntry kFromRenderTargetPipelineEntries[] = {
     XE_FROM_RT_ENTRY(resolve_from_rt_fast_32bpp_4xmsaa),
     XE_FROM_RT_ENTRY(resolve_from_rt_fast_64bpp_1x2xmsaa),
     XE_FROM_RT_ENTRY(resolve_from_rt_fast_64bpp_4xmsaa),
+    XE_FROM_RT_ENTRY(resolve_from_rt_8bpp_refresh),
+    XE_FROM_RT_ENTRY(resolve_from_rt_16bpp_refresh),
 };
 #undef XE_FROM_RT_ENTRY
 
@@ -1054,8 +1058,7 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
   // packed as the dump packs them, where it would read the dump - whatever
   // sample count, pitch and format the resolve reads the EDRAM with
   // (resolve_from_rt.slang).
-  // By copy shader, in draw_util::ResolveCopyShaderIndex order; the refresh
-  // variant of a pipeline follows it.
+  // By copy shader, in draw_util::ResolveCopyShaderIndex order.
   static constexpr int32_t kFromRenderTargetIndex[] = {
       kFromRenderTargetFast32bpp1x2x, kFromRenderTargetFast32bpp4x,
       kFromRenderTargetFast64bpp1x2x, kFromRenderTargetFast64bpp4x,
@@ -1065,17 +1068,30 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
   };
   static_assert(std::size(kFromRenderTargetIndex) ==
                 size_t(draw_util::ResolveCopyShaderIndex::kCount));
-  static_assert(
-      kFromRenderTargetFull32bppRefresh == kFromRenderTargetFull32bpp + 1 &&
-      kFromRenderTargetFull64bppRefresh == kFromRenderTargetFull64bpp + 1);
   int32_t from_rt_pipeline_index =
       size_t(copy_shader) < std::size(kFromRenderTargetIndex)
           ? kFromRenderTargetIndex[size_t(copy_shader)]
           : -1;
-  if (refresh_texture &&
-      (copy_shader == draw_util::ResolveCopyShaderIndex::kFull32bpp ||
-       copy_shader == draw_util::ResolveCopyShaderIndex::kFull64bpp)) {
-    ++from_rt_pipeline_index;
+  // The others have no variant that writes the texture too.
+  bool from_rt_refreshes = true;
+  if (refresh_texture) {
+    switch (from_rt_pipeline_index) {
+      case kFromRenderTargetFull8bpp:
+        from_rt_pipeline_index = kFromRenderTargetFull8bppRefresh;
+        break;
+      case kFromRenderTargetFull16bpp:
+        from_rt_pipeline_index = kFromRenderTargetFull16bppRefresh;
+        break;
+      case kFromRenderTargetFull32bpp:
+        from_rt_pipeline_index = kFromRenderTargetFull32bppRefresh;
+        break;
+      case kFromRenderTargetFull64bpp:
+        from_rt_pipeline_index = kFromRenderTargetFull64bppRefresh;
+        break;
+      default:
+        from_rt_refreshes = false;
+        break;
+    }
   }
   const bool direct_kind = rgb10_4x_average || rgb10f_1x || rgba16_1x ||
                            rgb10f_rgba16_average || full32_1x;
@@ -1083,11 +1099,8 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
   // different format or pitch, say - or the dump shader's direct resolve
   // couldn't read the source.
   bool from_render_target_candidate =
-      from_rt_pipeline_index >= 0 && !refresh_raw_count &&
-      !(refresh_texture &&
-        (resolve_info.IsCopyingDepth() ||
-         (from_rt_pipeline_index != kFromRenderTargetFull32bppRefresh &&
-          from_rt_pipeline_index != kFromRenderTargetFull64bppRefresh))) &&
+      from_rt_pipeline_index >= 0 && from_rt_refreshes && !refresh_raw_count &&
+      !(refresh_texture && resolve_info.IsCopyingDepth()) &&
       rectangles.size() <= kFromRenderTargetMaxSources;
   for (const ResolveCopyDumpRectangle& rectangle : rectangles) {
     if (!rectangle.render_target ||
@@ -1946,8 +1959,7 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
           .fill_half_pixel_offset) {
     return "half_pixel_fill";
   }
-  // A single signed fixed-point sample converted to a half. The in-pass
-  // path writes just the guest halfword, with no texture refresh.
+  // A single signed fixed-point sample converted to a half.
   const auto copy_key = GetResolveCopyKey(copy_shader_constants);
   const auto& copy_dest = copy_shader_constants.dest_relative.dest_info;
   const bool rg16_to_r16f =
@@ -1956,9 +1968,6 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       copy_dest.copy_dest_format == xenos::ColorFormat::k_16_FLOAT &&
       !copy_dest.copy_dest_exp_bias && !copy_dest.copy_dest_swap &&
       uint32_t(copy_dest.copy_dest_endian) <= 1;
-  if (rg16_to_r16f && !refresh_textures.empty()) {
-    return "narrow_refresh";
-  }
   // Each supported conversion has a tile kernel. Fall back for other
   // combinations of format, sample count and sample selection.
   const bool rgba16_1x =
@@ -2397,8 +2406,8 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       tile_width * tile_height > GetMaxTileArea(sample_count)) {
     return "tile_size";
   }
-  // The refresh views are R32Uint at 32bpp and RG32Uint at 64bpp, all of the
-  // shape of the first.
+  // The refresh views are R8Uint at 8bpp, R16Uint at 16bpp, R32Uint at 32bpp
+  // and RG32Uint at 64bpp, all of the shape of the first.
   const uint32_t refresh_count = uint32_t(refresh_textures.size());
   // What the dispatch writes, and what is copied from its scratch texture
   // after the pass.
@@ -2427,7 +2436,10 @@ const char* MetalResolveEncoder::TileResolveInOpenPass(
       return "refresh_count";
     }
     const MTL::PixelFormat refresh_format =
-        dest_64bpp ? MTL::PixelFormatRG32Uint : MTL::PixelFormatR32Uint;
+        rg16_to_r16f ? MTL::PixelFormatR16Uint
+        : narrow     ? MTL::PixelFormatR8Uint
+        : dest_64bpp ? MTL::PixelFormatRG32Uint
+                     : MTL::PixelFormatR32Uint;
     for (MTL::Texture* refresh_texture : refresh_textures) {
       if (!refresh_texture ||
           refresh_texture->textureType() != MTL::TextureType2DArray ||

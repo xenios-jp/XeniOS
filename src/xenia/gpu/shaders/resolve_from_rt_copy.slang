@@ -10,7 +10,7 @@
 // The generic resolve copies (resolve_full_*bpp.xesli) of tiles one color
 // render target owns, read from the render target instead of the EDRAM buffer
 // (resolve_from_rt.slang). XE_RESOLVE_FROM_RT_BPP selects the destination
-// size; with XE_RESOLVE_DIRECT_REFRESH (32 and 64bpp only), the destination's
+// size; with XE_RESOLVE_DIRECT_REFRESH (not for 128bpp), the destination's
 // texture-cache image is refreshed too.
 
 #include "resolve_from_rt.slang"
@@ -53,10 +53,19 @@ entry_inputs_end_code_begin_compute_xe
     }
     pixels_0123.x = pixels_0123.y;
   }
+  uint2_xe packed =
+      uint2_xe(XePackR8G8B8A8(pixels_0123, resolve_info.dest_num_format),
+               XePackR8G8B8A8(pixels_4567, resolve_info.dest_num_format));
+#ifdef XE_RESOLVE_DIRECT_REFRESH
+  for (uint i = 0u; i < 8u; ++i) {
+    XeResolveFromRTRefreshWrite(
+        pixel_index, i, (packed[i >> 2u] >> ((i & 3u) * 8u)) & 0xFFu);
+  }
+  if ((XeResolveFromRTConstant(12u) & 0x800000u) != 0u) return;
+#endif
   byte_buffer_align8_store8_xe(
       xe_resolve_dest, XeResolveDestPixelAddress(resolve_info, pixel_index, 0u),
-      uint2_xe(XePackR8G8B8A8(pixels_0123, resolve_info.dest_num_format),
-               XePackR8G8B8A8(pixels_4567, resolve_info.dest_num_format)));
+      packed);
 #elif XE_RESOLVE_FROM_RT_BPP == 128
   uint2_xe pixel_index = in_global_thread_id_xe.xy << uint2_xe(1u, 0u);
   dont_flatten_xe
@@ -108,6 +117,13 @@ entry_inputs_end_code_begin_compute_xe
     }
     packed.x = (packed.x >> 16u) | (packed.x & 0xFFFF0000u);
   }
+#ifdef XE_RESOLVE_DIRECT_REFRESH
+  XeResolveFromRTRefreshWrite(pixel_index, 0u, packed.x & 0xFFFFu);
+  XeResolveFromRTRefreshWrite(pixel_index, 1u, packed.x >> 16u);
+  XeResolveFromRTRefreshWrite(pixel_index, 2u, packed.y & 0xFFFFu);
+  XeResolveFromRTRefreshWrite(pixel_index, 3u, packed.y >> 16u);
+  if ((XeResolveFromRTConstant(12u) & 0x800000u) != 0u) return;
+#endif
   byte_buffer_align8_store8_xe(
       xe_resolve_dest, XeResolveDestPixelAddress(resolve_info, pixel_index, 1u),
       XeEndianSwap16(packed, resolve_info.dest_endian_128));
