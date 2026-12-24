@@ -450,7 +450,14 @@ void GraphicsSystem::WriteRegister(uint32_t addr, uint32_t value) {
   }
 
   assert_true(r < RegisterFile::kRegisterCount);
-  this->register_file()->values[r] = value;
+  uint32_t& register_value = register_file()->values[r];
+  if (register_value != value) {
+    register_value = value;
+    // CP_RB_WPTR, written for every submission, is no draw's state.
+    if (r != 0x01C5) {
+      command_processor_->OnRegisterWrittenByCpu();
+    }
+  }
 }
 
 void GraphicsSystem::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {

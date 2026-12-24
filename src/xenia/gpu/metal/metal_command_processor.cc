@@ -2865,6 +2865,11 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   // called again after RequestTextures and before the draw binds them.
   ProcessCompletedSubmissions();
 
+  // What is kept from draw to draw goes by the count of the changes.
+  if (TakeRegistersWrittenByCpu()) {
+    ++state_register_changes_;
+  }
+
   // VIZ surveys aren't measured on Metal yet, so every ID stays visible.
   OnVIZSurveyDraw(false);
 

@@ -311,6 +311,11 @@ class CommandProcessor {
 
   void UpdateWritePointer(uint32_t value);
 
+  // From a CPU thread of the guest that changed a register itself.
+  void OnRegisterWrittenByCpu() {
+    registers_written_by_cpu_.store(true, std::memory_order_release);
+  }
+
   void LogRegisterSet(uint32_t register_index, uint32_t value);
   void LogRegisterSets(uint32_t base_register_index, const uint32_t* values,
                        uint32_t n_values);
@@ -383,6 +388,12 @@ class CommandProcessor {
   // After register values were replaced without WriteRegister (a trace's
   // register snapshot restored without callbacks).
   virtual void OnRegistersReplaced() {}
+  // Whether a CPU thread of the guest has changed registers without
+  // WriteRegister since the last call (OnRegisterWrittenByCpu).
+  bool TakeRegistersWrittenByCpu() {
+    return registers_written_by_cpu_.load(std::memory_order_relaxed) &&
+           registers_written_by_cpu_.exchange(false, std::memory_order_acquire);
+  }
 
   // mem has big-endian register values
   XE_FORCEINLINE
@@ -916,6 +927,7 @@ class CommandProcessor {
   uint32_t swap_color_space_ = 0;
 
   std::atomic<bool> worker_running_;
+  std::atomic<bool> registers_written_by_cpu_{false};
   kernel::object_ref<kernel::XHostThread> worker_thread_;
 
   // Pushed from any thread, run on the worker thread.
