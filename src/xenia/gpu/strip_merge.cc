@@ -926,6 +926,16 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
       layout_out.pitch_tiles_at_32bpp = resolve.pitch_tiles_at_32bpp;
       layout_out.msaa_samples = resolve.msaa_samples;
     }
+    // Draws may stay short of it (CheckBandFitsEdram), the resolve reads it.
+    draw_util::ResolveEdramInfo edram_info;
+    edram_info.packed = resolve.edram_info;
+    if (edram_info.base_tiles +
+            resolve.pitch_tiles_at_32bpp *
+                (uint32_t(band_rows) / layout_out.tile_height()) >
+        edram_tile_count_) {
+      Fail("a strip-own resolve running past the EDRAM");
+      return false;
+    }
     // The merged first strip resolves every strip's rows into its
     // destination. Its height only places the slices of 3D textures (2D
     // texture rows follow each other at the pitch), D3D gives it as the rows
@@ -2741,12 +2751,31 @@ void StripMerge::CheckDraw(const DrawInfo& draw) {
   }
 }
 
+bool StripMerge::CheckBandFitsEdram(uint32_t base_tiles) {
+  const Layout& checked = layout();
+  if ((base_tiles & (edram_tile_count_ - 1)) +
+          checked.band_tile_rows() * checked.pitch_tiles_at_32bpp <=
+      edram_tile_count_) {
+    return true;
+  }
+  // Its last rows are the first tiles, of another render target of the strip
+  // (1600x1152 in 2048 tiles). A strip-merged one has them to itself.
+  Fail("a strip's render target running past the EDRAM");
+  return false;
+}
+
 void StripMerge::NoteDrawTiles(uint32_t base_tiles, uint32_t length_tiles,
                                bool banded) {
   if (!checking_draw_tiles()) {
     return;
   }
   base_tiles &= edram_tile_count_ - 1;
+  if (banded && !CheckBandFitsEdram(base_tiles)) {
+    return;
+  }
+  if (!candidate_.last_band_clipped()) {
+    return;
+  }
   if (strip_index_ + 1 < candidate_.strip_count) {
     if (banded && std::find(banded_bases_.cbegin(), banded_bases_.cend(),
                             base_tiles) == banded_bases_.cend()) {

@@ -337,6 +337,7 @@ class Game : public StripMerge::Backend {
                             << 16,
           mask);
     }
+    Set(XE_GPU_REG_RB_COLOR_INFO, resolve_edram_base);
     const uint32_t kCopyControl = uint32_t(1) << 20;
     Set(XE_GPU_REG_RB_MODECONTROL, uint32_t(xenos::EdramMode::kCopy));
     Set(XE_GPU_REG_RB_COPY_CONTROL, kCopyControl);
@@ -587,11 +588,27 @@ class Game : public StripMerge::Backend {
       info.frame_space = strip_merge->IsFrameSpace();
       info.memexport = draw.memexport || (fail_here && !fail_in_update);
       strip_merge->CheckDraw(info);
+      if (!draw.own) {
+        // 2x at 80x8 pixels a tile.
+        const uint32_t rows =
+            regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR] >> 16 & 0x3FFF;
+        strip_merge->NoteDrawTiles(
+            edram_base,
+            std::min({rows - std::min(rows, strip_ * band_rows_), band_rows_,
+                      draw_rows}) /
+                8 * (1280 / 80),
+            info.banded);
+      }
       if (strip_merge->merging() && !strip_merge->failed()) {
         first_band_only = strip_merge->first_strip_only_draw();
         replicate = info.banded && (!info.frame_space || first_band_only);
       }
       strip_merge->TakeBackFailedDraw();
+      if (strip_merge->merging() && info.banded &&
+          !strip_merge->CheckBandFitsEdram(edram_base)) {
+        replicate = false;
+        strip_merge->TakeBackFailedDraw();
+      }
       if (fail_here && fail_in_update) {
         strip_merge->Fail("the update failed");
         replicate = false;
@@ -714,6 +731,11 @@ class Game : public StripMerge::Backend {
   std::vector<std::pair<uint32_t, std::vector<uint32_t>>> saves;
   uint32_t frame_number = 0, restores = 0, restores_before_failed_draw = 0;
 
+  // The tile the render target begins at.
+  uint32_t edram_base = 0;
+  uint32_t resolve_edram_base = 0;
+  // The rows of a strip its draws are known to reach.
+  uint32_t draw_rows = UINT32_MAX;
   const char* refusal = nullptr;
   bool can_save = true;
   bool can_seed = true;
@@ -1017,6 +1039,60 @@ TEST_CASE("strip_merge_reads_off_a_page", "[strip_merge]") {
       REQUIRE(game.Frame(scene));
     }
   }
+}
+
+TEST_CASE("strip_merge_past_the_edram", "[strip_merge]") {
+  // A strip has 512 tiles. The frame ends in the last one or with it.
+  for (auto [base, frame_rows] :
+       {std::pair(2048 - 512, 720), std::pair(2048 - 512 + 16, 720),
+        std::pair(2048 - 512, 768), std::pair(2048 - 512 + 16, 768)}) {
+    CAPTURE(base, frame_rows);
+    Game game;
+    game.edram_base = base;
+    Game::Scene scene = game.BasicScene();
+    scene.frame_rows = frame_rows;
+    scene.dest_height = frame_rows;
+    const bool fits = base + 512 <= 2048;
+    REQUIRE(game.FramesUntilMerged(scene, 1000) == (fits ? kFirstMerged : 0));
+    REQUIRE(game.begins == (fits ? 1 : 0));
+  }
+}
+
+TEST_CASE("strip_merge_band_past_the_edram", "[strip_merge]") {
+  // The draws aren't known to reach the end, a strip's 512 tiles do. No merge
+  // begins, only to fail.
+  for (uint32_t base : {2048 - 512, 2048 - 512 + 16}) {
+    const uint32_t frames = base + 512 <= 2048 ? kFirstMerged : 0;
+    CAPTURE(base);
+    Game draws;
+    draws.draw_rows = 64;
+    draws.edram_base = base;
+    REQUIRE(draws.FramesUntilMerged(draws.BasicScene(), 1000) == frames);
+    REQUIRE(draws.begins == (frames ? 1 : 0));
+    // Only the resolve is there.
+    Game resolve;
+    resolve.resolve_edram_base = base;
+    REQUIRE(resolve.FramesUntilMerged(resolve.BasicScene(), 1000) == frames);
+    REQUIRE(resolve.begins == (frames ? 1 : 0));
+  }
+  // A strip larger than the EDRAM, whose draws are held to less.
+  Game large;
+  Game::Scene large_scene = large.BasicScene();
+  large_scene.strips = 2;
+  large_scene.band_rows = 1056;
+  large_scene.frame_rows = large_scene.dest_height = 2 * 1056;
+  large.draw_rows = 1016;
+  REQUIRE(large.FramesUntilMerged(large_scene, 1000) == 0);
+  REQUIRE(large.begins == 0);
+  // A merged pass whose render target moves there.
+  Game moved;
+  const Game::Scene scene = moved.BasicScene();
+  REQUIRE(moved.FramesUntilMerged(scene) == kFirstMerged);
+  moved.edram_base = 2048 - 512;
+  REQUIRE(moved.Frame(scene));
+  moved.edram_base += 16;
+  REQUIRE(!moved.Frame(scene));
+  REQUIRE(moved.merged_draws == 0);
 }
 
 TEST_CASE("strip_merge_pauses", "[strip_merge]") {

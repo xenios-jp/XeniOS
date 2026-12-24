@@ -360,16 +360,21 @@ class StripMerge {
   // otherwise.
   uint32_t NoteResolve(TraceWriter& trace_writer, uint32_t& clear_bottom_out);
   // Whether NoteDrawTiles has to be called for the render targets of draws:
-  // a learning session with a layout whose last strip the frame clips.
+  // a learning session with a layout.
   bool checking_draw_tiles() const {
-    return learning() && !failed_ && candidate_.IsValid() &&
-           candidate_.last_band_clipped();
+    return learning() && !failed_ && candidate_.IsValid();
   }
   // With checking_draw_tiles, a render target a draw claims, from EDRAM tile
   // base_tiles on, length_tiles long, as RenderTargetCache claims it for the
-  // draw's rows. Fails the session if it's in the last strip and reaches the
-  // rows of the strip surface past the frame.
+  // draw's rows. Fails the session for a banded one CheckBandFitsEdram refuses,
+  // or if it's in the last strip and reaches the rows of the strip surface past
+  // the frame.
   void NoteDrawTiles(uint32_t base_tiles, uint32_t length_tiles, bool banded);
+  // Whether a strip's rows of a banded render target, from EDRAM tile
+  // base_tiles on, end before the EDRAM does. Fails the session if not. The
+  // whole band counts, not a draw's rows: those are only known roughly, and a
+  // merged draw's are the frame's.
+  bool CheckBandFitsEdram(uint32_t base_tiles);
   // The merged first strip: the frame row its next strip-own resolve reaches
   // and the one its clear reaches (0, and the session failed, if it has more
   // than the learned ones).

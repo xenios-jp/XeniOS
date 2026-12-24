@@ -1072,6 +1072,13 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
         strip_merge_->Fail("a 64bpp render target at the strip surface");
       } else {
         strip_merged = true;
+        uint32_t rts_remaining_fit = depth_and_color_rts_used_bits;
+        uint32_t rt_index_fit;
+        while (xe::bit_scan_forward(rts_remaining_fit, &rt_index_fit)) {
+          rts_remaining_fit &= ~(uint32_t(1) << rt_index_fit);
+          strip_merged &=
+              strip_merge_->CheckBandFitsEdram(guest_bases[rt_index_fit]);
+        }
       }
     } else if (strip_height_used > band_rows) {
       strip_merge_->Fail("a draw reaching past the strip's rows");
