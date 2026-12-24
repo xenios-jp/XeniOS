@@ -1190,14 +1190,26 @@ uint32_t SpirvShaderTranslator::EvaluateDrawExactness(
   constexpr int32_t kMinGranularity = -100;
   constexpr double kMaxBound = 0x1p100;
   struct Value {
-    bool known = false;
-    bool concrete = false;
-    int32_t granularity = kAnyGranularity;
-    double bound = 0.0;
-    float value = 0.0f;
+    bool known;
+    bool concrete;
+    int32_t granularity;
+    double bound;
+    float value;
+  };
+  constexpr Value kUnknownValue = {false, false, kAnyGranularity, 0.0, 0.0f};
+  // This runs in draws, so without calls into the math library.
+  // 2^exponent for the exponents of normal numbers, the largest one above.
+  auto power_of_2 = [](int32_t exponent) {
+    return xe::memory::Reinterpret<double>(
+        uint64_t(std::min(exponent, INT32_C(1023)) + 1023) << 52);
+  };
+  // The next double away from zero. What follows infinity is not a number.
+  auto next_after = [](double value) {
+    return xe::memory::Reinterpret<double>(
+        xe::memory::Reinterpret<uint64_t>(value) + 1);
   };
   auto from_concrete = [&](float concrete) {
-    Value value;
+    Value value = kUnknownValue;
     value.concrete = true;
     value.value = concrete;
     uint32_t bits = xe::memory::Reinterpret<uint32_t>(concrete);
@@ -1228,7 +1240,7 @@ uint32_t SpirvShaderTranslator::EvaluateDrawExactness(
   // Whether a sum or a product of known values is exact, and what it is.
   auto combine = [&](const Value& a, const Value& b, bool multiply,
                      bool& exact) {
-    Value value;
+    Value value = kUnknownValue;
     exact = false;
     if (!a.known || !b.known) {
       return value;
@@ -1246,7 +1258,7 @@ uint32_t SpirvShaderTranslator::EvaluateDrawExactness(
     }
     double bound = multiply ? a.bound * b.bound : a.bound + b.bound;
     // The bound itself may have been rounded down.
-    bound = std::nextafter(bound, HUGE_VAL);
+    bound = next_after(bound);
     if (!(bound <= kMaxBound)) {
       return value;
     }
@@ -1256,7 +1268,7 @@ uint32_t SpirvShaderTranslator::EvaluateDrawExactness(
       int32_t granularity = multiply ? a.granularity + b.granularity
                                      : std::min(a.granularity, b.granularity);
       if (granularity >= kMinGranularity &&
-          bound <= std::ldexp(1.0, granularity + 24)) {
+          bound <= power_of_2(granularity + 24)) {
         exact = true;
         value.granularity = granularity;
         if (a.concrete && b.concrete) {
@@ -1278,11 +1290,14 @@ uint32_t SpirvShaderTranslator::EvaluateDrawExactness(
     value.bound = bound * (1.0 + 0x1p-22) + 0x1p-126;
     return value;
   };
+  // Each is written when its node is reached: operands precede their users.
   Value values[DrawExactAnalysis::kMaxNodes + 1];
+  values[0] = kUnknownValue;
   uint32_t flags = 0;
   for (size_t i = 1; i < analysis.nodes.size(); ++i) {
     const DrawExactAnalysis::Node& node = analysis.nodes[i];
     Value& value = values[i];
+    value = kUnknownValue;
     // For kConstant and kInteger, node.a is not a node index and may be past
     // the array: don't form a reference from it (it's not read for those).
     const Value& a =
@@ -1308,7 +1323,7 @@ uint32_t SpirvShaderTranslator::EvaluateDrawExactness(
       case DrawExactAnalysis::Op::kInteger:
         value.known = true;
         value.granularity = 0;
-        value.bound = std::ldexp(1.0, node.a);
+        value.bound = power_of_2(node.a);
         break;
       case DrawExactAnalysis::Op::kNegate:
         value = values[node.a];
