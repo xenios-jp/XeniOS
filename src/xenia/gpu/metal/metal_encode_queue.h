@@ -102,7 +102,8 @@ class MetalEncodeQueue {
     published_tail_ = local_tail_;
     tail_.store(local_tail_, std::memory_order_seq_cst);
     // Waking the encode thread costs a system call, so it's woken only for a
-    // run of packets worth it. A short pass is encoded by the drain ending it.
+    // run of packets worth it, counted from the last wake or drain. A short
+    // pass is encoded by the drain ending it.
     if (local_tail_ - last_wake_tail_ >= kWakePackets &&
         consumer_sleeping_.load(std::memory_order_seq_cst)) {
       WakeConsumer();
@@ -113,11 +114,12 @@ class MetalEncodeQueue {
     if (head_cached_ != local_tail_) {
       DrainSlow();
     }
+    last_wake_tail_ = local_tail_;
   }
 
  private:
   static constexpr uint32_t kCapacity = 16384;
-  static constexpr uint32_t kWakePackets = 32;
+  static constexpr uint32_t kWakePackets = 512;
 
   void WakeConsumer();
   void WaitForSpace();
