@@ -491,7 +491,47 @@ class MetalCommandProcessor : public CommandProcessor,
       Shader* vertex_shader, Shader* pixel_shader,
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
       bool primitive_polygonal, bool memexport_used, bool pure_memexport_draw,
-      uint32_t normalized_color_mask, const RegisterFile& regs);
+      uint32_t normalized_color_mask, bool same_state,
+      const RegisterFile& regs);
+  // What the work on a draw's render targets, shaders, viewport and
+  // fixed-function state follows from. While it stays the same from one draw to
+  // the next, that work was done by the draw before.
+  struct DrawStateKey {
+    uint64_t state_register_changes;
+    uint64_t render_encoder_state_changes;
+    uint64_t ownership_changes;
+    uint64_t frame;
+    const Shader* vertex_shader;
+    // Null if the draw doesn't need it.
+    const Shader* pixel_shader;
+    // VGT_DRAW_INITIATOR without the index count. The draw packets write it
+    // past WriteRegister, so state_register_changes doesn't count it.
+    uint32_t draw_initiator;
+    Shader::HostVertexShaderType host_vertex_shader_type;
+    xenos::PrimitiveType host_primitive_type;
+    PrimitiveProcessor::ProcessedIndexBufferType index_buffer_type;
+    // Strip merge rewrites them past WriteRegister too.
+    uint32_t window_scissor_tl;
+    uint32_t window_scissor_br;
+    StripMerge::DrawRole strip_merge_role;
+    bool operator==(const DrawStateKey& other) const;
+  };
+  // The last draw, for the next one of the same state (DrawStateKey).
+  struct LastDraw {
+    // Whether the draw changed nothing the key is made of.
+    bool valid = false;
+    DrawStateKey state_key = {};
+    uint32_t normalized_color_mask = 0;
+    reg::RB_DEPTHCONTROL normalized_depth_control = {};
+    // Null if it was not drawn, or by a placeholder.
+    MetalShader::MetalTranslation* vertex_translation = nullptr;
+    MetalShader::MetalTranslation* pixel_translation = nullptr;
+  };
+  LastDraw last_draw_;
+  DrawStateKey GetDrawStateKey(const Shader* vertex_shader,
+                               const Shader* pixel_shader,
+                               const PrimitiveProcessor::ProcessingResult&
+                                   primitive_processing_result) const;
   bool IssueCopy() override;
 
   // StripMerge::Backend.
@@ -1022,6 +1062,9 @@ class MetalCommandProcessor : public CommandProcessor,
   bool msl_fetch_constants_dirty_ = true;
   // Only while float_constants_in_cache_[0].
   std::array<uint8_t, kCbvSizeBytes> msl_cached_float_constants_vertex_{};
+  // Counts the render encoders begun and whatever else than a draw changed the
+  // state of the current one.
+  uint64_t render_encoder_state_changes_ = 0;
   MTL::RenderPipelineState* msl_bound_pipeline_state_ = nullptr;
   bool msl_viewport_valid_ = false;
   MTL::Viewport msl_viewport_ = {};

@@ -183,6 +183,25 @@ class StripMerge {
     bool tessellated = false;
   };
 
+  // The state of the session that decides how the backend draws a draw: a draw
+  // in another role isn't the same draw, whatever its registers.
+  struct DrawRole {
+    uint64_t session = 0;
+    uint32_t strip_index = 0;
+    uint32_t mode = 0;
+    bool session_open = false;
+    bool recording = false;
+    bool failed = false;
+    bool window_br_extended = false;
+    bool first_strip_draw = false;
+    bool operator==(const DrawRole& other) const;
+    bool operator!=(const DrawRole& other) const { return !(*this == other); }
+  };
+  DrawRole draw_role() const {
+    return {sessions_,  strip_index_, uint32_t(mode_),     session_open_,
+            recording_, failed_,      window_br_extended_, first_strip_draw_};
+  }
+
   // What NoteResolve records for DeriveLayout, from draw_util::ResolveInfo.
   struct ResolveRecord {
     uint32_t edram_info = 0;

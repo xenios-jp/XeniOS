@@ -573,6 +573,13 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   bool HasPendingDrawPassTransfers() const {
     return pending_draw_pass_transfer_mask_ != 0;
   }
+  // Whether the last Update found its render targets already bound and left no
+  // transfers queued or held, so that another one for the same state would do
+  // nothing.
+  bool IsLastUpdateRepeatable() const {
+    return !update_targets_changed_ && !HasPendingDrawPassTransfers() &&
+           quad_hold_slot_ == UINT32_MAX;
+  }
   // How many rows from the top the queued draw pass transfers reach.
   uint32_t GetPendingDrawPassTransferRows() const {
     return *std::max_element(pending_draw_pass_transfer_rows_.begin(),

@@ -3105,48 +3105,82 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
         Shader::HostVertexShaderType::kVertex;
   }
 
+  draw_vertex_shader_ = vertex_shader;
+  draw_vertex_bottom_.reset();
+  // A rectangle, a quad of four vertices or two triangles that may form one, or
+  // a single triangle (ApplyClearQuadRule).
+  const uint32_t clear_quad_vertices =
+      MetalRenderTargetCache::ClearQuadVertexCount(primitive_type);
+  const uint32_t initiator_indices =
+      regs.Get<reg::VGT_DRAW_INITIATOR>().num_indices;
+  const bool clear_quad_candidate =
+      is_rasterization_done && !memexport_used && clear_quad_vertices &&
+      (primitive_type == xenos::PrimitiveType::kRectangleList ||
+       initiator_indices == clear_quad_vertices ||
+       (primitive_type == xenos::PrimitiveType::kTriangleList &&
+        initiator_indices == 3)) &&
+      !primitive_processing_result.IsTessellated();
+
+  // Strip merge (strip_merge.h): draws on the strip surface either address the
+  // frame (the strip's window, extended to the frame when merging) or the
+  // strip's band itself, which the merged first strip replicates into every
+  // band.
+  strip_merge_replicate_draw_ = false;
+  strip_merge_first_band_only_ = false;
+  bool strip_merge_keep_carries = false;
+  if (render_target_cache_ && strip_merge_.recording()) {
+    StripMerge::DrawInfo strip_merge_draw;
+    strip_merge_draw.vertex_shader = vertex_shader;
+    strip_merge_draw.pixel_shader = pixel_shader;
+    strip_merge_draw.banded =
+        is_rasterization_done && strip_merge_.IsSurfaceBanded();
+    strip_merge_draw.frame_space = strip_merge_.IsFrameSpace();
+    strip_merge_draw.memexport = memexport_used;
+    strip_merge_draw.pixel_position =
+        pixel_shader && regs.Get<reg::SQ_PROGRAM_CNTL>().param_gen;
+    strip_merge_draw.tessellated = primitive_processing_result.IsTessellated();
+    strip_merge_.CheckDraw(strip_merge_draw);
+    if (strip_merge_.merging() && !strip_merge_.failed()) {
+      // A draw only the first strip does goes into its band alone, as that
+      // strip draws it.
+      strip_merge_first_band_only_ = strip_merge_.first_strip_only_draw();
+      strip_merge_keep_carries =
+          strip_merge_first_band_only_ && !strip_merge_draw.banded;
+      strip_merge_replicate_draw_ =
+          strip_merge_draw.banded &&
+          (!strip_merge_draw.frame_space || strip_merge_first_band_only_);
+    }
+  }
+
+  const DrawStateKey state_key =
+      GetDrawStateKey(vertex_shader, pixel_shader, primitive_processing_result);
+  // The pass of a report still waiting for its segment may have to be begun
+  // again to count it (BeginCommandBuffer).
+  const bool zpd_segment_pending =
+      zpd_mode_ != ZPDMode::kFake &&
+      zpd_current_report_.handle != kInvalidReportHandle &&
+      active_segment_.segment_pending_begin;
+  if (last_draw_.valid && current_render_encoder_ &&
+      last_draw_.state_key == state_key && !clear_quad_candidate &&
+      !zpd_segment_pending) {
+    // The render targets, the pass and the stand-in policy are those the draw
+    // before left.
+    scene_upscale_.OnTargets(regs, last_draw_.normalized_color_mask);
+    return IssueDraw(vertex_shader, pixel_shader, primitive_processing_result,
+                     primitive_polygonal, memexport_used, pure_memexport_draw,
+                     last_draw_.normalized_color_mask, true, regs);
+  }
+  last_draw_ = LastDraw();
+
   // Configure render targets via MetalRenderTargetCache, similar to D3D12.
   draw_stand_in_wait_reason_ = nullptr;
   draw_skip_until_ready_ = false;
   draw_window_offset_tiles_ = 0;
-  draw_vertex_shader_ = vertex_shader;
-  draw_vertex_bottom_.reset();
   if (render_target_cache_) {
     auto normalized_depth_control = draw_util::GetNormalizedDepthControl(regs);
     normalized_color_mask =
         pixel_shader ? draw_util::GetNormalizedColorMask(regs, *pixel_shader)
                      : 0;
-    // Strip merge (strip_merge.h): draws on the strip surface either address
-    // the frame (the strip's window, extended to the frame when merging) or
-    // the strip's band itself, which the merged first strip replicates into
-    // every band.
-    strip_merge_replicate_draw_ = false;
-    strip_merge_first_band_only_ = false;
-    bool strip_merge_keep_carries = false;
-    if (strip_merge_.recording()) {
-      StripMerge::DrawInfo strip_merge_draw;
-      strip_merge_draw.vertex_shader = vertex_shader;
-      strip_merge_draw.pixel_shader = pixel_shader;
-      strip_merge_draw.banded =
-          is_rasterization_done && strip_merge_.IsSurfaceBanded();
-      strip_merge_draw.frame_space = strip_merge_.IsFrameSpace();
-      strip_merge_draw.memexport = memexport_used;
-      strip_merge_draw.pixel_position =
-          pixel_shader && regs.Get<reg::SQ_PROGRAM_CNTL>().param_gen;
-      strip_merge_draw.tessellated =
-          primitive_processing_result.IsTessellated();
-      strip_merge_.CheckDraw(strip_merge_draw);
-      if (strip_merge_.merging() && !strip_merge_.failed()) {
-        // A draw only the first strip does goes into its band alone, as
-        // that strip draws it.
-        strip_merge_first_band_only_ = strip_merge_.first_strip_only_draw();
-        strip_merge_keep_carries =
-            strip_merge_first_band_only_ && !strip_merge_draw.banded;
-        strip_merge_replicate_draw_ =
-            strip_merge_draw.banded &&
-            (!strip_merge_draw.frame_space || strip_merge_first_band_only_);
-      }
-    }
     // Put the window offset into the EDRAM bases when possible. The strips of
     // a merged session are drawn in their bands of one render target.
     if (!strip_merge_.NeedsStripBands()) {
@@ -3157,17 +3191,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     {
       MetalRenderTargetCache::ClearQuadDraw clear_quad_draw;
       clear_quad_draw.window_offset_in_edram = draw_window_offset_tiles_ != 0;
-      // A rectangle, a quad of four vertices or two triangles that may form
-      // one, or a single triangle (ApplyClearQuadRule).
-      const uint32_t quad_vertices =
-          MetalRenderTargetCache::ClearQuadVertexCount(primitive_type);
-      clear_quad_draw.candidate =
-          is_rasterization_done && !memexport_used && quad_vertices &&
-          (primitive_type == xenos::PrimitiveType::kRectangleList ||
-           regs.Get<reg::VGT_DRAW_INITIATOR>().num_indices == quad_vertices ||
-           (primitive_type == xenos::PrimitiveType::kTriangleList &&
-            regs.Get<reg::VGT_DRAW_INITIATOR>().num_indices == 3)) &&
-          !primitive_processing_result.IsTessellated();
+      clear_quad_draw.candidate = clear_quad_candidate;
       clear_quad_draw.pass_begin =
           !current_render_encoder_ || RenderEncoderResolveOnly();
       clear_quad_draw.has_pixel_shader = pixel_shader != nullptr;
@@ -3325,7 +3349,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
 
   bool ok = IssueDraw(vertex_shader, pixel_shader, primitive_processing_result,
                       primitive_polygonal, memexport_used, pure_memexport_draw,
-                      normalized_color_mask, regs);
+                      normalized_color_mask, false, regs);
   // A pending shader or failed upload may abandon the draw. Preserve the
   // eager path's clear and ownership writes before the next packet changes
   // registers or observes EDRAM. Successful draws already opened the pass.
@@ -3333,7 +3357,72 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     BeginCommandBuffer();
     ok &= current_render_encoder_ != nullptr;
   }
+
+  // Remember the draw for the next one unless the work skipped for that one
+  // would depend on more than the key:
+  // - Transfers queued or held for the pass.
+  // - Memory exports and tessellation, prepared for each draw.
+  // - Clear quads, and draws without clipping, whose extent is read from their
+  //   vertices.
+  // - Draws writing nothing, which may be dropped depending on the queries.
+  if (last_draw_.vertex_translation && render_target_cache_ &&
+      render_target_cache_->IsLastUpdateRepeatable() && is_rasterization_done &&
+      !memexport_used && !clear_quad_candidate &&
+      !primitive_processing_result.IsTessellated() &&
+      !regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable &&
+      (normalized_color_mask || RenderTargetCache::DoesDepthControlWrite(
+                                    last_draw_.normalized_depth_control,
+                                    regs.Get<reg::RB_STENCILREFMASK>(),
+                                    regs.Get<reg::RB_STENCILREFMASK>(
+                                        XE_GPU_REG_RB_STENCILREFMASK_BF)))) {
+    last_draw_.state_key = GetDrawStateKey(vertex_shader, pixel_shader,
+                                           primitive_processing_result);
+    last_draw_.normalized_color_mask = normalized_color_mask;
+    // A draw that took tiles or began a pass is not the last to do so if the
+    // next one has to again.
+    last_draw_.valid = state_key == last_draw_.state_key;
+  }
   return ok;
+}
+
+bool MetalCommandProcessor::DrawStateKey::operator==(
+    const DrawStateKey& other) const {
+  return state_register_changes == other.state_register_changes &&
+         render_encoder_state_changes == other.render_encoder_state_changes &&
+         ownership_changes == other.ownership_changes && frame == other.frame &&
+         vertex_shader == other.vertex_shader &&
+         pixel_shader == other.pixel_shader &&
+         draw_initiator == other.draw_initiator &&
+         host_vertex_shader_type == other.host_vertex_shader_type &&
+         host_primitive_type == other.host_primitive_type &&
+         index_buffer_type == other.index_buffer_type &&
+         window_scissor_tl == other.window_scissor_tl &&
+         window_scissor_br == other.window_scissor_br &&
+         strip_merge_role == other.strip_merge_role;
+}
+
+MetalCommandProcessor::DrawStateKey MetalCommandProcessor::GetDrawStateKey(
+    const Shader* vertex_shader, const Shader* pixel_shader,
+    const PrimitiveProcessor::ProcessingResult& primitive_processing_result)
+    const {
+  const RegisterFile& regs = *register_file_;
+  DrawStateKey key;
+  key.state_register_changes = state_register_changes_;
+  key.render_encoder_state_changes = render_encoder_state_changes_;
+  key.ownership_changes =
+      render_target_cache_ ? render_target_cache_->ownership_changes() : 0;
+  key.frame = frame_current_;
+  key.vertex_shader = vertex_shader;
+  key.pixel_shader = pixel_shader;
+  key.draw_initiator = regs[XE_GPU_REG_VGT_DRAW_INITIATOR] & 0xFFFF;
+  key.host_vertex_shader_type =
+      primitive_processing_result.host_vertex_shader_type;
+  key.host_primitive_type = primitive_processing_result.host_primitive_type;
+  key.index_buffer_type = primitive_processing_result.index_buffer_type;
+  key.window_scissor_tl = regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL];
+  key.window_scissor_br = regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR];
+  key.strip_merge_role = strip_merge_.draw_role();
+  return key;
 }
 
 bool MetalCommandProcessor::RequestDrawSharedMemoryRanges(
@@ -3489,13 +3578,6 @@ void MetalCommandProcessor::ComputeDrawViewportInfo(
     draw_util::ViewportInfo& viewport_info_out) {
   constexpr uint32_t kViewportBoundsMax = 32767;
   bool convert_z_to_float24 = ::cvars::depth_float24_convert_in_pixel_shader;
-  // ZPD segments can't mix scales. The resolved sample count is divided by one
-  // scale area per segment, so a change splits the segment.
-  // Metal has no in-shader counter path, so a segment never counts Total.
-  UpdateQuerySegment(
-      (texture_cache_ ? texture_cache_->draw_resolution_scale_x() : 1) *
-          (texture_cache_ ? texture_cache_->draw_resolution_scale_y() : 1),
-      false, draw_util::IsVIZSurveyDraw(regs));
   draw_util::GetViewportInfoArgs gviargs{};
   gviargs.Setup(
       texture_cache_ ? texture_cache_->draw_resolution_scale_x() : 1,
@@ -4200,7 +4282,7 @@ bool MetalCommandProcessor::IssueDraw(
     Shader* vertex_shader, Shader* pixel_shader,
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
     bool primitive_polygonal, bool memexport_used, bool pure_memexport_draw,
-    uint32_t normalized_color_mask, const RegisterFile& regs) {
+    uint32_t normalized_color_mask, bool same_state, const RegisterFile& regs) {
   SCOPE_profile_cpu_f("gpu");
   assert_not_null(vertex_shader);
   auto* metal_vertex_shader = static_cast<MetalShader*>(vertex_shader);
@@ -4209,40 +4291,47 @@ bool MetalCommandProcessor::IssueDraw(
   Shader::HostVertexShaderType host_vertex_shader_type =
       primitive_processing_result.host_vertex_shader_type;
 
-  uint32_t ps_param_gen_pos = UINT32_MAX;
-  uint32_t interpolator_mask = 0;
-  if (metal_pixel_shader) {
-    interpolator_mask = metal_vertex_shader->writes_interpolators() &
-                        metal_pixel_shader->GetInterpolatorInputMask(
-                            regs.Get<reg::SQ_PROGRAM_CNTL>(),
-                            regs.Get<reg::SQ_CONTEXT_MISC>(), ps_param_gen_pos);
-  }
-
-  auto normalized_depth_control = draw_util::GetNormalizedDepthControl(regs);
-
-  SpirvShaderTranslator::Modification vertex_shader_modification =
-      pipeline_cache_->GetCurrentSpirvVertexShaderModification(
-          *metal_vertex_shader, host_vertex_shader_type, interpolator_mask,
-          ps_param_gen_pos != UINT32_MAX);
-  std::shared_ptr<const Shader::Specialization> vertex_specialization;
   const bool is_tessellated = primitive_processing_result.IsTessellated();
-  // Specialize eligible streams only on non-tessellated export-only draws.
-  // Tessellation uses a separate compilation path without profile retry.
-  // Excluding pixel shaders also guarantees the synchronous pipeline fallback
-  // has no pending pixel translation to consume.
-  if (!metal_pixel_shader && !is_tessellated) {
-    const uint32_t slot = memexport_format_profile::SelectSlot(
-        pipeline_cache_->memexport_format_profiles(), metal_vertex_shader, regs,
-        vertex_specialization);
-    vertex_shader_modification.vertex.memexport_format_specialized = slot != 0;
-    vertex_shader_modification.vertex.memexport_format_slot = slot;
+  // The shaders of a draw in the same state are translated for it already.
+  reg::RB_DEPTHCONTROL normalized_depth_control;
+  SpirvShaderTranslator::Modification vertex_shader_modification(0);
+  SpirvShaderTranslator::Modification pixel_shader_modification(0);
+  std::shared_ptr<const Shader::Specialization> vertex_specialization;
+  if (same_state) {
+    normalized_depth_control = last_draw_.normalized_depth_control;
+  } else {
+    normalized_depth_control = draw_util::GetNormalizedDepthControl(regs);
+    uint32_t ps_param_gen_pos = UINT32_MAX;
+    uint32_t interpolator_mask = 0;
+    if (metal_pixel_shader) {
+      interpolator_mask =
+          metal_vertex_shader->writes_interpolators() &
+          metal_pixel_shader->GetInterpolatorInputMask(
+              regs.Get<reg::SQ_PROGRAM_CNTL>(),
+              regs.Get<reg::SQ_CONTEXT_MISC>(), ps_param_gen_pos);
+    }
+    vertex_shader_modification =
+        pipeline_cache_->GetCurrentSpirvVertexShaderModification(
+            *metal_vertex_shader, host_vertex_shader_type, interpolator_mask,
+            ps_param_gen_pos != UINT32_MAX);
+    if (metal_pixel_shader) {
+      pixel_shader_modification =
+          pipeline_cache_->GetCurrentSpirvPixelShaderModification(
+              *metal_pixel_shader, interpolator_mask, ps_param_gen_pos,
+              normalized_depth_control, normalized_color_mask);
+    } else if (!is_tessellated) {
+      // Specialize eligible streams only on non-tessellated export-only draws.
+      // Tessellation uses a separate compilation path without profile retry.
+      // Excluding pixel shaders also guarantees the synchronous pipeline
+      // fallback has no pending pixel translation to consume.
+      const uint32_t slot = memexport_format_profile::SelectSlot(
+          pipeline_cache_->memexport_format_profiles(), metal_vertex_shader,
+          regs, vertex_specialization);
+      vertex_shader_modification.vertex.memexport_format_specialized =
+          slot != 0;
+      vertex_shader_modification.vertex.memexport_format_slot = slot;
+    }
   }
-  SpirvShaderTranslator::Modification pixel_shader_modification =
-      metal_pixel_shader
-          ? pipeline_cache_->GetCurrentSpirvPixelShaderModification(
-                *metal_pixel_shader, interpolator_mask, ps_param_gen_pos,
-                normalized_depth_control, normalized_color_mask)
-          : SpirvShaderTranslator::Modification(0);
 
   // Memory exports are guest-visible writes. A pending generic pipeline,
   // including after a profile guard miss, must never skip the export draw.
@@ -4260,8 +4349,9 @@ bool MetalCommandProcessor::IssueDraw(
       MetalPipelineCache::ShaderCompileStatus::kReady;
   MetalPipelineCache::ShaderCompileStatus pixel_status =
       MetalPipelineCache::ShaderCompileStatus::kReady;
-  MetalShader::MetalTranslation* pixel_translation = nullptr;
-  if (metal_pixel_shader) {
+  MetalShader::MetalTranslation* pixel_translation =
+      same_state ? last_draw_.pixel_translation : nullptr;
+  if (!same_state && metal_pixel_shader) {
     pixel_translation = static_cast<MetalShader::MetalTranslation*>(
         pipeline_cache_->GetOrCreateHostTranslation(
             *metal_pixel_shader, pixel_shader_modification.value,
@@ -4286,11 +4376,14 @@ bool MetalCommandProcessor::IssueDraw(
 
   MTL::RenderPipelineState* pipeline = nullptr;
   bool bound_placeholder = false;
-  auto* vertex_translation = static_cast<MetalShader::MetalTranslation*>(
-      pipeline_cache_->GetOrCreateHostTranslation(
-          *metal_vertex_shader, vertex_shader_modification.value,
-          !exact_shaders_required && cvars::async_shader_skip_draws,
-          &compile_status, vertex_specialization));
+  auto* vertex_translation =
+      same_state
+          ? last_draw_.vertex_translation
+          : static_cast<MetalShader::MetalTranslation*>(
+                pipeline_cache_->GetOrCreateHostTranslation(
+                    *metal_vertex_shader, vertex_shader_modification.value,
+                    !exact_shaders_required && cvars::async_shader_skip_draws,
+                    &compile_status, vertex_specialization));
   // Nothing can stand in for the vertex/domain shader, so its draws wait.
   if (compile_status == MetalPipelineCache::ShaderCompileStatus::kPending) {
     pipeline_cache_->LogShaderCompilePending(
@@ -4454,62 +4547,79 @@ bool MetalCommandProcessor::IssueDraw(
       return true;
     }
   }
-  // A texture load or tessellation prep with a shared-memory hazard may have
-  // ended the render encoder to be ordered after earlier draws in the command
-  // buffer. A pass begun here starts with this draw, drawn with its own
-  // shaders unless a placeholder stands in.
-  if (render_target_cache_) {
-    render_target_cache_->SetClearQuadPassBegin(!bound_placeholder);
-  }
-  draw_pass_history_key_ =
-      vertex_shader->ucode_data_hash() * 31 +
-      (pixel_shader ? pixel_shader->ucode_data_hash() : 0) + 1;
-  BeginCommandBuffer();
-  draw_pass_history_key_ = 0;
-  if (render_target_cache_) {
-    render_target_cache_->SetClearQuadPassBegin(false);
-  }
-  if (!current_render_encoder_) {
-    XELOGE("Metal: failed to resume render encoder after uploads");
-    return false;
-  }
-  if (render_target_cache_ && render_target_cache_->DepthStencilNeeded()) {
-    render_pass_needs_depth_ = true;
+  // Still in the pass the last draw left, with the state it set: nothing above
+  // ended it.
+  const bool same_pass = same_state && current_render_encoder_ &&
+                         render_encoder_state_changes_ ==
+                             last_draw_.state_key.render_encoder_state_changes;
+  if (!same_pass) {
+    // A texture load or tessellation prep with a shared-memory hazard may have
+    // ended the render encoder to be ordered after earlier draws in the command
+    // buffer. A pass begun here starts with this draw, drawn with its own
+    // shaders unless a placeholder stands in.
+    if (render_target_cache_) {
+      render_target_cache_->SetClearQuadPassBegin(!bound_placeholder);
+    }
+    draw_pass_history_key_ =
+        vertex_shader->ucode_data_hash() * 31 +
+        (pixel_shader ? pixel_shader->ucode_data_hash() : 0) + 1;
+    BeginCommandBuffer();
+    draw_pass_history_key_ = 0;
+    if (render_target_cache_) {
+      render_target_cache_->SetClearQuadPassBegin(false);
+    }
+    if (!current_render_encoder_) {
+      XELOGE("Metal: failed to resume render encoder after uploads");
+      return false;
+    }
+    if (render_target_cache_ && render_target_cache_->DepthStencilNeeded()) {
+      render_pass_needs_depth_ = true;
+    }
   }
 
-  draw_util::ViewportInfo viewport_info;
-  ComputeDrawViewportInfo(regs, metal_pixel_shader, normalized_depth_control,
-                          viewport_info);
-  ApplyViewportAndScissor(regs, viewport_info);
+  // ZPD segments can't mix scales. The resolved sample count is divided by one
+  // scale area per segment, so a change splits the segment.
+  // Metal has no in-shader counter path, so a segment never counts Total.
+  UpdateQuerySegment(texture_cache_
+                         ? texture_cache_->draw_resolution_scale_x() *
+                               texture_cache_->draw_resolution_scale_y()
+                         : 1,
+                     false, draw_util::IsVIZSurveyDraw(regs));
 
   if (msl_bound_pipeline_state_ != pipeline) {
     render_enc_.setRenderPipelineState(pipeline);
     msl_bound_pipeline_state_ = pipeline;
   }
-  ApplyRasterizerState(primitive_polygonal);
-  ApplyDepthStencilState(primitive_polygonal, normalized_depth_control);
 
   bool system_constants_changed =
       UpdateDrawSystemConstants(primitive_processing_result, used_texture_mask);
-  system_constants_changed |= UpdateStateSystemConstants(
-      primitive_processing_result, primitive_polygonal, viewport_info,
-      normalized_color_mask);
+  if (!same_pass) {
+    draw_util::ViewportInfo viewport_info;
+    ComputeDrawViewportInfo(regs, metal_pixel_shader, normalized_depth_control,
+                            viewport_info);
+    ApplyViewportAndScissor(regs, viewport_info);
+    ApplyRasterizerState(primitive_polygonal);
+    ApplyDepthStencilState(primitive_polygonal, normalized_depth_control);
+    system_constants_changed |= UpdateStateSystemConstants(
+        primitive_processing_result, primitive_polygonal, viewport_info,
+        normalized_color_mask);
+    float blend_constants[] = {
+        regs.Get<float>(XE_GPU_REG_RB_BLEND_RED),
+        regs.Get<float>(XE_GPU_REG_RB_BLEND_GREEN),
+        regs.Get<float>(XE_GPU_REG_RB_BLEND_BLUE),
+        regs.Get<float>(XE_GPU_REG_RB_BLEND_ALPHA),
+    };
+    if (!ff_blend_factor_valid_ ||
+        std::memcmp(ff_blend_factor_, blend_constants, sizeof(float) * 4) !=
+            0) {
+      std::memcpy(ff_blend_factor_, blend_constants, sizeof(float) * 4);
+      ff_blend_factor_valid_ = true;
+      render_enc_.setBlendColor(blend_constants[0], blend_constants[1],
+                                blend_constants[2], blend_constants[3]);
+    }
+  }
   if (system_constants_changed && !++msl_system_constants_version_) {
     msl_system_constants_version_ = 1;
-  }
-
-  float blend_constants[] = {
-      regs.Get<float>(XE_GPU_REG_RB_BLEND_RED),
-      regs.Get<float>(XE_GPU_REG_RB_BLEND_GREEN),
-      regs.Get<float>(XE_GPU_REG_RB_BLEND_BLUE),
-      regs.Get<float>(XE_GPU_REG_RB_BLEND_ALPHA),
-  };
-  if (!ff_blend_factor_valid_ ||
-      std::memcmp(ff_blend_factor_, blend_constants, sizeof(float) * 4) != 0) {
-    std::memcpy(ff_blend_factor_, blend_constants, sizeof(float) * 4);
-    ff_blend_factor_valid_ = true;
-    render_enc_.setBlendColor(blend_constants[0], blend_constants[1],
-                              blend_constants[2], blend_constants[3]);
   }
 
   UpdateGuestConstantCaches(metal_vertex_shader, metal_pixel_shader, regs);
@@ -4615,6 +4725,11 @@ bool MetalCommandProcessor::IssueDraw(
   }
   ++current_draw_index_;
   ++frame_draw_index_;
+  if (!same_state && !bound_placeholder) {
+    last_draw_.normalized_depth_control = normalized_depth_control;
+    last_draw_.vertex_translation = vertex_translation;
+    last_draw_.pixel_translation = pixel_translation;
+  }
   // The encode thread starts on this draw while the next one is prepared.
   if (MetalEncodeQueue* queue = render_enc_.queue()) {
     queue->Publish();
@@ -5220,6 +5335,7 @@ void MetalCommandProcessor::DrainCommandBufferAutoreleasePool() {
 }
 
 void MetalCommandProcessor::ResetMslRenderEncoderStateCache() {
+  ++render_encoder_state_changes_;
   tile_resolve_destination_ = nullptr;
   msl_bound_pipeline_state_ = nullptr;
   msl_viewport_valid_ = false;
@@ -5239,6 +5355,7 @@ void MetalCommandProcessor::InvalidateRenderEncoderStateAfterDrawPassTransfers(
   if (!mutations) {
     return;
   }
+  ++render_encoder_state_changes_;
   using RTC = MetalRenderTargetCache;
   if (mutations & RTC::kDrawPassTransferEncoderMutationPipeline) {
     msl_bound_pipeline_state_ = nullptr;
@@ -5473,6 +5590,7 @@ void MetalCommandProcessor::SetTransferDepthStencilState(
   } else if (state != msl_depth_stencil_state_) {
     encoder->setDepthStencilState(state);
     msl_depth_stencil_state_ = state;
+    ++render_encoder_state_changes_;
   }
 }
 

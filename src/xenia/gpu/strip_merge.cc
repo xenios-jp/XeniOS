@@ -171,6 +171,14 @@ bool StripMerge::Layout::operator==(const Layout& other) const {
   return true;
 }
 
+bool StripMerge::DrawRole::operator==(const DrawRole& other) const {
+  return session == other.session && strip_index == other.strip_index &&
+         mode == other.mode && session_open == other.session_open &&
+         recording == other.recording && failed == other.failed &&
+         window_br_extended == other.window_br_extended &&
+         first_strip_draw == other.first_strip_draw;
+}
+
 void StripMerge::Strip::Clear() {
   bits = 0;
   records.clear();

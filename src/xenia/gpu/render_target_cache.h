@@ -288,6 +288,8 @@ class RenderTargetCache {
   // The rows the last update's draw can reach, UINT32_MAX if not known: no more
   // than its scissor has, but far fewer for a clear that leaves that open.
   uint32_t last_update_height_used() const { return last_update_height_used_; }
+  // Changes whenever the owner of any EDRAM tile may have changed.
+  uint64_t ownership_changes() const { return ownership_changes_; }
 
   // Whether the last Update wrote the draw's depth into the 1x render target
   // owning the tiles instead of binding the 4x view the guest set up: the
