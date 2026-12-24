@@ -475,6 +475,15 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
         if (!header || !header->content_header.is_magic_valid()) {
           continue;
         }
+        // A title that copies its install takes any package listed for a whole
+        // one. It installs one that isn't listed again.
+        if (!disc && IsDiscInstallType(content_type) &&
+            vfs::XContentContainerDevice::IsCutShort(*header,
+                                                     file_info.total_size)) {
+          XELOGW("Not listing {}: its install was never finished",
+                 xe::strip_pii(xe::path_to_utf8(file_info.name)));
+          continue;
+        }
         auto container_name =
             vfs::XContentContainerDevice::ContentDataFromHeader(*header)
                 .display_name();
@@ -1218,9 +1227,11 @@ X_RESULT ContentManager::ResolveHardDriveReadPath(
   if (const X_RESULT result = ResolvePackagePath(xuid, data, path)) {
     return result;
   }
-  // A copy on the hard drive comes first.
+  // A whole copy on the hard drive comes first.
   std::error_code ec;
-  if (!std::filesystem::exists(path, ec)) {
+  if (!std::filesystem::exists(path, ec) ||
+      (IsDiscInstallType(data.content_type) &&
+       vfs::XContentContainerDevice::IsCutShort(path))) {
     if (auto disc_path = FindDiscInstallPackage(xuid, data)) {
       path = std::move(*disc_path);
       if (in_place) {

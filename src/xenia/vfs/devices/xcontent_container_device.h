@@ -45,6 +45,12 @@ class XContentContainerDevice : public Device {
   // Whether the file starts with an XContent package header.
   static bool IsContainerFile(const std::filesystem::path& host_path);
 
+  // Whether a package file ends before the content its header describes, as
+  // one does whose copy was never finished.
+  static bool IsCutShort(const XContentContainerHeader& header,
+                         uint64_t file_size);
+  static bool IsCutShort(const std::filesystem::path& host_path);
+
   static std::unique_ptr<XContentContainerHeader> ReadContainerHeader(
       FILE* host_file);
 

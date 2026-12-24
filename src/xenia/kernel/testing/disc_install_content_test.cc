@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <random>
@@ -15,7 +16,14 @@
 #include <vector>
 
 #include "xenia/base/filesystem.h"
+#include "xenia/base/memory.h"
+#include "xenia/cpu/testing/xex_fixture.h"
+#include "xenia/emulator.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/user_module.h"
 #include "xenia/kernel/xam/content_manager.h"
+#include "xenia/kernel/xam/xam_content_device.h"
+#include "xenia/vfs/devices/xcontent_container_device.h"
 
 #include "third_party/catch/include/catch.hpp"
 
@@ -53,6 +61,21 @@ void WritePackage(const fs::path& path) {
   bytes[2] = 'R';
   bytes[3] = 'S';
   WriteBytes(path, bytes);
+}
+
+// A whole STFS package: a header, then content of the size it says.
+std::vector<uint8_t> PackageBytes(const size_t content_size) {
+  using namespace xe::vfs;
+  std::vector<uint8_t> bytes(
+      xe::round_up(sizeof(XContentContainerHeader),
+                   size_t(XContentContainerDevice::kBlockSize)) +
+      content_size);
+  auto& header = *reinterpret_cast<XContentContainerHeader*>(bytes.data());
+  header.content_header.magic = XContentPackageType::kPirs;
+  header.content_header.header_size = uint32_t(sizeof(XContentContainerHeader));
+  header.content_metadata.content_size = content_size;
+  header.content_metadata.volume_type = XContentVolumeType::kStfs;
+  return bytes;
 }
 
 constexpr uint32_t kTitleId = 0x545408A7;
@@ -137,4 +160,92 @@ TEST_CASE("Only packages stand in for an install", "[disc_install_content]") {
   REQUIRE(ContentManager::FindPackageInContentRoot(
               content_root, 0, kTitleId, kInstallType, "545408A700000003")
               .has_value());
+}
+
+TEST_CASE("A package that ends before its content is cut short",
+          "[disc_install_content]") {
+  using xe::vfs::XContentContainerDevice;
+  constexpr size_t kContentSize = 0x3000;
+  std::vector<uint8_t> bytes = PackageBytes(kContentSize);
+
+  TempFolder temp;
+  const fs::path package = temp.path / "545408A700000003";
+  const auto is_cut_short_at = [&](const size_t size) {
+    WriteBytes(package, {bytes.begin(), bytes.begin() + size});
+    return XContentContainerDevice::IsCutShort(package);
+  };
+  REQUIRE_FALSE(is_cut_short_at(bytes.size()));
+  REQUIRE(is_cut_short_at(bytes.size() - 1));
+  REQUIRE(is_cut_short_at(bytes.size() - kContentSize));
+  // Within the header.
+  REQUIRE(is_cut_short_at(0x1000));
+
+  // The content of an SVOD package isn't in this file.
+  reinterpret_cast<xe::vfs::XContentContainerHeader*>(bytes.data())
+      ->content_metadata.volume_type = xe::vfs::XContentVolumeType::kSvod;
+  REQUIRE_FALSE(is_cut_short_at(bytes.size() - kContentSize));
+
+  // Neither a missing file nor one that is no package.
+  REQUIRE_FALSE(XContentContainerDevice::IsCutShort(temp.path / "none"));
+  WriteBytes(package, std::vector<uint8_t>(0x1000, 0));
+  REQUIRE_FALSE(XContentContainerDevice::IsCutShort(package));
+}
+
+TEST_CASE("An install that was cut short isn't used",
+          "[disc_install_content]") {
+  using namespace xe;
+  TempFolder temp;
+  // Packages differ in size, so that a size tells which one was read.
+  constexpr size_t kDiscSize = 0x1000;
+  constexpr size_t kInstalledSize = 0x3000;
+  const std::string whole = "545408A700000000";
+  const std::string cut_short = "545408A700000001";
+  const std::string cut_short_only = "545408A700000002";
+  const fs::path disc = temp.path / "Disc 1";
+  WriteBytes(InstallFolder(disc) / whole, PackageBytes(kDiscSize));
+  WriteBytes(InstallFolder(disc) / cut_short, PackageBytes(kDiscSize));
+  const fs::path installed = InstallFolder(temp.path);
+  std::vector<uint8_t> package = PackageBytes(kInstalledSize);
+  const size_t whole_size = package.size();
+  WriteBytes(installed / whole, package);
+  package.pop_back();
+  WriteBytes(installed / cut_short, package);
+  WriteBytes(installed / cut_short_only, package);
+
+  // A running title, which only its own content is read from a disc for.
+  Emulator emulator({}, temp.path / "storage", temp.path / "content",
+                    temp.path / "cache");
+  REQUIRE(emulator.Setup(nullptr, nullptr, false, nullptr, nullptr, nullptr) ==
+          X_STATUS_SUCCESS);
+  emulator.set_disc_provider([&](uint32_t) {
+    return std::vector<Emulator::TitleDisc>{{"Disc 1", disc, 1}};
+  });
+  kernel::KernelState* kernel_state = emulator.kernel_state();
+  cpu::testing::XexFixture xex;
+  xex.title_id = kTitleId;
+  const std::vector<uint8_t> xex_bytes = xex.Build();
+  auto module = kernel::object_ref<kernel::UserModule>(
+      new kernel::UserModule(kernel_state));
+  REQUIRE(module->LoadFromMemoryNamed("title.xex", xex_bytes.data(),
+                                      xex_bytes.size()) == X_STATUS_PENDING);
+  REQUIRE(module->LoadContinue() == X_STATUS_SUCCESS);
+  kernel_state->SetExecutableModule(module);
+  REQUIRE(kernel_state->title_id() == kTitleId);
+
+  ContentManager manager(kernel_state, temp.path / "content");
+  const auto listed = manager.ListContent(
+      uint32_t(kernel::xam::DummyDeviceId::HDD), 0, kTitleId, kInstallType);
+  // The one the disc has is listed from there, the other not at all.
+  REQUIRE(listed.size() == 2);
+  const auto size_read = [&](const std::string& file_name) {
+    const auto data = std::ranges::find(
+        listed, file_name, &kernel::xam::XCONTENT_AGGREGATE_DATA::file_name);
+    REQUIRE(data != listed.end());
+    kernel::xam::ContentAttributes attributes = {};
+    REQUIRE(manager.GetContentAttributes(0, *data, &attributes) ==
+            X_ERROR_SUCCESS);
+    return attributes.size;
+  };
+  REQUIRE(size_read(whole) == whole_size);
+  REQUIRE(size_read(cut_short) == whole_size - kInstalledSize + kDiscSize);
 }

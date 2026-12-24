@@ -165,6 +165,27 @@ bool XContentContainerDevice::IsContainerFile(
   return read && header.is_magic_valid();
 }
 
+bool XContentContainerDevice::IsCutShort(const XContentContainerHeader& header,
+                                         const uint64_t file_size) {
+  // An SVOD package keeps its content in files beside this one.
+  return header.content_metadata.volume_type == XContentVolumeType::kStfs &&
+         file_size < xe::round_up(uint64_t(header.content_header.header_size),
+                                  uint64_t(kBlockSize)) +
+                         header.content_metadata.content_size;
+}
+
+bool XContentContainerDevice::IsCutShort(
+    const std::filesystem::path& host_path) {
+  const auto header = ReadContainerHeader(host_path);
+  if (!header) {
+    // It may end within its header.
+    return IsContainerFile(host_path);
+  }
+  const auto file_info = xe::filesystem::GetInfo(host_path);
+  return file_info && header->content_header.is_magic_valid() &&
+         IsCutShort(*header, file_info->total_size);
+}
+
 std::unique_ptr<XContentContainerHeader>
 XContentContainerDevice::ReadContainerHeader(FILE* host_file) {
   std::unique_ptr<XContentContainerHeader> header =
