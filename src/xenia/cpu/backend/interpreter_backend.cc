@@ -997,6 +997,28 @@ bool InterpreterBackend::ExecuteAny(Context* c, uint32_t pc, uint32_t ra) {
           store(c, ea + 4 * (n - d), uint32_t(r[n]));
         }
         break;
+      case Op::lswi:
+      case Op::lswx:
+      case Op::stswi:
+      case Op::stswx: {
+        const bool indexed = op == Op::lswx || op == Op::stswx;
+        const bool is_load = op == Op::lswi || op == Op::lswx;
+        const uint32_t start = indexed ? ex : uint32_t(base);
+        // Like InstrEmit_lswx, a count of 0 still loads one byte.
+        const uint32_t count =
+            indexed ? std::max<uint32_t>(c->xer_count, is_load) : (b ? b : 32);
+        for (uint32_t i = 0; i < count; i++) {
+          uint64_t& word = r[(d + i / 4) & 31];
+          const uint32_t shift = 24 - i % 4 * 8;
+          if (is_load) {
+            word = (i % 4 ? word : 0) | uint64_t(load<uint8_t>(c, start + i))
+                                            << shift;
+          } else {
+            store(c, start + i, uint8_t(word >> shift));
+          }
+        }
+        break;
+      }
       case Op::lwarx:
         r[d] = ReservedLoad32(c, ex);
         break;

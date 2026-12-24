@@ -327,6 +327,50 @@ TEST_CASE("PIECES_SEE_REPORTED_CODE_CHANGES", "[interp]") {
   }
 }
 
+TEST_CASE("INTERPRETER_LOAD_AND_STORE_STRING", "[interp]") {
+  Machine m(GENERATE(true, false));
+  for (uint32_t i = 0; i < 64; i++) {
+    m.Write<uint8_t>(kData + i, uint8_t(0x81 + i));
+  }
+  m.c->r[4] = kData;
+  m.c->r[6] = 32;
+  m.c->r[30] = m.c->r[31] = m.c->r[0] = m.c->r[1] = ~0ull;
+
+  SECTION("7 bytes by the immediate, from r31 on to r0") {
+    m.Load(kCode, {XForm(31, 4, 7, 597), XForm(31, 4, 6, 725), kBlr});
+    m.c->r[4] = kData;
+    REQUIRE(m.Run());
+    CHECK(m.c->r[31] == 0x81828384);
+    CHECK(m.c->r[0] == 0x85868700);
+    CHECK(m.c->r[1] == ~0ull);
+    // Stores 6 of them again, over the same bytes.
+    CHECK(m.Read<uint32_t>(kData) == 0x81828384);
+    CHECK(m.Read<uint32_t>(kData + 4) == 0x85868788);
+  }
+  SECTION("0 is 32 bytes") {
+    m.Load(kCode, {XForm(8, 4, 0, 597), kBlr});
+    REQUIRE(m.Run());
+    CHECK(m.c->r[8] == 0x81828384);
+    CHECK(m.c->r[15] == 0x9D9E9FA0);
+  }
+  SECTION("as many as XER says") {
+    m.Load(kCode, {XForm(8, 4, 6, 533), XForm(8, 0, 4, 661), kBlr});
+    m.c->xer_count = 5;
+    REQUIRE(m.Run());
+    CHECK(m.c->r[8] == 0xA1A2A3A4);
+    CHECK(m.c->r[9] == 0xA5000000);
+    CHECK(m.Read<uint32_t>(kData) == 0xA1A2A3A4);
+    CHECK(m.Read<uint32_t>(kData + 4) == 0xA5868788);
+  }
+  SECTION("none by XER still loads one byte and stores none") {
+    m.Load(kCode, {XForm(8, 4, 6, 533), XForm(8, 0, 4, 661), kBlr});
+    m.c->xer_count = 0;
+    REQUIRE(m.Run());
+    CHECK(m.c->r[8] == 0xA1000000);
+    CHECK(m.Read<uint32_t>(kData) == 0x81828384);
+  }
+}
+
 // The caller is running, and goes on with the new code after the call.
 TEST_CASE("PIECES_HOST_FUNCTION_CHANGES_ITS_CALLER", "[interp]") {
   Machine m(GENERATE(true, false));
