@@ -1104,6 +1104,20 @@ TEST_CASE("STFS package mounted from its host file or another device",
     REQUIRE_FALSE(device->Initialize());
   }
 
+  SECTION("A file in a folder the package doesn't have does not mount") {
+    auto bytes = package.bytes;
+    const xe::be<uint16_t> folder = 0x7000;
+    std::memcpy(&bytes[StfsBlockOffset(0) +
+                       offsetof(StfsDirectoryEntry, directory_index)],
+                &folder, sizeof(folder));
+    std::ofstream(temporary.path / "damaged", std::ios::binary)
+        .write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    auto device = XContentContainerDevice::CreateContentDevice(
+        "\\Device\\Package", temporary.path / "damaged");
+    REQUIRE(device);
+    REQUIRE_FALSE(device->Initialize());
+  }
+
   HostPathDevice disc("\\Device\\Disc", temporary.path, true);
   REQUIRE(disc.Initialize());
 

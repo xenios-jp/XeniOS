@@ -86,6 +86,12 @@ StfsContainerDevice::Result StfsContainerDevice::Read() {
         break;
       }
 
+      if (dir_entry.directory_index != 0xFFFF &&
+          dir_entry.directory_index >= all_entries.size()) {
+        XELOGE("STFS entry {} is in folder {}, which isn't there",
+               all_entries.size(), dir_entry.directory_index.get());
+        return Result::kReadError;
+      }
       StfsContainerEntry* parent_entry =
           dir_entry.directory_index == 0xFFFF
               ? root_entry
