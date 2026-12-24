@@ -403,6 +403,7 @@ class PrimitiveProcessor {
       sizeof(SimdVectorU32) / sizeof(uint32_t);
 #endif  // XE_GPU_PRIMITIVE_PROCESSOR_SIMD_SIZE
 
+ protected:
   static bool IsResetUsed(const uint16_t* source, uint32_t count,
                           uint16_t reset_index_guest_endian);
   static void Get16BitResetIndexUsage(const uint16_t* source, uint32_t count,
@@ -412,6 +413,8 @@ class PrimitiveProcessor {
   static bool IsResetUsed(const uint32_t* source, uint32_t count,
                           uint32_t reset_index_guest_endian,
                           uint32_t low_bits_mask_guest_endian);
+
+ private:
   static void ReplaceResetIndex16To16(uint16_t* dest, const uint16_t* source,
                                       uint32_t count,
                                       uint16_t reset_index_guest_endian);

@@ -1180,9 +1180,68 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
   return true;
 }
 
+#if XE_ARCH_ARM64
+namespace {
+// Whether any of 8 or more indices is the one looked for. 0xFFFF, which nearly
+// every search is for, is there if the greatest index is 0xFFFF, so for it no
+// vector needs a comparison of its own.
+template <bool kIsFFFF>
+bool IsIndexUsed(const uint16_t* source, uint32_t count, uint16_t index) {
+  const uint16x8_t index_simd = vdupq_n_u16(index);
+  auto add = [index_simd](uint16x8_t found, uint16x8_t indices) {
+    if constexpr (kIsFFFF) {
+      return vmaxq_u16(found, indices);
+    } else {
+      return vorrq_u16(found, vceqq_u16(indices, index_simd));
+    }
+  };
+  auto is_any = [](uint16x8_t found) {
+    return vmaxvq_u16(found) == UINT16_MAX;
+  };
+  // The end that doesn't fill a vector is covered by the last 8 indices, some
+  // of which are looked at twice.
+  uint16x8_t found = add(vdupq_n_u16(0), vld1q_u16(source + count - 8));
+  // Mostly nothing is found, so check after 128 indices only.
+  for (; count >= 128; count -= 128, source += 128) {
+    uint16x8_t block[4] = {found, found, found, found};
+    for (uint32_t i = 0; i < 128; i += 32) {
+      block[0] = add(block[0], vld1q_u16(source + i));
+      block[1] = add(block[1], vld1q_u16(source + i + 8));
+      block[2] = add(block[2], vld1q_u16(source + i + 16));
+      block[3] = add(block[3], vld1q_u16(source + i + 24));
+    }
+    if constexpr (kIsFFFF) {
+      found = vmaxq_u16(vmaxq_u16(block[0], block[1]),
+                        vmaxq_u16(block[2], block[3]));
+    } else {
+      found = vorrq_u16(vorrq_u16(block[0], block[1]),
+                        vorrq_u16(block[2], block[3]));
+    }
+    if (is_any(found)) {
+      return true;
+    }
+  }
+  for (; count >= 32; count -= 32, source += 32) {
+    found = add(add(found, vld1q_u16(source)), vld1q_u16(source + 8));
+    found = add(add(found, vld1q_u16(source + 16)), vld1q_u16(source + 24));
+  }
+  for (; count >= 8; count -= 8, source += 8) {
+    found = add(found, vld1q_u16(source));
+  }
+  return is_any(found);
+}
+}  // namespace
+#endif  // XE_ARCH_ARM64
+
 bool PrimitiveProcessor::IsResetUsed(const uint16_t* source, uint32_t count,
                                      uint16_t reset_index_guest_endian) {
-#if XE_GPU_PRIMITIVE_PROCESSOR_SIMD_SIZE
+#if XE_ARCH_ARM64
+  if (count >= 8) {
+    return reset_index_guest_endian == UINT16_MAX
+               ? IsIndexUsed<true>(source, count, reset_index_guest_endian)
+               : IsIndexUsed<false>(source, count, reset_index_guest_endian);
+  }
+#elif XE_ARCH_AMD64
   while (count && (reinterpret_cast<uintptr_t>(source) &
                    (XE_GPU_PRIMITIVE_PROCESSOR_SIMD_SIZE - 1))) {
     --count;
@@ -1193,27 +1252,33 @@ bool PrimitiveProcessor::IsResetUsed(const uint16_t* source, uint32_t count,
   if (count >= kSimdVectorU16Elements) {
     SimdVectorU16 reset_index_guest_endian_simd =
         ReplicateU16(reset_index_guest_endian);
+    // Mostly nothing is found, so look at 32 indices at a time while there are
+    // enough.
+    constexpr uint32_t kIndicesAtOnce = 32;
+    while (count >= kIndicesAtOnce) {
+      __m128i is_any = _mm_setzero_si128();
+      for (uint32_t i = 0; i < kIndicesAtOnce; i += kSimdVectorU16Elements) {
+        is_any = _mm_or_si128(is_any,
+                              _mm_cmpeq_epi16(LoadAlignedVectorU16(source + i),
+                                              reset_index_guest_endian_simd));
+      }
+      if (_mm_movemask_epi8(is_any)) {
+        return true;
+      }
+      count -= kIndicesAtOnce;
+      source += kIndicesAtOnce;
+    }
     while (count >= kSimdVectorU16Elements) {
       count -= kSimdVectorU16Elements;
       SimdVectorU16 source_simd = LoadAlignedVectorU16(source);
       source += kSimdVectorU16Elements;
-#if XE_ARCH_AMD64
       if (_mm_movemask_epi8(
               _mm_cmpeq_epi16(source_simd, reset_index_guest_endian_simd))) {
         return true;
       }
-#elif XE_ARCH_ARM64
-      uint64x1_t is_any = vreinterpret_u64_u32(vqmovn_u64(vreinterpretq_u64_u16(
-          vceqq_u16(source_simd, reset_index_guest_endian_simd))));
-      if (*reinterpret_cast<const uint64_t*>(&is_any)) {
-        return true;
-      }
-#else
-#error SIMD 16-bit IsResetUsed not implemented.
-#endif  // XE_ARCH
     }
   }
-#endif  // XE_GPU_PRIMITIVE_PROCESSOR_SIMD_SIZE
+#endif  // XE_ARCH
   while (count--) {
     if (*(source++) == reset_index_guest_endian) {
       return true;
