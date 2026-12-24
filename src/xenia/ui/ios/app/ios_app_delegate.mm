@@ -560,6 +560,12 @@ void HandleMacQuitSignals() {
   if (app_) {
     app_->InvokeOnDestroy();
   }
+  // exit() destroys statics that background threads (a library scan, a patch check) still use and
+  // crash on. Registered last, this runs first, once AppKit has closed and saved the windows.
+  atexit([] {
+    xe::FlushLog();
+    _exit(0);
+  });
 }
 
 @end
