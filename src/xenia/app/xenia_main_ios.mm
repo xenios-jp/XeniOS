@@ -834,6 +834,7 @@ class EmulatorAppIOS final : public xe::ui::WindowedApp {
   };
   std::shared_ptr<StopWatchdog> stop_watchdog_ = std::make_shared<StopWatchdog>();
   std::atomic<uint64_t> stop_epoch_{0};
+  std::atomic<bool> stop_stuck_told_{false};
 };
 
 const std::vector<kernel::xam::GamerPicture>& EmulatorAppIOS::BuiltInGamerPictures() {
@@ -1453,6 +1454,10 @@ bool EmulatorAppIOS::OnInitialize() {
       if (game_stop_requested_.load(std::memory_order_acquire)) {
         XELOGI("iOS: Current game stop already in progress; queued launch will "
                "start after teardown");
+        // Told that it hangs, the player waits for it anew: say so again.
+        if (stop_stuck_told_.load(std::memory_order_acquire)) {
+          ArmStopWatchdog();
+        }
         return;
       }
       RequestGameStop("Queued launch");
@@ -2642,6 +2647,7 @@ void EmulatorAppIOS::ApplyCompileThreadBoost() {
 
 void EmulatorAppIOS::ArmStopWatchdog() {
   const uint64_t epoch = stop_epoch_.fetch_add(1, std::memory_order_acq_rel) + 1;
+  stop_stuck_told_.store(false, std::memory_order_release);
   auto watchdog = stop_watchdog_;
   const int64_t delay_ns =
       std::chrono::duration_cast<std::chrono::nanoseconds>(kStopWatchdogDelay).count();
@@ -2662,6 +2668,7 @@ void EmulatorAppIOS::ArmStopWatchdog() {
                          !game_stop_requested_.load(std::memory_order_acquire)) {
                        return;
                      }
+                     stop_stuck_told_.store(true, std::memory_order_release);
                      static_cast<ui::IOSWindowedAppContext&>(app_context()).NotifyGameStopStuck();
                    });
                  });
