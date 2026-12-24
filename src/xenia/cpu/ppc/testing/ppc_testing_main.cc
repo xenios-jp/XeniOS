@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <fstream>
 #include <unordered_set>
 
 #if XE_ARCH_AMD64
@@ -195,6 +196,10 @@ class TestSuite {
     if (!ReadAnnotations()) {
       XELOGE("Unable to read annotations for test {}",
              xe::strip_pii(xe::path_to_utf8(src_file_path_)));
+      return false;
+    }
+    if (test_cases_.empty()) {
+      XELOGE("No tests in {}", xe::strip_pii(xe::path_to_utf8(src_file_path_)));
       return false;
     }
     return true;
@@ -498,8 +503,10 @@ class TestRunner {
     auto ppc_context = thread_state_->context();
 
     bool any_failed = false;
+    bool any_checked = false;
     for (auto& it : test_case.annotations) {
       if (it.first == "REGISTER_OUT") {
+        any_checked = true;
         size_t space_pos = it.second.find(" ");
         auto reg_name = it.second.substr(0, space_pos);
         auto reg_value = it.second.substr(space_pos + 1);
@@ -516,6 +523,7 @@ class TestRunner {
           fflush(stderr);
         }
       } else if (it.first == "MEMORY_OUT") {
+        any_checked = true;
         size_t space_pos = it.second.find(" ");
         auto address_str = it.second.substr(0, space_pos);
         auto bytes_str = it.second.substr(space_pos + 1);
@@ -553,7 +561,11 @@ class TestRunner {
         }
       }
     }
-    return !any_failed;
+    if (!any_checked) {
+      fprintf(stderr, "    [%s] No expected values\n", test_case.name.c_str());
+      fflush(stderr);
+    }
+    return any_checked && !any_failed;
   }
 
   size_t memory_size_;
@@ -695,6 +707,31 @@ bool RunTests(const std::vector<std::string>& test_names) {
     }
     test_suites.push_back(std::move(test_suite));
   }
+  // One that doesn't exist, or a helper file, can't have passed either.
+  for (const std::string& name : test_name_filter) {
+    if (std::ranges::none_of(test_files, [&](const auto& test_path) {
+          return test_path.stem() == name;
+        })) {
+      XELOGE("{} is not a test suite", name);
+      load_failed = true;
+    }
+  }
+  // A suite or test that's gone can't fail, so their number is kept with them.
+  if (test_name_filter.empty()) {
+    size_t test_count = 0;
+    for (auto& test_suite : test_suites) {
+      test_count += test_suite.test_cases().size();
+    }
+    size_t expected_count = 0;
+    std::ifstream(std::filesystem::path(XE_SOURCE_ROOT) / test_path_root /
+                  "test_count.txt") >>
+        expected_count;
+    if (test_count != expected_count) {
+      XELOGE("Found {} tests, but test_count.txt says {}", test_count,
+             expected_count);
+      load_failed = true;
+    }
+  }
   if (load_failed) {
     XELOGE("One or more test suites failed to load.");
   }
@@ -797,7 +834,7 @@ bool RunTests(const std::vector<std::string>& test_names) {
     }
   }
 
-  return failed_count ? false : true;
+  return passed_count && !failed_count && !load_failed;
 }
 
 int main(const std::vector<std::string>& args) {

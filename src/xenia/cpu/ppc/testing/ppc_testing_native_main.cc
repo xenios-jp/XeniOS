@@ -508,7 +508,7 @@ bool RunTests(const std::wstring& test_name) {
   XELOGI("Passed: %d", passed_count);
   XELOGI("Failed: %d", failed_count);
 
-  return failed_count ? false : true;
+  return passed_count && !failed_count && !load_failed;
 }
 
 int main(const std::vector<std::string>& args) {

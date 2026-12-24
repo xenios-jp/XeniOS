@@ -10,6 +10,9 @@ to run the tests on Windows.
 
 Tests are run using the `xenia-test` app or via `xb test`.
 
+`test_count.txt` holds the number of tests in all `instr_*.s` files. Change it
+when adding or removing tests; a run of everything fails if it doesn't match.
+
 ## Execution
 
 **On Xenia**: The test binary is placed into memory at `0x82010000` and all other

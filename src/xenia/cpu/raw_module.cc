@@ -26,6 +26,9 @@ RawModule::~RawModule() {}
 bool RawModule::LoadFile(uint32_t base_address,
                          const std::filesystem::path& path) {
   FILE* file = xe::filesystem::OpenFile(path, "rb");
+  if (!file) {
+    return false;
+  }
   const auto info = xe::filesystem::GetInfo(path);
   const uint32_t file_length =
       info ? static_cast<uint32_t>(info->total_size) : 0;
