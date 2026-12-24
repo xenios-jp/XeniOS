@@ -203,7 +203,7 @@ static bool xe_is_content_hash_name(const std::string& name) {
 
 static bool xe_game_supports_zar_conversion(const IOSDiscoveredGame& game) {
   const auto supports = [](const std::filesystem::path& path) {
-    return !IsZarPath(path) && !xe::ui::IsIOSNetworkSharePath(path);
+    return !IsZarPath(path) && (xe_host_is_mac() || !xe::ui::IsIOSNetworkSharePath(path));
   };
   if (game.discs.empty()) {
     return supports(game.path);

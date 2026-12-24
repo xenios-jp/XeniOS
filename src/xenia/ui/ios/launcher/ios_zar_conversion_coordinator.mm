@@ -652,8 +652,9 @@ bool XEZarAddConversionRequest(const std::filesystem::path& source_path,
     XELOGI("iOS ZAR: skipped conversion request with empty source");
     return false;
   }
-  // Only estimating a conversion reads the whole game, too much for a server.
-  if (xe::ui::IsIOSNetworkSharePath(source_path)) {
+  // Only estimating a conversion reads the whole game, too much for a server over a phone's
+  // connection.
+  if (!xe_host_is_mac() && xe::ui::IsIOSNetworkSharePath(source_path)) {
     return false;
   }
   if (xe::ui::IsZarPath(source_path)) {
