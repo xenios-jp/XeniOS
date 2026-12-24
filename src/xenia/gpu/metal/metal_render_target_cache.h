@@ -995,6 +995,9 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   bool render_pass_descriptor_dirty_ = true;
   uint32_t cached_render_pass_descriptor_sample_count_ = 0;
   RenderPassTextures cached_render_pass_textures_;
+  // The cached descriptor attaches depth and stencil stand-ins instead of
+  // those in cached_render_pass_textures_, until RestoreDepthStencil.
+  bool cached_render_pass_depth_stand_in_ = false;
   uint64_t render_pass_descriptor_builds_ = 0;
   // First-use clears are not consumed until an encoder has actually been
   // created from the cached descriptor. Index 0 is depth, 1 + i are colors.

@@ -2737,6 +2737,7 @@ bool MetalRenderTargetCache::SetDepthStencilStandIn(
   if (!depth_stand_in || (stencil && !stencil_stand_in)) {
     return false;
   }
+  cached_render_pass_depth_stand_in_ = true;
   depth_stand_in_saved_store_ = depth_attachment->storeAction();
   depth_attachment->setTexture(depth_stand_in);
   depth_attachment->setLoadAction(MTL::LoadActionDontCare);
@@ -2756,6 +2757,7 @@ void MetalRenderTargetCache::RestoreDepthStencil() {
   }
   MTL::RenderPassDepthAttachmentDescriptor* depth_attachment =
       cached_render_pass_descriptor_->depthAttachment();
+  cached_render_pass_depth_stand_in_ = false;
   depth_attachment->setTexture(cached_render_pass_textures_.depth);
   depth_attachment->setLoadAction(MTL::LoadActionLoad);
   depth_attachment->setStoreAction(depth_stand_in_saved_store_);

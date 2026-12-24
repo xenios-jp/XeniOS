@@ -871,6 +871,7 @@ MTL::RenderPassDescriptor* MetalRenderTargetCache::GetRenderPassDescriptor(
   cached_render_pass_descriptor_sample_count_ = expected_sample_count;
   cached_render_pass_descriptor_pending_clears_.fill(nullptr);
   cached_render_pass_textures_ = RenderPassTextures();
+  cached_render_pass_depth_stand_in_ = false;
 
   // Queued transfers that rewrite a destination in full make loading its old
   // contents into tile memory pointless, but only for the pass that actually
@@ -1510,26 +1511,19 @@ bool MetalRenderTargetCache::IsRenderPassDescriptorCompatible(
     return false;
   }
 
-  auto* depth_attachment = pass_descriptor->depthAttachment();
-  auto* stencil_attachment = pass_descriptor->stencilAttachment();
+  const RenderPassTextures textures =
+      cached_render_pass_depth_stand_in_
+          ? ReadRenderPassTextures(pass_descriptor)
+          : GetRenderPassTextures(pass_descriptor);
   MTL::Texture* expected_depth =
       current_depth_target_ ? current_depth_target_->texture() : nullptr;
   if (expected_depth) {
-    if (!depth_attachment || depth_attachment->texture() != expected_depth) {
+    if (textures.depth != expected_depth ||
+        textures.stencil !=
+            current_depth_target_->stencil_attachment_texture()) {
       return false;
     }
-    MTL::Texture* expected_stencil =
-        current_depth_target_->stencil_attachment_texture();
-    if (expected_stencil) {
-      if (!stencil_attachment ||
-          stencil_attachment->texture() != expected_stencil) {
-        return false;
-      }
-    } else if (stencil_attachment && stencil_attachment->texture()) {
-      return false;
-    }
-  } else if ((depth_attachment && depth_attachment->texture()) ||
-             (stencil_attachment && stencil_attachment->texture())) {
+  } else if (textures.depth || textures.stencil) {
     return false;
   }
 
@@ -1540,9 +1534,8 @@ bool MetalRenderTargetCache::IsRenderPassDescriptorCompatible(
       break;
     }
   }
-  auto* color_attachments = pass_descriptor->colorAttachments();
   for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    MTL::Texture* actual_color = color_attachments->object(i)->texture();
+    MTL::Texture* actual_color = textures.color[i];
     MTL::Texture* expected_color = current_color_targets_[i]
                                        ? current_color_targets_[i]->texture()
                                        : nullptr;
@@ -1560,12 +1553,11 @@ bool MetalRenderTargetCache::IsRenderPassDescriptorCompatible(
   }
   // A depth-only pass has no dummy color attachment.
   if (expected_depth) {
-    return color_attachments->object(0)->texture() == nullptr;
+    return !textures.color[0];
   }
   MTL::Texture* expected_dummy =
       dummy_color_target_ ? dummy_color_target_->texture() : nullptr;
-  return expected_dummy &&
-         color_attachments->object(0)->texture() == expected_dummy;
+  return expected_dummy && textures.color[0] == expected_dummy;
 }
 
 void MetalRenderTargetCache::RecordRenderTargetViewCreated() {
