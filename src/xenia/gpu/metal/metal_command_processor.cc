@@ -3765,28 +3765,14 @@ void MetalCommandProcessor::UpdateGuestConstantCaches(
     msl_float_constants_dirty_pixel_ = false;
   }
 
-  // The versions name the contents, so writes that left them as they were
-  // keep the uploaded copy.
+  // Bound straight from the registers. The versions name the contents: only a
+  // write that changes a value sets these.
   if (msl_bool_loop_constants_dirty_) {
-    const uint32_t* bool_loop_constants =
-        &regs.values[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031];
-    if (std::memcmp(msl_cached_bool_loop_constants_.data(), bool_loop_constants,
-                    kBoolLoopConstantsSize)) {
-      std::memcpy(msl_cached_bool_loop_constants_.data(), bool_loop_constants,
-                  kBoolLoopConstantsSize);
-      ++guest_constant_versions_[2];
-    }
+    ++guest_constant_versions_[2];
     msl_bool_loop_constants_dirty_ = false;
   }
   if (msl_fetch_constants_dirty_) {
-    const uint32_t* fetch_constants =
-        &regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0];
-    if (std::memcmp(msl_cached_fetch_constants_.data(), fetch_constants,
-                    kFetchConstantsSize)) {
-      std::memcpy(msl_cached_fetch_constants_.data(), fetch_constants,
-                  kFetchConstantsSize);
-      ++guest_constant_versions_[3];
-    }
+    ++guest_constant_versions_[3];
     msl_fetch_constants_dirty_ = false;
   }
 }
@@ -4498,11 +4484,14 @@ bool MetalCommandProcessor::IssueDraw(
   ApplyRasterizerState(primitive_polygonal);
   ApplyDepthStencilState(primitive_polygonal, normalized_depth_control);
 
-  UpdateSpirvSystemConstantValues(
-      primitive_processing_result, primitive_polygonal,
-      primitive_processing_result.line_loop_closing_index,
-      primitive_processing_result.host_shader_index_endian, viewport_info,
-      used_texture_mask, normalized_depth_control, normalized_color_mask);
+  bool system_constants_changed =
+      UpdateDrawSystemConstants(primitive_processing_result, used_texture_mask);
+  system_constants_changed |= UpdateStateSystemConstants(
+      primitive_processing_result, primitive_polygonal, viewport_info,
+      normalized_color_mask);
+  if (system_constants_changed && !++msl_system_constants_version_) {
+    msl_system_constants_version_ = 1;
+  }
 
   float blend_constants[] = {
       regs.Get<float>(XE_GPU_REG_RB_BLEND_RED),
@@ -4543,10 +4532,10 @@ bool MetalCommandProcessor::IssueDraw(
   constants.float_pixel = {nullptr, declared_float_bytes(bind_pixel_shader),
                            guest_constant_versions_[1], FillFloatConstants,
                            &float_constant_packing_[1]};
-  constants.bool_loop = {msl_cached_bool_loop_constants_.data(),
+  constants.bool_loop = {&regs.values[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031],
                          uint32_t(kBoolLoopConstantsSize),
                          guest_constant_versions_[2]};
-  constants.fetch = {msl_cached_fetch_constants_.data(),
+  constants.fetch = {&regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0],
                      uint32_t(kFetchConstantsSize),
                      guest_constant_versions_[3]};
   if (!argument_binder_.Bind(current_render_encoder_, metal_vertex_shader,
@@ -4954,6 +4943,7 @@ void MetalCommandProcessor::WriteRegisterRangeFromMem(
   if (!num_registers) {
     return;
   }
+  bool changed = false;
   if (range_class == RegisterRangeClass::kFloatConstants) {
     ++float_constant_writes_;
   } else {
@@ -4965,6 +4955,7 @@ void MetalCommandProcessor::WriteRegisterRangeFromMem(
               xe::load_and_swap<uint32_t>(base + i) &&
           !IsPerDrawRegister(start_index + i)) {
         ++changes;
+        changed = true;
         break;
       }
     }
@@ -5015,7 +5006,7 @@ void MetalCommandProcessor::WriteRegisterRangeFromMem(
           touches_live(msl_current_float_constant_map_pixel_.data(), 256);
     } break;
     case RegisterRangeClass::kFetchConstants: {
-      msl_fetch_constants_dirty_ = true;
+      msl_fetch_constants_dirty_ |= changed;
       if (texture_cache_) {
         const uint32_t dword_start =
             start_index - XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0;
@@ -5026,7 +5017,7 @@ void MetalCommandProcessor::WriteRegisterRangeFromMem(
       }
     } break;
     case RegisterRangeClass::kBoolLoopConstants:
-      msl_bool_loop_constants_dirty_ = true;
+      msl_bool_loop_constants_dirty_ |= changed;
       break;
     default:
       break;
@@ -5037,20 +5028,7 @@ void MetalCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
   if (index >= XE_GPU_REG_SHADER_CONSTANT_000_X &&
       index <= XE_GPU_REG_SHADER_CONSTANT_511_W) {
     ++float_constant_writes_;
-  } else if (index < RegisterFile::kRegisterCount &&
-             register_file_->values[index] != value &&
-             !IsPerDrawRegister(index)) {
-    if (index >= XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 &&
-        index <= XE_GPU_REG_SHADER_CONSTANT_FETCH_31_5) {
-      ++fetch_constant_changes_;
-    } else {
-      ++state_register_changes_;
-    }
-  }
-  CommandProcessor::WriteRegister(index, value);
-
-  if (index >= XE_GPU_REG_SHADER_CONSTANT_000_X &&
-      index <= XE_GPU_REG_SHADER_CONSTANT_511_W) {
+    CommandProcessor::WriteRegister(index, value);
     const uint32_t float_constant_index =
         (index - XE_GPU_REG_SHADER_CONSTANT_000_X) >> 2;
     const uint32_t stage_constant_index = float_constant_index & 0xFF;
@@ -5065,12 +5043,28 @@ void MetalCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
         msl_float_constants_dirty_vertex_ = true;
       }
     }
-  } else if (index >= XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 &&
-             index <= XE_GPU_REG_SHADER_CONSTANT_LOOP_31) {
-    msl_bool_loop_constants_dirty_ = true;
-  } else if (index >= XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 &&
-             index <= XE_GPU_REG_SHADER_CONSTANT_FETCH_31_5) {
-    msl_fetch_constants_dirty_ = true;
+    return;
+  }
+  const bool changed = index < RegisterFile::kRegisterCount &&
+                       register_file_->values[index] != value &&
+                       !IsPerDrawRegister(index);
+  const bool is_fetch_constant =
+      index >= XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 &&
+      index <= XE_GPU_REG_SHADER_CONSTANT_FETCH_31_5;
+  if (changed) {
+    if (is_fetch_constant) {
+      ++fetch_constant_changes_;
+    } else {
+      ++state_register_changes_;
+    }
+  }
+  CommandProcessor::WriteRegister(index, value);
+
+  if (index >= XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 &&
+      index <= XE_GPU_REG_SHADER_CONSTANT_LOOP_31) {
+    msl_bool_loop_constants_dirty_ |= changed;
+  } else if (is_fetch_constant) {
+    msl_fetch_constants_dirty_ |= changed;
     if (texture_cache_) {
       const uint32_t fetch_index =
           (index - XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0) / 6;
@@ -6529,27 +6523,202 @@ MetalCommandProcessor::GetCurrentRenderPassDescriptor() {
   return render_pass_descriptor_;
 }
 
-void MetalCommandProcessor::UpdateSpirvSystemConstantValues(
+namespace {
+// Writes a system constant if its bits differ, and returns whether they did.
+template <typename T>
+bool SetConstant(T& constant, const T& value) {
+  static_assert(std::is_trivially_copyable_v<T>);
+  if (!std::memcmp(&constant, &value, sizeof(T))) {
+    return false;
+  }
+  std::memcpy(&constant, &value, sizeof(T));
+  return true;
+}
+}  // namespace
+
+bool MetalCommandProcessor::UpdateDrawSystemConstants(
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
-    bool primitive_polygonal, uint32_t line_loop_closing_index,
-    xenos::Endian index_endian, const draw_util::ViewportInfo& viewport_info,
-    uint32_t used_texture_mask, reg::RB_DEPTHCONTROL normalized_depth_control,
+    uint32_t used_texture_mask) {
+  SCOPE_profile_cpu_f("gpu");
+  const RegisterFile& regs = *register_file_;
+  auto& consts = spirv_system_constants_;
+
+  bool changed = UpdateTextureSystemConstants(used_texture_mask);
+
+  // Window offset carried in the EDRAM bases.
+  float window_offset[2] = {};
+  if (draw_window_offset_tiles_) {
+    auto pa_sc_window_offset = regs.Get<reg::PA_SC_WINDOW_OFFSET>();
+    window_offset[0] = float(pa_sc_window_offset.window_x_offset);
+    window_offset[1] = float(pa_sc_window_offset.window_y_offset);
+  }
+  // A pass that takes from a pixel's place and depth where in the world it is,
+  // with the camera jittered.
+  const auto [jitter_right, jitter_down] =
+      scene_upscale_.GetDepthJitter(regs, active_pixel_shader());
+  window_offset[0] -= jitter_right;
+  window_offset[1] -= jitter_down;
+  changed |= SetConstant(consts.param_gen_window_offset, window_offset);
+
+  // Vertex index.
+  changed |= SetConstant(consts.vertex_index_endian,
+                         primitive_processing_result.host_shader_index_endian);
+  changed |= SetConstant(consts.vertex_base_index,
+                         int32_t(regs.Get<reg::VGT_INDX_OFFSET>().indx_offset));
+  // The count bounds the index loads of the expanded primitives only. Leaving
+  // it out of the other draws keeps the constants of draws that differ in
+  // nothing but their length.
+  const bool is_vs_expansion_draw =
+      primitive_processing_result.host_vertex_shader_type ==
+          Shader::HostVertexShaderType::kPointListAsTriangleStrip ||
+      primitive_processing_result.host_vertex_shader_type ==
+          Shader::HostVertexShaderType::kRectangleListAsTriangleStrip;
+  changed |= SetConstant(
+      consts.vertex_index_count,
+      is_vs_expansion_draw ? primitive_processing_result.guest_draw_vertex_count
+                           : uint32_t(0));
+  // Vertex index load address (for VS-based primitive expansion).
+  changed |= SetConstant(
+      consts.vertex_index_load_address,
+      primitive_processing_result.index_buffer_type ==
+              PrimitiveProcessor::ProcessedIndexBufferType::kHostBuiltinForDMA
+          ? primitive_processing_result.guest_index_base
+          : uint32_t(0));
+
+  if (Shader::IsHostVertexShaderTypeDomain(
+          primitive_processing_result.host_vertex_shader_type)) {
+    changed |= SetConstant(
+        consts.tessellation_vertex_index_endian,
+        uint32_t(primitive_processing_result.host_shader_index_endian));
+    changed |= SetConstant(consts.tessellation_vertex_index_offset,
+                           regs[XE_GPU_REG_VGT_INDX_OFFSET]);
+    changed |= SetConstant(consts.tessellation_vertex_index_min_max[0],
+                           regs[XE_GPU_REG_VGT_MIN_VTX_INDX]);
+    changed |= SetConstant(consts.tessellation_vertex_index_min_max[1],
+                           regs[XE_GPU_REG_VGT_MAX_VTX_INDX]);
+  }
+
+  static_assert(sizeof(consts.draw_exact_estimates) ==
+                MetalPipelineCache::kDrawExactEstimatesSize);
+  if (std::memcmp(consts.draw_exact_estimates,
+                  pipeline_cache_->draw_exact_estimates(),
+                  sizeof(consts.draw_exact_estimates))) {
+    std::memcpy(consts.draw_exact_estimates,
+                pipeline_cache_->draw_exact_estimates(),
+                sizeof(consts.draw_exact_estimates));
+    changed = true;
+  }
+  return changed;
+}
+
+bool MetalCommandProcessor::UpdateTextureSystemConstants(
+    uint32_t used_texture_mask) {
+  if (!texture_cache_) {
+    return false;
+  }
+  // Everything below is made of the fetch constants and of the bindings the
+  // texture cache made of them.
+  if (texture_constants_mask_ == used_texture_mask &&
+      texture_constants_fetch_changes_ == fetch_constant_changes_ &&
+      texture_constants_binding_updates_ ==
+          texture_cache_->binding_update_count()) {
+    return false;
+  }
+  const RegisterFile& regs = *register_file_;
+  auto& consts = spirv_system_constants_;
+  const SpirvShaderTranslator::Features& features =
+      pipeline_cache_->spirv_translator_features();
+  // Textures no longer used go back to zero.
+  uint32_t textures_remaining = texture_constants_mask_ | used_texture_mask;
+  texture_constants_mask_ = used_texture_mask;
+  texture_constants_fetch_changes_ = fetch_constant_changes_;
+  texture_constants_binding_updates_ = texture_cache_->binding_update_count();
+
+  bool changed = false;
+  uint32_t textures_resolved = 0;
+  uint32_t i;
+  while (xe::bit_scan_forward(textures_remaining, &i)) {
+    textures_remaining &= ~(UINT32_C(1) << i);
+    uint32_t swizzled_signs = 0;
+    uint32_t host_swizzle = 0;
+    uint32_t integer_scale_bits = 0;
+    float epsilon_over_size[2] = {};
+    float lod_gradient[4] = {};
+    if (used_texture_mask & (UINT32_C(1) << i)) {
+      swizzled_signs = texture_cache_->GetActiveTextureSwizzledSigns(i);
+      host_swizzle = texture_cache_->GetActiveTextureHostSwizzle(i) & 0xFFF;
+      // Integer num_format scale, plus bit 24 for normalized rounding.
+      integer_scale_bits = texture_cache_->GetActiveIntegerScaleBits(i);
+      // Whether the texture is from a scaled resolve.
+      textures_resolved |=
+          uint32_t(texture_cache_->IsActiveTextureResolutionScaled(i)) << i;
+      // Epsilon over width and height for the normalized 2D and cube fetches.
+      if (features.texture_coord_epsilon_constants) {
+        const uint32_t texture_size_word =
+            regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + i * 6 + 2];
+        const uint32_t size_mask =
+            (UINT32_C(1) << xenos::kTexture2DCubeMaxWidthHeightLog2) - 1;
+        const float width = float((texture_size_word & size_mask) + 1);
+        const float height = float(
+            ((texture_size_word >> xenos::kTexture2DCubeMaxWidthHeightLog2) &
+             size_mask) +
+            1);
+        epsilon_over_size[0] = kTextureCoordEpsilon / width;
+        epsilon_over_size[1] = kTextureCoordEpsilon / height;
+      }
+      // Fetch constant LOD bias and gradient exponent biases, decoded from
+      // the word 4 the way the shader would (exact conversions).
+      if (features.predecoded_texture_fetch_lod_gradient) {
+        const uint32_t word_4 =
+            regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + i * 6 + 4];
+        lod_gradient[0] = float(int32_t(word_4 << 10) >> 22) * (1.0f / 32.0f);
+        lod_gradient[1] = float(int32_t(word_4 << 5) >> 27);
+        lod_gradient[2] = float(int32_t(word_4) >> 27);
+      }
+    }
+
+    // Swizzled signs: 8 bits per texture, 4 textures per uint32.
+    const uint32_t signs_shift = 8 * (i & 3);
+    uint32_t& signs_word = consts.texture_swizzled_signs[i >> 2];
+    changed |= SetConstant(signs_word,
+                           (signs_word & ~(UINT32_C(0xFF) << signs_shift)) |
+                               (swizzled_signs << signs_shift));
+    // Host swizzles: 12 bits per texture, 2 textures per uint32.
+    const uint32_t swizzle_shift = 12 * (i & 1);
+    uint32_t& swizzle_word = consts.texture_swizzles[i >> 1];
+    changed |= SetConstant(
+        swizzle_word, (swizzle_word & ~(UINT32_C(0xFFF) << swizzle_shift)) |
+                          (host_swizzle << swizzle_shift));
+    changed |=
+        SetConstant(consts.texture_integer_scale_bits[i], integer_scale_bits);
+    float* const epsilon_constants =
+        &consts.texture_coord_epsilon_over_size[i >> 1][(i & 1) * 2];
+    changed |= SetConstant(epsilon_constants[0], epsilon_over_size[0]);
+    changed |= SetConstant(epsilon_constants[1], epsilon_over_size[1]);
+    changed |= SetConstant(consts.texture_fetch_lod_gradient[i], lod_gradient);
+  }
+  changed |= SetConstant(consts.textures_resolved, textures_resolved);
+  return changed;
+}
+
+bool MetalCommandProcessor::UpdateStateSystemConstants(
+    const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+    bool primitive_polygonal, const draw_util::ViewportInfo& viewport_info,
     uint32_t normalized_color_mask) {
   SCOPE_profile_cpu_f("gpu");
-  const SpirvShaderTranslator::SystemConstants previous_system_constants =
-      spirv_system_constants_;
-
   const RegisterFile& regs = *register_file_;
   auto pa_cl_vte_cntl = regs.Get<reg::PA_CL_VTE_CNTL>();
-  auto rb_alpha_ref = regs.Get<float>(XE_GPU_REG_RB_ALPHA_REF);
   auto rb_colorcontrol = regs.Get<reg::RB_COLORCONTROL>();
   auto rb_depth_info = regs.Get<reg::RB_DEPTH_INFO>();
   auto rb_surface_info = regs.Get<reg::RB_SURFACE_INFO>();
   auto vgt_draw_initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
-
   auto& consts = spirv_system_constants_;
-  std::memset(&consts, 0, sizeof(consts));
+  bool changed = false;
 
+  float poly_offset_front_scale = 0.0f;
+  float poly_offset_front_offset = 0.0f;
+  float poly_offset_back_scale = 0.0f;
+  float poly_offset_back_offset = 0.0f;
   if (MetalPipelineCache::NeedsExactFloatDepthBias(regs)) {
     auto mode = regs.Get<reg::PA_SU_SC_MODE_CNTL>();
     float scale =
@@ -6557,18 +6726,26 @@ void MetalCommandProcessor::UpdateSpirvSystemConstantValues(
         float(std::max(render_target_cache_->draw_resolution_scale_x(),
                        render_target_cache_->draw_resolution_scale_y()));
     if (mode.poly_offset_front_enable) {
-      consts.edram_poly_offset_front_scale =
+      poly_offset_front_scale =
           regs.Get<float>(XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_SCALE) * scale;
-      consts.edram_poly_offset_front_offset =
+      poly_offset_front_offset =
           regs.Get<float>(XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_OFFSET) * 0.5f;
     }
     if (mode.poly_offset_back_enable) {
-      consts.edram_poly_offset_back_scale =
+      poly_offset_back_scale =
           regs.Get<float>(XE_GPU_REG_PA_SU_POLY_OFFSET_BACK_SCALE) * scale;
-      consts.edram_poly_offset_back_offset =
+      poly_offset_back_offset =
           regs.Get<float>(XE_GPU_REG_PA_SU_POLY_OFFSET_BACK_OFFSET) * 0.5f;
     }
   }
+  changed |= SetConstant(consts.edram_poly_offset_front_scale,
+                         poly_offset_front_scale);
+  changed |= SetConstant(consts.edram_poly_offset_front_offset,
+                         poly_offset_front_offset);
+  changed |=
+      SetConstant(consts.edram_poly_offset_back_scale, poly_offset_back_scale);
+  changed |= SetConstant(consts.edram_poly_offset_back_offset,
+                         poly_offset_back_offset);
 
   // Build flags (matching Vulkan backend's SpirvShaderTranslator kSysFlag_*).
   uint32_t flags = 0;
@@ -6642,157 +6819,51 @@ void MetalCommandProcessor::UpdateSpirvSystemConstantValues(
     }
   }
 
-  consts.flags = flags;
-
-  // Window offset carried in the EDRAM bases.
-  if (draw_window_offset_tiles_) {
-    auto pa_sc_window_offset = regs.Get<reg::PA_SC_WINDOW_OFFSET>();
-    consts.param_gen_window_offset[0] =
-        float(pa_sc_window_offset.window_x_offset);
-    consts.param_gen_window_offset[1] =
-        float(pa_sc_window_offset.window_y_offset);
-  }
-  // A pass that takes from a pixel's place and depth where in the world it is,
-  // with the camera jittered.
-  const auto [jitter_right, jitter_down] =
-      scene_upscale_.GetDepthJitter(regs, active_pixel_shader());
-  consts.param_gen_window_offset[0] -= jitter_right;
-  consts.param_gen_window_offset[1] -= jitter_down;
-
-  // Vertex index.
-  consts.vertex_index_endian = index_endian;
-  consts.vertex_base_index = regs.Get<reg::VGT_INDX_OFFSET>().indx_offset;
-  const bool is_vs_expansion_draw =
-      primitive_processing_result.host_vertex_shader_type ==
-          Shader::HostVertexShaderType::kPointListAsTriangleStrip ||
-      primitive_processing_result.host_vertex_shader_type ==
-          Shader::HostVertexShaderType::kRectangleListAsTriangleStrip;
-  consts.vertex_index_count =
-      is_vs_expansion_draw ? primitive_processing_result.guest_draw_vertex_count
-                           : primitive_processing_result.host_draw_vertex_count;
-
-  // Vertex index load address (for VS-based primitive expansion).
-  if (flags &
-      (SpirvShaderTranslator::kSysFlag_VertexIndexLoad |
-       SpirvShaderTranslator::kSysFlag_ComputeOrPrimitiveVertexIndexLoad)) {
-    consts.vertex_index_load_address =
-        primitive_processing_result.guest_index_base;
-  }
+  changed |= SetConstant(consts.flags, flags);
 
   // NDC scale/offset.
-  for (uint32_t i = 0; i < 3; ++i) {
-    consts.ndc_scale[i] = viewport_info.ndc_scale[i];
-    consts.ndc_offset[i] = viewport_info.ndc_offset[i];
-  }
+  static_assert(sizeof(consts.ndc_scale) == sizeof(viewport_info.ndc_scale) &&
+                sizeof(consts.ndc_offset) == sizeof(viewport_info.ndc_offset));
+  changed |= SetConstant(consts.ndc_scale, viewport_info.ndc_scale);
+  changed |= SetConstant(consts.ndc_offset, viewport_info.ndc_offset);
 
   // Point rendering (matching Vulkan backend).
   auto pa_su_point_size = regs.Get<reg::PA_SU_POINT_SIZE>();
   auto pa_su_point_minmax = regs.Get<reg::PA_SU_POINT_MINMAX>();
-  consts.point_vertex_diameter_min =
-      float(pa_su_point_minmax.min_size) * (2.0f / 16.0f);
-  consts.point_vertex_diameter_max =
-      float(pa_su_point_minmax.max_size) * (2.0f / 16.0f);
-  consts.point_constant_diameter[0] =
-      float(pa_su_point_size.width) * (2.0f / 16.0f);
-  consts.point_constant_diameter[1] =
-      float(pa_su_point_size.height) * (2.0f / 16.0f);
+  changed |= SetConstant(consts.point_vertex_diameter_min,
+                         float(pa_su_point_minmax.min_size) * (2.0f / 16.0f));
+  changed |= SetConstant(consts.point_vertex_diameter_max,
+                         float(pa_su_point_minmax.max_size) * (2.0f / 16.0f));
+  changed |= SetConstant(consts.point_constant_diameter[0],
+                         float(pa_su_point_size.width) * (2.0f / 16.0f));
+  changed |= SetConstant(consts.point_constant_diameter[1],
+                         float(pa_su_point_size.height) * (2.0f / 16.0f));
   // 2 because 1 in the NDC is half of the viewport's axis, 0.5 for diameter
   // to radius conversion — matching the Vulkan backend formula.
   uint32_t draw_resolution_scale_x =
       texture_cache_ ? texture_cache_->draw_resolution_scale_x() : 1;
   uint32_t draw_resolution_scale_y =
       texture_cache_ ? texture_cache_->draw_resolution_scale_y() : 1;
-  consts.point_screen_diameter_to_ndc_radius[0] =
-      float(draw_resolution_scale_x) /
-      float(std::max(viewport_info.xy_extent[0], uint32_t(1)));
+  changed |=
+      SetConstant(consts.point_screen_diameter_to_ndc_radius[0],
+                  float(draw_resolution_scale_x) /
+                      float(std::max(viewport_info.xy_extent[0], uint32_t(1))));
   // Metal NDC Y increases upward; point T increases downward.
-  consts.point_screen_diameter_to_ndc_radius[1] =
-      -float(draw_resolution_scale_y) /
-      float(std::max(viewport_info.xy_extent[1], uint32_t(1)));
-
-  // Texture swizzled signs and swizzles — retrieved from the texture cache
-  // (matching Vulkan backend behavior).
-  if (texture_cache_) {
-    for (uint32_t i = 0; i < 32; ++i) {
-      if (!(used_texture_mask & (uint32_t(1) << i))) {
-        continue;
-      }
-      // Swizzled signs: 8 bits per texture, 4 textures per uint32.
-      uint8_t texture_signs = texture_cache_->GetActiveTextureSwizzledSigns(i);
-      uint32_t signs_shift = 8 * (i & 3);
-      consts.texture_swizzled_signs[i >> 2] |= uint32_t(texture_signs)
-                                               << signs_shift;
-
-      consts.texture_integer_scale_bits[i] =
-          texture_cache_->GetActiveIntegerScaleBits(i);
-
-      // Epsilon over width and height for the normalized 2D and cube fetches.
-      if (pipeline_cache_->spirv_translator_features()
-              .texture_coord_epsilon_constants) {
-        const uint32_t texture_size_word =
-            regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + i * 6 + 2];
-        const uint32_t size_mask =
-            (UINT32_C(1) << xenos::kTexture2DCubeMaxWidthHeightLog2) - 1;
-        const float width = float((texture_size_word & size_mask) + 1);
-        const float height = float(
-            ((texture_size_word >> xenos::kTexture2DCubeMaxWidthHeightLog2) &
-             size_mask) +
-            1);
-        consts.texture_coord_epsilon_over_size[i >> 1][(i & 1) * 2] =
-            kTextureCoordEpsilon / width;
-        consts.texture_coord_epsilon_over_size[i >> 1][(i & 1) * 2 + 1] =
-            kTextureCoordEpsilon / height;
-      }
-
-      // Fetch constant LOD bias and gradient exponent biases, decoded from
-      // the word 4 the way the shader would (exact conversions).
-      if (pipeline_cache_->spirv_translator_features()
-              .predecoded_texture_fetch_lod_gradient) {
-        const uint32_t word_4 =
-            regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + i * 6 + 4];
-        consts.texture_fetch_lod_gradient[i][0] =
-            float(int32_t(word_4 << 10) >> 22) * (1.0f / 32.0f);
-        consts.texture_fetch_lod_gradient[i][1] =
-            float(int32_t(word_4 << 5) >> 27);
-        consts.texture_fetch_lod_gradient[i][2] = float(int32_t(word_4) >> 27);
-      }
-
-      // Host swizzles: 12 bits per texture, 2 textures per uint32.
-      uint32_t texture_swizzle = texture_cache_->GetActiveTextureHostSwizzle(i);
-      uint32_t swizzle_shift = 12 * (i & 1);
-      consts.texture_swizzles[i >> 1] |= (texture_swizzle & 0xFFF)
-                                         << swizzle_shift;
-
-      // Integer num_format scale, plus bit 24 for normalized rounding.
-      consts.texture_integer_scale_bits[i] =
-          texture_cache_->GetActiveIntegerScaleBits(i);
-    }
-  }
-
-  // Textures resolved — which textures are from scaled resolve operations
-  // (matching Vulkan backend).
-  if (texture_cache_) {
-    uint32_t textures_resolved = 0;
-    uint32_t textures_remaining = used_texture_mask;
-    uint32_t texture_index;
-    while (xe::bit_scan_forward(textures_remaining, &texture_index)) {
-      textures_remaining &= ~(UINT32_C(1) << texture_index);
-      textures_resolved |=
-          uint32_t(
-              texture_cache_->IsActiveTextureResolutionScaled(texture_index))
-          << texture_index;
-    }
-    consts.textures_resolved = textures_resolved;
-  }
+  changed |=
+      SetConstant(consts.point_screen_diameter_to_ndc_radius[1],
+                  -float(draw_resolution_scale_y) /
+                      float(std::max(viewport_info.xy_extent[1], uint32_t(1))));
 
   // Alpha test reference.
-  consts.alpha_test_reference = rb_alpha_ref;
+  changed |= SetConstant(consts.alpha_test_reference,
+                         regs.Get<float>(XE_GPU_REG_RB_ALPHA_REF));
 
   // Alpha to mask — if enabled, bits 0:7 are sample offsets, bit 8 = 1.
   // (matching Vulkan backend / MSC path).
-  if (rb_colorcontrol.alpha_to_mask_enable) {
-    consts.alpha_to_mask = (rb_colorcontrol.value >> 24) | (1 << 8);
-  }
+  changed |= SetConstant(consts.alpha_to_mask,
+                         rb_colorcontrol.alpha_to_mask_enable
+                             ? (rb_colorcontrol.value >> 24) | (1 << 8)
+                             : uint32_t(0));
 
   // Color exponent bias (matching Vulkan backend).
   for (uint32_t i = 0; i < 4; ++i) {
@@ -6819,11 +6890,12 @@ void MetalCommandProcessor::UpdateSpirvSystemConstantValues(
         color_exp_bias_scale *= 1024.0f / 32767.0f;
       }
     }
-    consts.color_exp_bias[i] = color_exp_bias_scale;
+    changed |= SetConstant(consts.color_exp_bias[i], color_exp_bias_scale);
   }
 
   // The blend constant of targets blended in the pixel shader. The pipeline
   // specializes their blend controls.
+  float blend_constant[4] = {};
   if (pipeline_cache_->spirv_translator_features()
           .host_render_target_feedback) {
     bool shader_blends = false;
@@ -6835,22 +6907,19 @@ void MetalCommandProcessor::UpdateSpirvSystemConstantValues(
                        MetalPipelineCache::kBlendControlNoBlending;
     }
     if (shader_blends) {
-      consts.edram_blend_constant[0] = regs.Get<float>(XE_GPU_REG_RB_BLEND_RED);
-      consts.edram_blend_constant[1] =
-          regs.Get<float>(XE_GPU_REG_RB_BLEND_GREEN);
-      consts.edram_blend_constant[2] =
-          regs.Get<float>(XE_GPU_REG_RB_BLEND_BLUE);
-      consts.edram_blend_constant[3] =
-          regs.Get<float>(XE_GPU_REG_RB_BLEND_ALPHA);
+      blend_constant[0] = regs.Get<float>(XE_GPU_REG_RB_BLEND_RED);
+      blend_constant[1] = regs.Get<float>(XE_GPU_REG_RB_BLEND_GREEN);
+      blend_constant[2] = regs.Get<float>(XE_GPU_REG_RB_BLEND_BLUE);
+      blend_constant[3] = regs.Get<float>(XE_GPU_REG_RB_BLEND_ALPHA);
     }
   }
+  changed |= SetConstant(consts.edram_blend_constant, blend_constant);
 
   // User clip planes and tessellation constants in the system constants.
   auto pa_cl_clip_cntl = regs.Get<reg::PA_CL_CLIP_CNTL>();
-  std::memset(spirv_system_constants_.user_clip_planes, 0,
-              sizeof(spirv_system_constants_.user_clip_planes));
+  float user_clip_planes[6][4] = {};
   if (!pa_cl_clip_cntl.clip_disable && pa_cl_clip_cntl.ucp_ena) {
-    float* clip_plane_write_ptr = spirv_system_constants_.user_clip_planes[0];
+    float* clip_plane_write_ptr = user_clip_planes[0];
     uint32_t clip_planes_remaining = pa_cl_clip_cntl.ucp_ena;
     uint32_t clip_plane_index;
     while (xe::bit_scan_forward(clip_planes_remaining, &clip_plane_index)) {
@@ -6861,32 +6930,14 @@ void MetalCommandProcessor::UpdateSpirvSystemConstantValues(
       clip_plane_write_ptr += 4;
     }
   }
-  spirv_system_constants_.tessellation_factor_range[0] =
-      regs.Get<float>(XE_GPU_REG_VGT_HOS_MIN_TESS_LEVEL) + 1.0f;
-  spirv_system_constants_.tessellation_factor_range[1] =
-      regs.Get<float>(XE_GPU_REG_VGT_HOS_MAX_TESS_LEVEL) + 1.0f;
-  spirv_system_constants_.tessellation_vertex_index_endian =
-      static_cast<uint32_t>(index_endian);
-  spirv_system_constants_.tessellation_vertex_index_offset =
-      regs[XE_GPU_REG_VGT_INDX_OFFSET];
-  spirv_system_constants_.tessellation_vertex_index_min_max[0] =
-      regs[XE_GPU_REG_VGT_MIN_VTX_INDX];
-  spirv_system_constants_.tessellation_vertex_index_min_max[1] =
-      regs[XE_GPU_REG_VGT_MAX_VTX_INDX];
-
-  std::memcpy(spirv_system_constants_.draw_exact_estimates,
-              pipeline_cache_->draw_exact_estimates(),
-              MetalPipelineCache::kDrawExactEstimatesSize);
-
-  // The system constants version bump covers clip planes and tessellation,
-  // which live in the same struct.
-  if (std::memcmp(&previous_system_constants, &spirv_system_constants_,
-                  sizeof(spirv_system_constants_)) != 0) {
-    ++msl_system_constants_version_;
-    if (msl_system_constants_version_ == 0) {
-      msl_system_constants_version_ = 1;
-    }
-  }
+  changed |= SetConstant(consts.user_clip_planes, user_clip_planes);
+  changed |=
+      SetConstant(consts.tessellation_factor_range[0],
+                  regs.Get<float>(XE_GPU_REG_VGT_HOS_MIN_TESS_LEVEL) + 1.0f);
+  changed |=
+      SetConstant(consts.tessellation_factor_range[1],
+                  regs.Get<float>(XE_GPU_REG_VGT_HOS_MAX_TESS_LEVEL) + 1.0f);
+  return changed;
 }
 
 #define COMMAND_PROCESSOR MetalCommandProcessor

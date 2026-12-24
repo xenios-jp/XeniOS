@@ -144,6 +144,8 @@ class MetalTextureCache : public TextureCache {
   uint64_t binding_state_generation() const {
     return binding_state_generation_;
   }
+  // Changes when any binding changes.
+  uint64_t binding_update_count() const { return binding_update_count_; }
   // Changes when the binding of a fetch constant changes.
   uint64_t binding_generation(uint32_t fetch_constant) const {
     return binding_generations_[fetch_constant];

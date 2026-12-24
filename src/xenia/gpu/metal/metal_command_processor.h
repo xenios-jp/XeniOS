@@ -513,6 +513,10 @@ class MetalCommandProcessor : public CommandProcessor,
     ++state_register_changes_;
     ++float_constant_writes_;
     ++fetch_constant_changes_;
+    msl_float_constants_dirty_vertex_ = true;
+    msl_float_constants_dirty_pixel_ = true;
+    msl_bool_loop_constants_dirty_ = true;
+    msl_fetch_constants_dirty_ = true;
   }
   void WriteRegistersFromMem(uint32_t start_index, uint32_t* base,
                              uint32_t num_registers) override;
@@ -604,9 +608,8 @@ class MetalCommandProcessor : public CommandProcessor,
   bool CanDeferEmptyDrawEncoder();
   bool PrepareDrawTextures(uint32_t used_texture_mask,
                            const RegisterFile& regs);
-  // Refreshes the packed float / bool-loop / fetch constant blobs from the
-  // guest registers, skipping any whose registers and used-constant layout are
-  // unchanged.
+  // Moves the version of each guest constant block whose registers or
+  // used-constant layout changed since the last draw.
   void UpdateGuestConstantCaches(const Shader* vertex_shader,
                                  const Shader* pixel_shader,
                                  const RegisterFile& regs);
@@ -669,11 +672,17 @@ class MetalCommandProcessor : public CommandProcessor,
     ~SpirvArgumentBufferPage();
   };
 
-  void UpdateSpirvSystemConstantValues(
+  // Write the system constants that changed and return whether any did. The
+  // first ones are those that may differ between draws of the same state (their
+  // indices, textures and proven estimates), the last ones follow from the
+  // registers counted by state_register_changes_.
+  bool UpdateDrawSystemConstants(
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
-      bool primitive_polygonal, uint32_t line_loop_closing_index,
-      xenos::Endian index_endian, const draw_util::ViewportInfo& viewport_info,
-      uint32_t used_texture_mask, reg::RB_DEPTHCONTROL normalized_depth_control,
+      uint32_t used_texture_mask);
+  bool UpdateTextureSystemConstants(uint32_t used_texture_mask);
+  bool UpdateStateSystemConstants(
+      const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+      bool primitive_polygonal, const draw_util::ViewportInfo& viewport_info,
       uint32_t normalized_color_mask);
 
   // Per-draw buffers prepared for native Metal drawPatches + spirv2air
@@ -935,6 +944,10 @@ class MetalCommandProcessor : public CommandProcessor,
   uint32_t max_tessellation_factor_ = 64;
   // Includes user clip planes and tessellation constants.
   SpirvShaderTranslator::SystemConstants spirv_system_constants_ = {};
+  // What the texture constants in it were made from.
+  uint32_t texture_constants_mask_ = 0;
+  uint64_t texture_constants_fetch_changes_ = 0;
+  uint64_t texture_constants_binding_updates_ = 0;
 
   struct DepthStencilStateKey {
     uint32_t depth_control;
@@ -1009,8 +1022,6 @@ class MetalCommandProcessor : public CommandProcessor,
   bool msl_fetch_constants_dirty_ = true;
   // Only while float_constants_in_cache_[0].
   std::array<uint8_t, kCbvSizeBytes> msl_cached_float_constants_vertex_{};
-  std::array<uint8_t, kCbvSizeBytes> msl_cached_bool_loop_constants_{};
-  std::array<uint8_t, kCbvSizeBytes> msl_cached_fetch_constants_{};
   MTL::RenderPipelineState* msl_bound_pipeline_state_ = nullptr;
   bool msl_viewport_valid_ = false;
   MTL::Viewport msl_viewport_ = {};
