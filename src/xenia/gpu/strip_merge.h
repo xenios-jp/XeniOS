@@ -341,6 +341,9 @@ class StripMerge {
   // The packets of a paused session aren't recorded while at least this many
   // are left: the last ones learn for the merging after them.
   static constexpr uint32_t kCooldownRecordedSessions = 4;
+  // Swaps without a merged session after which another layout may take the
+  // merged render targets.
+  static constexpr uint32_t kLayoutUnusedSwaps = 30;
   // Learning sessions of a frame's tiling pass that fail in a row (or find
   // another layout each time) before that pass runs unrecorded for a while:
   // 16 sessions the first time, twice as many after each failing relearn, at
@@ -588,8 +591,10 @@ class StripMerge {
   static constexpr uint32_t kNoCarry = UINT32_MAX;
   uint32_t carry_session_order_ = kNoCarry;
 
-  // The layout merged sessions use, fixed by the first one.
+  // The layout merged sessions use, fixed by the first one until no session
+  // has merged for kLayoutUnusedSwaps.
   Layout layout_;
+  uint32_t unused_swaps_ = 0;
   // Failures of merged sessions in a later and in the first strip, for the
   // length of the next pause.
   uint32_t later_strip_failures_ = 0;

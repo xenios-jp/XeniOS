@@ -372,6 +372,18 @@ void MetalRenderTargetCache::RenderTargetReused(RenderTarget& render_target,
   metal_render_target.SetContentsUndefined();
 }
 
+void MetalRenderTargetCache::RenderTargetRemoved(RenderTarget& render_target) {
+  MetalRenderTarget& metal_render_target =
+      static_cast<MetalRenderTarget&>(render_target);
+  // Recorded packets may still name its textures.
+  command_processor_.DrainEncodeQueue();
+  ForgetConstantContent(&metal_render_target);
+  auto it = render_target_map_.find(render_target.key().key);
+  if (it != render_target_map_.end() && it->second == &metal_render_target) {
+    render_target_map_.erase(it);
+  }
+}
+
 bool MetalRenderTargetCache::PerformStripMergeTransfers(
     RenderTarget* dest, const std::vector<Transfer>& transfers) {
   // Outside any pass, after what is queued for one: a twin may be made in the

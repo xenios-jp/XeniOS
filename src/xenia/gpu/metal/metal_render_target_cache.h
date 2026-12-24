@@ -673,6 +673,7 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   bool CanReuseRenderTarget(const RenderTarget& render_target) const override;
   void RenderTargetReused(RenderTarget& render_target,
                           RenderTargetKey old_key) override;
+  void RenderTargetRemoved(RenderTarget& render_target) override;
 
   bool IsHostDepthEncodingDifferent(
       xenos::DepthRenderTargetFormat format) const override;

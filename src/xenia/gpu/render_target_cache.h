@@ -332,8 +332,10 @@ class RenderTargetCache {
 
   // Strip merge (strip_merge.h). The controller decides; the backend calls
   // these. Begin: render targets at the strip surface become strip-merged
-  // ones, band_count bands of band_tile_rows tile rows. The band shape is
-  // fixed by the first merged session. Null if merging, else why not.
+  // ones, band_count bands of band_tile_rows tile rows. Every strip-merged
+  // render target has the same band shape: another one than the last session's
+  // needs all of them gone (SetStripMergeBands). Null if merging, else why
+  // not.
   void SetStripMerge(StripMerge* strip_merge) {
     strip_merge_ = strip_merge;
     if (strip_merge) {
@@ -829,6 +831,9 @@ class RenderTargetCache {
   // target given a new one by ReuseRenderTarget.
   virtual void RenderTargetReused(RenderTarget& render_target,
                                   RenderTargetKey old_key) {}
+  // For the implementation to drop what refers to a render target about to be
+  // destroyed while the others stay. CanReuseRenderTarget is true for it.
+  virtual void RenderTargetRemoved(RenderTarget& render_target) {}
 
   // Whether depth buffer is encoded differently on the host, thus after
   // aliasing naively, precision may be lost - host depth must only be
@@ -1431,6 +1436,9 @@ class RenderTargetCache {
   bool strip_merge_keep_carries_ = false;
   uint32_t strip_merge_resolve_bottom_ = 0;
   uint32_t strip_merge_resolve_clear_bottom_ = 0;
+  // Gives the strip-merged render targets another band shape, destroying the
+  // ones there are. False if there is a carry or the backend still uses one.
+  bool SetStripMergeBands(uint32_t band_count, uint32_t band_tile_rows);
   struct StripMergeCarry {
     uint32_t start_tiles;
     uint32_t end_tiles;

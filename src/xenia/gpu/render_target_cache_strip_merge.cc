@@ -220,14 +220,9 @@ const char* RenderTargetCache::BeginStripMerge(uint32_t band_count,
   if (band_count > StripMerge::kMaxStrips) {
     return "more strips than merged render targets have bands";
   }
-  // Strip-merged render targets are created with the band shape.
-  if (strip_merge_bands_.count &&
-      (strip_merge_bands_.count != band_count ||
-       strip_merge_bands_.tile_rows != band_tile_rows)) {
-    return "bands of another shape than the first merged session's";
+  if (!SetStripMergeBands(band_count, band_tile_rows)) {
+    return "bands of another shape than the render targets in use";
   }
-  strip_merge_bands_.count = band_count;
-  strip_merge_bands_.tile_rows = band_tile_rows;
   // The keys whose previous render target holds a carry draw to their other
   // one in this session.
   strip_merge_alt_keys_.clear();
@@ -258,6 +253,47 @@ const char* RenderTargetCache::BeginStripMerge(uint32_t band_count,
   return nullptr;
 }
 
+bool RenderTargetCache::SetStripMergeBands(uint32_t band_count,
+                                           uint32_t band_tile_rows) {
+  if (strip_merge_bands_.count == band_count &&
+      strip_merge_bands_.tile_rows == band_tile_rows) {
+    return true;
+  }
+  if (strip_merge_bands_.count) {
+    // The render targets there are were created with the old shape, so none of
+    // them may stay: not as the next session's carry, not in the EDRAM
+    // ownership, and not in anything the backend still references.
+    if (!strip_merge_carries_.empty()) {
+      return false;
+    }
+    PruneStripMergePending();
+    while (!strip_merge_pending_.empty()) {
+      MaterializeStripMergeTwin(strip_merge_pending_.front().key,
+                                "bands of another shape");
+    }
+    for (const auto& render_target_pair : render_targets_) {
+      if (render_target_pair.first.strip_merged && render_target_pair.second &&
+          !CanReuseRenderTarget(*render_target_pair.second)) {
+        return false;
+      }
+    }
+    for (auto it = render_targets_.begin(); it != render_targets_.end();) {
+      if (!it->first.strip_merged) {
+        ++it;
+        continue;
+      }
+      if (it->second) {
+        RenderTargetRemoved(*it->second);
+        delete it->second;
+      }
+      it = render_targets_.erase(it);
+    }
+  }
+  strip_merge_bands_.count = band_count;
+  strip_merge_bands_.tile_rows = band_tile_rows;
+  return true;
+}
+
 bool RenderTargetCache::SeedStripMergeCarry(uint32_t band, uint32_t band_count,
                                             uint32_t band_tile_rows,
                                             uint32_t pitch_tiles_at_32bpp,
@@ -273,13 +309,9 @@ bool RenderTargetCache::SeedStripMergeCarry(uint32_t band, uint32_t band_count,
   if (strip_merge_active_ || GetPath() != Path::kHostRenderTargets ||
       IsDrawResolutionScaled() || band_count < 2 || !band_tile_rows ||
       band_count > StripMerge::kMaxStrips || band + 1 >= band_count ||
-      (strip_merge_bands_.count &&
-       (strip_merge_bands_.count != band_count ||
-        strip_merge_bands_.tile_rows != band_tile_rows))) {
+      !SetStripMergeBands(band_count, band_tile_rows)) {
     return fail();
   }
-  strip_merge_bands_.count = band_count;
-  strip_merge_bands_.tile_rows = band_tile_rows;
   PruneStripMergePending();
   // The ranges the strip leaves to the strip surface's render targets.
   std::vector<StripMergeCarry> seeds;

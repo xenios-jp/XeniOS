@@ -269,6 +269,15 @@ void StripMerge::BeginSession(uint64_t bin_select) {
     BeginStrip(bin_select);
     return;
   }
+  if (unused_swaps_ >= kLayoutUnusedSwaps) {
+    // The passes the layout was for are gone (another scene), it no longer
+    // keeps those of other strips from merging.
+    if (carry_session_order_ != kNoCarry) {
+      backend_->StripMergeDropCarry();
+      carry_session_order_ = kNoCarry;
+    }
+    layout_ = Layout();
+  }
   candidate_ = slot.candidate;
   verified_sessions_ = slot.verified_sessions;
   merged_since_learning_ = slot.merged_since_learning;
@@ -357,6 +366,9 @@ void StripMerge::OnSwap() {
   }
   frame_sessions_ = 0;
   frame_session_order_ = 0;
+  if (unused_swaps_ < kLayoutUnusedSwaps) {
+    ++unused_swaps_;
+  }
 }
 
 void StripMerge::EndSession() {
@@ -412,6 +424,7 @@ void StripMerge::EndSession() {
             ? layout_.last_band_rows() / layout_.tile_height()
             : 0);
     carry_session_order_ = session_order_;
+    unused_swaps_ = 0;
     if (!verified || derived != layout_) {
       if (!failed_) {
         failed_ = true;
@@ -455,6 +468,7 @@ void StripMerge::EndSession() {
     if (seeding_ && verified && draw_checks_ran_ &&
         derived == candidate_before && strip_count_ == derived.strip_count) {
       carry_session_order_ = session_order_;
+      unused_swaps_ = 0;
     } else if (carry_session_order_ == kNoCarry ||
                carry_session_order_ == session_order_) {
       backend_->StripMergeDropCarry();
