@@ -6234,16 +6234,14 @@ bool MetalCommandProcessor::AcquireSpirvArgumentBufferSlice(
     return false;
   }
 
-  const size_t align = std::max<size_t>(1, size_t(alignment));
-  auto align_up = [](size_t value, size_t alignment) -> size_t {
-    return ((value + alignment - 1) / alignment) * alignment;
-  };
+  // A power of two.
+  const size_t slice_alignment = std::max<size_t>(1, size_t(alignment));
 
   auto& command_buffer_pages = gpu_written ? command_buffer_tess_prep_pages_
                                            : command_buffer_spirv_argbuf_pages_;
   if (!command_buffer_pages.empty()) {
     auto& page = command_buffer_pages.back();
-    const size_t aligned_offset = align_up(page->offset, align);
+    const size_t aligned_offset = xe::align(page->offset, slice_alignment);
     if (aligned_offset + bytes <= page->bytes) {
       page->offset = aligned_offset + bytes;
       *buffer_out = page->buffer;
@@ -6259,7 +6257,7 @@ bool MetalCommandProcessor::AcquireSpirvArgumentBufferSlice(
   }
 
   constexpr size_t kDefaultSpirvArgumentBufferPageBytes = 1024 * 1024;
-  const size_t required_page_bytes = align_up(bytes, align);
+  const size_t required_page_bytes = xe::align(size_t(bytes), slice_alignment);
   const size_t page_bytes =
       std::max(kDefaultSpirvArgumentBufferPageBytes, required_page_bytes);
 
@@ -6290,7 +6288,7 @@ bool MetalCommandProcessor::AcquireSpirvArgumentBufferSlice(
   page->offset = 0;
   command_buffer_pages.push_back(page);
 
-  const size_t aligned_offset = align_up(page->offset, align);
+  const size_t aligned_offset = xe::align(page->offset, slice_alignment);
   if (aligned_offset + bytes > page->bytes) {
     return false;
   }
