@@ -217,6 +217,11 @@ class MetalResolveEncoder {
     kRG16ToR16F,
     kFloatToHalf4,
     k8888Pair,
+    // Any other one-sample copy of a color format into an 8, 32 or 64bpp one,
+    // with the arithmetic of the generic copies, compiled for its formats.
+    kConvertTo8,
+    kConvertTo32,
+    kConvertTo64,
     kCount,
     kFirstConversion = k16_16_16_16,
   };
@@ -234,7 +239,8 @@ class MetalResolveEncoder {
 
   MTL::RenderPipelineState* GetOrCreateTileResolvePipeline(
       MTL::RenderPassDescriptor* pass_descriptor, uint32_t color_index,
-      TileResolveKernel kernel, uint32_t sample_count, uint32_t refresh_count);
+      TileResolveKernel kernel, uint32_t sample_count, uint32_t refresh_count,
+      uint32_t conversion);
 
   // The first resolve has bound its resources. Only the dispatch is pending,
   // and only in a pass that must end before another draw.

@@ -524,6 +524,145 @@ static void XeTileResolveStore(constant XeTileResolveConstants& c,
   reinterpret_cast<device ushort*>(dest)[addr >> 1u] = v;
 }
 
+// The generic copies' conversion of one pixel between any two color formats
+// (resolve_full_8bpp, 32bpp and 64bpp), for the formats that have no kernel of
+// their own. The formats are known when the pipeline is made.
+// xenos::ColorRenderTargetFormat of the render target, with the gamma, "as
+// 10_10_10_10" and "as 16_16_16_16" ones replaced by the ones they equal.
+constant uint xe_tile_resolve_source_format [[function_constant(1)]];
+// xenos::ColorFormat of the destination.
+constant uint xe_tile_resolve_dest_format [[function_constant(2)]];
+
+// XePackFixed.
+static uint XeTileResolvePackFixed(float value, uint bits, uint num_format) {
+  uint unsigned_max = (1u << bits) - 1u;
+  uint packed = 0u;
+  if (num_format == 1u) {
+    float positive_max = float((1u << (bits - 1u)) - 1u);
+    packed = uint(int(min(max(value, -1.0f), 1.0f) * positive_max +
+                      (value >= 0.0f ? 0.5f : -0.5f)));
+  } else if (num_format == 2u) {
+    packed = uint(min(max(value, 0.0f), float(unsigned_max)) + 0.5f);
+  } else if (num_format == 3u) {
+    int signed_min = -int(1u << (bits - 1u));
+    int signed_max = int((1u << (bits - 1u)) - 1u);
+    packed = uint(int(min(max(value, float(signed_min)), float(signed_max)) +
+                      (value >= 0.0f ? 0.5f : -0.5f)));
+  } else {
+    packed = uint(saturate(value) * float(unsigned_max) + 0.5f);
+  }
+  return packed & unsigned_max;
+}
+
+// The pixel as the dump packs it and the copy unpacks it, with the exponent
+// bias.
+static float4 XeTileResolveConvertSource(float4 color,
+                                         constant XeTileResolveConstants& c) {
+  float4 pixel;
+  switch (xe_tile_resolve_source_format) {
+    case 0u:
+      pixel = float4(uint4(color * 255.0f + 0.5f)) * (1.0f / 255.0f);
+      break;
+    case 2u:
+      pixel = XeTileResolveRGB10Bits(color) *
+              float4(1.0f / 1023.0f, 1.0f / 1023.0f, 1.0f / 1023.0f,
+                     1.0f / 3.0f);
+      break;
+    case 3u:
+      pixel = XeTileResolveRGB10FloatUnpacked(color, c);
+      break;
+    case 4u:
+      pixel = float4(rint(color.xy * 32767.0f) * (1.0f / 1024.0f), 0.0f, 0.0f);
+      break;
+    default:
+      pixel = rint(color * 32767.0f) * (1.0f / 1024.0f);
+      break;
+  }
+  // dest_array is 0 or 1, so this changes nothing, but it keeps fast math from
+  // merging the unpacking with the bias and the packing, which would round
+  // differently than the copies.
+  pixel = as_type<float4>(as_type<uint4>(pixel) ^ (c.dest_array >> 1u));
+  return pixel * as_type<float>(c.exp_bias_factor_bits);
+}
+
+// k_8: red, or alpha with the swap (XeResolveUnpack32bpp8ScalarSamples).
+static uchar XeTileResolvePack_ConvertTo8(float4 color,
+                                          constant XeTileResolveConstants& c) {
+  float4 pixel = XeTileResolveConvertSource(color, c);
+  if (xe_tile_resolve_source_format == 4u) {
+    // Missing alpha is 1.0 before the exponent bias.
+    pixel.w = as_type<float>(c.exp_bias_factor_bits);
+  }
+  return uchar(XeTileResolvePackFixed(c.swap != 0u ? pixel.w : pixel.x, 8u,
+                                      c.num_format));
+}
+static uchar XeTileResolveSwapRedBlue(constant XeTileResolveConstants& c,
+                                      uchar v) {
+  return v;
+}
+static uint4 XeTileResolveRefreshTexel(uchar v) {
+  return uint4(uint(v), 0, 0, 0);
+}
+static void XeTileResolveStore(constant XeTileResolveConstants& c,
+                               device uint* dest, uint2 p, uchar v) {
+  reinterpret_cast<device uchar*>(
+      dest)[c.dest_base + XeTileResolveTiledAddress(p + c.dest_offset, c)] = v;
+}
+
+// XePack32bpp4Pixels.
+static uint XeTileResolvePack_ConvertTo32(float4 color,
+                                          constant XeTileResolveConstants& c) {
+  float4 pixel = XeTileResolveConvertSource(color, c);
+  if (c.swap != 0u) {
+    pixel = pixel.zyxw;
+  }
+  uint3 bits;
+  switch (xe_tile_resolve_dest_format) {
+    case 6u:
+      bits = uint3(8u, 8u, 8u);
+      break;
+    case 7u:
+      bits = uint3(10u, 10u, 10u);
+      break;
+    case 16u:
+      bits = uint3(11u, 11u, 10u);
+      break;
+    default:
+      bits = uint3(16u, 16u, 0u);
+      break;
+  }
+  uint packed = XeTileResolvePackFixed(pixel.x, bits.x, c.num_format) |
+                (XeTileResolvePackFixed(pixel.y, bits.y, c.num_format)
+                 << bits.x);
+  if (bits.z != 0u) {
+    uint shift = bits.x + bits.y;
+    packed |= XeTileResolvePackFixed(pixel.z, bits.z, c.num_format) << shift;
+    shift += bits.z;
+    if (shift < 32u) {
+      packed |= XeTileResolvePackFixed(pixel.w, 32u - shift, c.num_format)
+                << shift;
+    }
+  }
+  return packed;
+}
+
+// XePack64bpp4Pixels.
+static uint2 XeTileResolvePack_ConvertTo64(float4 color,
+                                           constant XeTileResolveConstants& c) {
+  float4 pixel = XeTileResolveConvertSource(color, c);
+  if (c.swap != 0u) {
+    pixel = pixel.zyxw;
+  }
+  if (xe_tile_resolve_dest_format == 32u) {
+    return as_type<uint2>(half4(pixel));
+  }
+  uint4 n = uint4(XeTileResolvePackFixed16(pixel.x, c.num_format),
+                  XeTileResolvePackFixed16(pixel.y, c.num_format),
+                  XeTileResolvePackFixed16(pixel.z, c.num_format),
+                  XeTileResolvePackFixed16(pixel.w, c.num_format));
+  return n.xz | (n.yw << 16u);
+}
+
 // The pixel's one value or the copied sample of a 2x one, or its four samples
 // (the guest 4x sample numbering matches the host one).
 #define XE_TILE_RESOLVE_READ_PIXEL(kernel_name)                               \
@@ -647,6 +786,9 @@ kernel void xe_tile_resolve_8888Pair_1(
   XE_TILE_RESOLVE(kernel_name, member_type, read, 3)
 
 XE_TILE_RESOLVE_ALL_INDICES(RG16ToR16F, float4, XE_TILE_RESOLVE_READ_PIXEL)
+XE_TILE_RESOLVE_ALL_INDICES(ConvertTo8, float4, XE_TILE_RESOLVE_READ_PIXEL)
+XE_TILE_RESOLVE_ALL_INDICES(ConvertTo32, float4, XE_TILE_RESOLVE_READ_PIXEL)
+XE_TILE_RESOLVE_ALL_INDICES(ConvertTo64, float4, XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(8888, float4, XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(16_16Float, half4, XE_TILE_RESOLVE_READ_PIXEL)
 XE_TILE_RESOLVE_ALL_INDICES(32Float, float4, XE_TILE_RESOLVE_READ_PIXEL)
