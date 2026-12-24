@@ -589,6 +589,7 @@ RenderTargetCache::~RenderTargetCache() { ShutdownCommon(); }
 
 void RenderTargetCache::InitializeCommon() {
   assert_true(ownership_ranges_.empty());
+  ++ownership_changes_;
   ownership_ranges_.emplace(
       std::piecewise_construct, std::forward_as_tuple(uint32_t(0)),
       std::forward_as_tuple(edram_tile_count_, RenderTargetKey(),
@@ -608,6 +609,7 @@ void RenderTargetCache::InitializeCommon() {
 }
 
 void RenderTargetCache::DestroyAllRenderTargets(bool shutting_down) {
+  ++ownership_changes_;
   ownership_ranges_.clear();
   strip_merge_pending_.clear();
   if (!shutting_down) {
@@ -1403,11 +1405,29 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   for (uint32_t i = 0; i < edram_bases_sorted_count; ++i) {
     const std::pair<uint32_t, uint32_t>& rt_base_index = edram_bases_sorted[i];
     uint32_t rt_bit_index = rt_base_index.second;
-    ChangeOwnership(
-        rt_keys[rt_bit_index], rt_starts_tiles[i], rt_lengths_tiles[i],
-        interlock_barrier_only ? nullptr
-                               : &last_update_transfers_[rt_bit_index],
-        nullptr, rts_keep_depth_bits[rt_bit_index]);
+    RenderTargetKey rt_key = rt_keys[rt_bit_index];
+    bool keep_depth_bits = rts_keep_depth_bits[rt_bit_index];
+    OwnershipClaim& claim = last_update_claims_[rt_bit_index];
+    // A claim also uses up the carries of the merged strips, so with any left
+    // it's made even if the tiles are owned already.
+    if (claim.ownership_changes == ownership_changes_ &&
+        !(strip_merge_active_ && !strip_merge_carries_.empty()) &&
+        claim.render_target == rt_key &&
+        claim.start_tiles == rt_starts_tiles[i] &&
+        claim.length_tiles == rt_lengths_tiles[i] &&
+        claim.keep_depth_bits == keep_depth_bits) {
+      continue;
+    }
+    ChangeOwnership(rt_key, rt_starts_tiles[i], rt_lengths_tiles[i],
+                    interlock_barrier_only
+                        ? nullptr
+                        : &last_update_transfers_[rt_bit_index],
+                    nullptr, keep_depth_bits);
+    claim.render_target = rt_key;
+    claim.start_tiles = rt_starts_tiles[i];
+    claim.length_tiles = rt_lengths_tiles[i];
+    claim.keep_depth_bits = keep_depth_bits;
+    claim.ownership_changes = ownership_changes_;
   }
 
   if (interlock_barrier_only) {
@@ -2815,6 +2835,7 @@ RenderTargetCache::PrepareFullEdram1280xRenderTargetForSnapshotRestoration(
   }
   // Change ownership, but don't transfer the contents - they will be replaced
   // anyway.
+  ++ownership_changes_;
   ownership_ranges_.clear();
   ownership_ranges_.emplace(
       std::piecewise_construct, std::forward_as_tuple(uint32_t(0)),
@@ -2835,6 +2856,7 @@ RenderTargetCache::PrepareFullEdram1280xRenderTargetForSnapshotRestoration(
 void RenderTargetCache::PixelShaderInterlockFullEdramBarrierPlaced() {
   assert_true(GetPath() == Path::kPixelShaderInterlock);
   interlock_last_window_offset_ = UINT32_MAX;
+  ++ownership_changes_;
   // Clear ownership - any overlap of data written before the barrier is safe.
   OwnershipRange empty_range(edram_tile_count_, RenderTargetKey(),
                              RenderTargetKey(), RenderTargetKey());
@@ -3304,6 +3326,7 @@ void RenderTargetCache::ChangeOwnership(
         }
       }
       // Claim the current range.
+      ++ownership_changes_;
       it->second.render_target = dest;
       if (dest_writes_depth_bits) {
         it->second.depth_bits_target = dest;

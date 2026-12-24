@@ -654,6 +654,7 @@ bool RenderTargetCache::ReplaceOwnershipKey(RenderTargetKey key,
           &range.host_depth_render_target_float24}) {
       if (*range_key == key) {
         *range_key = replacement;
+        ++ownership_changes_;
         replaced = true;
       }
     }

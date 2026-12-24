@@ -1270,6 +1270,18 @@ class RenderTargetCache {
   // since standard containers use dynamic allocation for elements, though
   // changes to this throughout a frame are pretty rare.
   std::map<uint32_t, OwnershipRange> ownership_ranges_;
+  // Changes with every change of an owner in ownership_ranges_.
+  uint64_t ownership_changes_ = 0;
+  // The claims of the last draws, by render target slot. The same claim again
+  // changes nothing while no owner has changed since.
+  struct OwnershipClaim {
+    RenderTargetKey render_target;
+    uint32_t start_tiles = 0;
+    uint32_t length_tiles = 0;
+    bool keep_depth_bits = false;
+    uint64_t ownership_changes = 0;
+  };
+  OwnershipClaim last_update_claims_[1 + xenos::kMaxColorRenderTargets];
   // PA_SC_WINDOW_OFFSET of the last interlock draw with the offset in the
   // EDRAM bases, 0 for one with it in the viewport, UINT32_MAX after a full
   // barrier. Bits 15 and 31 aren't used.
