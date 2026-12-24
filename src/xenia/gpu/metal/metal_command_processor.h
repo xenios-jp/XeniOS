@@ -291,6 +291,13 @@ class MetalCommandProcessor : public CommandProcessor,
   // Whether an occlusion report or a VIZ query counts the samples of the draw
   // being issued.
   bool IsDrawCountedByQuery() const;
+  // Whether a VIZ query alone does.
+  bool IsDrawCountedByVIZQuery() const;
+  // The samples a depth clear drawn in place of the guest's
+  // (DepthClearRetarget) passes, for the occlusion report measuring it.
+  // in_open_pass: drawn in the guest's open pass, where the open host query
+  // segment counts them already.
+  void CountDepthClearSamples(uint64_t samples, bool in_open_pass);
   // The guest's open render pass, for a resolve that encodes a tile dispatch
   // into it: its descriptor, the area its tiles cover,
   // and the shared memory hazard tracking of its encoder, null when the buffer

@@ -5618,6 +5618,19 @@ bool MetalCommandProcessor::IsDrawCountedByQuery() const {
          viz_query.viz_query_ena;
 }
 
+bool MetalCommandProcessor::IsDrawCountedByVIZQuery() const {
+  return active_segment_.viz.generation != kInvalidVIZGeneration ||
+         register_file_->Get<reg::PA_SC_VIZ_QUERY>().viz_query_ena;
+}
+
+void MetalCommandProcessor::CountDepthClearSamples(uint64_t samples,
+                                                   bool in_open_pass) {
+  if (in_open_pass && active_segment_.segment_active) {
+    return;
+  }
+  AddZPDPassedSamples(samples);
+}
+
 void MetalCommandProcessor::NoteDepthClearInRenderEncoder() {
   // Else the next such pass begins with stand-ins and has to end at its clear.
   render_pass_needs_depth_ = true;

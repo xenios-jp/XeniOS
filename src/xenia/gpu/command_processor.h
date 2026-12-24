@@ -877,6 +877,15 @@ class CommandProcessor {
   uint32_t zpd_draw_resolution_scale_x_ = 1;
   uint32_t zpd_draw_resolution_scale_y_ = 1;
 
+  // Adds to the report measuring now, if any, samples that passed outside its
+  // host query segments: in guest samples, whatever the draw resolution scale.
+  void AddZPDPassedSamples(uint64_t samples) {
+    if (active_segment_.report_measuring() &&
+        zpd_current_report_.handle != kInvalidReportHandle) {
+      zpd_current_report_.delta.z_pass += samples;
+    }
+  }
+
   // Scale area for the segment being closed.
   uint32_t GetZPDScaleArea() const {
     return active_segment_.scale_area

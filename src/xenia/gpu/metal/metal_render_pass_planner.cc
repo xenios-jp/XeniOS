@@ -3598,10 +3598,9 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
       stencil_texture->sampleCount() != sample_count) {
     return false;
   }
-  // TODO(xenios-jp): a clear an occlusion report counts could be drawn into the
-  // open pass, inside the host query segment counting there, if the samples
-  // counted came out the same as through the 4x view.
-  if (command_processor_.IsDrawCountedByQuery()) {
+  // An occlusion report gets the samples of the clear (CountDepthClearSamples).
+  // A VIZ query needs the draw itself.
+  if (command_processor_.IsDrawCountedByVIZQuery()) {
     return false;
   }
   const Transfer::Rectangle& rectangle = retarget.rectangle;
@@ -3610,6 +3609,10 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
       rectangle.y_pixels + rectangle.height_pixels > depth_texture->height()) {
     return false;
   }
+  // As many as the 4x view has in the rectangle.
+  const uint64_t sample_count_cleared = uint64_t(sample_count) *
+                                        rectangle.width_pixels *
+                                        rectangle.height_pixels;
   MTL::DepthStencilState* clear_state = GetOrCreateRetargetClearState(
       retarget.write_depth, retarget.write_stencil,
       retarget.stencil_write_mask);
@@ -3673,6 +3676,7 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
     }
     if (pipeline) {
       draw_clear(open_encoder, pipeline);
+      command_processor_.CountDepthClearSamples(sample_count_cleared, true);
       command_processor_.NoteDepthClearInRenderEncoder();
       MarkContentChanged(owner);
       return true;
@@ -3721,6 +3725,7 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
   }
   draw_clear(encoder, pipeline);
   encoder->endEncoding();
+  command_processor_.CountDepthClearSamples(sample_count_cleared, false);
   // As a draw writing depth to the owner.
   MarkContentChanged(owner);
   render_pass_descriptor_dirty_ = true;
