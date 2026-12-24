@@ -1530,6 +1530,14 @@ static bool ProcessApcList(PPCContext* ctx, X_KTHREAD* current_thread,
     // An owned APC can be freed by its owner as soon as the lock drops.
     uint32_t kernel_routine = apc->kernel_routine;
     util::XeRemoveEntryList(&apc->list_entry, ctx);
+    if (apc_queue.flink_ptr == ctx->HostToGuestVirtual(&apc->list_entry)) {
+      // Still the first one, so its links are not those of the list and it
+      // would run forever.
+      XELOGE("Dropping the APCs of thread {:08X}: their list is overwritten",
+             ctx->HostToGuestVirtual(current_thread));
+      apc_queue.Initialize(ctx);
+      break;
+    }
     apc->enqueued = 0;
 
     xeKeKfReleaseSpinLock(ctx, &current_thread->apc_lock, unlocked_irql);
