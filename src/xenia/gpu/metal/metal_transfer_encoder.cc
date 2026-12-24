@@ -2801,14 +2801,14 @@ MetalTransferEncoder::GetOrCreateTransferClearPipeline(
 
   auto vs_name =
       NS::String::string("transfer_clear_vs", NS::UTF8StringEncoding);
-  const char* ps_name_cstr = nullptr;
-  if (is_depth) {
-    ps_name_cstr = "transfer_clear_depth_ps";
-  } else {
-    ps_name_cstr = dest_is_uint ? "transfer_clear_color_uint_ps"
-                                : "transfer_clear_color_float_ps";
-  }
-  auto ps_name = NS::String::string(ps_name_cstr, NS::UTF8StringEncoding);
+  // For color, the one that writes the attachment being cleared.
+  const std::string ps_name_string =
+      is_depth ? std::string("transfer_clear_depth_ps")
+               : (dest_is_uint ? "transfer_clear_color_uint_ps_"
+                               : "transfer_clear_color_float_ps_") +
+                     std::to_string(color_attachment_index);
+  auto ps_name =
+      NS::String::string(ps_name_string.c_str(), NS::UTF8StringEncoding);
 
   MTL::Function* vs = lib->newFunction(vs_name);
   MTL::Function* ps = lib->newFunction(ps_name);

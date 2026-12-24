@@ -55,17 +55,32 @@ vertex VSOut transfer_clear_vs(uint vid [[vertex_id]]) {
   return out;
 }
 
-fragment float4 transfer_clear_color_float_ps(
-    VSOut in [[stage_in]],
-    constant TransferClearColorFloatConstants& constants [[buffer(0)]]) {
-  return constants.color;
-}
-
-fragment uint4 transfer_clear_color_uint_ps(
-    VSOut in [[stage_in]],
-    constant TransferClearColorUintConstants& constants [[buffer(0)]]) {
-  return constants.color;
-}
+// One for each color attachment of a pass: an output without a color attribute
+// goes to attachment 0.
+#define TRANSFER_CLEAR_COLOR_PS(index)                                         \
+  struct TransferClearColorFloatOut_##index {                                  \
+    float4 color [[color(index)]];                                             \
+  };                                                                           \
+  fragment TransferClearColorFloatOut_##index                                  \
+      transfer_clear_color_float_ps_##index(                                   \
+          VSOut in [[stage_in]],                                               \
+          constant TransferClearColorFloatConstants& constants [[buffer(0)]]) { \
+    return {constants.color};                                                  \
+  }                                                                            \
+  struct TransferClearColorUintOut_##index {                                   \
+    uint4 color [[color(index)]];                                              \
+  };                                                                           \
+  fragment TransferClearColorUintOut_##index                                   \
+      transfer_clear_color_uint_ps_##index(                                    \
+          VSOut in [[stage_in]],                                               \
+          constant TransferClearColorUintConstants& constants [[buffer(0)]]) { \
+    return {constants.color};                                                  \
+  }
+TRANSFER_CLEAR_COLOR_PS(0)
+TRANSFER_CLEAR_COLOR_PS(1)
+TRANSFER_CLEAR_COLOR_PS(2)
+TRANSFER_CLEAR_COLOR_PS(3)
+#undef TRANSFER_CLEAR_COLOR_PS
 
 struct TransferDepthOut {
   float depth [[depth(any)]];

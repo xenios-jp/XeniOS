@@ -83,6 +83,10 @@ xe_shader_rules_slang(xenia-gpu-metal ${CMAKE_CURRENT_SOURCE_DIR}/../shaders
                       TARGET msl)
 xe_target_defaults(xenia-gpu-metal)
 
+if(XENIA_BUILD_TESTS)
+  add_subdirectory(testing)
+endif()
+
 if(XENIA_BUILD_MISC)
   # Metal trace dump
   add_executable(xenia-gpu-metal-trace-dump
