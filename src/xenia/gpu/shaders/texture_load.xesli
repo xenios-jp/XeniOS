@@ -55,7 +55,7 @@ push_const_end_xe
 // XE_TEXTURE_LOAD_IMAGE_TYPE instead of into the host buffer.
 #define XE_TEXTURE_LOAD_ENTRY(source_byte_buffer_alignment)                 \
   XE_VK_BINDING(0, 1) XE_VK_IMAGE_FORMAT(XE_TEXTURE_LOAD_IMAGE_FORMAT)      \
-  RWTexture2DArray<XE_TEXTURE_LOAD_IMAGE_TYPE> xe_texture_load_dest_image : \
+  WTexture2DArray<XE_TEXTURE_LOAD_IMAGE_TYPE> xe_texture_load_dest_image :  \
       register(u1);                                                         \
   byte_buffer_align##source_byte_buffer_alignment##_declare_xe(             \
       xe_texture_load_source, 1, 0, t0, space0, 2)                 \

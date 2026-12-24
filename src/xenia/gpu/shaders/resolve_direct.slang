@@ -109,26 +109,26 @@ typedef uint2 XeResolveDirectRefreshTexel;
 #else
 typedef uint XeResolveDirectRefreshTexel;
 #endif
-RWTexture2DArray<XeResolveDirectRefreshTexel> xe_resolve_refresh_texture
+WTexture2DArray<XeResolveDirectRefreshTexel> xe_resolve_refresh_texture
     : register(u4);
-RWTexture2DArray<XeResolveDirectRefreshTexel> xe_resolve_refresh_alias_0
+WTexture2DArray<XeResolveDirectRefreshTexel> xe_resolve_refresh_alias_0
     : register(u5);
-RWTexture2DArray<XeResolveDirectRefreshTexel> xe_resolve_refresh_alias_1
+WTexture2DArray<XeResolveDirectRefreshTexel> xe_resolve_refresh_alias_1
     : register(u6);
-RWTexture2DArray<XeResolveDirectRefreshTexel> xe_resolve_refresh_alias_2
+WTexture2DArray<XeResolveDirectRefreshTexel> xe_resolve_refresh_alias_2
     : register(u7);
 
 void XeResolveDirectRefreshWrite(uint2 texel, XeResolveDirectRefreshTexel value,
                                  uint alias_count) {
-  xe_resolve_refresh_texture[uint3(texel, 0u)] = value;
+  xe_resolve_refresh_texture.Store(uint3(texel, 0u), value);
   if (alias_count >= 1u) {
-    xe_resolve_refresh_alias_0[uint3(texel, 0u)] = value;
+    xe_resolve_refresh_alias_0.Store(uint3(texel, 0u), value);
   }
   if (alias_count >= 2u) {
-    xe_resolve_refresh_alias_1[uint3(texel, 0u)] = value;
+    xe_resolve_refresh_alias_1.Store(uint3(texel, 0u), value);
   }
   if (alias_count >= 3u) {
-    xe_resolve_refresh_alias_2[uint3(texel, 0u)] = value;
+    xe_resolve_refresh_alias_2.Store(uint3(texel, 0u), value);
   }
 }
 

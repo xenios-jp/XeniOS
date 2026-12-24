@@ -11,10 +11,12 @@
 
 #ifdef XE_TEXTURE_LOAD_IMAGE_TYPE
   #define XE_TEXTURE_LOAD_64BPB_STORE(block_x_offset, blocks)                \
-    xe_texture_load_dest_image[uint3_xe(block_index.x + block_x_offset,      \
-                                        block_index.y, 0u)] = (blocks).xy;   \
-    xe_texture_load_dest_image[uint3_xe(block_index.x + block_x_offset + 1u, \
-                                        block_index.y, 0u)] = (blocks).zw
+    xe_texture_load_dest_image.Store(                                        \
+        uint3_xe(block_index.x + block_x_offset, block_index.y, 0u),         \
+        (blocks).xy);                                                        \
+    xe_texture_load_dest_image.Store(                                        \
+        uint3_xe(block_index.x + block_x_offset + 1u, block_index.y, 0u),    \
+        (blocks).zw)
 #else
   #define XE_TEXTURE_LOAD_64BPB_STORE(block_x_offset, blocks) \
     byte_buffer_align16_store16_xe(xe_texture_load_dest, block_offset_host, \
