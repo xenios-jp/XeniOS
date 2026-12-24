@@ -143,15 +143,16 @@ struct Game {
   std::vector<uint32_t> words;  // The image after patching, by word.
   std::vector<uint32_t> code;   // The code memory, by word.
   std::vector<std::string> effects;
-  int options_sent = 0;      // SetOptions calls.
-  bool edram_asked = false;  // What SetUpExtendedEdram was asked.
+  int options_sent = 0;       // SetOptions calls.
+  bool edram_asked = false;   // What SetUpExtendedEdram was asked.
+  bool picture_live = false;  // Whether the quality changes while it runs.
 };
 
 class CodeDelegate : public Patcher::Delegate {
  public:
   bool SetUpExtendedEdram(bool wanted) override {
     edram_asked = wanted;
-    return false;
+    return wanted && edram_given;
   }
   void SetScene(std::string_view) override {}
   void SetHud(const PatchHud&) override {}
@@ -171,6 +172,7 @@ class CodeDelegate : public Patcher::Delegate {
   uint32_t code_at = kCode;  // Where the code is given room.
   int options_sent = 0;
   bool edram_asked = false;
+  bool edram_given = false;
 };
 
 // hook_entry: li r3, 7; blr, as the repository's tools write the code file.
@@ -198,9 +200,11 @@ void Write(const std::filesystem::path& path, std::string_view text) {
 
 // |aspect|: the screen's ratio, for screen-fill patches. |dll|: a module of
 // the title's other than its executable loads after it. |code_at|: where the
-// code is given room, if not right after the image.
+// code is given room, if not right after the image. |later|: a quality chosen
+// while the title runs. |edram_given|: the 40 MB EDRAM, if it's asked for.
 Game Run(std::string_view text, double aspect = 0.0, bool dll = false,
-         uint32_t code_at = CodeDelegate::kCode) {
+         uint32_t code_at = CodeDelegate::kCode, const char* later = nullptr,
+         bool edram_given = false) {
   const std::filesystem::path dir =
       std::filesystem::temp_directory_path() / "xenia-patch-asm-test";
   std::filesystem::remove_all(dir);
@@ -233,6 +237,7 @@ Game Run(std::string_view text, double aspect = 0.0, bool dll = false,
   const std::vector<uint8_t> copy(image, image + 0x1000);
   CodeDelegate delegate;
   delegate.code_at = code_at;
+  delegate.edram_given = edram_given;
   Patcher patcher(dir);
   patcher.SetDelegate(&delegate);
   if (aspect > 0.0) {
@@ -244,7 +249,14 @@ Game Run(std::string_view text, double aspect = 0.0, bool dll = false,
     patcher.ApplyPatchesForTitle(&memory, 0xABCD0001, 0x1111222233334444ull,
                                  false, base + 0x1000, 0x1000);
   }
+  if (later) {
+    const std::string before = cvars::screen_fill_detail;
+    cvars::screen_fill_detail = later;
+    patcher.UpdatePictureSize();
+    cvars::screen_fill_detail = before;
+  }
   Game game;
+  game.picture_live = patcher.Picture().live;
   game.states = patcher.PatchStates();
   game.effects = delegate.effects;
   game.options_sent = delegate.options_sent;
@@ -712,6 +724,75 @@ is_enabled = true
   CHECK(StateOf(high, "Fill Screen").status == PatchStatus::kApplied);
   cvars::screen_fill_detail = "original";
   CHECK_FALSE(Run(text, 2.0).edram_asked);
+  cvars::screen_fill_detail = before;
+}
+
+TEST_CASE("A picture that can change while it runs asks for its largest EDRAM",
+          "[patcher][asm]") {
+  const std::string text = std::string(kHeader) + R"(
+[picture_setting]
+screen = "Fill Screen"
+levels = ["high"]
+edram = ["high"]
+[[patch]]
+name = "Fill Screen"
+is_enabled = true
+size_request = "start+0x100"
+    [[patch.be32]]
+    address = "start"
+    value = 0x60000000
+    expect = 0x7C0802A6
+)";
+  const std::string before = cvars::screen_fill_detail;
+  cvars::screen_fill_detail = "original";
+  // The player can go to High without a restart, which the EDRAM needs.
+  CHECK(Run(text, 2.0).edram_asked);
+  // Not where the memory doesn't hold High.
+  Patcher::SetPictureLimits(PatchPictureSize::kOriginal,
+                            PatchPictureSize::kOriginal, 0.0);
+  CHECK_FALSE(Run(text, 2.0).edram_asked);
+  Patcher::SetPictureLimits(PatchPictureSize::kHigh, PatchPictureSize::kHigh,
+                            0.0);
+  cvars::screen_fill_detail = before;
+}
+
+TEST_CASE("A running title is only asked for a picture it can draw",
+          "[patcher][asm]") {
+  const auto text = [](std::string_view edram, std::string_view values) {
+    return fmt::format(R"({}
+[picture_setting]
+screen = "Fill Screen"
+levels = ["high"]
+{}
+[[patch]]
+name = "Fill Screen"
+is_enabled = true
+aspect_auto = true
+size_request = "start+0x100"
+    [[patch.be32]]
+    address = "start+0x40"
+    expect = 0
+    {}
+)",
+                       kHeader, edram, values);
+  };
+  constexpr std::string_view kEdram = "edram = [\"high\"]";
+  constexpr std::string_view kSizes = "value = 1080\nvalue_original = 720";
+  const auto to_high = [&](std::string_view edram, std::string_view values,
+                           bool edram_given) {
+    const Game game = Run(text(edram, values), 2.0, false, CodeDelegate::kCode,
+                          "high", edram_given);
+    CHECK(StateOf(game, "Fill Screen").status == PatchStatus::kApplied);
+    return std::pair(game.picture_live, game.words[0x110 / 4] != 0);
+  };
+  const std::string before = cvars::screen_fill_detail;
+  cvars::screen_fill_detail = "original";
+  CHECK(to_high("", kSizes, false) == std::pair(true, true));
+  CHECK(to_high(kEdram, kSizes, true) == std::pair(true, true));
+  // Without the 40 MB EDRAM, High waits for the next start.
+  CHECK(to_high(kEdram, kSizes, false) == std::pair(false, false));
+  // Nothing in the patch depends on the quality: no list without entries.
+  CHECK_FALSE(to_high("", "value = 1080", false).second);
   cvars::screen_fill_detail = before;
 }
 

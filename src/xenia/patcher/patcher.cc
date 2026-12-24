@@ -217,6 +217,12 @@ void Patcher::SendPictureSize() {
   if (size == picture_size_ || !memory_) {
     return;
   }
+  // A level that needs the 40 MB EDRAM waits for the next start of a title that
+  // was started without it.
+  if (picture_ && !extended_edram_ &&
+      picture_->edram & PictureBit(picture_->Effective(size))) {
+    return;
+  }
   picture_size_ = size;
   for (const Fill& fill : fills_) {
     const PatchInfoEntry& patch = fill.patch;
@@ -257,6 +263,9 @@ uint32_t Patcher::PictureSizeList(const PatchInfoEntry& patch) {
     std::memcpy(&value, entry.ForSize(picture_size_).data(), sizeof(value));
     words.emplace_back(entry.address);
     words.emplace_back(xe::byte_swap(value));
+  }
+  if (words.size() == 1) {
+    return 0;
   }
   words[0] = uint32_t(words.size() / 2);
   const uint32_t bytes = uint32_t(words.size() * sizeof(words[0]));
@@ -312,7 +321,9 @@ Patcher::PictureState Patcher::Picture() {
   for (const Fill& fill : fills_) {
     if (picture_ && fill.patch.patch_name == picture_->screen) {
       state.filling |= fill.written != 0.0;
-      state.live |= fill.patch.size_request != 0;
+      // Without the 40 MB EDRAM it can't go to the levels that need it.
+      state.live |=
+          fill.patch.size_request != 0 && (extended_edram_ || !picture_->edram);
     }
   }
   return state;
@@ -569,9 +580,20 @@ bool Patcher::NeedsExtendedEdram(const std::vector<PatchFileEntry>& all_files,
     for (const PatchInfoEntry& patch : file.patch_info) {
       // The Picture setting's screen patch needs it at some levels only.
       const bool screen = picture && patch.patch_name == picture->screen;
+      uint8_t levels = 0;
+      if (screen) {
+        levels = PictureBit(picture->Effective(size));
+        if (patch.size_request) {
+          // The player can go to any level the memory holds while it runs, and
+          // the EDRAM is only chosen at the start.
+          for (int level = int(picture_memory_max.load());
+               level < int(PatchPictureSize::kOriginal); ++level) {
+            levels |= PictureBit(picture->Effective(PatchPictureSize(level)));
+          }
+        }
+      }
       needed |=
-          patch.extended_edram &&
-          (!screen || picture->edram & PictureBit(picture->Effective(size))) &&
+          patch.extended_edram && (!screen || picture->edram & levels) &&
           (patch.is_enabled || (patch.aspect_auto && TargetAspect() > 0.0));
     }
   }
