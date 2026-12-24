@@ -391,6 +391,9 @@ static bool XeCanInterpret() {
   // JIT was turned on once by itself at launch.
   BOOL tried_built_in_jit_at_launch_;
   BOOL automatic_jit_failed_;
+  // The built-in helper was attached again after it lost the device in the library; once until
+  // the app is next left.
+  BOOL reattached_built_in_jit_;
   BOOL explicit_jit_request_;
   // What converting the library to ZAR would save, by the last estimate.
   uint64_t zar_suggestion_bytes_;
@@ -964,9 +967,15 @@ static bool XeCanInterpret() {
   [XeniaIOSBuiltInJIT adoptPlacedPairingFile];
   [self updateMemoryEntitlementStatusUI];
   // A trip to the background can cost the built-in helper its connection to the device; attach
-  // again before a game is picked.
-  if (!self.gameRunning && [self noteJITTurnedOff] && [self shouldTryBuiltInJITAutomatically]) {
-    [self requestBuiltInJITForPendingLaunchPath:nullptr automatic:YES];
+  // again before a game is picked. Each return gets a new try, whatever failed before it.
+  reattached_built_in_jit_ = NO;
+  automatic_jit_failed_ = NO;
+  if (!self.gameRunning) {
+    [self noteJITTurnedOff];
+    if (tried_built_in_jit_at_launch_ && !XeJITUsable() &&
+        [self shouldTryBuiltInJITAutomatically]) {
+      [self requestBuiltInJITForPendingLaunchPath:nullptr automatic:YES];
+    }
   }
   if (!self.jitAcquired && !self.jitPollTimer) {
     [self startJITPoll];
@@ -4682,6 +4691,17 @@ static bool XeJITUsable() {
   if (self.gameRunning) {
     // The game has its JIT memory already; nothing to tell the player.
     XELOGW("iOS: the built-in JIT helper ended with an error after the game started");
+    return;
+  }
+  if (self.jitAcquired) {
+    // It had attached and lost the device while the library was open. Attach again, once until the
+    // app is next left, without telling the player: no game waits for it.
+    [self noteJITTurnedOff];
+    if (!reattached_built_in_jit_ &&
+        UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+      reattached_built_in_jit_ = YES;
+      [self requestBuiltInJITForPendingLaunchPath:nullptr automatic:YES];
+    }
     return;
   }
   automatic_jit_failed_ = YES;
