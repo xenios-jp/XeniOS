@@ -123,6 +123,7 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
                                      DecodedLoadStore& decoded_out) {
   std::memset(&decoded_out, 0, sizeof(decoded_out));
 #if XE_ARCH_AMD64
+  decoded_out.size = sizeof(uint32_t);
   uint8_t i = 0;  // Current byte decode index.
   uint8_t rex = 0;
   if ((p[i] & 0xF0) == 0x40) {
@@ -274,25 +275,46 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
 
   if ((instruction & kArm64LoadStorePairAnyFMask) ==
       kArm64LoadStorePairAnyFixed) {
-    // Handling MMIO only for single 32-bit values, not for pairs.
+    // Handling MMIO only for single values, not for pairs.
     return false;
   }
 
   uint8_t value_reg_base;
   switch (Arm64LoadStoreOp(instruction & kArm64LoadStoreMask)) {
+    case Arm64LoadStoreOp::kSTRB_w:
+    case Arm64LoadStoreOp::kSTRH_w:
     case Arm64LoadStoreOp::kSTR_w:
+    case Arm64LoadStoreOp::kSTR_x:
       decoded_out.is_load = false;
       value_reg_base = DecodedLoadStore::kArm64ValueRegX0;
       break;
+    case Arm64LoadStoreOp::kLDRB_w:
+    case Arm64LoadStoreOp::kLDRH_w:
     case Arm64LoadStoreOp::kLDR_w:
+    case Arm64LoadStoreOp::kLDR_x:
       decoded_out.is_load = true;
       value_reg_base = DecodedLoadStore::kArm64ValueRegX0;
       break;
+    case Arm64LoadStoreOp::kLDRSB_w:
+    case Arm64LoadStoreOp::kLDRSH_w:
+      decoded_out.is_load = true;
+      decoded_out.sign_extend_size = sizeof(uint32_t);
+      value_reg_base = DecodedLoadStore::kArm64ValueRegX0;
+      break;
+    case Arm64LoadStoreOp::kLDRSB_x:
+    case Arm64LoadStoreOp::kLDRSH_x:
+    case Arm64LoadStoreOp::kLDRSW_x:
+      decoded_out.is_load = true;
+      decoded_out.sign_extend_size = sizeof(uint64_t);
+      value_reg_base = DecodedLoadStore::kArm64ValueRegX0;
+      break;
     case Arm64LoadStoreOp::kSTR_s:
+    case Arm64LoadStoreOp::kSTR_d:
       decoded_out.is_load = false;
       value_reg_base = DecodedLoadStore::kArm64ValueRegV0;
       break;
     case Arm64LoadStoreOp::kLDR_s:
+    case Arm64LoadStoreOp::kLDR_d:
       decoded_out.is_load = true;
       value_reg_base = DecodedLoadStore::kArm64ValueRegV0;
       break;
@@ -300,6 +322,9 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
       return false;
   }
 
+  // `size` field.
+  const uint32_t size_shift = instruction >> 30;
+  decoded_out.size = size_t(1) << size_shift;
   // `Rt` field (load / store register).
   decoded_out.value_reg = value_reg_base + (instruction & 31);
   if (decoded_out.is_load &&
@@ -319,12 +344,10 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
       kArm64LoadStoreUnsignedOffsetFixed;
   if (is_unsigned_offset) {
     // LDR|STR Wt|St, [Xn|SP{, #pimm}]
-    // pimm (positive immediate) is scaled by the size of the data (4 for
-    // words).
+    // pimm (positive immediate) is scaled by the size of the data.
     // `ImmLSUnsigned` field.
     uint32_t unsigned_offset = (instruction >> 10) & 4095;
-    decoded_out.mem_displacement =
-        ptrdiff_t(sizeof(uint32_t) * unsigned_offset);
+    decoded_out.mem_displacement = ptrdiff_t(unsigned_offset) << size_shift;
   } else {
     Arm64LoadStoreOffsetFixed offset =
         Arm64LoadStoreOffsetFixed(instruction & kArm64LoadStoreOffsetFMask);
@@ -360,7 +383,7 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
           decoded_out.mem_has_index = true;
           // Allowed extend types in the `option` field are UXTW (0b010), LSL
           // (0b011 - identical to UXTX), SXTW (0b110), SXTX (0b111).
-          // The shift (0 or 2 for 32-bit LDR/STR) can be applied regardless of
+          // The shift (0 or that of the size) can be applied regardless of
           // the extend type ("LSL" is just a term for assembly readability,
           // internally it's treated simply as UXTX).
           // If bit 0 of the `option` field is 0 (UXTW, SXTW), the index
@@ -376,10 +399,10 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
               (extend_mode & 0b001) ? sizeof(uint64_t) : sizeof(uint32_t);
           decoded_out.mem_index_sign_extend = (extend_mode & 0b100) != 0;
           // Shift is either 0 or log2(sizeof(load or store size)).
-          // Supporting MMIO only for 4-byte words.
           // `ImmShiftLS` field.
-          decoded_out.mem_scale =
-              (instruction & (UINT32_C(1) << 12)) ? sizeof(uint32_t) : 1;
+          decoded_out.mem_scale = (instruction & (UINT32_C(1) << 12))
+                                      ? uint8_t(decoded_out.size)
+                                      : 1;
         }
       } break;
       default:
@@ -393,6 +416,38 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
 #error TryDecodeLoadStore not implemented for the target CPU architecture.
   return false;
 #endif  // XE_ARCH
+}
+
+uint64_t MMIOHandler::ReadRange(const MMIORange& range, uint32_t address,
+                                size_t size) {
+  uint32_t words[3] = {};
+  const size_t offset = address & 3;
+  for (size_t i = 0; i * 4 < offset + size; ++i) {
+    words[i] = xe::byte_swap(range.read(nullptr, range.callback_context,
+                                        (address & ~3u) + uint32_t(i * 4)));
+  }
+  uint64_t value = 0;
+  std::memcpy(&value, reinterpret_cast<const uint8_t*>(words) + offset, size);
+  return value;
+}
+
+void MMIOHandler::WriteRange(const MMIORange& range, uint32_t address,
+                             size_t size, uint64_t value) {
+  uint32_t words[3] = {};
+  const size_t offset = address & 3;
+  const size_t end = offset + size;
+  const uint32_t first = address & ~3u;
+  for (size_t i = 0; i < end; i += 4) {
+    if (i < offset || i + 4 > end) {
+      words[i / 4] = xe::byte_swap(
+          range.read(nullptr, range.callback_context, first + uint32_t(i)));
+    }
+  }
+  std::memcpy(reinterpret_cast<uint8_t*>(words) + offset, &value, size);
+  for (size_t i = 0; i < end; i += 4) {
+    range.write(nullptr, range.callback_context, first + uint32_t(i),
+                xe::byte_swap(words[i / 4]));
+  }
 }
 
 bool MMIOHandler::ExceptionCallbackThunk(Exception* ex, void* data) {
@@ -540,13 +595,19 @@ bool MMIOHandler::HandleAccessViolation(Exception* ex) {
 
   uint8_t value_reg = decoded_load_store.value_reg;
   if (decoded_load_store.is_load) {
-    // Load of a memory value - read from range, swap, and store in the
-    // register.
-    uint32_t value = range->read(nullptr, range->callback_context,
-                                 fault_guest_virtual_address);
-    if (!decoded_load_store.byte_swap) {
-      // We swap only if it's not a movbe, as otherwise we are swapping twice.
-      value = xe::byte_swap(value);
+    // Load of a memory value - read from range and store in the register.
+    const size_t size = decoded_load_store.size;
+    uint64_t value = ReadRange(*range, fault_guest_virtual_address, size);
+    if (decoded_load_store.byte_swap) {
+      // A movbe.
+      value = xe::byte_swap(uint32_t(value));
+    }
+    if (decoded_load_store.sign_extend_size) {
+      const size_t shift = 64 - size * 8;
+      value = uint64_t(int64_t(value << shift) >> shift);
+      if (decoded_load_store.sign_extend_size == sizeof(uint32_t)) {
+        value = uint32_t(value);
+      }
     }
 #if XE_ARCH_AMD64
     ex->ModifyIntRegister(value_reg) = value;
@@ -557,8 +618,11 @@ bool MMIOHandler::HandleAccessViolation(Exception* ex) {
           value;
     } else if (value_reg >= DecodedLoadStore::kArm64ValueRegV0 &&
                value_reg <= (DecodedLoadStore::kArm64ValueRegV0 + 31)) {
-      ex->ModifyVRegister(value_reg - DecodedLoadStore::kArm64ValueRegV0)
-          .u32[0] = value;
+      // The rest of the register is zeroed.
+      vec128_t& vector =
+          ex->ModifyVRegister(value_reg - DecodedLoadStore::kArm64ValueRegV0);
+      vector.low = value;
+      vector.high = 0;
     } else {
       assert_true(value_reg == DecodedLoadStore::kArm64ValueRegZero);
       // Register write is ignored for X31.
@@ -567,22 +631,22 @@ bool MMIOHandler::HandleAccessViolation(Exception* ex) {
 #error Register value writing not implemented for the target CPU architecture.
 #endif  // XE_ARCH
   } else {
-    // Store of a register value - read register, swap, write to range.
-    uint32_t value;
+    // Store of a register value - read register, write to range.
+    uint64_t value;
     if (decoded_load_store.is_constant) {
-      value = uint32_t(decoded_load_store.constant);
+      value = xe::byte_swap(uint32_t(decoded_load_store.constant));
     } else {
 #if XE_ARCH_AMD64
-      value = uint32_t(thread_context.int_registers[value_reg]);
+      value = thread_context.int_registers[value_reg];
 #elif XE_ARCH_ARM64
       if (value_reg >= DecodedLoadStore::kArm64ValueRegX0 &&
           value_reg <= (DecodedLoadStore::kArm64ValueRegX0 + 30)) {
-        value = uint32_t(
-            thread_context.x[value_reg - DecodedLoadStore::kArm64ValueRegX0]);
+        value =
+            thread_context.x[value_reg - DecodedLoadStore::kArm64ValueRegX0];
       } else if (value_reg >= DecodedLoadStore::kArm64ValueRegV0 &&
                  value_reg <= (DecodedLoadStore::kArm64ValueRegV0 + 31)) {
         value = thread_context.v[value_reg - DecodedLoadStore::kArm64ValueRegV0]
-                    .u32[0];
+                    .low;
       } else {
         assert_true(value_reg == DecodedLoadStore::kArm64ValueRegZero);
         value = 0;
@@ -590,13 +654,13 @@ bool MMIOHandler::HandleAccessViolation(Exception* ex) {
 #else
 #error Register value reading not implemented for the target CPU architecture.
 #endif  // XE_ARCH
-      if (!decoded_load_store.byte_swap) {
-        // We swap only if it's not a movbe, as otherwise we are swapping twice.
-        value = xe::byte_swap(value);
+      if (decoded_load_store.byte_swap) {
+        // A movbe.
+        value = xe::byte_swap(uint32_t(value));
       }
     }
-    range->write(nullptr, range->callback_context, fault_guest_virtual_address,
-                 value);
+    WriteRange(*range, fault_guest_virtual_address, decoded_load_store.size,
+               value);
   }
 
 #if XE_ARCH_ARM64
