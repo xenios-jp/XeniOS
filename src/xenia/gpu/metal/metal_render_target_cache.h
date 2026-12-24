@@ -607,6 +607,9 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     bool pixel_shader_kills = false;
     // No render pass is open for the draw to join, so it begins one.
     bool pass_begin = false;
+    // It begins one, or may: the open pass resolved to memory in its tiles, and
+    // a draw sampling that has to come after the pass.
+    bool may_begin_pass = false;
     // A strip-merged draw addressing the strip's band, drawn into each of
     // band_count bands of band_rows rows, clamped to the band
     // (MetalCommandProcessor::DrawStripMergeBands); 0 otherwise.

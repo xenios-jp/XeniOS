@@ -330,7 +330,7 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
                          !transfer_lists[1 + i].empty();
     }
     // Or one that may begin a pass, which then needn't load what it covers.
-    if (color_transfers || draw.pass_begin || update_targets_changed_) {
+    if (color_transfers || draw.may_begin_pass || update_targets_changed_) {
       draw_extent_estimator().EstimateVertexMaxY(vertex_shader, false);
       positions = draw_extent_estimator().last_vertex_positions();
     }

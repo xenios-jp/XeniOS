@@ -3201,6 +3201,9 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       clear_quad_draw.candidate = clear_quad_candidate;
       clear_quad_draw.pass_begin =
           !current_render_encoder_ || RenderEncoderResolveOnly();
+      clear_quad_draw.may_begin_pass =
+          clear_quad_draw.pass_begin ||
+          !render_encoder_tile_resolve_ranges_.empty();
       clear_quad_draw.has_pixel_shader = pixel_shader != nullptr;
       clear_quad_draw.pixel_shader_kills =
           pixel_shader && pixel_shader->kills_pixels();
