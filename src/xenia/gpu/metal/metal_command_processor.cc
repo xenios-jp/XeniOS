@@ -78,7 +78,7 @@ DEFINE_bool(
     "Don't issue a draw that writes no color, depth or stencil, exports "
     "nothing to memory and is counted by no occlusion query.",
     "GPU");
-#if XE_PLATFORM_IOS
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
 // On phones the GPU command thread is what limits the frame rate.
 #define XE_METAL_ENCODE_THREAD_DEFAULT true
 #else
@@ -89,6 +89,7 @@ DEFINE_bool(metal_encode_thread, XE_METAL_ENCODE_THREAD_DEFAULT,
             "Encode the guest's draws into Metal on a second thread, fed in "
             "order by the GPU command thread.",
             "Metal");
+UPDATE_from_bool(metal_encode_thread, 2026, 12, 24, 12, true);
 #undef XE_METAL_ENCODE_THREAD_DEFAULT
 DEFINE_bool(metal_stand_in_exact_depth_stencil, true,
             "A draw that writes depth or stencil and whose pixel shader "
