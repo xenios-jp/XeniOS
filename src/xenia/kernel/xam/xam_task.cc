@@ -28,9 +28,6 @@ dword_result_t XamTaskSchedule_entry(lpvoid_t callback, lpvoid_t message,
                                      pointer_t<X_TASK_ARGS> optional_ptr,
                                      lpdword_t handle_ptr,
                                      const ppc_context_t& ctx) {
-  // TODO(gibbed): figure out what this is for
-  *handle_ptr = 12345;
-
   if (optional_ptr) {
     auto v1 = optional_ptr->flags;   // 4, 8, 0x4000008, 0x402008, etc
     auto v2 = optional_ptr->value2;  // 10, 1000, 0xea60, etc
@@ -53,6 +50,11 @@ dword_result_t XamTaskSchedule_entry(lpvoid_t callback, lpvoid_t message,
     // Failed!
     XELOGE("XAM task creation failed: {:08X}", result);
     return result;
+  }
+
+  if (handle_ptr) {
+    // The caller closes it, so it has to be one of its own.
+    *handle_ptr = thread->handle();
   }
 
   XELOGD("XAM task ({:08X}) scheduled asynchronously",
