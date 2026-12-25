@@ -18,11 +18,18 @@
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <random>
+#include <span>
 #include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/memory.h"
 #include "xenia/cpu/backend/interpreter_backend.h"
+#include "xenia/cpu/backend/interpreter_loops.h"
+#include "xenia/cpu/backend/interpreter_pieces.h"
 #include "xenia/cpu/raw_module.h"
 
 DECLARE_bool(interp_pieces);
@@ -566,6 +573,516 @@ TEST_CASE("PIECES_YIELD_WHEN_ASKED", "[interp]") {
   CHECK(m.c->r[4] == 21);
   CHECK(yields == 7);
   CHECK(wrong_places == 0);
+}
+
+namespace {
+
+constexpr uint32_t kDcbz = 1014, kStwx = 151;
+constexpr uint32_t VForm(uint32_t d, uint32_t a, uint32_t b,
+                         uint32_t extended) {
+  return 4u << 26 | (d & 31) << 21 | a << 16 | b << 11 | (d >> 5) << 2 |
+         extended;
+}
+constexpr uint32_t Lvx128(uint32_t d, uint32_t a, uint32_t b) {
+  return VForm(d, a, b, 0xC3);
+}
+constexpr uint32_t Stvx128(uint32_t s, uint32_t a, uint32_t b) {
+  return VForm(s, a, b, 0x1C3);
+}
+constexpr uint32_t Cmplwi(uint32_t field, uint32_t a, uint32_t immediate) {
+  return DForm(10, field << 2, a, int32_t(immediate));
+}
+constexpr uint32_t Bc(uint32_t bo, uint32_t bi, int32_t offset) {
+  return 16u << 26 | bo << 21 | bi << 16 | (uint32_t(offset) & 0xFFFC);
+}
+constexpr uint32_t kIfNot = 4, kIf = 12;
+
+// A loop with what is in front of it. r3 is the target, r4 the source, r5 and
+// CTR the rounds, r7 what a fill writes.
+struct TestLoop {
+  std::vector<uint32_t> before;
+  std::vector<uint32_t> loop;
+  uint32_t bytes = 0;  // Of a round, or 0 if it should not be recognized.
+};
+const std::vector<TestLoop>& TestLoops() {
+  static const std::vector<TestLoop> loops = {
+      // memcpy by doublewords.
+      {{Addi(3, 3, -8), Addi(4, 4, -8)},
+       {DForm(58, 6, 4, 8 | 1), DForm(62, 6, 3, 8 | 1), Bdnz(-8)},
+       8},
+      // memset by words, counted by a register.
+      {{},
+       {DForm(36, 7, 3, 0), DForm(36, 7, 3, 4), DForm(36, 7, 3, 12),
+        DForm(36, 7, 3, 8), Addi(3, 3, 16), Addi(5, 5, -1), Cmplwi(6, 5, 0),
+        Bc(kIfNot, 26, -28)},
+       16},
+      // Bytes, with a mask that has a bit for each round.
+      {{Addi(29, 0, 1)},
+       {DForm(34, 6, 4, 0), DForm(13, 5, 5, -1),
+        30u << 26 | 29u << 21 | 29u << 16 | 1u << 11 | 30u << 6 | 0x24,
+        DForm(38, 6, 3, 0), Addi(4, 4, 1), Addi(3, 3, 1), Bc(kIfNot, 2, -24)},
+       1},
+      // Cache lines, which are cleared a round ahead except by the last ones.
+      {{Addi(8, 0, 16), Addi(9, 0, 128), Addi(5, 5, 1)},
+       {Addi(5, 5, -1),        Cmplwi(6, 5, 1),   Bc(kIfNot, 25, 8),
+        XForm(0, 9, 3, kDcbz), Lvx128(33, 0, 4),  Lvx128(34, 8, 4),
+        Addi(4, 4, 32),        Lvx128(1, 0, 4),   Lvx128(2, 8, 4),
+        Addi(4, 4, 32),        Lvx128(35, 0, 4),  Lvx128(36, 8, 4),
+        Addi(4, 4, 32),        Lvx128(3, 0, 4),   Lvx128(4, 8, 4),
+        Addi(4, 4, 32),        Stvx128(33, 0, 3), Stvx128(34, 8, 3),
+        Addi(3, 3, 32),        Stvx128(1, 0, 3),  Stvx128(2, 8, 3),
+        Addi(3, 3, 32),        Stvx128(35, 0, 3), Stvx128(36, 8, 3),
+        Addi(3, 3, 32),        Stvx128(3, 0, 3),  Stvx128(4, 8, 3),
+        Addi(3, 3, 32),        Bdnz(-112)},
+       128},
+      // Lines of zeros.
+      {{Addi(8, 0, 0)},
+       {XForm(0, 8, 3, kDcbz), Addi(8, 8, 128), Bdnz(-8)},
+       128},
+      // It leaves out a word of each round.
+      {{},
+       {DForm(32, 6, 4, 0), DForm(36, 6, 3, 0), Addi(4, 4, 8), Addi(3, 3, 8),
+        Bdnz(-16)}},
+      // It stores what the round before loaded.
+      {{},
+       {DForm(36, 6, 3, 0), DForm(32, 6, 4, 0), Addi(4, 4, 4), Addi(3, 3, 4),
+        Bdnz(-16)}},
+      // It uses what it stores.
+      {{},
+       {DForm(32, 6, 4, 0), DForm(36, 6, 3, 0), Addi(4, 4, 4), Addi(3, 3, 4),
+        XForm(7, 6, 7, 266), Bdnz(-20)}},
+      // It loads something that it doesn't store.
+      {{}, {DForm(32, 6, 4, 0), DForm(38, 7, 3, 0), Addi(3, 3, 1), Bdnz(-12)}},
+      {{},
+       {DForm(32, 6, 4, 0), DForm(32, 8, 4, 256), DForm(36, 6, 3, 0),
+        Addi(4, 4, 4), Addi(3, 3, 4), Bdnz(-20)}},
+      // It loads a word that it stores twice.
+      {{},
+       {DForm(58, 6, 4, 0), DForm(32, 8, 4, 4), DForm(62, 6, 3, 0),
+        Addi(4, 4, 8), Addi(3, 3, 8), Bdnz(-20)},
+       8},
+      // Its constant changes on the way to it.
+      {{Addi(8, 0, 4), Addi(8, 8, 4)},
+       {XForm(7, 0, 3, kStwx), XForm(7, 8, 3, kStwx), Addi(3, 3, 8), Bdnz(-12)},
+       8},
+  };
+  return loops;
+}
+
+}  // namespace
+
+TEST_CASE("PIECES_RECOGNIZE_LOOPS_THAT_MOVE_MEMORY", "[interp]") {
+  for (const TestLoop& test : TestLoops()) {
+    const auto found = backend::FindBlockLoop(test.before, test.loop);
+    CAPTURE(&test - TestLoops().data());
+    REQUIRE(found.has_value() == (test.bytes != 0));
+    CHECK((!found || found->stride == test.bytes));
+  }
+}
+
+// With ranges apart, that overlap either way, that are not aligned and that
+// overlap in another view of physical memory. Everything has to be as without
+// the pieces.
+TEST_CASE("PIECES_RUN_LOOPS_THAT_MOVE_MEMORY", "[interp]") {
+  constexpr uint32_t kSize = 0x8000, kPhysical = 0x10000;
+  constexpr uint32_t kA = 0xA0000000 + kPhysical, kC = 0xC0000000 + kPhysical;
+  struct Ranges {
+    uint32_t target, source;
+  };
+  static constexpr Ranges kRanges[] = {
+      {kData + 0x4000, kData},         {kData, kData + 0x4000},
+      {kData + 0x1000, kData + 0xF80}, {kData + 0x1000, kData + 0x1080},
+      {kData + 0x1000, kData + 0xFF0}, {kData + 0x1004, kData + 0x3008},
+      {kA + 0x1000, kC + 0xF80},       {kC + 0x1000, kA + 0x1080},
+      {kA + 0x1000, kC + 0x4000},      {kData + 0x1000, kA + 0x1000},
+  };
+  // The registers and the memory after each run, without the pieces and with.
+  std::vector<std::vector<uint8_t>> results[2];
+  for (const bool pieces : {false, true}) {
+    Machine m(pieces);
+    PPCContext* c = m.c;
+    for (uint32_t view : {0xA0000000, 0xC0000000}) {
+      REQUIRE(xe::memory::Protect(m.memory.TranslateVirtual(view + kPhysical),
+                                  kSize, xe::memory::PageAccess::kReadWrite,
+                                  nullptr));
+    }
+    uint32_t code = kCode;
+    for (const TestLoop& test : TestLoops()) {
+      std::vector<uint32_t> words = test.before;
+      words.insert(words.end(), test.loop.begin(), test.loop.end());
+      words.push_back(kBlr);
+      for (size_t i = 0; i < words.size(); i++) {
+        m.Put(code + uint32_t(i) * 4, words[i]);
+      }
+      m.interp->CommitExecutableRange(code, code + uint32_t(words.size()) * 4);
+      for (const Ranges& ranges : kRanges) {
+        for (uint32_t rounds : {1u, 2u, 3u, 4u, 5u, 9u, 17u, 60u}) {
+          for (uint32_t i = 0; i < kSize; i += 4) {
+            m.Write<uint32_t>(kData + i, i * 0x9E3779B1u);
+            m.Write<uint32_t>(kA + i, i * 0x85EBCA6Bu);
+          }
+          for (int i = 1; i < 32; i++) {
+            c->r[i] = 0x1234567800000000 + i;
+          }
+          for (int i = 0; i < 128; i++) {
+            c->v[i].u64[0] = c->v[i].u64[1] = i * 0x0123456789ull;
+          }
+          c->r[3] = ranges.target;
+          c->r[4] = ranges.source;
+          c->r[5] = c->ctr = rounds;
+          c->r[7] = 0xAABBCCDD11223344;
+          REQUIRE(m.Run(code));
+          auto& result = results[pieces].emplace_back();
+          auto add = [&](const void* from, size_t size) {
+            const auto* bytes = static_cast<const uint8_t*>(from);
+            result.insert(result.end(), bytes, bytes + size);
+          };
+          add(c->r, sizeof(c->r));
+          add(c->v, sizeof(c->v));
+          add(&c->cr0, 32);
+          add(&c->ctr, sizeof(c->ctr));
+          add(&c->xer_ca, 1);
+          add(m.memory.TranslateVirtual(kData), kSize);
+          add(m.memory.TranslateVirtual(kA), kSize);
+        }
+      }
+      code += 0x400;
+    }
+  }
+  REQUIRE(results[0].size() == results[1].size());
+  size_t wrong = 0;
+  for (size_t i = 0; i < results[0].size(); i++) {
+    wrong += results[0][i] != results[1][i];
+  }
+  CHECK(wrong == 0);
+}
+
+// The streams that were written so far. An explicit instantiation may name
+// private members, so the classes need nothing for this.
+std::span<const uint8_t> StreamsOf(const backend::InterpreterBackend& interp);
+template <auto streams, auto begin, auto used>
+struct Opened {
+  friend std::span<const uint8_t> StreamsOf(
+      const backend::InterpreterBackend& interp) {
+    const backend::InterpreterStreams& opened = *(interp.*streams);
+    return {opened.*begin, opened.*used};
+  }
+};
+template struct Opened<&backend::InterpreterBackend::streams_,
+                       &backend::InterpreterStreams::streams_,
+                       &backend::InterpreterStreams::used_>;
+
+struct ItemCount {
+  size_t items = 0;
+  size_t across = 0;  // Of them, those that lie across two 16 KB pages.
+};
+// Finds the items by the pieces they begin with, and takes their sizes from the
+// instructions of those, not from what wrote them.
+ItemCount CountItems(std::span<const uint8_t> streams) {
+  using namespace xe::cpu::backend::pieces;
+  std::unordered_map<Piece*, size_t> sizes;
+  [&]<int... parts>(std::integer_sequence<int, parts...>) {
+    auto add = [&](std::span<const Known> part) {
+      for (const Known& known : part) {
+        size_t size = 8;
+        for (uint32_t i = 0; i < known.count; i++) {
+          const Instruction one[1] = {known.instructions[i]};
+          size += Layout<1>(one).size - 8;
+        }
+        sizes.emplace(known.piece, size);
+      }
+    };
+    (add(Part<parts>()), ...);
+  }(std::make_integer_sequence<int, kParts>());
+  ItemCount count;
+  for (size_t at = 0; at + sizeof(Piece*) <= streams.size();) {
+    Piece* piece;
+    std::memcpy(&piece, &streams[at], sizeof(piece));
+    const auto known = sizes.find(piece);
+    if (known == sizes.end()) {
+      at += 4;
+      continue;
+    }
+    const uintptr_t item = reinterpret_cast<uintptr_t>(&streams[at]);
+    count.items++;
+    count.across += item / 0x4000 != (item + known->second - 1) / 0x4000;
+    at += known->second;
+  }
+  return count;
+}
+
+// A loop that fills memory has to do its loads too, which a device can count.
+TEST_CASE("PIECES_LOAD_FROM_A_DEVICE_IN_A_LOOP_THAT_FILLS", "[interp]") {
+  constexpr uint32_t kDevice = 0x7FEA0000, kRounds = 100;
+  Machine m(GENERATE(true, false));
+  uint32_t reads = 0;
+  REQUIRE(m.memory.AddVirtualMappedRange(
+      kDevice, 0xFFFF0000, 0xFFFF, &reads,
+      [](void*, void* reads, uint32_t) {
+        return ++*static_cast<uint32_t*>(reads);
+      },
+      [](void*, void*, uint32_t, uint32_t) {}));
+  m.Load(kCode, {
+                    DForm(32, 7, 8, 0),  // lwz r7, 0(r8)
+                    DForm(38, 5, 3, 0),  // stb r5, 0(r3)
+                    Addi(3, 3, 1),
+                    Bdnz(-12),
+                    kBlr,
+                });
+  m.c->r[3] = kData;
+  m.c->r[5] = 0x5A;
+  m.c->r[8] = kDevice;
+  m.c->ctr = kRounds;
+  REQUIRE(m.Run());
+  CHECK(reads == kRounds);
+  CHECK(m.c->r[7] == kRounds);
+  const uint8_t* filled = m.memory.TranslateVirtual(kData);
+  CHECK(std::count(filled, filled + kRounds, 0x5A) == kRounds);
+}
+
+TEST_CASE("PIECES_COPY_THE_KERNEL_PAGE_TABLE", "[interp]") {
+  constexpr uint32_t kWords = 64;
+  // The entries of the pages from kCode on.
+  constexpr uint32_t kEntries =
+      Memory::kKernelPageTableBase + (kCode >> 12) * 4;
+  Machine m(GENERATE(true, false));
+  // lwz r6, 0(r4) and its return, for the expected values.
+  m.Load(kCode + 0x100, {DForm(32, 6, 4, 0), kBlr});
+  m.Load(kCode, {DForm(32, 6, 4, 0), DForm(36, 6, 3, 0), Addi(4, 4, 4),
+                 Addi(3, 3, 4), Bdnz(-16), kBlr});
+  auto run = [&](uint32_t to, uint32_t from) {
+    m.c->r[3] = to;
+    m.c->r[4] = from;
+    m.c->ctr = kWords;
+    REQUIRE(m.Run());
+  };
+  run(kData, kEntries);
+  for (uint32_t i = 0; i < kWords; i++) {
+    m.c->r[4] = kEntries + i * 4;
+    REQUIRE(m.Run(kCode + 0x100));
+    CHECK(m.c->r[6] != 0);
+    CHECK(m.Read<uint32_t>(kData + i * 4) == m.c->r[6]);
+  }
+  // Writes to it change nothing.
+  run(kEntries, kData + 0x1000);
+  run(kData + 0x2000, kEntries);
+  CHECK(!std::memcmp(m.memory.TranslateVirtual(kData),
+                     m.memory.TranslateVirtual(kData + 0x2000), kWords * 4));
+}
+
+// Functions whose streams take several pages. Their items move to the next page
+// where they would lie across two: behind a branch, in the middle of a block
+// that is longer than a page, and in a loop with copied rounds.
+TEST_CASE("PIECES_RUN_FUNCTIONS_LONGER_THAN_A_PAGE", "[interp]") {
+  constexpr int kFunctions = 48, kWords = 1300;
+  std::vector<uint64_t> results[2];
+  for (const bool pieces : {false, true}) {
+    Machine m(pieces);
+    std::minstd_rand random(1);
+    auto below = [&](uint32_t n) { return uint32_t(random() >> 8) % n; };
+    auto reg = [&] { return 14 + below(12); };
+    uint32_t code = kCode;
+    for (int function = 0; function < kFunctions; function++) {
+      // One in three has no branch.
+      const uint32_t kinds = function % 3 ? 8 : 4;
+      std::vector<uint32_t> words;
+      while (words.size() < kWords) {
+        switch (below(kinds)) {
+          case 0:
+            words.push_back(Addi(reg(), reg(), int32_t(below(0x7FFF))));
+            break;
+          case 1:
+            words.push_back(XForm(reg(), reg(), reg(), 266, below(2)));
+            break;
+          case 2:
+            words.push_back(DForm(32, reg(), 31, int32_t(below(256) * 4)));
+            break;
+          case 3:
+            words.push_back(DForm(36, reg(), 31, int32_t(below(256) * 4)));
+            break;
+          case 4:
+            words.insert(words.end(),
+                         {Cmplwi(6, reg(), below(0x7FFF)),
+                          Bc(below(2) ? kIf : kIfNot, 24 + below(3), 12),
+                          Addi(reg(), reg(), 1), Addi(reg(), reg(), 2)});
+            break;
+          case 5:
+          case 6:
+            words.insert(words.end(), {Branch(0, 8), Addi(reg(), reg(), 3)});
+            break;
+          default:
+            // Copies up to eight words.
+            words.insert(
+                words.end(),
+                {Addi(5, 0, int32_t(1 + below(8))), Mtctr(5),
+                 Addi(3, 31, int32_t(below(256) * 4)),
+                 Addi(4, 31, int32_t(below(256) * 4)), DForm(32, 6, 4, 0),
+                 DForm(36, 6, 3, 0), Addi(4, 4, 4), Addi(3, 3, 4), Bdnz(-16)});
+            break;
+        }
+      }
+      words.push_back(kBlr);
+      for (size_t i = 0; i < words.size(); i++) {
+        m.Put(code + uint32_t(i) * 4, words[i]);
+      }
+      m.interp->CommitExecutableRange(code, code + uint32_t(words.size()) * 4);
+      for (uint32_t i = 0; i < 0x1000; i += 4) {
+        m.Write<uint32_t>(kData + i, i * 0x9E3779B1u);
+      }
+      for (int i = 3; i < 31; i++) {
+        m.c->r[i] = i * 0x0123456789ABCDEFull;
+      }
+      m.c->r[31] = kData;
+      REQUIRE(m.Run(code));
+      auto& result = results[pieces];
+      result.insert(result.end(), m.c->r, m.c->r + 32);
+      for (uint32_t i = 0; i < 0x1000; i += 8) {
+        result.push_back(m.Read<uint64_t>(kData + i));
+      }
+      code += uint32_t(words.size()) * 4;
+    }
+    REQUIRE(code <= kData);
+    if (pieces) {
+      const auto streams = StreamsOf(*m.interp);
+      const ItemCount count = CountItems(streams);
+      CHECK(streams.size() > 20 * 0x4000);
+      CHECK(count.items > 20000);
+      CHECK(count.across == 0);
+    }
+  }
+  CHECK(results[0] == results[1]);
+}
+
+// A long copy lets other threads run in between, and goes on where it was.
+TEST_CASE("PIECES_YIELD_IN_A_LOOP_THAT_MOVES_MEMORY", "[interp]") {
+  const bool pieces = GENERATE(true, false);
+  Machine m(pieces);
+  constexpr uint32_t kFrom = 0x82100000, kTo = 0x82200000, kSize = 0x80000;
+  REQUIRE(m.memory.LookupHeap(kFrom)->AllocFixed(
+      kFrom, 0x200000, 0, kMemoryAllocationReserve | kMemoryAllocationCommit,
+      kMemoryProtectRead | kMemoryProtectWrite));
+  for (uint32_t i = 0; i < kSize; i += 4) {
+    m.Write<uint32_t>(kFrom + i, i * 0x9E3779B1u);
+  }
+  m.Load(kCode, {DForm(33, 6, 4, 4), DForm(37, 6, 3, 4), Bdnz(-8), kBlr});
+  m.c->r[3] = kTo - 4;
+  m.c->r[4] = kFrom - 4;
+  m.c->ctr = kSize / 4;
+  static uint32_t yields, wrong;
+  yields = wrong = 0;
+  auto* saved = backend::preempt_yield_handler;
+  backend::preempt_yield_handler = [](void* context) {
+    auto* c = static_cast<PPCContext*>(context);
+    // The registers belong to a round that has not begun.
+    wrong += uint32_t(c->r[3]) - kTo != uint32_t(c->r[4]) - kFrom ||
+             uint32_t(c->r[3]) + 4 + uint32_t(c->ctr) * 4 != kTo + kSize;
+    if (++yields < 5) {
+      __atomic_store_n(&c->preempt_requested, 1, __ATOMIC_RELAXED);
+    }
+  };
+  __atomic_store_n(&m.c->preempt_requested, 1, __ATOMIC_RELAXED);
+  const bool ran = m.Run();
+  backend::preempt_yield_handler = saved;
+  REQUIRE(ran);
+  CHECK(yields == 5);
+  // Without the pieces it may be in the middle of a round.
+  CHECK((wrong == 0 || !pieces));
+  CHECK(m.c->ctr == 0);
+  CHECK(!std::memcmp(m.memory.TranslateVirtual(kFrom),
+                     m.memory.TranslateVirtual(kTo), kSize));
+}
+
+// However its branches go, such a loop looks for a preemption every few rounds,
+// or every 32 KB while it is copied as a block.
+TEST_CASE("PIECES_LOOK_FOR_PREEMPTION_IN_LOOPS_THAT_MOVE_MEMORY", "[interp]") {
+  constexpr uint32_t kFrom = 0x82100000, kTo = 0x82200000;
+  constexpr uint32_t kLoad = DForm(58, 6, 4, 0), kStore = DForm(62, 6, 3, 0);
+  constexpr uint32_t kNext = Addi(4, 4, 8), kNextTarget = Addi(3, 3, 8);
+  constexpr uint32_t kDcbt = XForm(0, 0, 4, 278);
+  // cr7 is equal in each round, or in none.
+  constexpr uint32_t kSkip = Bc(kIf, 30, 8), kSkipNot = Bc(kIfNot, 30, 8);
+  struct Case {
+    const char* name;
+    std::vector<uint32_t> round;  // Without the branch back.
+    uint32_t rounds = 20000;
+    uint32_t times = 1;
+    bool overlap = false;
+  };
+  const Case cases[] = {
+      {"no branch", {kLoad, kNext, kStore, kNextTarget}},
+      {"not taken", {kSkipNot, kDcbt, kLoad, kNext, kStore, kNextTarget}},
+      {"taken", {kSkip, kDcbt, kLoad, kNext, kStore, kNextTarget}},
+      {"both taken",
+       {kSkip, kDcbt, kLoad, kNext, kSkip, kDcbt, kStore, kNextTarget}},
+      {"first taken",
+       {kSkip, kDcbt, kLoad, kNext, kSkipNot, kDcbt, kStore, kNextTarget}},
+      {"second taken",
+       {kSkipNot, kDcbt, kLoad, kNext, kSkip, kDcbt, kStore, kNextTarget}},
+      {"to the branch back", {kLoad, kNext, kStore, kNextTarget, kSkip, kDcbt}},
+      {"over three",
+       {kLoad, kNext, Bc(kIf, 30, 16), kDcbt, kDcbt, kDcbt, kStore,
+        kNextTarget}},
+      {"taken, overlapping",
+       {kSkip, kDcbt, kLoad, kNext, kStore, kNextTarget},
+       20000,
+       1,
+       true},
+      {"taken, 3 rounds at a time",
+       {kSkip, kDcbt, kLoad, kNext, kStore, kNextTarget},
+       3,
+       5000},
+      {"taken, 40 rounds at a time",
+       {kSkip, kDcbt, kLoad, kNext, kStore, kNextTarget},
+       40,
+       500},
+  };
+  const bool pieces = GENERATE(true, false);
+  Machine m(pieces);
+  REQUIRE(m.memory.LookupHeap(kFrom)->AllocFixed(
+      kFrom, 0x200000, 0, kMemoryAllocationReserve | kMemoryAllocationCommit,
+      kMemoryProtectRead | kMemoryProtectWrite));
+  static uint32_t start, last, longest;
+  auto* saved = backend::preempt_yield_handler;
+  backend::preempt_yield_handler = [](void* context) {
+    auto* c = static_cast<PPCContext*>(context);
+    const uint32_t done = (uint32_t(c->r[3]) - start) / 8;
+    longest = std::max(longest, done - last);
+    last = done;
+    __atomic_store_n(&c->preempt_requested, 1, __ATOMIC_RELAXED);
+  };
+  uint32_t code = kCode;
+  for (const Case& test : cases) {
+    std::vector<uint32_t> loop = test.round;
+    loop.push_back(Bdnz(-int32_t(loop.size() * 4)));
+    CAPTURE(pieces, test.name);
+    CHECK(backend::FindBlockLoop({}, loop).has_value());
+    std::vector<uint32_t> words = {Mtctr(9)};
+    words.insert(words.end(), loop.begin(), loop.end());
+    words.push_back(DForm(13, 10, 10, -1));  // addic. r10, r10, -1
+    words.push_back(Bc(kIfNot, 2, -int32_t(words.size() * 4)));
+    words.push_back(kBlr);
+    for (size_t i = 0; i < words.size(); i++) {
+      m.Put(code + uint32_t(i) * 4, words[i]);
+    }
+    m.interp->CommitExecutableRange(code, code + uint32_t(words.size()) * 4);
+    start = kTo;
+    last = longest = 0;
+    m.c->r[3] = kTo;
+    m.c->r[4] = test.overlap ? kTo - 16 : kFrom;
+    m.c->r[9] = test.rounds;
+    m.c->r[10] = test.times;
+    m.c->cr7.cr7_2 = 1;
+    __atomic_store_n(&m.c->preempt_requested, 1, __ATOMIC_RELAXED);
+    const bool ran = m.Run(code);
+    const uint32_t all = test.rounds * test.times;
+    CHECK(ran);
+    CHECK(uint32_t(m.c->r[3]) == kTo + all * 8);
+    longest = std::max(longest, all - last);
+    CHECK(longest <= (pieces && !test.overlap ? 0x8000 / 8 + 5 : 5));
+    code += 0x400;
+  }
+  backend::preempt_yield_handler = saved;
+  __atomic_store_n(&m.c->preempt_requested, 0, __ATOMIC_RELAXED);
 }
 
 TEST_CASE("PIECES_RESERVATIONS", "[interp]") {

@@ -803,6 +803,13 @@ class Memory {
     return guest_tlbs_ && user_virtual_membase_.load(std::memory_order_acquire);
   }
 
+  // The console kernel's page table maps itself here with one entry per 4 KB
+  // page of the address space. Titles read it to build user mode page tables.
+  // xenia has no such table so each read builds the entry for its page. Like
+  // every MMIO range it only handles 32-bit accesses.
+  static constexpr uint32_t kKernelPageTableBase = 0x3FC00000;
+  static constexpr uint32_t kKernelPageTableSize = 0x00400000;
+
   // The kernel address with the same contents as a user mode address.
   uint32_t UserModeKernelAddress(uint32_t user_address) {
     uint32_t physical_address;
@@ -1025,12 +1032,6 @@ class Memory {
       0x20000000 / kUserSmallPageSize;
   static constexpr uint32_t kUserLargePageSize = 0x1000000;
 
-  // The console kernel's page table maps itself here with one entry per 4 KB
-  // page of the address space. Titles read it to build user mode page tables.
-  // xenia has no such table so each read builds the entry for its page. Like
-  // every MMIO range it only handles 32-bit accesses.
-  static constexpr uint32_t kKernelPageTableBase = 0x3FC00000;
-  static constexpr uint32_t kKernelPageTableSize = 0x00400000;
   static constexpr uint32_t kKernelPageTableValid = 0x1;
   // xenia keeps virtual memory outside physical memory. The self-map gives a
   // virtual page a frame this far above its address, which TranslateUserPage
