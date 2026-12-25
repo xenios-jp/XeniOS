@@ -1877,6 +1877,32 @@ TEST_CASE("strip_merge_own_constants_named_only", "[strip_merge]") {
   }
 }
 
+TEST_CASE("strip_merge_own_constants_of_another_scene", "[strip_merge]") {
+  // One that merged, one that never did, and one after the other.
+  for (const auto& [merged, unmerged] :
+       {std::pair(true, false), std::pair(false, true),
+        std::pair(true, true)}) {
+    CAPTURE(merged, unmerged);
+    Game game;
+    Game::Scene scene = game.BasicScene();
+    scene.odd_constant = true;
+    if (merged) {
+      REQUIRE(game.FramesUntilMerged(scene) == kFirstMerged);
+    }
+    if (unmerged) {
+      scene.odd_state_id = 3;
+      game.Frame(scene);
+      REQUIRE(game.FramesUntilMerged(scene, 200) == 0);
+    }
+    // The next scene has it too, but the same in every strip, so any draw may
+    // read it.
+    Game::Scene next = game.BasicScene();
+    next.draws[0].pixel_shader = &game.odd_pixel_shader;
+    CHECK(game.FramesUntilMerged(next, 600));
+    game.RequireCovered(next);
+  }
+}
+
 // What NoteOwnFloatReads goes by.
 TEST_CASE("strip_merge_shader_constant_components", "[strip_merge]") {
   for (const bool indexed : {false, true}) {

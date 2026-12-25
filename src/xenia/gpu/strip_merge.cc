@@ -298,6 +298,10 @@ void StripMerge::BeginSession(uint64_t bin_select) {
       carry_session_order_ = kNoCarry;
     }
     layout_ = Layout();
+    // Nor do their constants count, or those of passes that never merged. The
+    // sessions until the next time note those of the passes there are now.
+    own_float_constants_.clear();
+    unused_swaps_ = 0;
   }
   candidate_ = slot.candidate;
   verified_sessions_ = slot.verified_sessions;
