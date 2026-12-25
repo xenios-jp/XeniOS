@@ -49,6 +49,11 @@ class MetalFrameEffects {
   bool OnCopy(const RegisterFile& regs);
   void OnSwap();
 
+  // Whether the view's textures were made since the last clear. Steps can read
+  // them before the first one writes them.
+  bool NeedsClear() const { return views_[view_index_].needs_clear; }
+  void ClearNewTextures(MTL::CommandBuffer* command_buffer);
+
   // Whether there's anything to do before the next draw step that's due, or at
   // all if there's none, with a compute encoder.
   bool HasKernelsDue() const;
@@ -178,6 +183,7 @@ class MetalFrameEffects {
     Constants constants = {};
     uint32_t last_frame = 0;
     bool has_constants = false;
+    bool needs_clear = false;
   };
   struct Library;
 

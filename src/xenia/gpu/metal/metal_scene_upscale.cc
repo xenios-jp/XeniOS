@@ -814,6 +814,15 @@ void MetalSceneUpscale::RunFrameEffects() {
     frame_effects_.reset();
     return;
   }
+  if (frame_effects_->NeedsClear()) {
+    command_processor_.EndRenderEncoder();
+    MTL::CommandBuffer* const command_buffer =
+        command_processor_.EnsureCommandBuffer();
+    if (!command_buffer) {
+      return;
+    }
+    frame_effects_->ClearNewTextures(command_buffer);
+  }
   for (;;) {
     if (frame_effects_->HasKernelsDue()) {
       // Their targets as the last draw left them, and the depth after them.

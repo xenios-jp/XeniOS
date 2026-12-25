@@ -551,9 +551,9 @@ bool MetalFrameEffects::SetUpView() {
   const auto descriptor =
       NS::TransferPtr(MTL::TextureDescriptor::alloc()->init());
   descriptor->setStorageMode(MTL::StorageModePrivate);
-  descriptor->setUsage(MTL::TextureUsageShaderRead |
-                       MTL::TextureUsageShaderWrite |
-                       MTL::TextureUsagePixelFormatView);
+  descriptor->setUsage(
+      MTL::TextureUsageShaderRead | MTL::TextureUsageShaderWrite |
+      MTL::TextureUsageRenderTarget | MTL::TextureUsagePixelFormatView);
   for (const FrameEffects::Texture& texture : effects_.textures) {
     descriptor->setPixelFormat(GetFormat(texture.format));
     if (descriptor->pixelFormat() == MTL::PixelFormatInvalid) {
@@ -580,7 +580,28 @@ bool MetalFrameEffects::SetUpView() {
     }
     made->setLabel(ToString(texture.name));
   }
+  view.needs_clear = !view.textures.empty();
   return SetUpConstants(view);
+}
+
+void MetalFrameEffects::ClearNewTextures(MTL::CommandBuffer* command_buffer) {
+  View& view = views_[view_index_];
+  view.needs_clear = false;
+  for (const auto& texture : view.textures) {
+    const NS::UInteger faces =
+        texture->textureType() == MTL::TextureTypeCube ? 6 : 1;
+    for (NS::UInteger face = 0; face < faces; ++face) {
+      MTL::RenderPassDescriptor* const pass =
+          MTL::RenderPassDescriptor::renderPassDescriptor();
+      auto* const color = pass->colorAttachments()->object(0);
+      color->setTexture(texture.get());
+      color->setSlice(face);
+      color->setLoadAction(MTL::LoadActionClear);
+      color->setClearColor(MTL::ClearColor(0.0, 0.0, 0.0, 0.0));
+      color->setStoreAction(MTL::StoreActionStore);
+      command_buffer->renderCommandEncoder(pass)->endEncoding();
+    }
+  }
 }
 
 bool MetalFrameEffects::SetUpConstants(View& view) {
