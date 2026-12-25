@@ -638,6 +638,19 @@ class Logger {
     }
   }
 
+  // Waits up to about half a second for the writer to write out every line
+  // logged before the call. Not for the write thread.
+  void WaitUntilWritten() {
+    const dp::sequence_t sequence =
+        claimed_blocks_.load(std::memory_order_relaxed) - 1;
+    for (int i = 0; i < 500; ++i) {
+      if (dp::difference(consumed_.last_published(), sequence) >= 0) {
+        return;
+      }
+      xe::threading::Sleep(std::chrono::milliseconds(1));
+    }
+  }
+
   bool IsWriteThread() const {
     return xe::threading::current_thread_system_id() ==
            write_thread_id_.load(std::memory_order_relaxed);
@@ -672,6 +685,10 @@ class Logger {
 
   std::unique_ptr<xe::threading::Thread> write_thread_;
   std::atomic<uint32_t> write_thread_id_{0};
+  // The writer sleeps, or is about to, and the next line has to wake it.
+  std::atomic<bool> writer_waiting_{false};
+  // How many blocks lines have claimed: the end of the last line's sequences.
+  std::atomic<dp::sequence_t> claimed_blocks_{0};
 
   void Write(const char* buf, size_t size) {
     for (const auto& sink : sinks_) {
@@ -679,12 +696,36 @@ class Logger {
     }
   }
 
+  // For the write thread. Sleeps until |sequence| is published, instead of
+  // polling for it. |last_known| is the last sequence known to be published.
+  void WaitUntilPublished(dp::sequence_t sequence, dp::sequence_t last_known) {
+    auto published = [&]() {
+      return dp::difference(claim_strategy_.last_published_after(last_known),
+                            sequence) >= 0;
+    };
+    if (published()) {
+      return;
+    }
+    // Lines come in bursts. Without this wait nearly every one of a burst would
+    // find the writer asleep and pay for waking it.
+    xe::threading::Sleep(std::chrono::milliseconds(10));
+    while (true) {
+      writer_waiting_.store(true, std::memory_order_relaxed);
+      // With the fence in AppendLine: either the writer sees the new line here,
+      // or the thread that logged it sees writer_waiting_.
+      std::atomic_thread_fence(std::memory_order_seq_cst);
+      if (published()) {
+        break;
+      }
+      writer_waiting_.wait(true, std::memory_order_relaxed);
+    }
+    writer_waiting_.store(false, std::memory_order_relaxed);
+  }
+
   void WriteThread() {
     write_thread_id_.store(xe::threading::current_thread_system_id(),
                            std::memory_order_relaxed);
     RingBuffer rb(buffer_, kBufferSize);
-
-    size_t idle_loops = 0;
 
     dp::sequence_t next_sequence = 0;
     dp::sequence_t last_sequence = -1;
@@ -695,7 +736,7 @@ class Logger {
       // many blocks needed for at least one log line.
       auto next_range = dp::sequence_range(next_sequence, desired_count);
 
-      claim_strategy_.wait_until_published(next_range.last(), last_sequence);
+      WaitUntilPublished(next_range.last(), last_sequence);
 
       size_t read_count = 0;
       auto available_range = next_range;
@@ -780,15 +821,6 @@ class Logger {
         if (cvars::flush_log) {
           FlushAllSinks();
         }
-
-        idle_loops = 0;
-      } else {
-        if (idle_loops >= 1000) {
-          // Introduce a waiting period.
-          xe::threading::Sleep(std::chrono::milliseconds(50));
-        } else {
-          idle_loops++;
-        }
       }
     }
   }
@@ -801,6 +833,7 @@ class Logger {
 
     size_t count = BlockCount(sizeof(LogLine) + buffer_length);
 
+    claimed_blocks_.fetch_add(count, std::memory_order_relaxed);
     auto range = claim_strategy_.claim(count);
     assert_true(range.size() == count);
 
@@ -821,6 +854,12 @@ class Logger {
     }
 
     claim_strategy_.publish(range);
+    // Pairs with the fence in WaitUntilPublished.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (writer_waiting_.load(std::memory_order_relaxed) &&
+        writer_waiting_.exchange(false, std::memory_order_relaxed)) {
+      writer_waiting_.notify_one();
+    }
   }
 };
 
@@ -908,8 +947,9 @@ void FlushLog() {
   if (!logger_) {
     return;
   }
-  // Give the write thread a moment to process pending logs
-  xe::threading::Sleep(std::chrono::milliseconds(10));
+  if (!logger_->IsWriteThread()) {
+    logger_->WaitUntilWritten();
+  }
   // Force flush all sinks
   logger_->FlushAllSinks();
 }
@@ -995,7 +1035,7 @@ bool SkipSimpleMessageBox(SimpleMessageBoxType type,
 
 void ExitUnattended(int exit_code, const std::string_view reason) {
   XELOGI("Unattended: {}, exiting with code {}", reason, exit_code);
-  // Waits for the writer to drain the queue, which FlushLog doesn't.
+  // Waits for the writer to drain the queue, however long that takes.
   if (logger_ && !IsLogWriterThread()) {
     ShutdownLogging();
   } else {
