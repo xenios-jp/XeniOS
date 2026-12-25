@@ -4504,9 +4504,9 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   UIContentUnavailableConfiguration* empty = [UIContentUnavailableConfiguration emptyConfiguration];
   empty.image = [UIImage systemImageNamed:@"gamecontroller"];
   empty.text = NSLocalizedString(@"No Games", @"launcher overlay view: empty library title");
-  // A Mac adds games only by linking the folder they are in.
+  // A Mac plays games where they are.
   empty.secondaryText =
-      xe_host_is_mac() ? NSLocalizedString(@"Add a folder of games to play them where they are.",
+      xe_host_is_mac() ? NSLocalizedString(@"Add games to play them where they are.",
                                            @"launcher overlay view: empty library message (Mac)")
                        : NSLocalizedString(@"Add games with Files or Finder.",
                                            @"launcher overlay view: empty library message");
@@ -4517,7 +4517,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                                          : [UIButtonConfiguration filledButtonConfiguration];
   importCfg.title =
       xe_host_is_mac()
-          ? NSLocalizedString(@"Add Game Folder…", @"launcher overlay view: button title (Mac)")
+          ? NSLocalizedString(@"Add Games…", @"launcher overlay view: button title (Mac)")
           : NSLocalizedString(@"Import Games", @"launcher overlay view: button title");
   if (!xe_host_is_mac()) {
     importCfg.baseBackgroundColor = [XeniaTheme textPrimary];

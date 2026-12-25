@@ -496,9 +496,6 @@
 /* Profile page: row */
 "Add a Device…" = "Add a Device…";
 
-/* launcher overlay view: empty library message (Mac) */
-"Add a folder of games to play them where they are." = "Add a folder of games to play them where they are.";
-
 /* Online panel: empty state hint */
 "Add a friend with their code." = "Add a friend with their code.";
 
@@ -511,6 +508,9 @@
 
 /* VoiceOver label of the add control button */
 "Add control" = "Add control";
+
+/* document import coordinator: title (Mac) */
+"Add Folder" = "Add Folder";
 
 /* Gamer card button
    Online panel: add-friend page
@@ -529,22 +529,24 @@
 /* game page: under Updates & Add-ons */
 "Add from Files…" = "Add from Files…";
 
-/* Action sheet button: links a folder of games (Mac)
-   Add menu: links a folder of games (Mac)
-   document import coordinator: title (Mac)
-   launcher overlay view: button title (Mac)
-   Main menu: links a folder of games (Mac)
-   settings hub view controller: title (Mac) */
-"Add Game Folder…" = "Add Game Folder…";
-
 /* launcher overlay view: user-visible text */
 "Add Games" = "Add Games";
+
+/* launcher overlay view: empty library message (Mac) */
+"Add games to play them where they are." = "Add games to play them where they are.";
 
 /* dashboard disc tray: empty library text */
 "Add games to the library to put them in the drive." = "Add games to the library to put them in the drive.";
 
 /* launcher overlay view: empty library message */
 "Add games with Files or Finder." = "Add games with Files or Finder.";
+
+/* Action sheet button: adds games and folders of games (Mac)
+   Add menu: adds games and folders of games (Mac)
+   launcher overlay view: button title (Mac)
+   Main menu: adds games and folders of games (Mac)
+   settings hub view controller: title (Mac) */
+"Add Games…" = "Add Games…";
 
 /* game page: under Patches (Mac); %@ is a folder path */
 "Add its .patch.toml files to %@." = "Add its .patch.toml files to %@.";
@@ -1097,6 +1099,9 @@
 
 /* JIT sheet: replaces the imported pairing file */
 "Choose Another Pairing File" = "Choose Another Pairing File";
+
+/* document import coordinator: message (Mac) */
+"Choose games, or the folders they are in. They stay where they are." = "Choose games, or the folders they are in. They stay where they are.";
 
 /* JIT sheet: step 2 */
 "Choose XeniOS and tap Enable JIT." = "Choose XeniOS and tap Enable JIT.";
@@ -2569,7 +2574,7 @@
 "Games · Play games from Files, USB drives or network shares without copying them." = "Games · Play games from Files, USB drives or network shares without copying them.";
 
 /* settings hub view controller: title (Mac) */
-"Games · Play the games in a folder, drive or network share where they are." = "Games · Play the games in a folder, drive or network share where they are.";
+"Games · Play games from this Mac, a drive or a network share where they are." = "Games · Play games from this Mac, a drive or a network share where they are.";
 
 /* settings hub view controller: title (Mac) */
 "Games · The folders XeniOS plays games from." = "Games · The folders XeniOS plays games from.";
@@ -3314,14 +3319,14 @@
 /* This device's kind */
 "Mac" = "Mac";
 
+/* compat report cells: label text (Mac) */
+"macOS Version" = "macOS Version";
+
 /* Profile page: alert title */
 "Make a New Recovery Code?" = "Make a New Recovery Code?";
 
 /* system link view controller: button row */
 "Make a Private Room" = "Make a Private Room";
-/* compat report cells: label text (Mac) */
-"macOS Version" = "macOS Version";
-
 
 /* Profile page: alert button */
 "Make Code" = "Make Code";
@@ -4243,6 +4248,9 @@
 /* settings hub view controller: title */
 "Play games from Files, USB drives or network shares without copying them." = "Play games from Files, USB drives or network shares without copying them.";
 
+/* settings hub view controller: title (Mac) */
+"Play games from this Mac, a drive or a network share where they are." = "Play games from this Mac, a drive or a network share where they are.";
+
 /* system link status view controller: button row */
 "Play in the Public Lobby" = "Play in the Public Lobby";
 
@@ -4251,9 +4259,6 @@
 
 /* Launch screen button: start the game while shaders keep being prepared */
 "Play Now" = "Play Now";
-
-/* settings hub view controller: title (Mac) */
-"Play the games in a folder, drive or network share where they are." = "Play the games in a folder, drive or network share where they are.";
 
 /* Online panel section */
 "Play together" = "Play together";
@@ -4313,8 +4318,8 @@
 /* Add menu: subtitle of Link Folder */
 "Plays large games in place, without copying." = "Plays large games in place, without copying.";
 
-/* Add menu: subtitle of Add Game Folder (Mac) */
-"Plays the games in it where they are, without copying." = "Plays the games in it where they are, without copying.";
+/* Add menu: subtitle of Add Games (Mac) */
+"Plays them where they are, without copying." = "Plays them where they are, without copying.";
 
 /* compat report view controller: message */
 "Please add a short note about your experience." = "Please add a short note about your experience.";
@@ -5686,6 +5691,9 @@
 /* Library: a dropped folder couldn't be opened */
 "The folder couldn’t be added." = "The folder couldn’t be added.";
 
+/* external folders view controller: footer (Mac) */
+"The folders of the games you add show here." = "The folders of the games you add show here.";
+
 /* settings hub view controller: title (Mac) */
 "The folders XeniOS plays games from." = "The folders XeniOS plays games from.";
 
@@ -6815,6 +6823,9 @@
 
 /* Library: a dropped folder couldn't be opened; %@ is its name */
 "“%@” couldn’t be added." = "“%@” couldn’t be added.";
+
+/* document import coordinator: label text */
+"“%@” isn’t a game." = "“%@” isn’t a game.";
 
 /* A menu's current choice shown as an alert button; %@ is the choice */
 "✓ %@" = "✓ %@";

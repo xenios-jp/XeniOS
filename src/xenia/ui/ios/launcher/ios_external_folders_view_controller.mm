@@ -259,10 +259,11 @@ NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
   return 1;
 }
 
-// The linked folders, then a last row that links another.
+// The linked folders, then a last row that links another. Not on a Mac, where Add Games takes
+// folders too.
 - (NSInteger)tableView:(__unused UITableView*)tableView
     numberOfRowsInSection:(__unused NSInteger)section {
-  return static_cast<NSInteger>(folders_.size()) + 1;
+  return static_cast<NSInteger>(folders_.size()) + (xe_host_is_mac() ? 0 : 1);
 }
 
 - (BOOL)isAddRow:(NSIndexPath*)indexPath {
@@ -271,6 +272,10 @@ NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
 
 - (NSString*)tableView:(__unused UITableView*)tableView
     titleForFooterInSection:(__unused NSInteger)section {
+  if (xe_host_is_mac() && folders_.empty()) {
+    return NSLocalizedString(@"The folders of the games you add show here.",
+                             @"external folders view controller: footer (Mac)");
+  }
   if (xe_host_is_mac()) {
     return NSLocalizedString(
         @"Games in these folders show in your library without being copied. Control-click a "

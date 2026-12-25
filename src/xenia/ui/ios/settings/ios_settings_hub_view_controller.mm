@@ -2271,11 +2271,11 @@ titleForFooterInSection:(NSInteger)section {
     [XeniaSettingsHubItem
         itemWithKind:XeniaSettingsHubCategoryKindLibrary
                title:xe_host_is_mac()
-                         ? NSLocalizedString(@"Add Game Folder…",
+                         ? NSLocalizedString(@"Add Games…",
                                              @"settings hub view controller: title (Mac)")
                          : NSLocalizedString(@"Import Game", @"settings hub view controller: title")
             subtitle:xe_host_is_mac()
-                         ? NSLocalizedString(@"Games · Play the games in a folder, drive or "
+                         ? NSLocalizedString(@"Games · Play games from this Mac, a drive or a "
                                              @"network share where they are.",
                                              @"settings hub view controller: title (Mac)")
                          : NSLocalizedString(@"Games · Copy a game or add-on from Files.",
@@ -2966,14 +2966,15 @@ static NSInteger XeniaSettingsInitialKind(XeniaSettingsInitialSection section) {
         [XeniaSettingsActionListItem
             itemWithAction:XeniaSettingsHubActionImportGame
                      title:xe_host_is_mac()
-                               ? NSLocalizedString(@"Add Game Folder…",
+                               ? NSLocalizedString(@"Add Games…",
                                                    @"settings hub view controller: title (Mac)")
                                : NSLocalizedString(@"Import Game",
                                                    @"settings hub view controller: title")
                   subtitle:xe_host_is_mac()
-                               ? NSLocalizedString(@"Play the games in a folder, drive or network "
-                                                   @"share where they are.",
-                                                   @"settings hub view controller: title (Mac)")
+                               ? NSLocalizedString(
+                                     @"Play games from this Mac, a drive or a network "
+                                     @"share where they are.",
+                                     @"settings hub view controller: title (Mac)")
                                : NSLocalizedString(@"Copy a game or add-on from Files.",
                                                    @"settings hub view controller: title")
                 symbolName:xe_host_is_mac() ? @"folder.badge.plus" : @"plus"

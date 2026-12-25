@@ -11,6 +11,7 @@
 
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+#include <objc/message.h>
 #include <cstdint>
 
 #include "xenia/base/logging.h"
@@ -48,6 +49,7 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
   id<XeniaIOSDocumentImportCoordinatorHost> _host;
   IOSDocumentImportMode _mode;
   BOOL _importInProgress;
+  BOOL _macGamesPanelOpen;
 }
 
 - (instancetype)initWithHost:(id<XeniaIOSDocumentImportCoordinatorHost>)host {
@@ -153,15 +155,17 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
   }
   XELOGI("iOS library action: presenting external folder picker");
 
-  // A Mac's only Add item: it takes saves too (packages, zips), any number at once.
+  if (xe_host_is_mac()) {
+    [self presentMacGamesPanel];
+    return;
+  }
   UIDocumentPickerViewController* picker =
-      XENewImportPicker([_host documentImportCoordinatorPresenter],
-                        xe_host_is_mac() ? @[ UTTypeFolder, UTTypeData ] : @[ UTTypeFolder ]);
+      XENewImportPicker([_host documentImportCoordinatorPresenter], @[ UTTypeFolder ]);
   if (!picker) {
     return;
   }
   picker.delegate = self;
-  picker.allowsMultipleSelection = xe_host_is_mac();
+  picker.allowsMultipleSelection = NO;
   picker.shouldShowFileExtensions = YES;
   [self presentDocumentPicker:picker
                          mode:IOSDocumentImportMode::kExternalLibraryFolder
@@ -169,7 +173,94 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
   [picker release];
 }
 
-// One document picker at a time: a second one (Add Game Folder… again while the first is open
+// A Mac's only Add item: games, folders of games and saves, any number at once. AppKit's own panel,
+// as the document picker takes either files or folders there.
+- (void)presentMacGamesPanel {
+  if (_macGamesPanelOpen) {
+    return;
+  }
+  id panel = [NSClassFromString(@"NSOpenPanel") performSelector:@selector(openPanel)];
+  if (!panel) {
+    XELOGE("iOS library action: no open panel");
+    return;
+  }
+  for (NSString* key in
+       @[ @"canChooseFiles", @"canChooseDirectories", @"allowsMultipleSelection" ]) {
+    [panel setValue:@YES forKey:key];
+  }
+  [panel setValue:NSLocalizedString(
+                      @"Choose games, or the folders they are in. They stay where they are.",
+                      @"document import coordinator: message (Mac)")
+           forKey:@"message"];
+  [panel setValue:NSLocalizedString(@"Add", @"document import coordinator: button (Mac)")
+           forKey:@"prompt"];
+  // The panel opens where it was last, and hangs if that is on a server that is gone.
+  NSData* last_folder =
+      [[NSUserDefaults standardUserDefaults] dataForKey:@"NSOSPLastRootDirectory"];
+  NSString* last_path = last_folder ? [NSURL resourceValuesForKeys:@[ NSURLPathKey ]
+                                                  fromBookmarkData:last_folder][NSURLPathKey] : nil;
+  if (last_path && xe::ui::IsIOSNetworkSharePath([last_path UTF8String])) {
+    [panel setValue:[NSURL fileURLWithPath:NSHomeDirectory() isDirectory:YES]
+             forKey:@"directoryURL"];
+  }
+  _macGamesPanelOpen = YES;
+  [self retain];
+  [panel retain];
+  void (^finished)(NSInteger) = ^(NSInteger response) {
+    _macGamesPanelOpen = NO;
+    if (response == 1) {  // NSModalResponseOK
+      [self addGamesAtURLs:[panel valueForKey:@"URLs"]];
+    }
+    [panel release];
+    [self release];
+  };
+  reinterpret_cast<void (*)(id, SEL, void (^)(NSInteger))>(objc_msgSend)(
+      panel, NSSelectorFromString(@"beginWithCompletionHandler:"), finished);
+}
+
+// Saves go to their games; a folder is linked, and a game's folder for the game.
+- (void)addGamesAtURLs:(NSArray<NSURL*>*)urls {
+  [self importSavesFromURLs:urls
+                     others:^(NSArray<NSURL*>* rest) {
+                       // A server can take minutes to answer.
+                       dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                         [self linkFoldersOfGames:rest];
+                       });
+                     }];
+}
+
+- (void)linkFoldersOfGames:(NSArray<NSURL*>*)urls {
+  NSMutableOrderedSet<NSURL*>* folders = [NSMutableOrderedSet orderedSet];
+  NSMutableArray<NSURL*>* others = [NSMutableArray array];
+  for (NSURL* url in urls) {
+    const std::filesystem::path path([url.path UTF8String]);
+    IOSSelectedContentPackage package;
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) {
+      [folders addObject:url];
+    } else if (xe::ui::IsISOPath(path) || xe::ui::IsZarPath(path) ||
+               xe::ui::IsDefaultXexPath(path) ||
+               xe_read_selected_content_package(path, &package, nullptr)) {
+      [folders addObject:url.URLByDeletingLastPathComponent];
+    } else {
+      [others addObject:url];
+    }
+  }
+  dispatch_async(dispatch_get_main_queue(), ^{
+    for (NSURL* url in others) {
+      [_host documentImportCoordinatorSetStatusText:
+                 [NSString
+                     stringWithFormat:NSLocalizedString(@"\u201c%@\u201d isn\u2019t a game.",
+                                                        @"document import coordinator: label text"),
+                                      url.lastPathComponent]];
+    }
+    for (NSURL* folder in folders) {
+      [self linkExternalLibraryAtURL:folder];
+    }
+  });
+}
+
+// One document picker at a time: a second one (Link Folder again while the first is open
 // or closing) is not stacked on the first, and the mode changes only with the picker that is
 // shown. A presenter that is mid-transition is tried again shortly.
 - (void)presentDocumentPicker:(UIDocumentPickerViewController*)picker
@@ -537,7 +628,7 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
       [url stopAccessingSecurityScopedResource];
     }
   };
-  // A Mac adds games only by linking their folder.
+  // A Mac plays games where they are.
   if (!xe_host_is_mac()) {
     [sheet addAction:[UIAlertAction
                          actionWithTitle:NSLocalizedString(@"Import",
@@ -555,15 +646,19 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
         addAction:[UIAlertAction
                       actionWithTitle:xe_host_is_mac()
                                           ? NSLocalizedString(
-                                                @"Add Game Folder…",
+                                                @"Add Folder",
                                                 @"document import coordinator: title (Mac)")
                                           : NSLocalizedString(@"Link Folder...",
                                                               @"document import coordinator: title")
                                 style:UIAlertActionStyleDefault
                               handler:^(__unused UIAlertAction* action) {
                                 finish();
+                                if (xe_host_is_mac()) {
+                                  [self addGamesAtURLs:@[ url ]];
+                                } else {
+                                  [self presentExternalLibraryFolderPicker];
+                                }
                                 [url release];
-                                [self presentExternalLibraryFolderPicker];
                               }]];
   }
   [sheet addAction:[UIAlertAction
@@ -701,7 +796,7 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
 }
 
 // Saves among |urls| go to their games, for one profile; |others| gets the rest. Beside saves,
-// files are skipped (games come one at a time) and folders go on (a Mac links them).
+// files are skipped except on a Mac (games come one at a time) and folders go on.
 - (void)importSavesFromURLs:(NSArray<NSURL*>*)urls others:(void (^)(NSArray<NSURL*>*))others {
   for (NSURL* url in urls) {
     [url startAccessingSecurityScopedResource];
@@ -712,9 +807,10 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
     NSMutableArray<NSURL*>* files = [NSMutableArray array];
     for (NSURL* url in urls) {
       const std::filesystem::path path(url.path.UTF8String);
-      [(xe_has_saves(path)                    ? saves
-        : std::filesystem::is_directory(path) ? rest
-                                              : files) addObject:url];
+      std::error_code ec;
+      [(xe_has_saves(path)                                            ? saves
+        : xe_host_is_mac() || std::filesystem::is_directory(path, ec) ? rest
+                                                                      : files) addObject:url];
     }
     dispatch_async(dispatch_get_main_queue(), ^{
       [self chooseSaveProfile:saves.count ? nil : @""

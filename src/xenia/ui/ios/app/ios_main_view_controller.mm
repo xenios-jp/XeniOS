@@ -677,7 +677,7 @@ static bool XeCanInterpret() {
   // A Mac's Library window: the title, search and buttons in the toolbar.
   [self.launcherOverlayView installMacToolbarInNavigationItem:self.navigationItem];
   if (xe_host_is_mac()) {
-    // Game folders dragged in from Finder are linked where they are, as Add Game Folder… does.
+    // Game folders dragged in from Finder are linked where they are, as Add Games… does.
     [self.view addInteraction:[[[UIDropInteraction alloc] initWithDelegate:self] autorelease]];
     // Over a running game the pointer hides after two still seconds, as in a video player.
     [self.view addGestureRecognizer:[[[UIHoverGestureRecognizer alloc]
@@ -2036,7 +2036,7 @@ static bool XeJITUsable() {
     [unsafe_self openProfileTapped:nil];
   };
   self.launcherOverlayView.importHandler = ^{
-    // A Mac's empty library offers Add Game Folder…, the one way games are added there.
+    // A Mac's empty library offers Add Games…, the one way games are added there.
     if (xe_host_is_mac()) {
       [unsafe_self.documentImportCoordinator presentExternalLibraryFolderPicker];
       return;
@@ -2176,8 +2176,7 @@ static bool XeJITUsable() {
 
 #pragma mark - Drop from Finder
 
-// A Mac adds games by linking their folder: a dropped folder is linked. Saves (packages, zips,
-// content folders) are added to their games; any other file is refused.
+// What is dropped is added as from Add Games… (see addGamesAtURLs).
 - (BOOL)dropInteraction:(UIDropInteraction*)__unused interaction
        canHandleSession:(id<UIDropSession>)session {
   return !self.gameRunning && !self.presentedViewController &&
@@ -2214,34 +2213,19 @@ static bool XeJITUsable() {
                                          } else {
                                            XELOGW("iOS: a dropped item couldn't be opened: {}",
                                                   error.localizedDescription.UTF8String ?: "");
-                                           [unsafe_self linkDroppedFolderAtURL:nil name:name];
+                                           [unsafe_self showCouldNotAdd:name];
                                          }
                                          dispatch_group_leave(group);
                                        });
                                      }];
   }
   dispatch_group_notify(group, dispatch_get_main_queue(), ^{
-    [unsafe_self.documentImportCoordinator
-        importSavesFromURLs:urls
-                     others:^(NSArray<NSURL*>* rest) {
-                       for (NSURL* url in rest) {
-                         [unsafe_self linkDroppedFolderAtURL:std::filesystem::is_directory(
-                                                                 url.path.UTF8String)
-                                                                 ? url
-                                                                 : nil
-                                                        name:url.lastPathComponent];
-                       }
-                     }];
+    [unsafe_self.documentImportCoordinator addGamesAtURLs:urls];
   });
   dispatch_release(group);
 }
 
-// |url| is nil when the dropped folder couldn't be opened.
-- (void)linkDroppedFolderAtURL:(NSURL*)url name:(NSString*)name {
-  if (url) {
-    [self.documentImportCoordinator linkExternalLibraryAtURL:url];
-    return;
-  }
+- (void)showCouldNotAdd:(NSString*)name {
   [self showStatusToastForMessage:
             name.length
                 ? [NSString stringWithFormat:NSLocalizedString(
@@ -3460,7 +3444,7 @@ static bool XeJITUsable() {
       break;
     case XeniaSettingsHubActionImportGame:
       // Straight to Files: External Folders is the next row on the same page. A Mac adds games
-      // by linking their folder (Add Game Folder…).
+      // where they are (Add Games…).
       if (xe_host_is_mac()) {
         [self.documentImportCoordinator presentExternalLibraryFolderPicker];
       } else {
@@ -7598,11 +7582,10 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
               }];
   import_copy.subtitle =
       NSLocalizedString(@"Copies the game into XeniOS.", @"Add menu: subtitle of Import Copy");
-  // A Mac adds games only by linking the folder they are in, where they are.
   UIAction* link_folder = [UIAction
       actionWithTitle:xe_host_is_mac()
-                          ? NSLocalizedString(@"Add Game Folder…",
-                                              @"Add menu: links a folder of games (Mac)")
+                          ? NSLocalizedString(@"Add Games…",
+                                              @"Add menu: adds games and folders of games (Mac)")
                           : NSLocalizedString(@"Link Folder", @"Add menu: links a folder in place")
                 image:[UIImage systemImageNamed:@"folder.badge.plus"]
            identifier:nil
@@ -7610,12 +7593,11 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
                 XELOGI("iOS library action: Link External Folder selected");
                 [unsafe_self.documentImportCoordinator presentExternalLibraryFolderPicker];
               }];
-  link_folder.subtitle =
-      xe_host_is_mac()
-          ? NSLocalizedString(@"Plays the games in it where they are, without copying.",
-                              @"Add menu: subtitle of Add Game Folder (Mac)")
-          : NSLocalizedString(@"Plays large games in place, without copying.",
-                              @"Add menu: subtitle of Link Folder");
+  link_folder.subtitle = xe_host_is_mac()
+                             ? NSLocalizedString(@"Plays them where they are, without copying.",
+                                                 @"Add menu: subtitle of Add Games (Mac)")
+                             : NSLocalizedString(@"Plays large games in place, without copying.",
+                                                 @"Add menu: subtitle of Link Folder");
   UIAction* manage_folders =
       [UIAction actionWithTitle:xe_host_is_mac()
                                     ? NSLocalizedString(@"Manage Folders…",
@@ -7678,7 +7660,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
                 preferredStyle:XEActionSheetStyle()];
 
   __unsafe_unretained XeniaViewController* unsafe_self = self;
-  // A Mac adds games only by linking their folder.
+  // A Mac plays games where they are.
   if (!xe_host_is_mac()) {
     [alert addAction:[UIAlertAction
                          actionWithTitle:NSLocalizedString(
@@ -7693,9 +7675,9 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   [alert
       addAction:[UIAlertAction actionWithTitle:xe_host_is_mac()
                                                    ? NSLocalizedString(
-                                                         @"Add Game Folder…",
-                                                         @"Action sheet button: links a folder of "
-                                                         @"games (Mac)")
+                                                         @"Add Games…",
+                                                         @"Action sheet button: adds games and "
+                                                         @"folders of games (Mac)")
                                                    : NSLocalizedString(
                                                          @"Link Folder",
                                                          @"Action sheet button: links a folder in "

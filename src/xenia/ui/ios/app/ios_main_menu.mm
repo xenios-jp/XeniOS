@@ -100,7 +100,7 @@ void XeniaBuildMainMenu(id<UIMenuBuilder> builder) {
   }
 
   // Import Copy takes Open's ⌘O: games are added to the library, not opened as documents. A Mac
-  // adds games by linking their folder, so there ⌘O links one.
+  // plays games where they are, so there ⌘O adds them without copying.
   for (UIMenuIdentifier identifier in @[ UIMenuOpen, UIMenuOpenRecent ]) {
     [builder removeMenuForIdentifier:identifier];
   }
@@ -108,7 +108,7 @@ void XeniaBuildMainMenu(id<UIMenuBuilder> builder) {
       xe_host_is_mac()
           ? @[
               XeniaMenuKeyCommand(
-                  NSLocalizedString(@"Add Game Folder…", @"Main menu: links a folder of games (Mac)"),
+                  NSLocalizedString(@"Add Games…", @"Main menu: adds games and folders of games (Mac)"),
                   @selector(linkFolderCommand:), @"o", UIKeyModifierCommand),
               XeniaMenuCommand(
                   NSLocalizedString(@"Manage Folders…", @"Main menu: the linked folders"),
