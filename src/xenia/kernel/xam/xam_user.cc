@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
@@ -265,6 +266,9 @@ uint32_t XamUserReadProfileSettingsEx(
     return X_ERROR_INSUFFICIENT_BUFFER;
   }
 
+  // Copied, since a title can reuse the lists once an overlapped call returns.
+  const std::vector<uint32_t> ids(setting_ids, setting_ids + setting_count);
+  const uint64_t xuid = xuids && xuid_count ? uint64_t(xuids[0]) : 0;
   auto run = [=](uint32_t& extended_error, uint32_t& length) {
     extended_error = 0;
     length = 0;
@@ -284,12 +288,11 @@ uint32_t XamUserReadProfileSettingsEx(
     }
 
     if (xuids) {
-      uint64_t user_xuid = static_cast<uint64_t>(xuids[0]);
-      if (!kernel_state()->xam_state()->IsUserSignedIn(user_xuid)) {
+      if (!kernel_state()->xam_state()->IsUserSignedIn(xuid)) {
         extended_error = X_E_NO_SUCH_USER;
         return X_ERROR_FUNCTION_FAILED;
       }
-      user_profile = kernel_state()->xam_state()->GetUserProfile(user_xuid);
+      user_profile = kernel_state()->xam_state()->GetUserProfile(xuid);
     }
 
     if (!user_profile) {
@@ -311,7 +314,7 @@ uint32_t XamUserReadProfileSettingsEx(
     std::fill_n(out_setting, setting_count, X_USER_PROFILE_SETTING{});
 
     for (uint32_t n = 0; n < setting_count; ++n) {
-      const uint32_t setting_id = setting_ids[n];
+      const uint32_t setting_id = ids[n];
       if (!UserSetting::is_setting_valid(setting_id)) {
         if (setting_id != 0) {
           XELOGE(
@@ -382,6 +385,13 @@ dword_result_t XamUserWriteProfileSettings_entry(
     return X_ERROR_INVALID_PARAMETER;
   }
 
+  // Copied, since a title can reuse the request once an overlapped call
+  // returns. 584111F7 fills the same one for each player in turn.
+  std::vector<UserSetting> values;
+  for (uint32_t n = 0; n < setting_count; ++n) {
+    values.emplace_back(&settings[n]);
+  }
+
   auto run = [=](uint32_t& extended_error, uint32_t& length) {
     bool was_avatar_setting_changed = false;
     const uint8_t user_index_bit = (1 << user_index) & 0xF;
@@ -396,8 +406,7 @@ dword_result_t XamUserWriteProfileSettings_entry(
       return X_ERROR_NO_SUCH_USER;
     }
 
-    for (uint32_t n = 0; n < setting_count; ++n) {
-      const UserSetting setting = UserSetting(&settings[n]);
+    for (const UserSetting& setting : values) {
       if (setting.get_setting_id() ==
           static_cast<uint32_t>(
               UserSettingId::XPROFILE_GAMERCARD_AVATAR_INFO_1)) {
