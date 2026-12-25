@@ -1251,6 +1251,14 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     draw_key.is_depth = 1;
     draw_key.resource_format = resource_formats[0];
     draw_key.scale_native = uint32_t(scale_native);
+    // The estimate leaves out draws in a window smaller than Direct3D 9's open
+    // one, and merging strips has to know what a clear of theirs covers.
+    if (strip_merge_active_ && !strip_merge_carries_.empty() &&
+        !draw_extent_estimator_.last_vertex_positions().valid &&
+        strip_merge_->current_packet_own() &&
+        regs.Get<reg::VGT_DRAW_INITIATOR>().num_indices == 3) {
+      draw_extent_estimator_.EstimateVertexMaxY(vertex_shader, false);
+    }
     DepthClearRetarget retarget;
     const bool retargeted =
         std::find(depth_clear_retarget_stay_.cbegin(),
@@ -1720,7 +1728,13 @@ bool RenderTargetCache::GetDepthClearRetarget(
     }
     owner_key.msaa_samples =
         std::prev(first_it)->second.render_target.msaa_samples;
-    // In the merged first strip, the strip surface's depth is every strip's.
+    // In the merged first strip, the strip surface's depth is every strip's,
+    // whoever has the tiles before the strips' first draw to it.
+    if (strip_merge_ && strip_merge_active_ &&
+        strip_merge_->IsBanded(owner_key.pitch_tiles_at_32bpp,
+                               strip_merge_->layout().msaa_samples)) {
+      owner_key.msaa_samples = strip_merge_->layout().msaa_samples;
+    }
     if (strip_merge_ && strip_merge_active_ &&
         strip_merge_->IsBanded(owner_key.pitch_tiles_at_32bpp,
                                owner_key.msaa_samples)) {
@@ -1809,21 +1823,35 @@ bool RenderTargetCache::GetDepthClearRetarget(
     }
     return owned_until >= take_end;
   };
-  bool take_from_alias = false;
+  bool owned = true;
   if (!column_first && column_end == pitch_tiles) {
-    if (!is_owned(take_start, take_end)) {
-      if (!is_alias_owned()) {
-        return false;
-      }
-      take_from_alias = true;
-    }
+    owned = is_owned(take_start, take_end);
   } else {
-    for (uint32_t row = row_first; row < row_end; ++row) {
+    for (uint32_t row = row_first; owned && row < row_end; ++row) {
       const uint32_t row_tiles = draw_key.base_tiles + row * pitch_tiles;
-      if (!is_owned(row_tiles + column_first, row_tiles + column_end)) {
-        return false;
-      }
+      owned = is_owned(row_tiles + column_first, row_tiles + column_end);
     }
+  }
+  if (!owned && owner_key.strip_merged) {
+    // The clear is the first the strips do with the tiles. Through the 4x view,
+    // only the first strip's band would get right what the clear leaves of
+    // them: other rows, other columns or the stencil. Nothing is left if it
+    // writes all of every tile of the view, which then takes them without a
+    // copy.
+    const bool writes_all =
+        write_depth && write_stencil &&
+        (stencil_ref_mask.stencilwritemask & 0xFF) == 0xFF && left == 0.0f &&
+        uint32_t(right) * 2 == pitch_tiles * xenos::kEdramTileWidthSamples &&
+        top == 0.0f &&
+        !((uint32_t(bottom) * 2) % xenos::kEdramTileHeightSamples) &&
+        row_end * pitch_tiles == length_tiles;
+    if (writes_all ||
+        !CanTakeStripMergeTiles(owner_key, take_start, take_end) ||
+        !GetOrCreateRenderTarget(owner_key, false)) {
+      return false;
+    }
+  } else if (!owned && !is_alias_owned()) {
+    return false;
   }
   auto owner_it = render_targets_.find(owner_key);
   if (owner_it == render_targets_.end() || !owner_it->second) {
@@ -1852,9 +1880,8 @@ bool RenderTargetCache::GetDepthClearRetarget(
   retarget_out.write_stencil = write_stencil;
   retarget_out.stencil_value = stencil_value & 0xFF;
   retarget_out.stencil_write_mask = stencil_ref_mask.stencilwritemask & 0xFF;
-  retarget_out.take_start_tiles =
-      take_from_alias ? take_start - draw_key.base_tiles : 0;
-  retarget_out.take_length_tiles = take_from_alias ? take_end - take_start : 0;
+  retarget_out.take_start_tiles = owned ? 0 : take_start - draw_key.base_tiles;
+  retarget_out.take_length_tiles = owned ? 0 : take_end - take_start;
   retarget_out.guest_depth =
       !write_depth || z == 0.0f
           ? 0

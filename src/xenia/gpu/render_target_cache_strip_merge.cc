@@ -441,6 +441,42 @@ void RenderTargetCache::NoteStripMergePlacedDraw() {
   }
 }
 
+bool RenderTargetCache::CanTakeStripMergeTiles(RenderTargetKey key,
+                                               uint32_t start_tiles,
+                                               uint32_t end_tiles) const {
+  if (!strip_merge_active_ || GetStripMergeSessionKey(key) != key) {
+    return false;
+  }
+  RenderTargetKey carry_key = key;
+  carry_key.strip_merge_alt ^= 1;
+  auto carry_it = render_targets_.find(carry_key);
+  auto is_carried = [&](uint32_t position, uint32_t carried_end_tiles) {
+    // Sorted by the start.
+    for (const StripMergeCarry& carry : strip_merge_carries_) {
+      if (carry.end_tiles <= position) {
+        continue;
+      }
+      if (carry.start_tiles > position || carry.owner != carry_key ||
+          carry_it == render_targets_.end() || !carry_it->second ||
+          carry_it->second != carry.render_target) {
+        return false;
+      }
+      position = carry.end_tiles;
+      if (position >= carried_end_tiles) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return ForEachOwnershipRangeInExtent(
+      start_tiles, end_tiles,
+      [&](uint32_t range_start_tiles, const OwnershipRange& range) {
+        return range.render_target == key ||
+               is_carried(std::max(range_start_tiles, start_tiles),
+                          std::min(range.end_tiles, end_tiles));
+      });
+}
+
 bool RenderTargetCache::HasStripMergeFirstStripStart(RenderTargetKey key,
                                                      uint32_t start_tiles,
                                                      uint32_t end_tiles) const {

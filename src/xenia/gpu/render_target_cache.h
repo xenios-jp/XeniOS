@@ -869,6 +869,9 @@ class RenderTargetCache {
     // owner takes them back first (ChangeOwnership of these tiles, relative to
     // its base: whole rows, all inside the rectangle), getting only the
     // stencil from the alias, since the rectangle rewrites all of their depth.
+    // A strip-merged owner takes them before its first draw of the session,
+    // with all they hold: the first band what the EDRAM has, the others their
+    // carry.
     uint32_t take_start_tiles = 0;
     uint32_t take_length_tiles = 0;
     // A strip-merged owner gets the rectangle in each of its bands,
@@ -884,7 +887,7 @@ class RenderTargetCache {
     return false;
   }
   // For PerformDepthClearRetarget with take_length_tiles: gives the owner the
-  // tiles it takes back, appending the transfers from the alias.
+  // tiles it takes, appending the transfers into it.
   void TakeDepthClearRetargetTiles(const DepthClearRetarget& retarget,
                                    std::vector<Transfer>& transfers_out);
 
@@ -1524,6 +1527,11 @@ class RenderTargetCache {
   // Whether the render target has any of them in the range.
   bool HasStripMergeFirstStripStart(RenderTargetKey key, uint32_t start_tiles,
                                     uint32_t end_tiles) const;
+  // Whether the active session's strip-merged render target `key` can have the
+  // tiles as every strip starts with them: it owns them, or they still have the
+  // carry of its other render target.
+  bool CanTakeStripMergeTiles(RenderTargetKey key, uint32_t start_tiles,
+                              uint32_t end_tiles) const;
   // Gives the strip-merged render targets another band shape, destroying the
   // ones there are. False if there is a carry or the backend still uses one.
   bool SetStripMergeBands(uint32_t band_count, uint32_t band_tile_rows);

@@ -3689,12 +3689,14 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
   // Taking the tiles back from an 8_8_8_8 alias is a stencil-only transfer
   // into the owner's pass, which keeps the owner's depth until the clear
   // rewrites it.
-  const bool take = retarget.take_length_tiles != 0;
+  const bool take_strips = retarget.take_length_tiles && key.strip_merged;
+  const bool take = retarget.take_length_tiles && !take_strips;
   if (take && (!transfer_encoder_->UseNativeStencilOutputInTransfers() ||
                IsDrawResolutionScaled())) {
     return false;
   }
-  if (!depth_texture || !stencil_texture || owner->needs_initial_clear() ||
+  if (!depth_texture || !stencil_texture ||
+      (owner->needs_initial_clear() && !take_strips) ||
       owner->clear_deferred() ||
       depth_texture->pixelFormat() != MTL::PixelFormatDepth32Float ||
       stencil_texture->pixelFormat() != MTL::PixelFormatStencil8) {
@@ -3759,6 +3761,21 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
                               NS::UInteger(3));
     }
   };
+
+  if (take_strips) {
+    // In a pass of their own: they fill every band, the clear only a part.
+    std::vector<Transfer> transfers;
+    TakeDepthClearRetargetTiles(retarget, transfers);
+    ResetAccumulatedRenderTargets();
+    const bool transferred = PerformStripMergeTransfers(owner, transfers);
+    MarkContentChanged(owner);
+    if (!transferred || owner->needs_initial_clear()) {
+      // The draw is done through the 4x view then, which takes the tiles from
+      // the strips' render target, and the session fails.
+      XELOGE("Strip merge: failed to take the tiles of a depth clear");
+      return false;
+    }
+  }
 
   // In the open pass if the owner is its depth attachment, the rectangle is
   // inside its render area, and nothing left to the pass's end reads or drops
