@@ -1971,7 +1971,8 @@ void StripMerge::OnPacketType01(uint32_t header,
       {~uint64_t(0), HashPayload(payload, header), UINT32_MAX, true});
 }
 
-bool StripMerge::BeforeDraw(bool counted_by_query) {
+bool StripMerge::BeforeDraw(bool counted_by_query,
+                            const Shader* vertex_shader) {
   Strip& strip = strips_[strip_index_];
   ++strip.draws;
   first_strip_draw_ = false;
@@ -2086,7 +2087,13 @@ bool StripMerge::BeforeDraw(bool counted_by_query) {
     return true;
   }
   if (strip_index_) {
-    // The merged first strip drew and resolved this strip's rows.
+    // The merged first strip drew and resolved this strip's rows: its own
+    // draws' vertices have to be this strip's too.
+    if ((kind & kDrawKindOwn) && !failed_ && IsNotedInFirstStrip(strip)) {
+      NoteOwnDrawVertices(vertex_shader && vertex_shader->is_ucode_analyzed()
+                              ? vertex_shader
+                              : nullptr);
+    }
     return false;
   }
   if ((kind & kDrawKindOwn) &&
@@ -2709,6 +2716,91 @@ bool StripMerge::HasReadMemory(uint32_t start, uint32_t length) const {
   });
 }
 
+bool StripMerge::IsNotedInFirstStrip(const Strip& strip) const {
+  // Which of the first strip's own draws it is, some of which the later strips
+  // don't do.
+  uint32_t own_draw = strip.own_draws - 1;
+  for (uint32_t first_strip_draw : layout_.first_strip_draws) {
+    own_draw += first_strip_draw <= own_draw;
+  }
+  const std::vector<Strip::OwnDrawVertices>& noted =
+      strips_[0].own_draw_vertices;
+  return std::any_of(noted.cbegin(), noted.cend(),
+                     [own_draw](const Strip::OwnDrawVertices& vertices) {
+                       return vertices.own_draw == own_draw;
+                     });
+}
+
+bool StripMerge::NoteOwnDrawVertices(const Shader* vertex_shader) {
+  // The vertices of a strip-own draw (HashDrawState leaves out where they
+  // are): the contents of every vertex fetch range the vertex shader uses.
+  uint64_t vertices = 0;
+  if (vertex_shader) {
+    constexpr uint32_t kMaxHashedBytes = 64 * 1024;
+    for (const Shader::VertexBinding& binding :
+         vertex_shader->vertex_bindings()) {
+      uint32_t reg =
+          XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + binding.fetch_constant * 2;
+      uint32_t dword_0 = register_file_[reg];
+      uint32_t dword_1 = register_file_[reg + 1];
+      uint32_t bytes = ((dword_1 >> 2) & 0xFFFFFF) * 4;
+      uint64_t range[3] = {binding.fetch_constant, dword_1, 0};
+      if (bytes && backend_ &&
+          backend_->StripMergeMemoryUnfinished(dword_0 & ~uint32_t(3), bytes)) {
+        // Can't be read yet (the vertex words below are in these ranges).
+        Fail("vertices in memory the GPU has yet to write");
+        return false;
+      }
+      if (bytes && bytes <= kMaxHashedBytes) {
+        range[2] = XXH3_64bits(
+            memory_->TranslatePhysical<const uint8_t*>(dword_0 & ~uint32_t(3)),
+            bytes);
+      } else {
+        range[2] = dword_0;
+      }
+      vertices = XXH3_64bits_withSeed(range, sizeof(range), vertices);
+    }
+  }
+  Strip& strip = strips_[strip_index_];
+  Strip::OwnDrawVertices own_vertices;
+  own_vertices.draw = strip.draws ? strip.draws - 1 : 0;
+  own_vertices.own_draw = strip.own_draws ? strip.own_draws - 1 : 0;
+  own_vertices.hash = vertices;
+  if (vertex_shader && memory_ &&
+      vertex_shader->vertex_bindings().size() == 1) {
+    own_vertices.vertex_shader_hash = vertex_shader->ucode_data_hash();
+    xenos::xe_gpu_vertex_fetch_t fetch = register_file_.GetVertexFetch(
+        vertex_shader->vertex_bindings()[0].fetch_constant);
+    if (fetch.type == xenos::FetchConstantType::kVertex && fetch.size &&
+        fetch.size <= kMaxClippedQuadDwords) {
+      const uint32_t* guest =
+          memory_->TranslatePhysical<const uint32_t*>(fetch.address << 2);
+      own_vertices.words.resize(fetch.size);
+      for (uint32_t i = 0; i < fetch.size; ++i) {
+        own_vertices.words[i] = xenos::GpuSwap(guest[i], fetch.endian);
+      }
+    }
+    auto vte = register_file_.Get<reg::PA_CL_VTE_CNTL>();
+    own_vertices.tile_height =
+        register_file_.Get<reg::RB_SURFACE_INFO>().msaa_samples >=
+                xenos::MsaaSamples::k2X
+            ? 8
+            : 16;
+    own_vertices.row_top =
+        register_file_.Get<reg::PA_SU_VTX_CNTL>().pix_center ==
+                xenos::PixelCenter::kD3DZero
+            ? -0.5f
+            : 0.0f;
+    own_vertices.rows_are_band_rows =
+        !vte.vport_y_scale_ena && !vte.vport_y_offset_ena &&
+        (!register_file_.Get<reg::PA_SU_SC_MODE_CNTL>()
+              .vtx_window_offset_enable ||
+         !WindowOffsetY(register_file_.values[XE_GPU_REG_PA_SC_WINDOW_OFFSET]));
+  }
+  strip.own_draw_vertices.push_back(std::move(own_vertices));
+  return true;
+}
+
 void StripMerge::CheckDraw(const DrawInfo& draw) {
   if (session_open_ && mode_ != Mode::kRecovered) {
     Strip& strip = strips_[strip_index_];
@@ -2750,74 +2842,10 @@ void StripMerge::CheckDraw(const DrawInfo& draw) {
       strip.draw_states.back() = XXH3_64bits(state, sizeof(state));
     }
   }
-  if (mode_ == Mode::kLearn && current_packet_own_ && session_open_) {
-    // The vertices of a strip-own draw (HashDrawState leaves out where they
-    // are): the contents of every vertex fetch range the vertex shader uses.
-    uint64_t vertices = 0;
-    if (draw.vertex_shader) {
-      constexpr uint32_t kMaxHashedBytes = 64 * 1024;
-      for (const Shader::VertexBinding& binding :
-           draw.vertex_shader->vertex_bindings()) {
-        uint32_t reg =
-            XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + binding.fetch_constant * 2;
-        uint32_t dword_0 = register_file_[reg];
-        uint32_t dword_1 = register_file_[reg + 1];
-        uint32_t bytes = ((dword_1 >> 2) & 0xFFFFFF) * 4;
-        uint64_t range[3] = {binding.fetch_constant, dword_1, 0};
-        if (bytes && backend_ &&
-            backend_->StripMergeMemoryUnfinished(dword_0 & ~uint32_t(3),
-                                                 bytes)) {
-          // Can't be read yet (the vertex words below are in these ranges).
-          Fail("vertices in memory the GPU has yet to write");
-          return;
-        }
-        if (bytes && bytes <= kMaxHashedBytes) {
-          range[2] = XXH3_64bits(memory_->TranslatePhysical<const uint8_t*>(
-                                     dword_0 & ~uint32_t(3)),
-                                 bytes);
-        } else {
-          range[2] = dword_0;
-        }
-        vertices = XXH3_64bits_withSeed(range, sizeof(range), vertices);
-      }
-    }
-    Strip& strip = strips_[strip_index_];
-    Strip::OwnDrawVertices own_vertices;
-    own_vertices.draw = strip.draws ? strip.draws - 1 : 0;
-    own_vertices.hash = vertices;
-    if (draw.vertex_shader && memory_ &&
-        draw.vertex_shader->vertex_bindings().size() == 1) {
-      own_vertices.vertex_shader_hash = draw.vertex_shader->ucode_data_hash();
-      xenos::xe_gpu_vertex_fetch_t fetch = register_file_.GetVertexFetch(
-          draw.vertex_shader->vertex_bindings()[0].fetch_constant);
-      if (fetch.type == xenos::FetchConstantType::kVertex && fetch.size &&
-          fetch.size <= kMaxClippedQuadDwords) {
-        const uint32_t* guest =
-            memory_->TranslatePhysical<const uint32_t*>(fetch.address << 2);
-        own_vertices.words.resize(fetch.size);
-        for (uint32_t i = 0; i < fetch.size; ++i) {
-          own_vertices.words[i] = xenos::GpuSwap(guest[i], fetch.endian);
-        }
-      }
-      auto vte = register_file_.Get<reg::PA_CL_VTE_CNTL>();
-      own_vertices.tile_height =
-          register_file_.Get<reg::RB_SURFACE_INFO>().msaa_samples >=
-                  xenos::MsaaSamples::k2X
-              ? 8
-              : 16;
-      own_vertices.row_top =
-          register_file_.Get<reg::PA_SU_VTX_CNTL>().pix_center ==
-                  xenos::PixelCenter::kD3DZero
-              ? -0.5f
-              : 0.0f;
-      own_vertices.rows_are_band_rows =
-          !vte.vport_y_scale_ena && !vte.vport_y_offset_ena &&
-          (!register_file_.Get<reg::PA_SU_SC_MODE_CNTL>()
-                .vtx_window_offset_enable ||
-           !WindowOffsetY(
-               register_file_.values[XE_GPU_REG_PA_SC_WINDOW_OFFSET]));
-    }
-    strip.own_draw_vertices.push_back(std::move(own_vertices));
+  if (current_packet_own_ && session_open_ &&
+      (mode_ == Mode::kLearn || mode_ == Mode::kMerged) &&
+      !NoteOwnDrawVertices(draw.vertex_shader)) {
+    return;
   }
   if (!checking_draws()) {
     return;

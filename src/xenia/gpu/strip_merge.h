@@ -285,7 +285,7 @@ class StripMerge {
   void OnPacketType01(uint32_t header, const RingBuffer::ReadRange& payload);
   // Before each draw or resolve while a session is open. False to skip it.
   // counted_by_query: an occlusion query is counting samples.
-  bool BeforeDraw(bool counted_by_query);
+  bool BeforeDraw(bool counted_by_query, const Shader* vertex_shader);
   // An unpredicated swap: the next tiling session is the frame's first.
   void OnSwap();
 
@@ -514,10 +514,11 @@ class StripMerge {
     // register; a draw seeing what the previous one saw reuses its snapshot.
     std::vector<uint32_t> own_snapshot_starts;
     std::vector<OwnValue> own_snapshot_values;
-    // Per strip-own draw (learning): CheckDraw's hash of its vertices.
+    // Per strip-own draw: NoteOwnDrawVertices' hash of its vertices.
     struct OwnDrawVertices {
-      // Index among the strip's draws.
+      // Index among the strip's draws, and among its own ones.
       uint32_t draw;
+      uint32_t own_draw;
       uint64_t hash;
       // For MatchClippedQuad: the vertex shader, the vertices (host endian)
       // if it has one binding of at most kMaxClippedQuadDwords, and whether
@@ -553,6 +554,11 @@ class StripMerge {
   void BeginSession(uint64_t bin_select);
   void BeginStrip(uint64_t bin_select);
   void EndStrip();
+  // Notes the vertices of the current strip-own draw. False if it failed.
+  bool NoteOwnDrawVertices(const Shader* vertex_shader);
+  // Merged, whether the first strip noted those of the draw that the later
+  // strip's current own one is.
+  bool IsNotedInFirstStrip(const Strip& strip) const;
   // A dormant session: no learning, its slot's dormant run counts down.
   void EndDormantSession();
   void EndSession();

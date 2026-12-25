@@ -8,6 +8,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -41,7 +42,9 @@ namespace test {
 class TestShader : public Shader {
  public:
   TestShader(xenos::ShaderType type, uint64_t hash)
-      : Shader(type, hash, nullptr, 0) {}
+      : Shader(type, hash, nullptr, 0) {
+    is_ucode_analyzed_ = true;
+  }
   TestShader& ReadFloat(uint32_t vector, bool with_effect = true) {
     constant_register_map_.float_bitmap[vector >> 6] |= uint64_t(1)
                                                         << (vector & 63);
@@ -102,6 +105,9 @@ class Game : public StripMerge::Backend {
     bool first_strip_only = false;
     // An own one whose window every strip sets in the same packet.
     bool shared_window = false;
+    // Own, each strip's vertices at another place, which a packet every strip
+    // runs sets (physical, 6 dwords each).
+    std::array<uint32_t, 3> vertices = {};
     bool no_output = false;
     // The backend finds that it draws nothing, and leaves it out.
     bool left_out = false;
@@ -185,7 +191,12 @@ class Game : public StripMerge::Backend {
         memory_->SystemHeapAlloc(6 * sizeof(float), 0x20, kSystemHeapPhysical);
     REQUIRE(resolve_vertices_);
   }
-  ~Game() { memory_->SystemHeapFree(resolve_vertices_); }
+  ~Game() {
+    memory_->SystemHeapFree(resolve_vertices_);
+    for (uint32_t address : vertices_) {
+      memory_->SystemHeapFree(address);
+    }
+  }
 
   // Backend.
   const char* StripMergeBegin(const StripMerge::Layout& layout) override {
@@ -494,6 +505,13 @@ class Game : public StripMerge::Backend {
         if (draw.own) {
           for (uint32_t j = 0; j < (draw.first_strip_only ? 1 : scene.strips);
                ++j) {
+            if (draw.vertices[j]) {
+              Set(XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0,
+                  draw.vertices[j] |
+                      uint32_t(xenos::FetchConstantType::kVertex));
+              Set(XE_GPU_REG_SHADER_CONSTANT_FETCH_00_1,
+                  6 << 2 | uint32_t(xenos::Endian::k8in32));
+            }
             DrawPacket(draw, StripBits(scene, j));
           }
         } else {
@@ -611,7 +629,8 @@ class Game : public StripMerge::Backend {
   }
 
   void IssueDraw(const Draw& draw) {
-    if (strip_merge->session_open() && !strip_merge->BeforeDraw(counting_)) {
+    if (strip_merge->session_open() &&
+        !strip_merge->BeforeDraw(counting_, draw.vertex_shader)) {
       ++skipped_draws;
       return;
     }
@@ -786,6 +805,23 @@ class Game : public StripMerge::Backend {
                guest_regs_.at(XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR);
   }
 
+  // Physical memory for a draw's vertices, and other ones in it.
+  uint32_t NewVertices() {
+    const uint32_t address =
+        memory_->SystemHeapAlloc(6 * sizeof(float), 0x20, kSystemHeapPhysical);
+    vertices_.push_back(address);
+    const uint32_t physical = memory_->GetPhysicalAddress(address);
+    SetVertices(physical, 100.0f);
+    return physical;
+  }
+  void SetVertices(uint32_t physical, float bottom) {
+    float* guest = memory_->TranslatePhysical<float*>(physical);
+    const float positions[] = {0.0f, 0.0f, 640.0f, 0.0f, 640.0f, bottom};
+    for (size_t i = 0; i < std::size(positions); ++i) {
+      guest[i] = xe::byte_swap(positions[i]);
+    }
+  }
+
   // Three draws in the frame, one reading the strip's row, between a clear at
   // the band and one at the end.
   Scene BasicScene() {
@@ -812,6 +848,7 @@ class Game : public StripMerge::Backend {
   Memory* memory_ = nullptr;
   TraceWriter trace_writer_;
   uint32_t resolve_vertices_ = 0;
+  std::vector<uint32_t> vertices_;
   uint64_t select_ = 0;
   uint32_t strip_ = 0;
   uint32_t band_rows_ = 256;
@@ -2052,6 +2089,54 @@ TEST_CASE("strip_merge_depth_clears", "[strip_merge]") {
   for (uint32_t i = 0; i < 40; ++i) {
     REQUIRE_FALSE(game.Frame(scene));
     REQUIRE(game.covered == expected);
+  }
+}
+
+TEST_CASE("strip_merge_own_vertices", "[strip_merge]") {
+  // Each strip clears its band with vertices of its own, all the same.
+  TestShader clear_shader(xenos::ShaderType::kVertex, 6);
+  clear_shader.FetchVertices(0);
+  for (bool first_strip_draw : {false, true}) {
+    CAPTURE(first_strip_draw);
+    Game game;
+    Game::Scene scene = game.BasicScene();
+    Game::Draw clear;
+    clear.id = 5;
+    clear.vertex_shader = &clear_shader;
+    clear.own = true;
+    clear.depth_clear = true;
+    clear.window = Game::Window{0, 0, 1280, 100};
+    for (uint32_t& vertices : clear.vertices) {
+      vertices = game.NewVertices();
+    }
+    scene.draws.insert(scene.draws.begin() + 2, clear);
+    if (first_strip_draw) {
+      // The later strips' own draws are other ones of the first strip's then.
+      Game::Draw first = scene.draws[0];
+      first.id = 6;
+      first.first_strip_only = true;
+      scene.draws.insert(scene.draws.begin() + 1, first);
+    }
+    REQUIRE(game.FramesUntilMerged(scene) == kFirstMerged);
+    for (uint32_t i = 0; i < 20; ++i) {
+      REQUIRE(game.Frame(scene));
+    }
+    // Other ones in every strip.
+    for (uint32_t vertices : clear.vertices) {
+      game.SetVertices(vertices, 40.0f);
+    }
+    for (uint32_t i = 0; i < 20; ++i) {
+      REQUIRE(game.Frame(scene));
+    }
+    // Now one strip's alone: seen in the first frame with them, and not merged
+    // again until they are the same.
+    game.SetVertices(clear.vertices[2], 60.0f);
+    game.Frame(scene);
+    for (uint32_t i = 0; i < 400; ++i) {
+      REQUIRE_FALSE(game.Frame(scene));
+    }
+    game.SetVertices(clear.vertices[2], 40.0f);
+    REQUIRE(game.FramesUntilMerged(scene) != 0);
   }
 }
 
