@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <span>
 #include <unordered_map>
@@ -286,16 +287,33 @@ class MetalResolveEncoder {
   // color, then depth and stencil, 1x and multisampled.
   static constexpr uint32_t kFromRenderTargetTextureDepth = 8;
   static constexpr uint32_t kFromRenderTargetTextureCount = 12;
-  // single_source: 0 for the source table, else the pipeline specialized for
-  // one source with that info dword | 1 << 16.
-  MTL::ComputePipelineState* GetFromRenderTargetPipeline(
-      size_t index, uint32_t single_source = 0);
-  // By index | single_source << 8. Those for a single source are compiled
-  // asynchronously, null until done.
-  std::unordered_map<uint32_t,
-                     std::unique_ptr<std::atomic<MTL::ComputePipelineState*>>>
+  // The pipeline of the source table, for any formats.
+  MTL::ComputePipelineState* GetFromRenderTargetPipeline(size_t index);
+  // The pipeline compiled for the formats, swap and sample selection of the
+  // copy, or null until it's ready, or if it can't be created - the general one
+  // copies the same then.
+  // index: a FromRenderTargetPipeline, or kFromRenderTargetPipelineCount + an
+  // index in direct_resolve_pipelines_.
+  // single_source: 0 for the source table, else the info dword of the only
+  // source | 1 << 16.
+  MTL::ComputePipelineState* GetSpecializedPipeline(
+      size_t index, uint32_t single_source,
+      const draw_util::ResolveCopyShaderConstants& constants);
+  std::unordered_map<uint32_t, MTL::ComputePipelineState*>
       from_render_target_pipelines_;
-  std::atomic<uint32_t> from_render_target_compiles_{0};
+  struct SpecializedPipelineKey {
+    uint32_t index;
+    uint32_t single_source;
+    // The function constants 1 and 2 of resolve.xesli.
+    uint32_t formats;
+    uint32_t edram_format;
+    auto operator<=>(const SpecializedPipelineKey&) const = default;
+  };
+  // Compiled asynchronously, null until done.
+  std::map<SpecializedPipelineKey,
+           std::unique_ptr<std::atomic<MTL::ComputePipelineState*>>>
+      specialized_pipelines_;
+  std::atomic<uint32_t> specialized_compiles_{0};
   size_t resolve_tables_created_ = 0;
   struct Preparation;
   std::unique_ptr<Preparation> preparation_;

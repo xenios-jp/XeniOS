@@ -712,15 +712,20 @@ bool MetalResolveEncoder::Initialize(MTL::Device* device,
     }
   }
 
+  // Undefined, the constants leave the formats to the resolve constants.
+  MTL::FunctionConstantValues* any_formats =
+      MTL::FunctionConstantValues::alloc()->init();
   for (size_t i = 0; i < std::size(kDirectResolvePipelineEntries); ++i) {
     const DirectResolvePipelineEntry& entry = kDirectResolvePipelineEntries[i];
     direct_resolve_pipelines_[i * 2] = CreateComputePipelineFromEmbeddedLibrary(
-        device_, entry.metallib, entry.metallib_size, entry.name);
+        device_, entry.metallib, entry.metallib_size, entry.name, "entry_xe",
+        any_formats);
     direct_resolve_pipelines_[i * 2 + 1] =
         CreateComputePipelineFromEmbeddedLibrary(
             device_, entry.refresh_metallib, entry.refresh_metallib_size,
-            entry.refresh_name);
+            entry.refresh_name, "entry_xe", any_formats);
   }
+  any_formats->release();
 
   resolve_specialized_pipelines_.clear();
   resolve_specialized_pipelines_.reserve(std::size(kResolveSpecializations));
@@ -781,15 +786,20 @@ void MetalResolveEncoder::Shutdown() {
   release_all(direct_resolve_pipelines_);
   preparation_.reset();
   resolve_tables_created_ = 0;
-  while (from_render_target_compiles_.load()) {
+  for (auto& [index, pipeline] : from_render_target_pipelines_) {
+    pipeline->release();
+  }
+  from_render_target_pipelines_.clear();
+  // The compiles store into the map's values.
+  while (specialized_compiles_.load()) {
     std::this_thread::yield();
   }
-  for (auto& [key, pipeline] : from_render_target_pipelines_) {
+  for (auto& [key, pipeline] : specialized_pipelines_) {
     if (MTL::ComputePipelineState* pso = pipeline->load()) {
       pso->release();
     }
   }
-  from_render_target_pipelines_.clear();
+  specialized_pipelines_.clear();
   release_all(resolve_specialized_pipelines_);
   resolve_specialized_pipelines_.clear();
 
@@ -846,89 +856,129 @@ MTL::ComputePipelineState* MetalResolveEncoder::GetEdramResolvePipeline(
 }
 
 MTL::ComputePipelineState* MetalResolveEncoder::GetFromRenderTargetPipeline(
-    size_t index, uint32_t single_source) {
+    size_t index) {
   if (index >= kFromRenderTargetPipelineCount) {
     return nullptr;
   }
-  const FromRenderTargetPipelineEntry& entry =
-      kFromRenderTargetPipelineEntries[index];
-  auto [it, inserted] = from_render_target_pipelines_.emplace(
-      uint32_t(index) | (single_source << 8), nullptr);
+  auto it = from_render_target_pipelines_.find(uint32_t(index));
+  if (it != from_render_target_pipelines_.end()) {
+    return it->second;
+  }
+  MTL::ComputePipelineState* pipeline = nullptr;
+  if (preparation_) {
+    preparation_->Remember(index);
+    pipeline = preparation_->Take(index);
+  }
+  if (!pipeline) {
+    // Unprepared, still queued, or failed. Use the normal synchronous path.
+    const FromRenderTargetPipelineEntry& entry =
+        kFromRenderTargetPipelineEntries[index];
+    // Undefined, the constants select the source table and leave the formats to
+    // the resolve constants.
+    MTL::FunctionConstantValues* constant_values =
+        MTL::FunctionConstantValues::alloc()->init();
+    pipeline = CreateComputePipelineFromEmbeddedLibrary(
+        device_, entry.metallib, entry.metallib_size, entry.name, "entry_xe",
+        constant_values);
+    constant_values->release();
+    if (!pipeline) {
+      // Tried again the next time.
+      return nullptr;
+    }
+  }
+  from_render_target_pipelines_.emplace(uint32_t(index), pipeline);
+  // Only predict when the first three distinct generic tables form
+  // this prefix. Mixed resolve paths can use the same narrow tables
+  // later without ever needing a wide resolve.
+  if (++resolve_tables_created_ == 3 &&
+      from_render_target_pipelines_.contains(kFromRenderTargetFull8bpp) &&
+      from_render_target_pipelines_.contains(kFromRenderTargetFull32bpp) &&
+      from_render_target_pipelines_.contains(
+          kFromRenderTargetFull32bppRefresh)) {
+    if (!preparation_) {
+      preparation_ = std::make_unique<Preparation>();
+    }
+    preparation_->Start(device_, kFromRenderTargetFull64bpp);
+  }
+  return pipeline;
+}
+
+MTL::ComputePipelineState* MetalResolveEncoder::GetSpecializedPipeline(
+    size_t index, uint32_t single_source,
+    const draw_util::ResolveCopyShaderConstants& constants) {
+  // As resolve.xesli takes them apart: the destination's endianness, array
+  // flag, format, number format and swap with the sample selection, and the
+  // source's sample count, depth flag, format and gamma decoding. Bit 27, which
+  // none of them uses, tells the formats from an undefined constant.
+  const auto& dest_relative = constants.dest_relative;
+  const SpecializedPipelineKey key = {
+      uint32_t(index), single_source,
+      (dest_relative.dest_info.value & 0x0100FF8Fu) |
+          (dest_relative.dest_coordinate_info.packed & 0x70000000u) |
+          (UINT32_C(1) << 27),
+      dest_relative.edram_info.packed & 0xFC001C00u};
+  auto [it, inserted] = specialized_pipelines_.emplace(key, nullptr);
   if (!inserted) {
     return it->second->load();
   }
   it->second =
       std::make_unique<std::atomic<MTL::ComputePipelineState*>>(nullptr);
-  auto prepare_wide = [this]() {
-    // Only predict when the first three distinct generic tables form
-    // this prefix. Mixed resolve paths can use the same narrow tables
-    // later without ever needing a wide resolve.
-    if (++resolve_tables_created_ == 3 &&
-        from_render_target_pipelines_.contains(kFromRenderTargetFull8bpp) &&
-        from_render_target_pipelines_.contains(kFromRenderTargetFull32bpp) &&
-        from_render_target_pipelines_.contains(
-            kFromRenderTargetFull32bppRefresh)) {
-      if (!preparation_) {
-        preparation_ = std::make_unique<Preparation>();
-      }
-      preparation_->Start(device_, kFromRenderTargetFull64bpp);
-    }
-  };
-  if (!single_source && preparation_) {
-    preparation_->Remember(index);
-    if (auto* pipeline = preparation_->Take(index)) {
-      it->second->store(pipeline);
-      prepare_wide();
-      return pipeline;
-    }
-    // Unprepared, still queued, or failed. Use the normal synchronous path.
+  const uint8_t* metallib;
+  size_t metallib_size;
+  const char* name;
+  if (index < kFromRenderTargetPipelineCount) {
+    const FromRenderTargetPipelineEntry& entry =
+        kFromRenderTargetPipelineEntries[index];
+    metallib = entry.metallib;
+    metallib_size = entry.metallib_size;
+    name = entry.name;
+  } else {
+    const size_t direct_index = index - kFromRenderTargetPipelineCount;
+    const DirectResolvePipelineEntry& entry =
+        kDirectResolvePipelineEntries[direct_index / 2];
+    const bool refresh = (direct_index & 1) != 0;
+    metallib = refresh ? entry.refresh_metallib : entry.metallib;
+    metallib_size = refresh ? entry.refresh_metallib_size : entry.metallib_size;
+    name = refresh ? entry.refresh_name : entry.name;
   }
-  // Undefined, the constant selects the source table.
+  MTL::Library* library =
+      CreateLibraryFromEmbeddedMetallib(device_, metallib, metallib_size, name);
+  if (!library) {
+    return nullptr;
+  }
+  // Compiled for the formats, and with a single source for its format, sample
+  // count and view, without the others' branches and the source table lookup -
+  // in the background, the general pipeline doing the copies until it's ready.
   MTL::FunctionConstantValues* constant_values =
       MTL::FunctionConstantValues::alloc()->init();
-  if (!single_source) {
-    MTL::ComputePipelineState* pipeline =
-        CreateComputePipelineFromEmbeddedLibrary(
-            device_, entry.metallib, entry.metallib_size, entry.name,
-            "entry_xe", constant_values);
-    constant_values->release();
-    if (!pipeline) {
-      // Tried again the next time.
-      from_render_target_pipelines_.erase(it);
-    } else {
-      it->second->store(pipeline);
-      prepare_wide();
-    }
-    return pipeline;
+  if (single_source) {
+    constant_values->setConstantValue(&key.single_source, MTL::DataTypeUInt,
+                                      NS::UInteger(0));
   }
-  // With a single source, compiled for its format, sample count and view,
-  // without the others' branches and the source table lookup - in the
-  // background, the table pipeline doing the copies until it's ready.
-  constant_values->setConstantValue(&single_source, MTL::DataTypeUInt,
-                                    NS::UInteger(0));
-  if (MTL::Library* library = CreateLibraryFromEmbeddedMetallib(
-          device_, entry.metallib, entry.metallib_size, entry.name)) {
-    NS::Error* error = nullptr;
-    MTL::Function* function = library->newFunction(
-        NS::String::string("entry_xe", NS::UTF8StringEncoding), constant_values,
-        &error);
-    library->release();
-    if (function) {
-      std::atomic<MTL::ComputePipelineState*>* result = it->second.get();
-      from_render_target_compiles_.fetch_add(1);
-      device_->newComputePipelineState(
-          function,
-          [this, result](MTL::ComputePipelineState* pipeline, NS::Error*) {
-            if (pipeline) {
-              pipeline->retain();
-            }
-            result->store(pipeline);
-            from_render_target_compiles_.fetch_sub(1);
-          });
-      function->release();
-    }
-  }
+  constant_values->setConstantValue(&key.formats, MTL::DataTypeUInt,
+                                    NS::UInteger(1));
+  constant_values->setConstantValue(&key.edram_format, MTL::DataTypeUInt,
+                                    NS::UInteger(2));
+  NS::Error* error = nullptr;
+  MTL::Function* function = library->newFunction(
+      NS::String::string("entry_xe", NS::UTF8StringEncoding), constant_values,
+      &error);
+  library->release();
   constant_values->release();
+  if (function) {
+    std::atomic<MTL::ComputePipelineState*>* result = it->second.get();
+    specialized_compiles_.fetch_add(1);
+    device_->newComputePipelineState(
+        function,
+        [this, result](MTL::ComputePipelineState* pipeline, NS::Error*) {
+          if (pipeline) {
+            pipeline->retain();
+          }
+          result->store(pipeline);
+          specialized_compiles_.fetch_sub(1);
+        });
+    function->release();
+  }
   return nullptr;
 }
 
@@ -1208,12 +1258,12 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
           pack | (uint32_t(rt_key.msaa_samples) << 8) |
           (view_kind != ViewKind::kDepth ? (slot & 1) << 12 : 0);
     }
-    if (rectangles.size() == 1) {
-      if (MTL::ComputePipelineState* single_source_pipeline =
-              GetFromRenderTargetPipeline(size_t(from_rt_pipeline_index),
-                                          from_rt_constants[6] | (1u << 16))) {
-        rgb10_pipeline = single_source_pipeline;
-      }
+    if (MTL::ComputePipelineState* specialized_pipeline =
+            GetSpecializedPipeline(
+                size_t(from_rt_pipeline_index),
+                rectangles.size() == 1 ? from_rt_constants[6] | (1u << 16) : 0,
+                copy_shader_constants)) {
+      rgb10_pipeline = specialized_pipeline;
     }
     return true;
   };
@@ -1225,8 +1275,8 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
         : rgb10_4x_average      ? DirectResolveKind::kRgb10_4x
         : full32_1x             ? DirectResolveKind::kFull32_1x
                                 : DirectResolveKind::kRgb10f_1x;
-    rgb10_pipeline = direct_resolve_pipelines_[size_t(direct_kind) * 2 +
-                                               (refresh_texture ? 1 : 0)];
+    size_t direct_index = size_t(direct_kind) * 2 + (refresh_texture ? 1 : 0);
+    rgb10_pipeline = direct_resolve_pipelines_[direct_index];
     if (rectangles.size() != 1 || !rectangles[0].render_target ||
         !rgb10_pipeline || !group_count_x || !group_count_y) {
       return false;
@@ -1244,9 +1294,9 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
         edram_info.msaa_samples == xenos::MsaaSamples::k4X &&
         rt_key.msaa_samples == xenos::MsaaSamples::k1X;
     if (rgb10f_rgba16_4x_from_1x) {
-      rgb10_pipeline = direct_resolve_pipelines_
-          [size_t(DirectResolveKind::kRgb10fRgba16_4xFrom1x) * 2 +
-           (refresh_texture ? 1 : 0)];
+      direct_index = size_t(DirectResolveKind::kRgb10fRgba16_4xFrom1x) * 2 +
+                     (refresh_texture ? 1 : 0);
+      rgb10_pipeline = direct_resolve_pipelines_[direct_index];
       if (!rgb10_pipeline) {
         return false;
       }
@@ -1355,6 +1405,12 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
         (rgb10_origin[0] + width) * source_scale > rgb10_source->width() ||
         (rgb10_origin[1] + height) * source_scale > rgb10_source->height()) {
       return false;
+    }
+    if (MTL::ComputePipelineState* specialized_pipeline =
+            GetSpecializedPipeline(
+                kFromRenderTargetPipelineCount + direct_index, 0,
+                copy_shader_constants)) {
+      rgb10_pipeline = specialized_pipeline;
     }
     return true;
   };

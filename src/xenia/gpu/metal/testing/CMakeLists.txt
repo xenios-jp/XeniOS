@@ -7,7 +7,8 @@ xe_test_suite(xenia-gpu-metal-tests ${CMAKE_CURRENT_SOURCE_DIR}
 )
 if(TARGET xenia-gpu-metal-tests)
   target_include_directories(xenia-gpu-metal-tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/third_party/glslang)
+    ${PROJECT_SOURCE_DIR}/third_party/glslang
+    ${PROJECT_BINARY_DIR}/generated)
 endif()
 if(XE_TARGET_X86_64 AND TARGET xenia-gpu-metal-tests)
   target_link_libraries(xenia-gpu-metal-tests PRIVATE xenia-cpu-backend-x64)

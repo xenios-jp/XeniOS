@@ -71,6 +71,31 @@ push_const_end_xe
       byte_buffer_binding_xe(xe_resolve_edram, buffer(2))
 #endif
 
+#ifdef XE_RESOLVE_FORMATS_KNOWN_WHEN_COMPILING
+  // For a pipeline made for one kind of copy: the bits of the constants that
+  // choose formats, endianness, swaps and samples, so what depends on them is
+  // resolved when compiling. The others stay in the constants.
+  // Bits 0:3, 7:15 and 24 of xe_resolve_dest_info, bits 28:30 of
+  // xe_resolve_dest_coordinate_info, and bit 27 always set. 0 for all copies.
+  [vk::constant_id(1)] const uint kXeResolveFormats = 0u;
+  // Bits 10:12 and 26:31 of xe_resolve_edram_info.
+  [vk::constant_id(2)] const uint kXeResolveEdramFormat = 0u;
+
+  // With the formats known, fast math could merge the unpacking of a unorm with
+  // its packing, and round differently than the pipeline for all copies. The
+  // lowest bit of the destination address is always 0, but the compiler can't
+  // know that.
+  float4_xe XeResolveKeepUnpacked(float4_xe value) {
+    if (kXeResolveFormats != 0u) {
+      value = asfloat(asuint(value) ^ (push_const_xe(xe_resolve_dest_base) & 1u));
+    }
+    return value;
+  }
+  #define XE_RESOLVE_KEEP_UNPACKED(value) XeResolveKeepUnpacked(value)
+#else
+  #define XE_RESOLVE_KEEP_UNPACKED(value) value
+#endif
+
 struct XeResolveInfo {
   uint edram_pitch_tiles;
   uint edram_msaa_samples;
@@ -108,6 +133,11 @@ XeResolveInfo XeResolveGetInfo(param_push_consts_xe) {
   XeResolveInfo resolve_info;
   uint edram_info = push_const_xe(xe_resolve_edram_info);
   uint coordinate_info = push_const_xe(xe_resolve_coordinate_info);
+  #ifdef XE_RESOLVE_FORMATS_KNOWN_WHEN_COMPILING
+    if (kXeResolveFormats != 0u) {
+      edram_info = (edram_info & 0x03FFE3FFu) | kXeResolveEdramFormat;
+    }
+  #endif
   resolve_info.edram_pitch_tiles = edram_info & ((1u << 10u) - 1u);
   resolve_info.edram_msaa_samples = (edram_info >> 10u) & ((1u << 2u) - 1u);
   resolve_info.edram_is_depth = (edram_info & (1u << 12u)) != 0u;
@@ -144,6 +174,14 @@ XeResolveInfo XeResolveGetInfo(param_push_consts_xe) {
     uint dest_info = push_const_xe(xe_resolve_dest_info);
     uint dest_coordinate_info =
         push_const_xe(xe_resolve_dest_coordinate_info);
+    #ifdef XE_RESOLVE_FORMATS_KNOWN_WHEN_COMPILING
+      if (kXeResolveFormats != 0u) {
+        dest_info =
+            (dest_info & 0xFEFF0070u) | (kXeResolveFormats & 0x0100FF8Fu);
+        dest_coordinate_info = (dest_coordinate_info & 0x8FFFFFFFu) |
+                               (kXeResolveFormats & 0xF0000000u);
+      }
+    #endif
     resolve_info.dest_endian_128 = dest_info & ((1u << 3u) - 1u);
     resolve_info.dest_is_array = (dest_info & (1u << 3u)) != 0u;
     resolve_info.dest_slice = (dest_info >> 4u) & ((1u << 3u) - 1u);
@@ -282,18 +320,18 @@ XeResolveInfo XeResolveGetInfo(param_push_consts_xe) {
     switch (format) {
       case kXenosColorRenderTargetFormat_8_8_8_8:
       case kXenosColorRenderTargetFormat_8_8_8_8_GAMMA:
-        sample_0 = XeUnpackR8G8B8A8UNorm(packed.x);
-        sample_1 = XeUnpackR8G8B8A8UNorm(packed.y);
+        sample_0 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR8G8B8A8UNorm(packed.x));
+        sample_1 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR8G8B8A8UNorm(packed.y));
         break;
       case kXenosColorRenderTargetFormat_2_10_10_10:
       case kXenosColorRenderTargetFormat_2_10_10_10_AS_10_10_10_10:
-        sample_0 = XeUnpackR10G10B10A2UNorm(packed.x);
-        sample_1 = XeUnpackR10G10B10A2UNorm(packed.y);
+        sample_0 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR10G10B10A2UNorm(packed.x));
+        sample_1 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR10G10B10A2UNorm(packed.y));
         break;
       case kXenosColorRenderTargetFormat_2_10_10_10_FLOAT:
       case kXenosColorRenderTargetFormat_2_10_10_10_FLOAT_AS_16_16_16_16:
-        sample_0 = XeUnpackR10G10B10A2Float(packed.x);
-        sample_1 = XeUnpackR10G10B10A2Float(packed.y);
+        sample_0 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR10G10B10A2Float(packed.x));
+        sample_1 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR10G10B10A2Float(packed.y));
         break;
       case kXenosColorRenderTargetFormat_16_16:
         sample_0 = float4_xe(XeUnpackR16G16Edram(packed.x), 0.0f, 0.0f);
@@ -318,17 +356,17 @@ XeResolveInfo XeResolveGetInfo(param_push_consts_xe) {
     switch (format) {
       case kXenosColorRenderTargetFormat_8_8_8_8:
       case kXenosColorRenderTargetFormat_8_8_8_8_GAMMA:
-        sample_0 = XeUnpackR8G8B8A8UNorm(packed.x);
-        sample_1 = XeUnpackR8G8B8A8UNorm(packed.y);
-        sample_2 = XeUnpackR8G8B8A8UNorm(packed.z);
-        sample_3 = XeUnpackR8G8B8A8UNorm(packed.w);
+        sample_0 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR8G8B8A8UNorm(packed.x));
+        sample_1 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR8G8B8A8UNorm(packed.y));
+        sample_2 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR8G8B8A8UNorm(packed.z));
+        sample_3 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR8G8B8A8UNorm(packed.w));
         break;
       case kXenosColorRenderTargetFormat_2_10_10_10:
       case kXenosColorRenderTargetFormat_2_10_10_10_AS_10_10_10_10:
-        sample_0 = XeUnpackR10G10B10A2UNorm(packed.x);
-        sample_1 = XeUnpackR10G10B10A2UNorm(packed.y);
-        sample_2 = XeUnpackR10G10B10A2UNorm(packed.z);
-        sample_3 = XeUnpackR10G10B10A2UNorm(packed.w);
+        sample_0 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR10G10B10A2UNorm(packed.x));
+        sample_1 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR10G10B10A2UNorm(packed.y));
+        sample_2 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR10G10B10A2UNorm(packed.z));
+        sample_3 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR10G10B10A2UNorm(packed.w));
         break;
       case kXenosColorRenderTargetFormat_2_10_10_10_FLOAT:
       case kXenosColorRenderTargetFormat_2_10_10_10_FLOAT_AS_16_16_16_16:
@@ -379,8 +417,8 @@ XeResolveInfo XeResolveGetInfo(param_push_consts_xe) {
       case kXenosColorRenderTargetFormat_8_8_8_8:
       case kXenosColorRenderTargetFormat_8_8_8_8_GAMMA: {
         uint shift = source_alpha ? 24u : (source_blue ? 16u : 0u);
-        samples_0123 = XeUnpackR8UNormX4(packed_0123 >> shift);
-        samples_4567 = XeUnpackR8UNormX4(packed_4567 >> shift);
+        samples_0123 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR8UNormX4(packed_0123 >> shift));
+        samples_4567 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR8UNormX4(packed_4567 >> shift));
       } break;
       case kXenosColorRenderTargetFormat_2_10_10_10:
       case kXenosColorRenderTargetFormat_2_10_10_10_AS_10_10_10_10:
@@ -390,8 +428,8 @@ XeResolveInfo XeResolveGetInfo(param_push_consts_xe) {
           samples_4567 = float4_xe(packed_4567 >> 30u) * (1.0f / 3.0f);
         } else {
           uint shift = source_blue ? 20u : 0u;
-          samples_0123 = XeUnpackR10UNormX4(packed_0123 >> shift);
-          samples_4567 = XeUnpackR10UNormX4(packed_4567 >> shift);
+          samples_0123 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR10UNormX4(packed_0123 >> shift));
+          samples_4567 = XE_RESOLVE_KEEP_UNPACKED(XeUnpackR10UNormX4(packed_4567 >> shift));
         }
         break;
       case kXenosColorRenderTargetFormat_2_10_10_10_FLOAT:

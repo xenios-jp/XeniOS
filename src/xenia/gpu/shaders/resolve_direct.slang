@@ -25,6 +25,7 @@
 #include "endian.xesli"
 #include "pixel_formats.xesli"
 #define XE_RESOLVE_COPY_EDRAM_BYTE_BUFFER_ALIGNMENT 4
+#define XE_RESOLVE_FORMATS_KNOWN_WHEN_COMPILING 1
 #include "resolve.xesli"
 
 byte_buffer_align16_wo_declare_xe(xe_resolve_dest, 1, 0, u0, space0, 1)
