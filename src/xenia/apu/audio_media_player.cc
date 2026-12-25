@@ -305,9 +305,8 @@ void AudioMediaPlayer::Play() {
   // We need to stop playback only if it wasn't, once the pump has played out
   // what's queued.
   if (result != ProcessAudioResult::ForcedFinish) {
-    WaitForDrain();
-    if (IsSongLoaded()) {
-      Stop(true, true);
+    if (WaitForDrain()) {
+      OnStateChanged();
     } else {
       result = ProcessAudioResult::ForcedFinish;
     }
@@ -321,7 +320,8 @@ void AudioMediaPlayer::Play() {
 
   processing_end_fence_.Signal();
 
-  if (result == ProcessAudioResult::ForcedFinish) {
+  // The title may have set another song once this one ended.
+  if (result == ProcessAudioResult::ForcedFinish || active_song_) {
     return;
   }
 
@@ -356,9 +356,11 @@ void AudioMediaPlayer::Stop(bool change_state, bool force) {
     return;
   }
 
-  state_ = XmpApp::State::kIdle;
-  active_song_ = nullptr;
-  FlushSamples();
+  {
+    std::lock_guard<std::mutex> lock(samples_mutex_);
+    UnloadSong();
+  }
+  samples_cv_.notify_all();
 
   if (!force) {
     // Reachable from the guest XMP shim, so on a fiber this must park rather
@@ -447,6 +449,7 @@ std::span<uint8_t> AudioMediaPlayer::LoadSongToMemory() {
   if (!active_song_) {
     return {};
   }
+  song_taken_ = true;
 
   // Find file based on provided path?
   vfs::File* vfs_file;
@@ -787,21 +790,25 @@ bool AudioMediaPlayer::PushSamples(const float* samples, size_t frames) {
   return true;
 }
 
-void AudioMediaPlayer::WaitForDrain() {
+bool AudioMediaPlayer::WaitForDrain() {
   std::unique_lock<std::mutex> lock(samples_mutex_);
   // Lets the pump take a last partial frame.
   song_decoded_ = true;
   samples_cv_.wait(lock,
                    [this] { return samples_.empty() || !IsSongLoaded(); });
   song_decoded_ = false;
+  if (!IsSongLoaded()) {
+    return false;
+  }
+  UnloadSong();
+  return true;
 }
 
-void AudioMediaPlayer::FlushSamples() {
-  {
-    std::lock_guard<std::mutex> lock(samples_mutex_);
-    samples_.clear();
-  }
-  samples_cv_.notify_all();
+void AudioMediaPlayer::UnloadSong() {
+  state_ = XmpApp::State::kIdle;
+  active_song_ = nullptr;
+  song_taken_ = false;
+  samples_.clear();
 }
 
 void AudioMediaPlayer::Pump(cpu::ThreadState* thread_state) {

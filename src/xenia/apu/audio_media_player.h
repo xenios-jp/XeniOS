@@ -61,7 +61,7 @@ class AudioMediaPlayer : public AudioSystem::HostClient {
   bool IsPlaying() const { return state_ == XmpApp::State::kPlaying; }
   bool IsPaused() const { return state_ == XmpApp::State::kPaused; }
   // A song the player decodes, which the user's music on the host never is.
-  bool IsSongLoaded() const { return active_song_ && !host_playback_; }
+  bool IsSongLoaded() const { return song_taken_ && !host_playback_; }
 
   bool IsInRepeatMode() const {
     return repeat_mode_ == XmpApp::RepeatMode::kPlaylist;
@@ -165,9 +165,11 @@ class AudioMediaPlayer : public AudioSystem::HostClient {
   void WorkerThreadMain();
   std::span<uint8_t> LoadSongToMemory();
 
-  // Waits until the pump has taken the whole song.
-  void WaitForDrain();
-  void FlushSamples();
+  // Waits until the pump has taken the whole song and unloads it. False if the
+  // song was stopped first.
+  bool WaitForDrain();
+  // Called with samples_mutex_ held.
+  void UnloadSong();
 
   XmpApp::State state_ = XmpApp::State::kIdle;
   bool xmp_override_ = false;
@@ -183,6 +185,9 @@ class AudioMediaPlayer : public AudioSystem::HostClient {
   std::unordered_map<uint32_t, std::unique_ptr<XmpApp::Playlist>> playlists_;
   XmpApp::Playlist* active_playlist_;
   XmpApp::Song* active_song_;
+  // The worker took active_song_ and nothing stopped it since. Another song may
+  // be active already once it's false.
+  std::atomic<bool> song_taken_ = false;
 
   size_t current_song_handle_ = 0;
 
