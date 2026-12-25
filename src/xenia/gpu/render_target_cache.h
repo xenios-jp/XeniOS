@@ -376,6 +376,10 @@ class RenderTargetCache {
   // takes its tiles for the first strip alone: the later bands of the merged
   // render targets that take them back still start from the carry.
   void SetStripMergeKeepCarries(bool keep) { strip_merge_keep_carries_ = keep; }
+  // Merging, the render targets of the current draw, at another surface than
+  // the strips', got it where it is in the frame (StripMerge::IsPlacedInFrame).
+  // The strips drew it at other rows of theirs, or not at all.
+  void NoteStripMergePlacedDraw();
   // A strip-own resolve of the merged first strip, which covers the rows of
   // every strip down to this frame row; 0 otherwise.
   // Its clear (if it clears) covers the bands down to clear_bottom.
@@ -867,6 +871,11 @@ class RenderTargetCache {
     // stencil from the alias, since the rectangle rewrites all of their depth.
     uint32_t take_start_tiles = 0;
     uint32_t take_length_tiles = 0;
+    // A strip-merged owner gets the rectangle in each of its bands,
+    // band_rows of its pixels apart, or in the first alone if only the first
+    // strip draws it.
+    uint32_t band_count = 1;
+    uint32_t band_rows = 0;
   };
   // Writes them, keeping what isn't written and everything outside the
   // rectangle.
@@ -898,6 +907,62 @@ class RenderTargetCache {
                                         uint32_t rows, uint32_t pitch) const;
   void MaterializeStripMergeTwinsInResolve(uint32_t base, uint32_t row_length,
                                            uint32_t rows, uint32_t pitch);
+  // Merging, the transfers of the draw just updated: another surface that
+  // takes tiles from a strip-merged render target gets the first strip's rows
+  // of them alone, so what the later strips would have drawn there can't come
+  // back from it, nor what a draw placed in the frame did there, nor what the
+  // first strip started with. Fails the session if a band other than the first
+  // would, but for a clear every strip draws (StripMergeClear). The draw
+  // overwrites the pixels of the rectangle in the render targets of the mask
+  // (bit 0 depth).
+  void CheckStripMergeTransfers(uint32_t overwritten_mask,
+                                const Transfer::Rectangle& overwritten);
+  // Before it: whether any of the render targets has, or takes in the transfers
+  // of the draw just updated, what the first strip started with.
+  bool TookStripMergeFirstStripStart(RenderTarget* const* render_targets) const;
+  // Merging, a clear quad that every strip draws the same into a render target
+  // at another surface, and that nothing has changed since: D3D clears most of
+  // the strip surface through one with more samples (454108E6).
+  struct StripMergeClear {
+    // The pixels of the render target it overwrote every sample of, and all it
+    // may have written any of.
+    Transfer::Rectangle covered;
+    Transfer::Rectangle touched;
+    // The strip-merged render target the tiles were taken from for its draw,
+    // and which ones (start and end), but for those covered whole.
+    RenderTarget* taken_from = nullptr;
+    std::vector<std::pair<uint32_t, uint32_t>> taken;
+  };
+  virtual const StripMergeClear* FindStripMergeClear(
+      const RenderTarget* render_target) const {
+    return nullptr;
+  }
+  // The pixels a quad with these edges writes any sample of at most, cut to the
+  // scissor.
+  static Transfer::Rectangle GetTouchedRectangle(
+      float left, float top, float right, float bottom,
+      const draw_util::Scissor& scissor);
+  // The clear for a render target of the draw just updated, given the pixels
+  // it overwrites and touches.
+  StripMergeClear GetStripMergeClear(const RenderTarget& render_target,
+                                     const std::vector<Transfer>& transfers,
+                                     const Transfer::Rectangle& covered,
+                                     const Transfer::Rectangle& touched) const;
+  // Leaves in a transfer from a render target with such a clear into a later
+  // band of dest what the band's strip has drawn there too, the tiles covered
+  // whole. The tiles the clear left alone are still in the band, if they came
+  // from there. False if there are others.
+  static bool TakeStripMergeClear(const StripMergeClear& clear,
+                                  RenderTargetKey source_key,
+                                  const RenderTarget* dest,
+                                  uint32_t edram_tile_count,
+                                  const Transfer& transfer,
+                                  std::vector<Transfer>& transfers_out);
+  // Learning and merging, a resolve every strip does: it must not read what
+  // the strips draw, at their surface or copied from it to another one, as
+  // each strip would have resolved its own rows.
+  void CheckStripMergeSharedResolve(uint32_t base, uint32_t row_length,
+                                    uint32_t rows, uint32_t pitch) const;
   uint32_t strip_merge_resolve_bottom() const {
     return strip_merge_resolve_bottom_;
   }
@@ -1396,9 +1461,12 @@ class RenderTargetCache {
                                  uint32_t start_tiles, uint32_t end_tiles,
                                  RenderTargetKey dest, RenderTarget* source,
                                  RenderTarget* host_depth_source);
-  // The ranges an active session claimed no longer start from the previous
-  // session's carry.
-  void ConsumeStripMergeCarries(uint32_t start_tiles, uint32_t end_tiles);
+  // The ranges an active session claimed for dest no longer start from the
+  // previous session's carry. Notes those another surface took
+  // (strip_merge_first_strip_starts_), but for what clear_cutout overwrites.
+  void ConsumeStripMergeCarries(RenderTargetKey dest, uint32_t start_tiles,
+                                uint32_t end_tiles,
+                                const Transfer::Rectangle* clear_cutout);
   // A strip-own resolve of the merged first strip
   // (strip_merge_resolve_bottom_): one rectangle, rows past the first band
   // reading the strip-merged render target's later bands. False if the first
@@ -1436,6 +1504,26 @@ class RenderTargetCache {
   bool strip_merge_keep_carries_ = false;
   uint32_t strip_merge_resolve_bottom_ = 0;
   uint32_t strip_merge_resolve_clear_bottom_ = 0;
+  // Of the active session, the render targets at other surfaces that took
+  // tiles from a strip-merged one, or from another of these
+  // (CheckStripMergeTransfers): they hold the first strip's rows alone.
+  std::vector<RenderTarget*> strip_merge_first_strip_copies_;
+  // And the ones with draws placed in the frame (NoteStripMergePlacedDraw), or
+  // with tiles from another of these.
+  std::vector<RenderTarget*> strip_merge_placed_targets_;
+  // And the tiles that render targets at other surfaces took ahead of the
+  // strip-merged ones, unless a draw overwrote all of them there: around what
+  // was drawn they hold what the first strip started with, where a later strip
+  // would have found what the strip before it left (the carry).
+  struct StripMergeFirstStripStart {
+    RenderTargetKey render_target;
+    uint32_t start_tiles;
+    uint32_t end_tiles;
+  };
+  std::vector<StripMergeFirstStripStart> strip_merge_first_strip_starts_;
+  // Whether the render target has any of them in the range.
+  bool HasStripMergeFirstStripStart(RenderTargetKey key, uint32_t start_tiles,
+                                    uint32_t end_tiles) const;
   // Gives the strip-merged render targets another band shape, destroying the
   // ones there are. False if there is a carry or the backend still uses one.
   bool SetStripMergeBands(uint32_t band_count, uint32_t band_tile_rows);

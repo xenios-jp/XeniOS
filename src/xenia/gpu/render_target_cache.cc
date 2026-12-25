@@ -1720,6 +1720,21 @@ bool RenderTargetCache::GetDepthClearRetarget(
     }
     owner_key.msaa_samples =
         std::prev(first_it)->second.render_target.msaa_samples;
+    // In the merged first strip, the strip surface's depth is every strip's.
+    if (strip_merge_ && strip_merge_active_ &&
+        strip_merge_->IsBanded(owner_key.pitch_tiles_at_32bpp,
+                               owner_key.msaa_samples)) {
+      // The clear goes into every band at the same rows. That's right for one
+      // in the strips' own packets that their windows don't cut: DeriveLayout
+      // compares those. One in a packet every strip runs can be anywhere in the
+      // frame, by the strips' window offsets and windows, or in every band:
+      // nothing tells which.
+      if (!strip_merge_->current_packet_own() || strip_merge_->IsFrameSpace()) {
+        return false;
+      }
+      owner_key.strip_merged = 1;
+      owner_key = GetStripMergeSessionKey(owner_key);
+    }
     if (owner_key.msaa_samples != xenos::MsaaSamples::k1X &&
         owner_key.msaa_samples != xenos::MsaaSamples::k2X) {
       return false;
@@ -1766,7 +1781,8 @@ bool RenderTargetCache::GetDepthClearRetarget(
   const uint32_t take_end = draw_key.base_tiles + row_end * pitch_tiles;
   auto is_alias_owned = [&]() -> bool {
     if (!write_depth || owner_key.msaa_samples != xenos::MsaaSamples::k1X ||
-        column_first || column_end != pitch_tiles || left > 0.0f ||
+        owner_key.strip_merged || column_first || column_end != pitch_tiles ||
+        left > 0.0f ||
         uint32_t(right) * 2 != pitch_tiles * xenos::kEdramTileWidthSamples ||
         (uint32_t(top) * 2) % xenos::kEdramTileHeightSamples ||
         (uint32_t(bottom) * 2) % xenos::kEdramTileHeightSamples) {
@@ -1827,6 +1843,11 @@ bool RenderTargetCache::GetDepthClearRetarget(
   retarget_out.rectangle.width_pixels = uint32_t(right - left) * 2;
   retarget_out.rectangle.height_pixels = uint32_t(bottom - top)
                                          << owner_y_shift;
+  if (owner_key.strip_merged) {
+    retarget_out.band_count =
+        strip_merge_->first_strip_only_draw() ? 1 : strip_merge_bands_.count;
+    retarget_out.band_rows = GetStripMergeBandRows(owner_key);
+  }
   retarget_out.write_depth = write_depth;
   retarget_out.write_stencil = write_stencil;
   retarget_out.stencil_value = stencil_value & 0xFF;
@@ -3496,11 +3517,13 @@ void RenderTargetCache::ChangeOwnership(
   }
   if (strip_merge_active_ && !strip_merge_carries_.empty() &&
       !(strip_merge_keep_carries_ && !dest.strip_merged)) {
-    ConsumeStripMergeCarries(start_tiles,
-                             std::min(end_tiles, edram_tile_count_));
+    ConsumeStripMergeCarries(dest, start_tiles,
+                             std::min(end_tiles, edram_tile_count_),
+                             resolve_clear_cutout);
     if (end_tiles > edram_tile_count_) {
       ConsumeStripMergeCarries(
-          0, std::min(end_tiles & (edram_tile_count_ - 1), start_tiles));
+          dest, 0, std::min(end_tiles & (edram_tile_count_ - 1), start_tiles),
+          resolve_clear_cutout);
     }
   }
 }

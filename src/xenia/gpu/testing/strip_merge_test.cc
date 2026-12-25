@@ -25,6 +25,7 @@
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/registers.h"
+#include "xenia/gpu/render_target_cache.h"
 #include "xenia/gpu/shader.h"
 #include "xenia/gpu/strip_merge.h"
 #include "xenia/gpu/trace_writer.h"
@@ -49,6 +50,12 @@ class TestShader : public Shader {
     float_constants_with_effect_[vector >> 6] |= uint64_t(with_effect)
                                                  << (vector & 63);
     ++constant_register_map_.float_count;
+    return *this;
+  }
+  TestShader& FetchVertices(uint32_t fetch_constant) {
+    VertexBinding binding = {};
+    binding.fetch_constant = fetch_constant;
+    vertex_bindings_.push_back(binding);
     return *this;
   }
   TestShader& Sample(uint32_t fetch_constant) {
@@ -93,6 +100,8 @@ class Game : public StripMerge::Backend {
     bool own = false;
     // Own, in the first strip alone.
     bool first_strip_only = false;
+    // An own one whose window every strip sets in the same packet.
+    bool shared_window = false;
     bool no_output = false;
     // The backend finds that it draws nothing, and leaves it out.
     bool left_out = false;
@@ -104,6 +113,15 @@ class Game : public StripMerge::Backend {
     bool samples_picture = false;
     // Where the texture is from this draw on, if not 0.
     uint32_t texture_address = 0;
+    // Clears depth in the rows of the window through a 4x view of the strips'
+    // depth: rows of the frame if placed, moved by the strips' window offsets,
+    // else of the strip's band.
+    bool depth_clear = false;
+    bool placed = false;
+    // Cut by the strips' windows, which only a placed one is.
+    bool cut = false;
+    // The window offset moves its window alone, not its vertices.
+    bool scissor_only = false;
   };
   struct Scene {
     uint32_t strips = 3;
@@ -425,12 +443,18 @@ class Game : public StripMerge::Backend {
         }
         // The window of a draw is set for every strip ahead of it.
         for (uint32_t j = 0; j < scene.strips; ++j) {
-          const uint64_t mask = StripBits(scene, j);
+          const std::optional<uint64_t> mask =
+              draw.shared_window ? std::nullopt
+                                 : std::optional(StripBits(scene, j));
           // The whole of whatever surface, unlike the strips' windows.
           Window window = {0, 0, 8192, 8192};
           uint32_t offset = 0;
-          if (!draw.own) {
-            window = StripWindow(scene, j, draw);
+          if (draw.depth_clear ? draw.placed : !draw.own) {
+            if (!draw.depth_clear) {
+              window = StripWindow(scene, j, draw);
+            } else if (draw.cut) {
+              window = StripWindow(scene, j, Draw());
+            }
             offset = scene.side_by_side
                          ? uint32_t(-int32_t(j * 320)) & 0x7FFF
                          : (uint32_t(-int32_t(j * scene.band_rows)) & 0x7FFF)
@@ -441,6 +465,10 @@ class Game : public StripMerge::Backend {
               window.left | window.top << 16, mask);
           Set(XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR,
               window.right | window.bottom << 16, mask);
+        }
+        if (draw.depth_clear && !draw.own && !draw.placed) {
+          // As D3D does for draws the strips don't move.
+          Set(XE_GPU_REG_PA_SC_WINDOW_OFFSET, 0);
         }
         Set(XE_GPU_REG_RB_COLOR_MASK, draw.no_output ? 0 : 0xF);
         if (draw.texture_address) {
@@ -454,6 +482,12 @@ class Game : public StripMerge::Backend {
           Set(XE_GPU_REG_SHADER_CONSTANT_000_X + 4 * (256 + 100),
               FloatBits(j ? 0.25f : 7.5f), StripBits(scene, j));
         }
+        if (draw.depth_clear) {
+          Set(XE_GPU_REG_RB_SURFACE_INFO,
+              scene.width / 2 | uint32_t(xenos::MsaaSamples::k4X) << 16);
+          Set(XE_GPU_REG_PA_SU_SC_MODE_CNTL,
+              draw.scissor_only ? 0 : kVertexOffset);
+        }
         if (draw.own) {
           for (uint32_t j = 0; j < (draw.first_strip_only ? 1 : scene.strips);
                ++j) {
@@ -461,6 +495,11 @@ class Game : public StripMerge::Backend {
           }
         } else {
           DrawPacket(draw, std::nullopt);
+        }
+        if (draw.depth_clear) {
+          Set(XE_GPU_REG_RB_SURFACE_INFO,
+              scene.width | uint32_t(xenos::MsaaSamples::k2X) << 16);
+          Set(XE_GPU_REG_PA_SU_SC_MODE_CNTL, kVertexOffset);
         }
       }
       if (scene.query) {
@@ -486,6 +525,7 @@ class Game : public StripMerge::Backend {
     resolve_window_bottoms.clear();
     sampled.clear();
     ++frame_number;
+    every_strips_draws.clear();
     draw_index_ = 0;
     merged_draws = 0;
     band_draws = 0;
@@ -588,7 +628,7 @@ class Game : public StripMerge::Backend {
       info.frame_space = strip_merge->IsFrameSpace();
       info.memexport = draw.memexport || (fail_here && !fail_in_update);
       strip_merge->CheckDraw(info);
-      if (!draw.own) {
+      if (!draw.own && !draw.depth_clear) {
         // 2x at 80x8 pixels a tile.
         const uint32_t rows =
             regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR] >> 16 & 0x3FFF;
@@ -615,7 +655,34 @@ class Game : public StripMerge::Backend {
         strip_merge->TakeBackFailedDraw();
       }
     }
+    uint32_t clear_bands = 1;
+    if (draw.depth_clear && strip_merge->merging() && !strip_merge->failed()) {
+      // RenderTargetCache::GetDepthClearRetarget, else a 4x render target takes
+      // the tiles, and the next draw takes them back into every band. It can't
+      // if they were the strips' before (CheckStripMergeTransfers) or the clear
+      // is at one place in the frame (NoteStripMergePlacedDraw).
+      if ((strip_merge->current_packet_own() && !strip_merge->IsFrameSpace()) ||
+          (!index && !strip_merge->IsPlacedInFrame())) {
+        clear_bands = strip_merge->first_strip_only_draw()
+                          ? 1
+                          : strip_merge->layout().strip_count;
+      } else {
+        strip_merge->Fail(
+            "a draw over the strip's rows through another surface");
+        strip_merge->TakeBackFailedDraw();
+      }
+    }
     merged_draws += strip_merge->merging() && !strip_merge->failed();
+    if (strip_merge->merging()) {
+      StripMerge::DrawInfo info;
+      info.vertex_shader = draw.vertex_shader;
+      info.pixel_shader = draw.pixel_shader;
+      info.banded = draws_banded && strip_merge->IsSurfaceBanded();
+      info.frame_space = strip_merge->IsFrameSpace();
+      if (strip_merge->IsEveryStripsOwnDraw(info, counting_)) {
+        every_strips_draws.push_back(draw.id);
+      }
+    }
     if (draw.samples_picture &&
         !(strip_merge->merging() && !strip_merge->failed())) {
       // How old what each strip sees in its rows is, in frames.
@@ -638,6 +705,19 @@ class Game : public StripMerge::Backend {
         counted.emplace_back(draw.id, strip, top, bottom);
       }
     };
+    if (draw.depth_clear) {
+      const int32_t offset =
+          regs.Get<reg::PA_SC_WINDOW_OFFSET>().window_y_offset;
+      auto band_row = [&](uint32_t row) {
+        return uint32_t(
+            std::clamp(int32_t(row) + offset, 0, int32_t(band_rows_)));
+      };
+      for (uint32_t k = 0; k < clear_bands; ++k) {
+        cover(strip_ + k, band_row(draw.window->top),
+              band_row(draw.window->bottom));
+      }
+      return;
+    }
     const uint32_t tl = regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL];
     const uint32_t br = regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR];
     if ((tl & 0x3FFF) >= (br & 0x3FFF)) {
@@ -715,6 +795,9 @@ class Game : public StripMerge::Backend {
   // Of the last frame.
   std::vector<Covered> covered, counted;
   std::vector<uint32_t> resolved_rows, resolve_window_bottoms;
+  std::vector<uint32_t> every_strips_draws;
+  // If not, every_strips_draws takes the draws for ones on another surface.
+  bool draws_banded = true;
   // The merged first strip's last resolve, and as the strip's own.
   draw_util::ResolveInfo all_strips_resolve, first_strip_resolve;
   // Draw, strip, row and the age of the picture sampled there.
@@ -1190,6 +1273,209 @@ TEST_CASE("strip_merge_layout_let_go", "[strip_merge]") {
   }
 }
 
+TEST_CASE("strip_merge_every_strips_own_draw", "[strip_merge]") {
+  Game game;
+  game.draws_banded = false;
+  Game::Scene scene = game.BasicScene();
+  SECTION("the same in every strip") {
+    scene.draws[0].shared_window = true;
+    REQUIRE(game.FramesUntilMerged(scene));
+    REQUIRE(game.every_strips_draws == std::vector<uint32_t>{1});
+  }
+  SECTION("in windows the strips set themselves") {
+    REQUIRE(game.FramesUntilMerged(scene));
+    REQUIRE(game.every_strips_draws.empty());
+  }
+  SECTION("the first strip's alone") {
+    scene.draws[0].shared_window = true;
+    scene.draws[0].first_strip_only = true;
+    REQUIRE(game.FramesUntilMerged(scene));
+    REQUIRE(game.every_strips_draws.empty());
+  }
+  SECTION("on the strips' surface") {
+    game.draws_banded = true;
+    scene.draws[0].shared_window = true;
+    REQUIRE(game.FramesUntilMerged(scene));
+    REQUIRE(game.every_strips_draws.empty());
+  }
+  SECTION("with a texture in the pixel shader") {
+    game.SetPictureTexture();
+    scene.draws[0].shared_window = true;
+    scene.draws[0].pixel_shader = &game.sampling_pixel_shader;
+    REQUIRE(game.FramesUntilMerged(scene));
+    REQUIRE(game.every_strips_draws.empty());
+  }
+  SECTION("with a texture in the vertex shader") {
+    game.SetPictureTexture();
+    TestShader sampling_vertex_shader(xenos::ShaderType::kVertex, 6);
+    sampling_vertex_shader.Sample(Game::kPictureFetchConstant);
+    scene.draws[0].shared_window = true;
+    scene.draws[0].vertex_shader = &sampling_vertex_shader;
+    REQUIRE(game.FramesUntilMerged(scene));
+    REQUIRE(game.every_strips_draws.empty());
+  }
+  SECTION("counted by an occlusion query") {
+    scene.query = true;
+    scene.draws[0].shared_window = true;
+    REQUIRE(game.FramesUntilMerged(scene));
+    REQUIRE(game.every_strips_draws.empty());
+  }
+}
+
+// The parts of the render target cache that need no backend.
+class TestRenderTargetCache : public RenderTargetCache {
+ public:
+  using RenderTargetCache::GetTouchedRectangle;
+  using RenderTargetCache::RenderTargetKey;
+  using RenderTargetCache::StripMergeClear;
+  using RenderTargetCache::TakeStripMergeClear;
+  using RenderTargetCache::Transfer;
+  class TestRenderTarget : public RenderTarget {
+   public:
+    TestRenderTarget(RenderTargetKey key) : RenderTarget(key) {}
+  };
+};
+
+TEST_CASE("strip_merge_take_clear", "[strip_merge]") {
+  // 454108E6: 1200x320 with 2x MSAA is cleared to column 1120 through a 4x
+  // surface, 14 of 15 tiles.
+  using Cache = TestRenderTargetCache;
+  Cache::RenderTargetKey key;
+  key.base_tiles = 736;
+  key.pitch_tiles_at_32bpp = 15;
+  key.msaa_samples = xenos::MsaaSamples::k4X;
+  key.is_depth = 1;
+  Cache::TestRenderTarget source(key);
+  key.msaa_samples = xenos::MsaaSamples::k2X;
+  key.strip_merged = 1;
+  Cache::TestRenderTarget dest(key), other(key);
+  // The clear of a quad with this right edge, cut to the scissor.
+  auto set_quad = [](Cache::StripMergeClear& clear, float right,
+                     uint32_t scissor_right = 8192) {
+    draw_util::Scissor scissor = {};
+    scissor.extent[0] = scissor_right;
+    scissor.extent[1] = 8192;
+    clear.covered = {0, 0, std::min(uint32_t(right), scissor_right), 320};
+    clear.touched =
+        Cache::GetTouchedRectangle(0.0f, 0.0f, right, 320.0f, scissor);
+  };
+  Cache::StripMergeClear clear;
+  set_quad(clear, 560.0f);
+  clear.taken_from = &dest;
+  clear.taken = {{736, 1336}};
+  Cache::Transfer transfer(736, 1336, &source, nullptr);
+  transfer.band_first = 1;
+  transfer.band_count = 1;
+  std::vector<Cache::Transfer> out;
+  auto take = [&] {
+    out.clear();
+    return Cache::TakeStripMergeClear(clear, source.key(), &dest,
+                                      xenos::kEdramTileCount, transfer, out);
+  };
+
+  SECTION("the tiles it covers, the others stay") {
+    REQUIRE(take());
+    REQUIRE(out.size() == 40);
+    for (uint32_t row = 0; row < 40; ++row) {
+      REQUIRE(out[row].start_tiles == 736 + row * 15);
+      REQUIRE(out[row].end_tiles == 736 + row * 15 + 14);
+      REQUIRE(out[row].source == &source);
+      REQUIRE(out[row].band_first == 1);
+      REQUIRE(out[row].band_count == 1);
+    }
+  }
+  SECTION("all of it") {
+    set_quad(clear, 600.0f);
+    clear.taken_from = nullptr;
+    clear.taken.clear();
+    REQUIRE(take());
+    REQUIRE(out.size() == 1);
+    REQUIRE(out[0].start_tiles == 736);
+    REQUIRE(out[0].end_tiles == 1336);
+  }
+  SECTION("a tile it covers in part") {
+    set_quad(clear, 559.0f);
+    REQUIRE(!take());
+    for (const Cache::Transfer::Rectangle& part :
+         {Cache::Transfer::Rectangle{1, 0, 559, 320},
+          Cache::Transfer::Rectangle{0, 0, 560, 319},
+          Cache::Transfer::Rectangle{0, 1, 560, 319}}) {
+      clear.covered = clear.touched = part;
+      REQUIRE(!take());
+    }
+  }
+  SECTION("with an edge inside a pixel at a tile's edge") {
+    // Some samples of the next tile's first column are the clear's.
+    set_quad(clear, 560.5f);
+    REQUIRE(clear.covered.width_pixels == 560);
+    REQUIRE(clear.touched.width_pixels == 561);
+    REQUIRE(!take());
+    // Unless the scissor leaves them out.
+    set_quad(clear, 560.5f, 560);
+    REQUIRE(clear.touched.width_pixels == 560);
+    REQUIRE(take());
+    REQUIRE(out.size() == 40);
+  }
+  SECTION("with a left edge inside a pixel at a tile's edge") {
+    draw_util::Scissor scissor = {};
+    scissor.offset[0] = 0;
+    scissor.extent[0] = scissor.extent[1] = 8192;
+    clear.covered = {40, 0, 560, 320};
+    clear.touched =
+        Cache::GetTouchedRectangle(39.5f, 0.0f, 600.0f, 320.0f, scissor);
+    REQUIRE(clear.touched.x_pixels == 39);
+    REQUIRE(!take());
+    clear.touched =
+        Cache::GetTouchedRectangle(40.0f, 0.0f, 600.0f, 320.0f, scissor);
+    REQUIRE(take());
+    scissor.offset[0] = 40;
+    clear.touched =
+        Cache::GetTouchedRectangle(39.5f, 0.0f, 600.0f, 320.0f, scissor);
+    REQUIRE(clear.touched.x_pixels == 40);
+    REQUIRE(take());
+  }
+  SECTION("a tile left alone from elsewhere") {
+    clear.taken_from = &other;
+    REQUIRE(!take());
+    clear.taken_from = nullptr;
+    REQUIRE(!take());
+    clear.taken_from = &dest;
+    clear.taken = {{736, 1335}};
+    REQUIRE(!take());
+    clear.taken = {{736, 1000}, {1000, 1336}};
+    REQUIRE(take());
+  }
+  SECTION("with host depth, or into the first band as well") {
+    transfer.host_depth_source = &source;
+    REQUIRE(!take());
+    transfer.host_depth_source = nullptr;
+    transfer.band_first = 0;
+    transfer.band_count = 2;
+    REQUIRE(!take());
+    transfer.band_first = 1;
+    transfer.band_count = 0;
+    REQUIRE(!take());
+  }
+  SECTION("around the end of the EDRAM") {
+    key.base_tiles = 1948;
+    key.msaa_samples = xenos::MsaaSamples::k4X;
+    key.strip_merged = 0;
+    Cache::TestRenderTarget wrapped(key);
+    transfer = Cache::Transfer(0, 500, &wrapped, nullptr);
+    transfer.band_first = 1;
+    transfer.band_count = 1;
+    clear.taken = {{0, 500}, {1948, 2048}};
+    out.clear();
+    REQUIRE(Cache::TakeStripMergeClear(clear, wrapped.key(), &dest,
+                                       xenos::kEdramTileCount, transfer, out));
+    // Tile 100 of it is column 10 of the row 6.
+    REQUIRE(out.front().start_tiles == 0);
+    REQUIRE(out.front().end_tiles == 4);
+    REQUIRE(out[1].start_tiles == 5);
+    REQUIRE(out[1].end_tiles == 19);
+  }
+}
+
 TEST_CASE("strip_merge_queries", "[strip_merge]") {
   Game game;
   Game::Scene scene = game.BasicScene();
@@ -1403,6 +1689,96 @@ TEST_CASE("strip_merge_first_strip_only", "[strip_merge]") {
       game.RequireCovered(longer);
       REQUIRE(game.Frame(longer));
     }
+  }
+}
+
+TEST_CASE("strip_merge_depth_clears", "[strip_merge]") {
+  // Through a 4x view of the strips' depth, written into the bands directly.
+  struct Case {
+    bool own, first_strip_only, placed, cut;
+    uint32_t top, bottom;
+    bool merges;
+    bool scissor_only = false;
+  };
+  const Case cases[] = {
+      // As D3D clears: each strip its own band.
+      {true, false, false, false, 0, 256, true},
+      {true, false, false, false, 0, 100, true},
+      {true, true, false, false, 0, 256, true},
+      {true, true, true, false, 0, 100, true},
+      // Rows of the frame, in the first strip, in a later one and over an edge.
+      {false, false, true, false, 0, 100, false},
+      {false, false, true, false, 300, 400, false},
+      {false, false, true, false, 200, 300, false},
+      {false, false, true, true, 0, 100, false},
+      // The same by the strips' own packets, their vertices the same.
+      {true, false, true, false, 0, 100, false},
+      {true, false, true, false, 300, 400, false},
+      {true, false, true, true, 0, 100, false},
+      {true, false, true, true, 300, 400, false},
+      // And where the window offset moves only the window.
+      {true, false, true, false, 0, 100, false, true},
+      {true, false, true, false, 300, 400, false, true},
+      {false, false, true, false, 0, 100, false, true},
+      // The same rows of every band, but in one packet. Its surface takes the
+      // tiles from the strips' unless it's the first draw.
+      {false, false, false, false, 0, 100, false},
+  };
+  TestShader clear_shader(xenos::ShaderType::kVertex, 6);
+  clear_shader.FetchVertices(0);
+  for (uint32_t i = 0; i < 2 * std::size(cases); ++i) {
+    const Case& c = cases[i / 2];
+    const bool first = i & 1;
+    INFO("first draw " << first << " own " << c.own << " first strip only "
+                       << c.first_strip_only << " placed " << c.placed
+                       << " cut " << c.cut << " scissor only " << c.scissor_only
+                       << " rows " << c.top << "-" << c.bottom);
+    Game game;
+    Game::Scene scene = game.BasicScene();
+    Game::Draw clear;
+    clear.id = 5;
+    clear.vertex_shader = &clear_shader;
+    clear.own = c.own;
+    clear.first_strip_only = c.first_strip_only;
+    clear.depth_clear = true;
+    clear.placed = c.placed;
+    clear.cut = c.cut;
+    clear.scissor_only = c.scissor_only;
+    clear.window = Game::Window{0, c.top, 1280, c.bottom};
+    scene.draws.insert(scene.draws.begin() + (first ? 0 : 2), clear);
+    cvars::strip_merge = false;
+    game.Frame(scene);
+    cvars::strip_merge = true;
+    const std::vector<Covered> expected = game.covered;
+    uint32_t merged = 0;
+    for (uint32_t j = 0; j < 40; ++j) {
+      merged += game.Frame(scene);
+      REQUIRE(game.covered == expected);
+    }
+    REQUIRE(bool(merged) ==
+            (c.merges || (first && !c.own && !c.placed && !c.cut)));
+  }
+  // Placed in the frame only once the strips are merged: the first strip
+  // doesn't show it, the comparison at the end of that frame does.
+  Game game;
+  Game::Scene scene = game.BasicScene();
+  Game::Draw clear;
+  clear.id = 5;
+  clear.vertex_shader = &clear_shader;
+  clear.own = true;
+  clear.depth_clear = true;
+  clear.window = Game::Window{0, 0, 1280, 100};
+  scene.draws.insert(scene.draws.begin() + 2, clear);
+  REQUIRE(game.FramesUntilMerged(scene) == kFirstMerged);
+  scene.draws[2].placed = true;
+  cvars::strip_merge = false;
+  game.Frame(scene);
+  cvars::strip_merge = true;
+  const std::vector<Covered> expected = game.covered;
+  game.Frame(scene);
+  for (uint32_t i = 0; i < 40; ++i) {
+    REQUIRE_FALSE(game.Frame(scene));
+    REQUIRE(game.covered == expected);
   }
 }
 

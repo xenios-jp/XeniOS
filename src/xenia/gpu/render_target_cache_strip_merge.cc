@@ -13,6 +13,7 @@
 #include "xenia/gpu/render_target_cache.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -181,8 +182,9 @@ void RenderTargetCache::AppendStripMergeTransfers(
   }
 }
 
-void RenderTargetCache::ConsumeStripMergeCarries(uint32_t start_tiles,
-                                                 uint32_t end_tiles) {
+void RenderTargetCache::ConsumeStripMergeCarries(
+    RenderTargetKey dest, uint32_t start_tiles, uint32_t end_tiles,
+    const Transfer::Rectangle* clear_cutout) {
   if (start_tiles >= end_tiles) {
     return;
   }
@@ -192,6 +194,16 @@ void RenderTargetCache::ConsumeStripMergeCarries(uint32_t start_tiles,
     if (carry.end_tiles <= start_tiles || carry.start_tiles >= end_tiles) {
       remaining.push_back(carry);
       continue;
+    }
+    if (!dest.strip_merged) {
+      const uint32_t taken_start = std::max(carry.start_tiles, start_tiles);
+      const uint32_t taken_end = std::min(carry.end_tiles, end_tiles);
+      if (!clear_cutout ||
+          GetRangeRectangles(taken_start, taken_end, dest, dest.Is64bpp(),
+                             nullptr, clear_cutout)) {
+        strip_merge_first_strip_starts_.push_back(
+            {dest, taken_start, taken_end});
+      }
     }
     if (carry.start_tiles < start_tiles) {
       remaining.push_back(
@@ -223,6 +235,9 @@ const char* RenderTargetCache::BeginStripMerge(uint32_t band_count,
   if (!SetStripMergeBands(band_count, band_tile_rows)) {
     return "bands of another shape than the render targets in use";
   }
+  strip_merge_first_strip_copies_.clear();
+  strip_merge_placed_targets_.clear();
+  strip_merge_first_strip_starts_.clear();
   // The keys whose previous render target holds a carry draw to their other
   // one in this session.
   strip_merge_alt_keys_.clear();
@@ -288,6 +303,9 @@ bool RenderTargetCache::SetStripMergeBands(uint32_t band_count,
       }
       it = render_targets_.erase(it);
     }
+    strip_merge_first_strip_copies_.clear();
+    strip_merge_placed_targets_.clear();
+    strip_merge_first_strip_starts_.clear();
   }
   strip_merge_bands_.count = band_count;
   strip_merge_bands_.tile_rows = band_tile_rows;
@@ -407,6 +425,308 @@ bool RenderTargetCache::SeedStripMergeCarry(uint32_t band, uint32_t band_count,
     }
   }
   return true;
+}
+
+void RenderTargetCache::NoteStripMergePlacedDraw() {
+  if (!strip_merge_active_) {
+    return;
+  }
+  for (RenderTarget* render_target : last_update_used_render_targets_) {
+    if (render_target && !render_target->key().strip_merged &&
+        std::find(strip_merge_placed_targets_.cbegin(),
+                  strip_merge_placed_targets_.cend(),
+                  render_target) == strip_merge_placed_targets_.cend()) {
+      strip_merge_placed_targets_.push_back(render_target);
+    }
+  }
+}
+
+bool RenderTargetCache::HasStripMergeFirstStripStart(RenderTargetKey key,
+                                                     uint32_t start_tiles,
+                                                     uint32_t end_tiles) const {
+  return std::any_of(strip_merge_first_strip_starts_.cbegin(),
+                     strip_merge_first_strip_starts_.cend(),
+                     [&](const StripMergeFirstStripStart& start) {
+                       return start.render_target == key &&
+                              start.start_tiles < end_tiles &&
+                              start.end_tiles > start_tiles;
+                     });
+}
+
+bool RenderTargetCache::TookStripMergeFirstStripStart(
+    RenderTarget* const* render_targets) const {
+  if (!strip_merge_active_ || strip_merge_first_strip_starts_.empty()) {
+    return false;
+  }
+  for (uint32_t i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
+    if (!render_targets[i]) {
+      continue;
+    }
+    if (HasStripMergeFirstStripStart(render_targets[i]->key(), 0,
+                                     edram_tile_count_)) {
+      return true;
+    }
+    for (const Transfer& transfer : last_update_transfers_[i]) {
+      if (HasStripMergeFirstStripStart(transfer.source->key(),
+                                       transfer.start_tiles,
+                                       transfer.end_tiles)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void RenderTargetCache::CheckStripMergeTransfers(
+    uint32_t overwritten_mask, const Transfer::Rectangle& overwritten) {
+  if (!strip_merge_active_) {
+    return;
+  }
+  auto is_placed = [this](const RenderTarget* render_target) {
+    return std::find(strip_merge_placed_targets_.cbegin(),
+                     strip_merge_placed_targets_.cend(),
+                     render_target) != strip_merge_placed_targets_.cend();
+  };
+  auto is_first_strip_copy = [this](const RenderTarget* render_target) {
+    return std::find(strip_merge_first_strip_copies_.cbegin(),
+                     strip_merge_first_strip_copies_.cend(),
+                     render_target) != strip_merge_first_strip_copies_.cend();
+  };
+  for (uint32_t i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
+    RenderTarget* dest = last_update_accumulated_render_targets_[i];
+    if (!dest) {
+      continue;
+    }
+    if (!dest->key().strip_merged && !strip_merge_first_strip_starts_.empty()) {
+      // Another surface takes them on, and a draw over all of a range leaves
+      // nothing of it.
+      for (const Transfer& transfer : last_update_transfers_[i]) {
+        const size_t start_count = strip_merge_first_strip_starts_.size();
+        for (size_t j = 0; j < start_count; ++j) {
+          const StripMergeFirstStripStart start =
+              strip_merge_first_strip_starts_[j];
+          if (start.render_target == transfer.source->key() &&
+              start.start_tiles < transfer.end_tiles &&
+              start.end_tiles > transfer.start_tiles) {
+            const uint32_t start_tiles =
+                std::max(start.start_tiles, transfer.start_tiles);
+            const uint32_t end_tiles =
+                std::min(start.end_tiles, transfer.end_tiles);
+            // Once, however often two surfaces take them from each other.
+            if (std::none_of(strip_merge_first_strip_starts_.cbegin(),
+                             strip_merge_first_strip_starts_.cend(),
+                             [&](const StripMergeFirstStripStart& known) {
+                               return known.render_target == dest->key() &&
+                                      known.start_tiles <= start_tiles &&
+                                      known.end_tiles >= end_tiles;
+                             })) {
+              strip_merge_first_strip_starts_.push_back(
+                  {dest->key(), start_tiles, end_tiles});
+            }
+          }
+        }
+      }
+      if (overwritten_mask & (uint32_t(1) << i)) {
+        std::erase_if(strip_merge_first_strip_starts_,
+                      [&](const StripMergeFirstStripStart& start) {
+                        return start.render_target == dest->key() &&
+                               !GetRangeRectangles(
+                                   start.start_tiles, start.end_tiles,
+                                   start.render_target,
+                                   start.render_target.Is64bpp(), nullptr,
+                                   &overwritten);
+                      });
+      }
+    }
+    std::vector<Transfer>& transfers = last_update_transfers_[i];
+    if (dest->key().strip_merged) {
+      // The first strip's band may take back what the first strip drew through
+      // another surface. The other strips drew their own rows there, which
+      // nothing has, unless they are the same.
+      auto is_later_band = [](const Transfer& transfer) {
+        return transfer.band_first || transfer.band_count != 1;
+      };
+      if (std::none_of(transfers.cbegin(), transfers.cend(), is_later_band)) {
+        continue;
+      }
+      std::vector<Transfer> taken;
+      for (const Transfer& transfer : transfers) {
+        if (!is_later_band(transfer)) {
+          taken.push_back(transfer);
+          continue;
+        }
+        if (HasStripMergeFirstStripStart(transfer.source->key(),
+                                         transfer.start_tiles,
+                                         transfer.end_tiles)) {
+          strip_merge_->Fail(
+              "what the first strip starts with, around a draw through another "
+              "surface");
+          return;
+        }
+        const bool placed = is_placed(transfer.source);
+        if (!placed && !is_first_strip_copy(transfer.source)) {
+          taken.push_back(transfer);
+          continue;
+        }
+        const StripMergeClear* clear =
+            placed ? nullptr : FindStripMergeClear(transfer.source);
+        if (!clear ||
+            !TakeStripMergeClear(*clear, transfer.source->key(), dest,
+                                 edram_tile_count_, transfer, taken)) {
+          strip_merge_->Fail(
+              "a draw over the strip's rows through another surface");
+          return;
+        }
+      }
+      transfers = std::move(taken);
+      continue;
+    }
+    for (const Transfer& transfer : transfers) {
+      bool source_is_copy = is_first_strip_copy(transfer.source);
+      if (is_placed(transfer.source) && !is_placed(dest)) {
+        strip_merge_placed_targets_.push_back(dest);
+      }
+      // What an ended session left has every strip's rows as the EDRAM does.
+      RenderTargetKey source_key = transfer.source->key();
+      if ((source_is_copy || (source_key.strip_merged &&
+                              GetStripMergePendingBand(source_key) < 0)) &&
+          !is_first_strip_copy(dest)) {
+        strip_merge_first_strip_copies_.push_back(dest);
+      }
+    }
+  }
+}
+
+RenderTargetCache::Transfer::Rectangle RenderTargetCache::GetTouchedRectangle(
+    float left, float top, float right, float bottom,
+    const draw_util::Scissor& scissor) {
+  // A pixel the edge is inside of may have samples on either side of it.
+  auto cut = [](float low, float high, uint32_t offset, uint32_t extent,
+                uint32_t& start_out, uint32_t& length_out) {
+    const float end = float(offset + extent);
+    const float start = std::clamp(std::floor(low), float(offset), end);
+    start_out = uint32_t(start);
+    length_out = uint32_t(std::clamp(std::ceil(high), start, end) - start);
+  };
+  Transfer::Rectangle touched;
+  cut(left, right, scissor.offset[0], scissor.extent[0], touched.x_pixels,
+      touched.width_pixels);
+  cut(top, bottom, scissor.offset[1], scissor.extent[1], touched.y_pixels,
+      touched.height_pixels);
+  return touched;
+}
+
+RenderTargetCache::StripMergeClear RenderTargetCache::GetStripMergeClear(
+    const RenderTarget& render_target, const std::vector<Transfer>& transfers,
+    const Transfer::Rectangle& covered,
+    const Transfer::Rectangle& touched) const {
+  StripMergeClear clear;
+  clear.covered = covered;
+  clear.touched = touched;
+  for (const Transfer& transfer : transfers) {
+    // Through another surface and back, a tile is as it was if only the
+    // samples in a pixel differ.
+    RenderTargetKey source_key = transfer.source->key();
+    const bool merged =
+        source_key.strip_merged && GetStripMergePendingBand(source_key) < 0;
+    source_key.msaa_samples = render_target.key().msaa_samples;
+    source_key.strip_merged = 0;
+    source_key.strip_merge_alt = 0;
+    if (!merged || source_key != render_target.key() ||
+        transfer.host_depth_source ||
+        (clear.taken_from && clear.taken_from != transfer.source)) {
+      continue;
+    }
+    clear.taken_from = transfer.source;
+    clear.taken.emplace_back(transfer.start_tiles, transfer.end_tiles);
+  }
+  return clear;
+}
+
+bool RenderTargetCache::TakeStripMergeClear(
+    const StripMergeClear& clear, RenderTargetKey source_key,
+    const RenderTarget* dest, uint32_t edram_tile_count,
+    const Transfer& transfer, std::vector<Transfer>& transfers_out) {
+  const uint32_t pitch_tiles = source_key.GetPitchTiles();
+  if (!transfer.band_first || !transfer.band_count ||
+      transfer.host_depth_source || !pitch_tiles) {
+    return false;
+  }
+  const uint32_t tile_width =
+      xenos::kEdramTileWidthSamples >>
+      (uint32_t(source_key.msaa_samples >= xenos::MsaaSamples::k4X) +
+       uint32_t(source_key.Is64bpp()));
+  const uint32_t tile_height =
+      xenos::kEdramTileHeightSamples >>
+      uint32_t(source_key.msaa_samples >= xenos::MsaaSamples::k2X);
+  const Transfer::Rectangle& covered = clear.covered;
+  const uint32_t covered_right = covered.x_pixels + covered.width_pixels;
+  const uint32_t covered_bottom = covered.y_pixels + covered.height_pixels;
+  const Transfer::Rectangle& touched = clear.touched;
+  const uint32_t touched_right = touched.x_pixels + touched.width_pixels;
+  const uint32_t touched_bottom = touched.y_pixels + touched.height_pixels;
+  size_t first_out = transfers_out.size();
+  for (uint32_t tile = transfer.start_tiles; tile < transfer.end_tiles;
+       ++tile) {
+    const uint32_t local_tile =
+        source_key.GetNonWrappedTileIndex(tile, edram_tile_count) -
+        source_key.base_tiles;
+    const uint32_t left = local_tile % pitch_tiles * tile_width;
+    const uint32_t top = local_tile / pitch_tiles * tile_height;
+    const uint32_t right = left + tile_width, bottom = top + tile_height;
+    if (left >= covered.x_pixels && right <= covered_right &&
+        top >= covered.y_pixels && bottom <= covered_bottom) {
+      if (transfers_out.size() > first_out &&
+          transfers_out.back().end_tiles == tile) {
+        ++transfers_out.back().end_tiles;
+      } else {
+        Transfer& piece = transfers_out.emplace_back(transfer);
+        piece.start_tiles = tile;
+        piece.end_tiles = tile + 1;
+      }
+      continue;
+    }
+    const bool untouched = right <= touched.x_pixels || left >= touched_right ||
+                           bottom <= touched.y_pixels || top >= touched_bottom;
+    if (!untouched || dest != clear.taken_from ||
+        std::none_of(clear.taken.cbegin(), clear.taken.cend(),
+                     [tile](const std::pair<uint32_t, uint32_t>& range) {
+                       return tile >= range.first && tile < range.second;
+                     })) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void RenderTargetCache::CheckStripMergeSharedResolve(uint32_t base,
+                                                     uint32_t row_length,
+                                                     uint32_t rows,
+                                                     uint32_t pitch) const {
+  if (!strip_merge_ || strip_merge_->failed() || strip_merge_->resolve_own() ||
+      !(strip_merge_->merging() || strip_merge_->learning())) {
+    return;
+  }
+  std::vector<ResolveCopyDumpRectangle> rectangles;
+  GetResolveCopyRectanglesToDump(base, row_length, rows, pitch, rectangles);
+  base &= edram_tile_count_ - 1;
+  const uint32_t end = base + (rows - 1) * pitch + row_length;
+  for (const ResolveCopyDumpRectangle& rectangle : rectangles) {
+    RenderTargetKey key = rectangle.render_target->key();
+    if (HasStripMergeFirstStripStart(key, base, end) ||
+        HasStripMergeFirstStripStart(key, 0,
+                                     end - std::min(end, edram_tile_count_)) ||
+        strip_merge_->IsBanded(key.pitch_tiles_at_32bpp, key.msaa_samples) ||
+        std::find(strip_merge_first_strip_copies_.cbegin(),
+                  strip_merge_first_strip_copies_.cend(),
+                  rectangle.render_target) !=
+            strip_merge_first_strip_copies_.cend()) {
+      strip_merge_->Fail(
+          "a resolve in every strip of what the strips draw, through another "
+          "surface");
+      return;
+    }
+  }
 }
 
 RenderTargetCache::RenderTargetKey RenderTargetCache::GetStripMergeSessionKey(

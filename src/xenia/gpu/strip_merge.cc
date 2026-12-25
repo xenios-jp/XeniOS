@@ -828,6 +828,17 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
     }
     uint8_t window = first.draw_window[d];
     if (!(window & kDrawWindowBanded)) {
+      // A strip's own draw on another surface, in the same window in every
+      // strip, isn't every strip's if the window offset moves its vertices or
+      // its window (a depth clear goes into every band at the same rows,
+      // GetDepthClearRetarget).
+      if ((kind & kDrawKindOwn) && !windows_differ &&
+          (window_differs[d] & kOffsetDiffers) &&
+          ((window & kDrawWindowVertexOffset) ||
+           !(window & kDrawWindowScissorOffsetDisabled))) {
+        Fail("a strip-own draw on another surface the window offset moves");
+        return false;
+      }
       continue;
     }
     if (!windows_differ &&
@@ -2438,6 +2449,46 @@ bool StripMerge::IsSurfaceBanded() const {
 }
 
 bool StripMerge::IsFrameSpace() const { return frame_space_; }
+
+bool StripMerge::IsPlacedInFrame() const {
+  if (frame_space_) {
+    return true;
+  }
+  if (current_packet_own_) {
+    // DeriveLayout compares where the strips' own ones are.
+    return false;
+  }
+  if (!register_file_.Get<reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable &&
+      register_file_.Get<reg::PA_SC_WINDOW_SCISSOR_TL>()
+          .window_offset_disable) {
+    return false;
+  }
+  const std::vector<OwnLatest>& own_shadow = strips_[strip_index_].own_shadow;
+  return std::any_of(
+      own_shadow.cbegin(), own_shadow.cend(), [this](const OwnLatest& own) {
+        return own.reg == XE_GPU_REG_PA_SC_WINDOW_OFFSET && !own.stale;
+      });
+}
+
+bool StripMerge::IsEveryStripsOwnDraw(const DrawInfo& draw,
+                                      bool counted_by_query) const {
+  if (!current_packet_own_ || first_strip_draw_ || draw.frame_space ||
+      draw.banded || counted_by_query) {
+    return false;
+  }
+  for (const Shader* shader : {draw.vertex_shader, draw.pixel_shader}) {
+    if (shader && !shader->texture_bindings().empty()) {
+      return false;
+    }
+  }
+  const std::vector<OwnLatest>& own_shadow = strips_[strip_index_].own_shadow;
+  return std::none_of(
+      own_shadow.cbegin(), own_shadow.cend(), [](const OwnLatest& own) {
+        return !own.stale && (own.reg == XE_GPU_REG_PA_SC_WINDOW_OFFSET ||
+                              own.reg == XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL ||
+                              own.reg == XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR);
+      });
+}
 
 uint64_t StripMerge::GetOwnConstantsRead(const Shader* vertex_shader,
                                          const Shader* pixel_shader) const {

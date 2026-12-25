@@ -339,6 +339,10 @@ class StripMerge {
   // The merged first strip's current draw is one the later strips don't do
   // (Layout::first_strip_draws): it goes into the first band alone.
   bool first_strip_only_draw() const { return first_strip_draw_; }
+  // The merged first strip's current draw is one every strip does the same on
+  // another surface: in a packet of its own, at the same place in its EDRAM,
+  // with no texture (a strip may have resolved it), counted by no query.
+  bool IsEveryStripsOwnDraw(const DrawInfo& draw, bool counted_by_query) const;
   // Render targets at this pitch and MSAA are banded (merged when merging).
   bool IsBanded(uint32_t pitch_tiles_at_32bpp,
                 xenos::MsaaSamples msaa_samples) const;
@@ -350,6 +354,10 @@ class StripMerge {
   // far as known at the draw): it's drawn once into the frame, others into
   // every band.
   bool IsFrameSpace() const;
+  // The current draw isn't at the same place in each strip's EDRAM: the
+  // strips' windows, or their window offsets in a packet every strip runs,
+  // place it in the frame.
+  bool IsPlacedInFrame() const;
   // Draw-level checks (first strip, see the class comment). Fails the session
   // for memexport, for shaders reading strip-own constants in draws that don't
   // address the frame, and for band-addressed draws that can't be replicated.

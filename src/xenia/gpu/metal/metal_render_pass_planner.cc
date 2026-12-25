@@ -335,6 +335,16 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
       positions = draw_extent_estimator().last_vertex_positions();
     }
   }
+  // The estimate also leaves out draws in a window smaller than Direct3D 9's
+  // open one. Merging strips has to know whether one covers what its surface
+  // took (CheckStripMergeTransfers).
+  if (!positions.valid && window_space &&
+      regs.Get<reg::VGT_DRAW_INITIATOR>().num_indices <=
+          DrawExtentEstimator::kMaxLastVertices &&
+      TookStripMergeFirstStripStart(render_targets)) {
+    draw_extent_estimator().EstimateVertexMaxY(vertex_shader, false);
+    positions = draw_extent_estimator().last_vertex_positions();
+  }
   // A rectangle list gives three corners of its rectangle. A triangle strip,
   // fan or quad list of four vertices, or a triangle list of six, covers one
   // only if its triangles split it along a diagonal (checked below), as the
@@ -701,6 +711,10 @@ void MetalRenderTargetCache::ApplyClearQuadRule(
     if (textures_valid) {
       clear_quad_written_mask_ = written_mask;
       clear_quad_rectangle_ = covered;
+      // Within the margin of a pixel's edge there are no samples of it either.
+      clear_quad_touched_rectangle_ = GetTouchedRectangle(
+          x_lo + offset_x + box_margin, y_lo + offset_y + box_margin,
+          x_hi + offset_x - box_margin, y_hi + offset_y - box_margin, scissor);
     }
   }
 
@@ -1400,6 +1414,53 @@ void MetalRenderTargetCache::NoteDrawWrites() {
       MarkContentChangedByDraw(current_color_targets_[i], components);
     }
   }
+  for (StripMergeClearContent& content : pending_strip_merge_clears_) {
+    content.generation = content.render_target->content_generation();
+    ForgetStripMergeClears(content.render_target);
+    strip_merge_clears_.push_back(std::move(content));
+  }
+  pending_strip_merge_clears_.clear();
+}
+
+const RenderTargetCache::StripMergeClear*
+MetalRenderTargetCache::FindStripMergeClear(
+    const RenderTarget* render_target) const {
+  for (const StripMergeClearContent& content : strip_merge_clears_) {
+    if (content.render_target == render_target) {
+      return content.generation == content.render_target->content_generation()
+                 ? &content.clear
+                 : nullptr;
+    }
+  }
+  return nullptr;
+}
+
+void MetalRenderTargetCache::ForgetStripMergeClears(const RenderTarget* rt) {
+  strip_merge_clears_.erase(
+      std::remove_if(strip_merge_clears_.begin(), strip_merge_clears_.end(),
+                     [&](const StripMergeClearContent& content) {
+                       return content.render_target == rt ||
+                              content.clear.taken_from == rt;
+                     }),
+      strip_merge_clears_.end());
+}
+
+void MetalRenderTargetCache::PrepareStripMergeClears(
+    RenderTarget* const* render_targets) {
+  pending_strip_merge_clears_.clear();
+  if (!clear_quad_draw_.strip_merge_every_strip) {
+    return;
+  }
+  for (uint32_t i = 0; i <= xenos::kMaxColorRenderTargets; ++i) {
+    auto* rt = static_cast<const MetalRenderTarget*>(render_targets[i]);
+    if (rt && (clear_quad_written_mask_ & (uint32_t(1) << i))) {
+      pending_strip_merge_clears_.push_back(
+          {rt, 0,
+           GetStripMergeClear(*rt, last_update_transfers()[i],
+                              clear_quad_rectangle_,
+                              clear_quad_touched_rectangle_)});
+    }
+  }
 }
 
 bool MetalRenderTargetCache::CanRotateHostDepth(
@@ -1687,6 +1748,8 @@ bool MetalRenderTargetCache::OptimizeUpdateTransfers(
   update_targets_changed_ = targets_changed;
   ApplyClearQuadRule(accumulated_targets, normalized_depth_control,
                      vertex_shader);
+  PrepareStripMergeClears(accumulated_targets);
+  CheckStripMergeTransfers(clear_quad_written_mask_, clear_quad_rectangle_);
   // Not another quad of the held clear. A quad whose transfers read the held
   // destination also kills what they leave out of it.
   if (quad_hold_slot_ != UINT32_MAX && !quad_hold_candidate_valid_) {
@@ -3268,9 +3331,12 @@ bool MetalRenderTargetCache::ResolveWithInfo(
                            command_buffer);
   };
   // The resolves left to a pass end were checked when they were queued.
-  if (!flushing_post_pass_resolves_ && strip_merge() &&
-      strip_merge()->HasFailedResolves()) {
-    return resolve_first_strip();
+  if (!flushing_post_pass_resolves_) {
+    CheckStripMergeSharedResolve(dump_base, dump_row_length_used, dump_rows,
+                                 dump_pitch);
+    if (strip_merge() && strip_merge()->HasFailedResolves()) {
+      return resolve_first_strip();
+    }
   }
   if (strip_merge_resolve_bottom()) {
     // Fails the merge unless one strip-merged render target has all of it.
@@ -3648,14 +3714,18 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
   }
   const Transfer::Rectangle& rectangle = retarget.rectangle;
   if (!rectangle.width_pixels || !rectangle.height_pixels ||
-      rectangle.x_pixels + rectangle.width_pixels > depth_texture->width() ||
-      rectangle.y_pixels + rectangle.height_pixels > depth_texture->height()) {
+      rectangle.x_pixels + rectangle.width_pixels > depth_texture->width()) {
+    return false;
+  }
+  const uint32_t bottom = rectangle.y_pixels + rectangle.height_pixels +
+                          (retarget.band_count - 1) * retarget.band_rows;
+  if (bottom > depth_texture->height()) {
     return false;
   }
   // As many as the 4x view has in the rectangle.
-  const uint64_t sample_count_cleared = uint64_t(sample_count) *
-                                        rectangle.width_pixels *
-                                        rectangle.height_pixels;
+  const uint64_t sample_count_cleared =
+      uint64_t(sample_count) * rectangle.width_pixels *
+      rectangle.height_pixels * retarget.band_count;
   MTL::DepthStencilState* clear_state = GetOrCreateRetargetClearState(
       retarget.write_depth, retarget.write_stencil,
       retarget.stencil_write_mask);
@@ -3665,31 +3735,29 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
   TransferClearDepthConstants constants = {};
   constants.depth = MetalTransferEncoder::GetResolveClearDepth(
       key.GetDepthFormat(), uint64_t(retarget.guest_depth) << 8);
-  const MTL::Viewport viewport = {double(rectangle.x_pixels),
-                                  double(rectangle.y_pixels),
-                                  double(rectangle.width_pixels),
-                                  double(rectangle.height_pixels),
-                                  0.0,
-                                  1.0};
-  const MTL::ScissorRect scissor = {rectangle.x_pixels, rectangle.y_pixels,
-                                    rectangle.width_pixels,
-                                    rectangle.height_pixels};
   auto draw_clear = [&](MTL::RenderCommandEncoder* encoder,
                         MTL::RenderPipelineState* pipeline) {
     encoder->setCullMode(MTL::CullModeNone);
     encoder->setTriangleFillMode(MTL::TriangleFillModeFill);
     encoder->setDepthBias(0.0f, 0.0f, 0.0f);
     encoder->setDepthClipMode(MTL::DepthClipModeClip);
-    encoder->setViewport(viewport);
-    encoder->setScissorRect(scissor);
     encoder->setRenderPipelineState(pipeline);
     encoder->setDepthStencilState(clear_state);
     if (retarget.write_stencil) {
       encoder->setStencilReferenceValue(retarget.stencil_value);
     }
     encoder->setFragmentBytes(&constants, sizeof(constants), 0);
-    encoder->drawPrimitives(MTL::PrimitiveTypeTriangle, NS::UInteger(0),
-                            NS::UInteger(3));
+    for (uint32_t band = 0; band < retarget.band_count; ++band) {
+      const uint32_t band_y = rectangle.y_pixels + band * retarget.band_rows;
+      encoder->setViewport({double(rectangle.x_pixels), double(band_y),
+                            double(rectangle.width_pixels),
+                            double(rectangle.height_pixels), 0.0, 1.0});
+      encoder->setScissorRect({rectangle.x_pixels, band_y,
+                               rectangle.width_pixels,
+                               rectangle.height_pixels});
+      encoder->drawPrimitives(MTL::PrimitiveTypeTriangle, NS::UInteger(0),
+                              NS::UInteger(3));
+    }
   };
 
   // In the open pass if the owner is its depth attachment, the rectangle is
@@ -3708,8 +3776,7 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
     MTL::RenderPipelineState* pipeline = nullptr;
     if ((!area_width ||
          rectangle.x_pixels + rectangle.width_pixels <= area_width) &&
-        (!area_height ||
-         rectangle.y_pixels + rectangle.height_pixels <= area_height) &&
+        (!area_height || bottom <= area_height) &&
         transfer_encoder_->GetActiveTransferAttachmentFormats(open_descriptor,
                                                               formats)) {
       pipeline = transfer_encoder_->GetOrCreateTransferClearPipeline(
@@ -3749,7 +3816,7 @@ bool MetalRenderTargetCache::PerformDepthClearRetarget(
   sa->setTexture(stencil_texture);
   sa->setLoadAction(MTL::LoadActionLoad);
   sa->setStoreAction(MTL::StoreActionStore);
-  RestrictRenderArea(rp, &key, 1, rectangle.y_pixels + rectangle.height_pixels);
+  RestrictRenderArea(rp, &key, 1, bottom);
   command_processor_.EndSharedComputeEncoder(cmd);
   auto* encoder =
       command_processor_.NewRenderEncoder(cmd, rp, MetalWork::kTransfer);

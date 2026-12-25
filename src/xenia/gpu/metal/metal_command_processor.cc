@@ -3170,6 +3170,8 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   strip_merge_replicate_draw_ = false;
   strip_merge_first_band_only_ = false;
   bool strip_merge_keep_carries = false;
+  bool strip_merge_placed_draw = false;
+  bool strip_merge_every_strip = false;
   if (render_target_cache_ && strip_merge_.recording()) {
     StripMerge::DrawInfo strip_merge_draw;
     strip_merge_draw.vertex_shader = vertex_shader;
@@ -3188,6 +3190,10 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       strip_merge_first_band_only_ = strip_merge_.first_strip_only_draw();
       strip_merge_keep_carries =
           strip_merge_first_band_only_ && !strip_merge_draw.banded;
+      strip_merge_placed_draw =
+          !strip_merge_draw.banded && strip_merge_.IsPlacedInFrame();
+      strip_merge_every_strip = strip_merge_.IsEveryStripsOwnDraw(
+          strip_merge_draw, IsDrawCountedByQuery());
       strip_merge_replicate_draw_ =
           strip_merge_draw.banded &&
           (!strip_merge_draw.frame_space || strip_merge_first_band_only_);
@@ -3209,6 +3215,9 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       !zpd_segment_pending) {
     // The render targets, the pass and the stand-in policy are those the draw
     // before left.
+    if (strip_merge_placed_draw) {
+      render_target_cache_->NoteStripMergePlacedDraw();
+    }
     scene_upscale_.OnTargets(regs, last_draw_.normalized_color_mask);
     return IssueDraw(vertex_shader, pixel_shader, primitive_processing_result,
                      primitive_polygonal, memexport_used, pure_memexport_draw,
@@ -3242,6 +3251,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           clear_quad_draw.pass_begin ||
           !render_encoder_tile_resolve_ranges_.empty();
       clear_quad_draw.has_pixel_shader = pixel_shader != nullptr;
+      clear_quad_draw.strip_merge_every_strip = strip_merge_every_strip;
       clear_quad_draw.pixel_shader_kills =
           pixel_shader && pixel_shader->kills_pixels();
       // A merged draw in frame space covers the merged render targets' rows
@@ -3291,6 +3301,9 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           "MetalCommandProcessor::IssueDraw - RenderTargetCache::Update "
           "failed");
       return false;
+    }
+    if (strip_merge_placed_draw) {
+      render_target_cache_->NoteStripMergePlacedDraw();
     }
     if (strip_merge_.merging() && strip_merge_.failed()) {
       // The render targets can't be merged: only the first strip's own rows

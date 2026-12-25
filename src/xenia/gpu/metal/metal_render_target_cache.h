@@ -618,6 +618,9 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     // The window offset is in the EDRAM bases rather than the viewport and
     // scissor.
     bool window_offset_in_edram = false;
+    // Every strip draws the same into a surface other than the strips'
+    // (StripMergeClear), counted by no query.
+    bool strip_merge_every_strip = false;
   };
   // For the next Update only.
   void SetClearQuadDraw(const ClearQuadDraw& draw) { clear_quad_draw_ = draw; }
@@ -816,6 +819,8 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // update's draw overwrites, and their textures.
   uint32_t clear_quad_written_mask_ = 0;
   Transfer::Rectangle clear_quad_rectangle_ = {};
+  // All pixels it may write any sample of.
+  Transfer::Rectangle clear_quad_touched_rectangle_ = {};
   std::array<MTL::Texture*, 1 + xenos::kMaxColorRenderTargets>
       clear_quad_textures_ = {};
   bool clear_quad_pass_begin_ = false;
@@ -918,6 +923,20 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   void SetConstantContent(MetalRenderTarget* rt, uint32_t value,
                           const Transfer::Rectangle& rectangle);
   void ForgetConstantContent(const RenderTarget* rt);
+  // Strip merge: the clears of the merged first strip that every strip draws,
+  // until their render target changes. They are noted when drawn.
+  struct StripMergeClearContent {
+    const MetalRenderTarget* render_target;
+    uint64_t generation;
+    StripMergeClear clear;
+  };
+  std::vector<StripMergeClearContent> strip_merge_clears_;
+  std::vector<StripMergeClearContent> pending_strip_merge_clears_;
+  const StripMergeClear* FindStripMergeClear(
+      const RenderTarget* render_target) const override;
+  void ForgetStripMergeClears(const RenderTarget* rt);
+  // The current update's, from its clear quad and transfers.
+  void PrepareStripMergeClears(RenderTarget* const* render_targets);
   // A clear quad overwrites every sample it covers: the transfers into its
   // render target leave its rectangle out, waiting in the pass for the quads
   // that continue the clear. A constant depth and stencil quad also records

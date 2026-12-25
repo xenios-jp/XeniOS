@@ -363,6 +363,7 @@ void MetalRenderTargetCache::RenderTargetReused(RenderTarget& render_target,
   MetalRenderTarget& metal_render_target =
       static_cast<MetalRenderTarget&>(render_target);
   ForgetConstantContent(&metal_render_target);
+  ForgetStripMergeClears(&metal_render_target);
   auto it = render_target_map_.find(old_key.key);
   if (it != render_target_map_.end() && it->second == &metal_render_target) {
     render_target_map_.erase(it);
@@ -378,6 +379,7 @@ void MetalRenderTargetCache::RenderTargetRemoved(RenderTarget& render_target) {
   // Recorded packets may still name its textures.
   command_processor_.DrainEncodeQueue();
   ForgetConstantContent(&metal_render_target);
+  ForgetStripMergeClears(&metal_render_target);
   auto it = render_target_map_.find(render_target.key().key);
   if (it != render_target_map_.end() && it->second == &metal_render_target) {
     render_target_map_.erase(it);
