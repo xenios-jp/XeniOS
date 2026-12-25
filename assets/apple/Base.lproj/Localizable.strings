@@ -3007,7 +3007,7 @@
 "JIT was turned off before the game started. Check that LocalDevVPN is connected, then start the game again." = "JIT was turned off before the game started. Check that LocalDevVPN is connected, then start the game again.";
 
 /* Alert message: the JIT tool detached before the game started */
-"JIT was turned off before the game started. Open StikDebug, enable JIT for XeniOS again, and keep it connected until the game is running." = "JIT was turned off before the game started. Open StikDebug, enable JIT for XeniOS again, and keep it connected until the game is running.";
+"JIT was turned off before the game started. Open StikDebug, enable JIT for XeniOS again, and keep it connected until the game is running. If it happens again, update StikDebug or turn on Always Run Scripts in its settings." = "JIT was turned off before the game started. Open StikDebug, enable JIT for XeniOS again, and keep it connected until the game is running. If it happens again, update StikDebug or turn on Always Run Scripts in its settings.";
 
 /* Online panel button: join a friend's game
    Online panel invite button

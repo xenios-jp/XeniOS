@@ -395,6 +395,8 @@ static bool XeCanInterpret() {
   // the app is next left.
   BOOL reattached_built_in_jit_;
   BOOL explicit_jit_request_;
+  // StikDebug was opened, and JIT hasn't been usable since.
+  BOOL handed_off_to_tool_;
   // What converting the library to ZAR would save, by the last estimate.
   uint64_t zar_suggestion_bytes_;
   // The game page's rows while the Library shows them in place of its grid.
@@ -1909,6 +1911,7 @@ static bool XeJITUsable() {
   self.jitAcquired = YES;
   automatic_jit_failed_ = NO;
   explicit_jit_request_ = NO;
+  handed_off_to_tool_ = NO;
   self.jitTurnedOff = NO;
   XELOGI("iOS: JIT acquired!");
   [self updateJITStatusIndicator];
@@ -4343,7 +4346,9 @@ static bool XeJITUsable() {
                                    : NSLocalizedString(
                                          @"JIT was turned off before the game started. Open "
                                          @"StikDebug, enable JIT for XeniOS again, and keep it "
-                                         @"connected until the game is running.",
+                                         @"connected until the game is running. If it happens "
+                                         @"again, update StikDebug or turn on Always Run Scripts "
+                                         @"in its settings.",
                                          @"Alert message: the JIT tool detached before the game "
                                          @"started")
                 preferredStyle:UIAlertControllerStyleAlert];
@@ -4509,8 +4514,13 @@ static bool XeJITUsable() {
     XELOGI("iOS: Automatic StikDebug handoff deferred (touch layout install pending)");
     return NO;
   }
-  // A tool that detached leaves JIT acquired but unusable; hand off again.
-  [self noteJITTurnedOff];
+  const BOOL has_pending_launch = launch_path && !launch_path->empty();
+  // A tool that detached leaves JIT acquired but unusable; hand off again, but
+  // unless a game waits, not to one that left without preparing the code region.
+  if ([self noteJITTurnedOff] && require_preference && !has_pending_launch && handed_off_to_tool_) {
+    XELOGI("iOS: Automatic StikDebug handoff skipped (the tool left before JIT could be used)");
+    return NO;
+  }
   if (self.jitAcquired || XeJITUsable()) {
     if (!self.jitAcquired) {
       [self onJITAcquired];
@@ -4556,7 +4566,6 @@ static bool XeJITUsable() {
     SetUserDefaultBool(kXeniaPendingStikDebugAutomationPromptPreferenceKey, true);
   }
 
-  const BOOL has_pending_launch = launch_path && !launch_path->empty();
   SetUserDefaultDouble(kXeniaLastAutoStikDebugAttemptTimestampPreferenceKey, now);
   [self showStatusToast:has_pending_launch
                             ? NSLocalizedString(@"Opening StikDebug to enable JIT...",
@@ -4564,6 +4573,7 @@ static bool XeJITUsable() {
                             : NSLocalizedString(@"Opening StikDebug for JIT...",
                                                 @"Toast: opening StikDebug")
                   style:XeniaIOSStatusToastStyleInfo];
+  handed_off_to_tool_ = YES;
   XELOGI("iOS: Opening StikDebug handoff URL {}", stikdebug_url.absoluteString.UTF8String);
 
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),

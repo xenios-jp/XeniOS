@@ -81,7 +81,8 @@ std::atomic<IOSJitMemory::ExternalPrepareHook> external_prepare_hook{nullptr};
 // same.
 constexpr char kJitTurnedOffMessage[] =
     "JIT was turned off before the game started. Turn JIT on for XeniOS "
-    "again, and keep it connected until the game is running.";
+    "again, and keep it connected until the game is running. If StikDebug "
+    "does this again, update it or turn on Always Run Scripts in its settings.";
 
 }  // namespace
 
