@@ -199,9 +199,10 @@ AudioMediaPlayer::~AudioMediaPlayer() {
   if (host_media_) {
     host_media_->SetListener(nullptr);
   }
+  // First, so that the worker doesn't start another song after the stop.
+  worker_running_ = false;
   Stop();
   // Thread::reset() only closes the handle; must wait for the worker to exit.
-  worker_running_ = false;
   resume_fence_.Signal();
   if (worker_thread_) {
     xe::threading::Wait(worker_thread_.get(), false);
@@ -251,9 +252,7 @@ X_STATUS AudioMediaPlayer::Play(uint32_t playlist_handle, uint32_t song_handle,
   active_playlist_ = playlist_itr->second.get();
 
   // I've set it to false (force) for PGR3
-  if (!IsIdle()) {
-    Stop(false, force);
-  }
+  Stop(false, force);
 
   if (!song_handle) {
     active_song_ = active_playlist_->songs.cbegin()->get();
@@ -296,9 +295,15 @@ void AudioMediaPlayer::Play() {
   AVCodecContext* codecContext = nullptr;
   InitializeAndOpenAvCodec(song_buffer, formatContext, codecContext);
 
-  state_ = XmpApp::State::kPlaying;
-  current_song_handle_ = active_song_->handle;
-  OnStateChanged();
+  {
+    std::lock_guard<std::mutex> lock(samples_mutex_);
+    if (IsSongLoaded()) {
+      state_ = XmpApp::State::kPlaying;
+    }
+  }
+  if (!IsIdle()) {
+    OnStateChanged();
+  }
 
   auto result = ProcessAudioLoop(this, formatContext, codecContext, 0);
 
@@ -346,7 +351,7 @@ void AudioMediaPlayer::Pause() {
 };
 
 void AudioMediaPlayer::Stop(bool change_state, bool force) {
-  if (IsIdle()) {
+  if (IsIdle() && !active_song_) {
     return;
   }
 
@@ -356,11 +361,18 @@ void AudioMediaPlayer::Stop(bool change_state, bool force) {
     return;
   }
 
+  bool loading;
   {
     std::lock_guard<std::mutex> lock(samples_mutex_);
+    loading = IsIdle();
     UnloadSong();
   }
   samples_cv_.notify_all();
+
+  // The worker drops a song that wasn't playing yet once it has loaded.
+  if (loading) {
+    return;
+  }
 
   if (!force) {
     // Reachable from the guest XMP shim, so on a fiber this must park rather
@@ -446,18 +458,23 @@ X_STATUS AudioMediaPlayer::Previous() {
 }
 
 std::span<uint8_t> AudioMediaPlayer::LoadSongToMemory() {
-  if (!active_song_) {
-    return {};
+  std::string path;
+  {
+    // A stop lets the title free the song, so only its path is used below.
+    std::lock_guard<std::mutex> lock(samples_mutex_);
+    if (!active_song_) {
+      return {};
+    }
+    song_taken_ = true;
+    path = xe::to_utf8(active_song_->file_path);
   }
-  song_taken_ = true;
 
   // Find file based on provided path?
   vfs::File* vfs_file;
   vfs::FileAction file_action;
   X_STATUS result = kernel_state_->file_system()->OpenFile(
-      nullptr, xe::to_utf8(active_song_->file_path),
-      vfs::FileDisposition::kOpen, vfs::FileAccess::kGenericRead, false, true,
-      &vfs_file, &file_action);
+      nullptr, path, vfs::FileDisposition::kOpen, vfs::FileAccess::kGenericRead,
+      false, true, &vfs_file, &file_action);
 
   if (result) {
     return {};
@@ -475,8 +492,9 @@ std::span<uint8_t> AudioMediaPlayer::LoadSongToMemory() {
   size_t bytes_read = 0;
   result = vfs_file->ReadSync(buffer, 0, &bytes_read);
   vfs_file->Destroy();
-  if (result != X_ERROR_SUCCESS) {
-    // Read failed. We need to manually release resources from av_malloc.
+  if (result != X_ERROR_SUCCESS || !IsSongLoaded()) {
+    // Read failed or the song was stopped. We need to manually release
+    // resources from av_malloc.
     av_free(data);
     return {};
   }
@@ -503,14 +521,9 @@ bool AudioMediaPlayer::RemovePlaylist(uint32_t handle) {
     return false;
   }
 
-  // TODO: Check if currently played song is from that playlist and stop
-  // playback.
-  if (active_playlist_ && active_song_) {
-    Stop();
-  }
-
   const bool current = active_playlist_ && active_playlist_->handle == handle;
   if (current) {
+    Stop();
     active_playlist_ = nullptr;
   }
   playlists_.erase(handle);
@@ -675,9 +688,7 @@ void AudioMediaPlayer::BeginHostPlayback(const HostMedia& media) {
   XELOGI("XMP: the user's music on the host takes over playback");
   // It replaces the title's own. Set first so the decoder stops at once.
   host_playback_ = true;
-  if (!IsIdle()) {
-    Stop(false, true);
-  }
+  Stop(false, true);
   active_playlist_ = nullptr;
   active_song_ = nullptr;
   SetPlaybackController(PlaybackController::kUser);
@@ -806,6 +817,9 @@ bool AudioMediaPlayer::WaitForDrain() {
 
 void AudioMediaPlayer::UnloadSong() {
   state_ = XmpApp::State::kIdle;
+  if (active_song_) {
+    current_song_handle_ = active_song_->handle;
+  }
   active_song_ = nullptr;
   song_taken_ = false;
   samples_.clear();

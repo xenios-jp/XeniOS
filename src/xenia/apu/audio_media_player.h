@@ -186,7 +186,7 @@ class AudioMediaPlayer : public AudioSystem::HostClient {
   XmpApp::Playlist* active_playlist_;
   XmpApp::Song* active_song_;
   // The worker took active_song_ and nothing stopped it since. Another song may
-  // be active already once it's false.
+  // be active already once it's false. Written with samples_mutex_ held.
   std::atomic<bool> song_taken_ = false;
 
   size_t current_song_handle_ = 0;

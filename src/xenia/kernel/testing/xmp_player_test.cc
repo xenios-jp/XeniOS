@@ -8,7 +8,9 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <initializer_list>
@@ -69,7 +71,7 @@ std::vector<uint8_t> MakeMp3(size_t frames) {
   return song;
 }
 
-// The songs on a drive that counts how often they are read.
+// The songs on a drive that can be held up in the middle of a read.
 class SongDevice : public vfs::Device {
  public:
   explicit SongDevice(const std::string_view mount_path)
@@ -81,6 +83,17 @@ class SongDevice : public vfs::Device {
     root_.Add(std::make_unique<SongEntry>(this, &root_, name, frames));
   }
 
+  void Hold() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    held_ = true;
+  }
+  void Release() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      held_ = false;
+    }
+    released_.notify_all();
+  }
   // How often a read of |name| has started.
   size_t Reads(const std::string& name) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -144,13 +157,16 @@ class SongDevice : public vfs::Device {
   };
 
   void OnRead(const std::string& name) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::mutex> lock(mutex_);
     reads_.push_back(name);
+    released_.wait(lock, [this] { return !held_; });
   }
 
   std::string name_ = "SongDevice";
   SongEntry root_;
   std::mutex mutex_;
+  std::condition_variable released_;
+  bool held_ = false;
   std::vector<std::string> reads_;
 };
 
@@ -196,6 +212,9 @@ struct Player {
     REQUIRE(emulator->file_system()->RegisterDevice(std::move(device)));
   }
   ~Player() {
+    if (emulator->file_system()) {
+      songs->Release();
+    }
     emulator.reset();
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
@@ -216,6 +235,13 @@ struct Player {
     (*this)->AddPlaylist(handle, std::move(playlist));
   }
 
+  // Leaves the worker in the middle of loading the playlist's first song.
+  void StartLoading(uint32_t playlist, const std::string& name) {
+    songs->Hold();
+    REQUIRE((*this)->Play(playlist, 0, false) == X_STATUS_SUCCESS);
+    REQUIRE(WaitUntil([&] { return songs->Reads(name) == 1; }));
+  }
+
   std::filesystem::path root;
   std::unique_ptr<Emulator> emulator;
   SongDevice* songs = nullptr;
@@ -223,6 +249,85 @@ struct Player {
 };
 
 }  // namespace
+
+TEST_CASE("A title can be stopped while its song loads", "[xmp]") {
+  Player player;
+  player.AddPlaylist(1, {"a"});
+  player.StartLoading(1, "a");
+
+  AudioMediaPlayer* media_player = player.emulator->audio_media_player();
+  std::atomic<bool> done = false;
+  std::thread stop([&] {
+    player.emulator->Shutdown();
+    done = true;
+  });
+  // The song arrives once the player waits for its worker.
+  std::this_thread::sleep_for(200ms);
+  player.songs->Release();
+  const bool stopped = WaitUntil([&] { return done.load(); });
+  if (!stopped) {
+    // Lets a player that hangs go, so that the test ends.
+    media_player->Stop();
+  }
+  stop.join();
+  REQUIRE(stopped);
+}
+
+TEST_CASE("A song stopped while it loads doesn't play", "[xmp]") {
+  Player player;
+  player.AddPlaylist(1, {"a"});
+  player.StartLoading(1, "a");
+
+  SECTION("by a stop") { player->Stop(true, false); }
+  SECTION("with its playlist deleted") { REQUIRE(player->RemovePlaylist(1)); }
+  player.songs->Release();
+  CHECK_FALSE(WaitUntil([&] { return !player->IsIdle(); }, 300ms));
+  CHECK_FALSE(player->GetCurrentSong());
+
+  // The next one does.
+  player.AddPlaylist(2, {"b"});
+  REQUIRE(player->Play(2, 0, false) == X_STATUS_SUCCESS);
+  CHECK(WaitUntil([&] { return player->IsPlaying(); }));
+  CHECK(player.songs->Reads("b") == 1);
+}
+
+TEST_CASE("Another song replaces one that loads", "[xmp]") {
+  Player player;
+  player.AddPlaylist(1, {"a", "b"});
+  player.StartLoading(1, "a");
+
+  SECTION("by its handle") {
+    REQUIRE(player->Play(1, 2, false) == X_STATUS_SUCCESS);
+  }
+  SECTION("as the next one") { REQUIRE(player->Next() == X_STATUS_SUCCESS); }
+  SECTION("as the previous one") {
+    REQUIRE(player->Previous() == X_STATUS_SUCCESS);
+  }
+  player.songs->Release();
+  CHECK(WaitUntil([&] { return player->IsPlaying(); }));
+  CHECK(player.songs->Reads("b") == 1);
+  REQUIRE(player->GetCurrentSong());
+  CHECK(player->GetCurrentSong()->handle == 2);
+}
+
+TEST_CASE("Deleting another playlist leaves the song alone", "[xmp]") {
+  Player player;
+  player.AddPlaylist(1, {"a"});
+  player.AddPlaylist(2, {"b"});
+  REQUIRE(player->Play(1, 0, false) == X_STATUS_SUCCESS);
+  REQUIRE(WaitUntil([&] { return player->IsPlaying(); }));
+
+  SECTION("while it plays") {
+    CHECK_FALSE(player->RemovePlaylist(2));
+    CHECK(player->IsPlaying());
+  }
+  SECTION("while it loads") {
+    player.StartLoading(2, "b");
+    CHECK_FALSE(player->RemovePlaylist(1));
+    player.songs->Release();
+    CHECK(WaitUntil([&] { return player->IsPlaying(); }));
+  }
+}
 
 TEST_CASE("A song set right after a stop doesn't hide the stop", "[xmp]") {
   Player player;
