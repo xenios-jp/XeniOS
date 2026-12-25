@@ -89,10 +89,10 @@ class MetalFrameEffects {
   // Changes whenever what draws read instead may have.
   uint32_t replace_generation() const { return replace_generation_; }
   // For a draw's texture fetch: what the effects have it read instead
-  // (FrameEffects::Replace), or nullptr. `title` gives the title's own as a
-  // cube, kept for the steps that read it.
-  template <typename Title>
-  MTL::Texture* Replace(uint64_t pixel_shader, uint32_t fetch, Title title) {
+  // (FrameEffects::Replace), or nullptr. The title's own is kept for the steps
+  // that read it.
+  MTL::Texture* Replace(uint64_t pixel_shader, uint32_t fetch,
+                        MTL::Texture* title) {
     MTL::Texture* replaced = nullptr;
     for (size_t i = 0; i < effects_.replaces.size(); ++i) {
       const FrameEffects::Replace& replace = effects_.replaces[i];
@@ -103,10 +103,10 @@ class MetalFrameEffects {
       }
       replace_seen_[i] = frame_;
       if (!replace.title.empty()) {
-        replace_titles_[i] = NS::RetainPtr(title());
+        replace_titles_[i] = NS::RetainPtr(title);
       }
-      if (replace_frames_[i] == frame_ && replace_views_[i]) {
-        replaced = replace_views_[i].get();
+      if (replace_frames_[i] == frame_ && replace_textures_[i]) {
+        replaced = replace_textures_[i].get();
       }
     }
     return replaced;
@@ -226,12 +226,11 @@ class MetalFrameEffects {
 
   std::array<View, 4> views_;
   // Of each FrameEffects::Replace: the frame in which its texture was written
-  // (of the first view, when there's one), a view of it as the title's shaders
-  // bind cubes, and the title's own.
+  // (of the first view, when there's one), that texture, and the title's own.
   std::vector<uint32_t> replace_frames_;
   // The last frame with a draw that could read it.
   std::vector<uint32_t> replace_seen_;
-  std::vector<NS::SharedPtr<MTL::Texture>> replace_views_;
+  std::vector<NS::SharedPtr<MTL::Texture>> replace_textures_;
   std::vector<NS::SharedPtr<MTL::Texture>> replace_titles_;
   uint32_t replace_generation_ = 0;
   float depth_target_scale_ = 1.0f;

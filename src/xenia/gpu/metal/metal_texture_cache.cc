@@ -2887,14 +2887,8 @@ bool MetalTextureCache::Initialize() {
   null_texture_2d_ = CreateNullTexture2D();
   null_texture_3d_ = CreateNullTexture3D();
   null_texture_cube_ = CreateNullTextureCube();
-  if (null_texture_cube_) {
-    null_texture_cube_array_ = null_texture_cube_->newTextureView(
-        null_texture_cube_->pixelFormat(), MTL::TextureTypeCubeArray,
-        NS::Range::Make(0, 1), NS::Range::Make(0, 6));
-  }
 
-  if (!null_texture_2d_ || !null_texture_3d_ || !null_texture_cube_ ||
-      !null_texture_cube_array_) {
+  if (!null_texture_2d_ || !null_texture_3d_ || !null_texture_cube_) {
     XELOGE("Failed to create null textures");
     return false;
   }
@@ -3091,10 +3085,6 @@ void MetalTextureCache::Shutdown() {
   if (null_texture_3d_) {
     null_texture_3d_->release();
     null_texture_3d_ = nullptr;
-  }
-  if (null_texture_cube_array_) {
-    null_texture_cube_array_->release();
-    null_texture_cube_array_ = nullptr;
   }
   if (null_texture_cube_) {
     null_texture_cube_->release();
@@ -3467,8 +3457,8 @@ void MetalTextureCache::Load3DAs2DViews(const SpirvShader& vertex_shader,
 }
 
 MTL::Texture* MetalTextureCache::GetTextureForBinding(
-    uint32_t fetch_constant, xenos::FetchOpDimension dimension, bool is_signed,
-    bool cube_as_array) {
+    uint32_t fetch_constant, xenos::FetchOpDimension dimension,
+    bool is_signed) {
   static std::array<bool, 32> logged_missing_binding{};
   static std::array<bool, 32> logged_missing_texture{};
 
@@ -3480,7 +3470,7 @@ MTL::Texture* MetalTextureCache::GetTextureForBinding(
       case xenos::FetchOpDimension::k3DOrStacked:
         return null_texture_3d_;
       case xenos::FetchOpDimension::kCube:
-        return GetNullTextureCube(cube_as_array);
+        return null_texture_cube_;
       default:
         return null_texture_2d_;
     }
@@ -3575,7 +3565,7 @@ MTL::Texture* MetalTextureCache::GetTextureForBinding(
       }
     } else {
       result = metal_texture->GetOrCreateView(binding->host_swizzle, dimension,
-                                              is_signed, cube_as_array);
+                                              is_signed);
     }
   }
   return result ? result : get_null_texture_for_dimension();
@@ -4592,8 +4582,7 @@ MTL::Texture* MetalTextureCache::MetalTexture::GetOrCreateResolveWriteView() {
 }
 
 MTL::Texture* MetalTextureCache::MetalTexture::GetOrCreateView(
-    uint32_t host_swizzle, xenos::FetchOpDimension dimension, bool is_signed,
-    bool cube_as_array) {
+    uint32_t host_swizzle, xenos::FetchOpDimension dimension, bool is_signed) {
   if (!metal_texture_) {
     return nullptr;
   }
@@ -4631,8 +4620,8 @@ MTL::Texture* MetalTextureCache::MetalTexture::GetOrCreateView(
   MTL::TextureType view_type = metal_texture_type_;
   switch (dimension) {
     case xenos::FetchOpDimension::kCube:
-      view_type =
-          cube_as_array ? MTL::TextureTypeCubeArray : MTL::TextureTypeCube;
+      // The translated shaders declare cubes as such, not as arrays.
+      view_type = MTL::TextureTypeCube;
       break;
     case xenos::FetchOpDimension::k3DOrStacked:
       view_type = key().dimension == xenos::DataDimension::k3D
@@ -4653,7 +4642,6 @@ MTL::Texture* MetalTextureCache::MetalTexture::GetOrCreateView(
 
   uint64_t view_key = uint64_t(host_swizzle) | (uint64_t(dimension) << 32) |
                       (uint64_t(is_signed) << 40) |
-                      (uint64_t(cube_as_array) << 41) |
                       (uint64_t(view_format) << 48);
   auto found = swizzled_view_cache_.find(view_key);
   if (found != swizzled_view_cache_.end()) {
@@ -4667,9 +4655,6 @@ MTL::Texture* MetalTextureCache::MetalTexture::GetOrCreateView(
       break;
     case MTL::TextureTypeCube:
       slice_count = 6;
-      break;
-    case MTL::TextureTypeCubeArray:
-      slice_count = metal_texture_->arrayLength() * 6;
       break;
     case MTL::TextureType3D:
       // Metal requires a single slice range for 3D texture views.

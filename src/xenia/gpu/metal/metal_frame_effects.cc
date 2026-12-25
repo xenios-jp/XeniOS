@@ -300,7 +300,7 @@ MetalFrameEffects::MetalFrameEffects(MTL::Device* device, FrameEffects effects,
       sources_(effects_.pictures.size()),
       replace_frames_(effects_.replaces.size()),
       replace_seen_(effects_.replaces.size()),
-      replace_views_(effects_.replaces.size()),
+      replace_textures_(effects_.replaces.size()),
       replace_titles_(effects_.replaces.size()) {
   for (const FrameEffects::Picture& picture : effects_.pictures) {
     for (const bool is_hdr : {false, true}) {
@@ -802,14 +802,7 @@ void MetalFrameEffects::NoteReplaced(const FrameEffects::Step& step) {
     if (!texture || texture->textureType() != MTL::TextureTypeCube) {
       continue;
     }
-    NS::SharedPtr<MTL::Texture>& view = replace_views_[i];
-    if (!view || view->parentTexture() != texture) {
-      // The title's shaders read cubes as arrays of them.
-      view = NS::TransferPtr(texture->newTextureView(
-          texture->pixelFormat(), MTL::TextureTypeCubeArray,
-          NS::Range::Make(0, texture->mipmapLevelCount()),
-          NS::Range::Make(0, 6)));
-    }
+    replace_textures_[i] = NS::RetainPtr(texture);
     replace_frames_[i] = frame_;
     ++replace_generation_;
   }

@@ -130,18 +130,13 @@ bool MetalArgumentBinder::GatherStage(const SpirvShader* shader,
       continue;
     }
     MTL::Texture* texture = texture_cache->GetTextureForBinding(
-        binding.fetch_constant, binding.dimension, binding.is_signed != 0,
-        /*cube_as_array=*/true);
+        binding.fetch_constant, binding.dimension, binding.is_signed != 0);
     // What a patch's effects have the title read instead.
     MetalFrameEffects* const effects = command_processor_.frame_effects();
     if (effects && shader->type() == xenos::ShaderType::kPixel &&
         binding.dimension == xenos::FetchOpDimension::kCube) {
       if (MTL::Texture* const replaced = effects->Replace(
-              shader->ucode_data_hash(), binding.fetch_constant, [&] {
-                return texture_cache->GetTextureForBinding(
-                    binding.fetch_constant, binding.dimension,
-                    binding.is_signed != 0, /*cube_as_array=*/false);
-              })) {
+              shader->ucode_data_hash(), binding.fetch_constant, texture)) {
         texture = replaced;
       }
     }
@@ -151,7 +146,7 @@ bool MetalArgumentBinder::GatherStage(const SpirvShader* shader,
           texture = texture_cache->GetNullTexture3D();
           break;
         case xenos::FetchOpDimension::kCube:
-          texture = texture_cache->GetNullTextureCube(/*as_array=*/true);
+          texture = texture_cache->GetNullTextureCube();
           break;
         default:
           texture = texture_cache->GetNullTexture2D();
