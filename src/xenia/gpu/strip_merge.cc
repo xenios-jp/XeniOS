@@ -729,6 +729,7 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
   uint32_t checked[kMaxStrips];
   std::fill(std::begin(checked), std::end(checked), UINT32_MAX);
   uint64_t checked_constants_read = 0;
+  uint8_t checked_kind = 0;
   uint32_t values[kMaxStrips];
   // Per draw: whether the strips' window offset, and any of their window
   // registers, differ at it.
@@ -740,8 +741,10 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
       window_differs[d] = differs;
       continue;
     }
-    // Which values matter depends on the constants the draw reads.
-    bool same = first.draw_own_constants_read[d] == checked_constants_read;
+    // Which values matter depends on the kind of the draw and the constants it
+    // reads.
+    bool same = first.draw_kinds[d] == checked_kind &&
+                first.draw_own_constants_read[d] == checked_constants_read;
     for (uint32_t k = 0; k < strip_count_; ++k) {
       same &= strips_[k].draw_own_snapshots[d] == checked[k];
     }
@@ -750,6 +753,7 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
       window_differs[d] = differs;
       continue;
     }
+    checked_kind = first.draw_kinds[d];
     checked_constants_read = first.draw_own_constants_read[d];
     differs = 0;
     uint32_t first_begin = 0, first_end = 0;

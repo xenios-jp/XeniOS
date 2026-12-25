@@ -148,6 +148,9 @@ class Game : public StripMerge::Backend {
     std::function<void(uint32_t strip, const Draw&, Window&)> change_window;
     // The resolve is in a packet every strip runs.
     bool shared_resolve_packet = false;
+    // Every strip resolves another surface to where its own registers say, in a
+    // packet they share, right after its draws.
+    bool other_surface_resolve = false;
     // The first strip also resolves its band somewhere else.
     bool first_strip_resolve = false;
     // Resolves ahead of this draw as well as at the end.
@@ -529,6 +532,15 @@ class Game : public StripMerge::Backend {
               0x1000 + scene.query_end_slots[j] * 0x20, StripBits(scene, j));
         }
         Packet(xenos::PM4_EVENT_WRITE_ZPD, {0});
+      }
+      if (scene.other_surface_resolve) {
+        Set(XE_GPU_REG_RB_SURFACE_INFO,
+            scene.width / 2 | uint32_t(xenos::MsaaSamples::k1X) << 16);
+        Set(XE_GPU_REG_RB_MODECONTROL, uint32_t(xenos::EdramMode::kCopy));
+        DrawPacket(Draw(), std::nullopt);
+        Set(XE_GPU_REG_RB_MODECONTROL, uint32_t(xenos::EdramMode::kColorDepth));
+        Set(XE_GPU_REG_RB_SURFACE_INFO,
+            scene.width | uint32_t(xenos::MsaaSamples::k2X) << 16);
       }
       Resolve(scene, scene.end_dest_offset);
     }
@@ -2164,6 +2176,24 @@ TEST_CASE("strip_merge_resolves", "[strip_merge]") {
     // Resolved strip by strip.
     REQUIRE(game.resolved_rows == std::vector<uint32_t>{0, 0, 0});
     game.RequireCovered(scene);
+  }
+}
+
+TEST_CASE("strip_merge_resolve_of_another_surface", "[strip_merge]") {
+  // The draw before it sees the same registers, but doesn't read where to.
+  Game game;
+  Game::Scene scene = game.BasicScene();
+  scene.resolve_before_id = 4;
+  REQUIRE(game.FramesUntilMerged(scene) == kFirstMerged);
+  // Whether or not it reads the strips' only constants, as a resolve counts as
+  // doing.
+  for (bool reads : {false, true}) {
+    CAPTURE(reads);
+    Game other;
+    scene.other_surface_resolve = true;
+    scene.draws[3].pixel_shader =
+        reads ? &other.row_pixel_shader : &other.pixel_shader;
+    CHECK(other.FramesUntilMerged(scene, 100) == 0);
   }
 }
 
