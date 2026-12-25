@@ -2090,7 +2090,7 @@ void RenderTargetCache::GetResolveCopyRectanglesToDump(
           "a strip-own resolve not from one strip-merged render target");
     }
   } else if (strip_merge_ && strip_merge_->learning() &&
-             strip_merge_->current_packet_own()) {
+             strip_merge_->resolve_own()) {
     // Merged, the resolve would read the strip-merged render target owning its
     // first tile, so that has to be at the resolve's surface, the strip
     // surface, while learning (555308AE resolves a 4x depth target through a

@@ -157,6 +157,7 @@ bool StripMerge::Layout::operator==(const Layout& other) const {
       frame_rows != other.frame_rows ||
       resolve_bottoms != other.resolve_bottoms ||
       resolve_clear_bottoms != other.resolve_clear_bottoms ||
+      resolve_dest_pitches != other.resolve_dest_pitches ||
       first_strip_draws != other.first_strip_draws ||
       unread_own_constants != other.unread_own_constants ||
       pitch_tiles_at_32bpp != other.pitch_tiles_at_32bpp ||
@@ -204,6 +205,7 @@ void StripMerge::Strip::Clear() {
   query_addresses.clear();
   draws = 0;
   recovered_resolves = 0;
+  own_draws = 0;
 }
 
 void StripMerge::OnBinSelect(uint64_t bin_select, bool tracing) {
@@ -335,10 +337,12 @@ void StripMerge::BeginStrip(uint64_t bin_select) {
   strip_bits_union_ |= strip.bits;
   current_select_ = bin_select;
   current_packet_own_ = false;
+  resolve_own_ = false;
 }
 
 void StripMerge::EndStrip() {
   current_packet_own_ = false;
+  resolve_own_ = false;
   first_strip_draw_ = false;
   // A first strip without draws: the session runs unmerged.
   merge_planned_ = false;
@@ -547,6 +551,7 @@ void StripMerge::EndSession() {
   mode_ = Mode::kLearn;
   current_select_ = 0;
   current_packet_own_ = false;
+  resolve_own_ = false;
 }
 
 void StripMerge::EndDormantSession() {
@@ -580,6 +585,7 @@ void StripMerge::EndDormantSession() {
   mode_ = Mode::kLearn;
   current_select_ = 0;
   current_packet_own_ = false;
+  resolve_own_ = false;
 }
 
 bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
@@ -868,6 +874,7 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
     layout_out.msaa_samples = layout_.msaa_samples;
     layout_out.resolve_bottoms = layout_.resolve_bottoms;
     layout_out.resolve_clear_bottoms = layout_.resolve_clear_bottoms;
+    layout_out.resolve_dest_pitches = layout_.resolve_dest_pitches;
     // A draw reading another one has failed the session (NoteOwnFloatReads).
     layout_out.unread_own_constants = layout_.unread_own_constants;
     return true;
@@ -878,8 +885,11 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
     Fail("no strip-own resolve");
     return false;
   }
+  size_t shared_resolves = size_t(std::count_if(
+      first.own_resolves.cbegin(), first.own_resolves.cend(),
+      [](const ResolveRecord& resolve) { return !resolve.first_strip_only; }));
   for (uint32_t k = 1; k < strip_count_; ++k) {
-    if (strips_[k].own_resolves.size() != first.own_resolves.size()) {
+    if (strips_[k].own_resolves.size() != shared_resolves) {
       failure_strip_ = k;
       Fail("strip-own resolves differ between strips");
       return false;
@@ -891,8 +901,16 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
     Fail("strips not a multiple of 32 rows");
     return false;
   }
+  // Among the later strips' resolves, that of the first strip's.
+  size_t other_index = 0;
   for (size_t j = 0; j < first.own_resolves.size(); ++j) {
     const ResolveRecord& resolve = first.own_resolves[j];
+    const uint32_t strips = resolve.first_strip_only ? 1 : strip_count_;
+    const size_t other_j = other_index;
+    other_index += !resolve.first_strip_only;
+    auto get_resolve = [&](uint32_t k) -> const ResolveRecord& {
+      return k ? strips_[k].own_resolves[other_j] : resolve;
+    };
     if (j == 0) {
       layout_out.pitch_tiles_at_32bpp = resolve.pitch_tiles_at_32bpp;
       layout_out.msaa_samples = resolve.msaa_samples;
@@ -914,8 +932,8 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
     constexpr uint32_t kClearBits = 0x300;
     uint32_t clear_bits = resolve.copy_control & kClearBits;
     uint32_t strips_clearing = 0;
-    for (uint32_t k = 0; k < strip_count_; ++k) {
-      const ResolveRecord& other = strips_[k].own_resolves[j];
+    for (uint32_t k = 0; k < strips; ++k) {
+      const ResolveRecord& other = get_resolve(k);
       uint32_t bits = other.copy_control & kClearBits;
       if (bits && bits == clear_bits && strips_clearing == k) {
         if (other.clear_color != resolve.clear_color ||
@@ -943,8 +961,8 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
     }
     uint32_t stride = uint32_t(band_rows) * resolve.dest_pitch_aligned *
                       resolve.dest_bytes_per_pixel;
-    for (uint32_t k = 1; k < strip_count_; ++k) {
-      const ResolveRecord& other = strips_[k].own_resolves[j];
+    for (uint32_t k = 1; k < strips; ++k) {
+      const ResolveRecord& other = get_resolve(k);
       // Every strip but the last resolves its whole band; the last one may
       // stop short of its band's bottom, where its window or the frame ends.
       bool rows_match = k + 1 < strip_count_
@@ -967,10 +985,10 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
         return false;
       }
     }
-    uint32_t resolve_bottom =
-        (strip_count_ - 1) * uint32_t(band_rows) +
-        strips_[strip_count_ - 1].own_resolves[j].height_div_8 * 8;
+    uint32_t resolve_bottom = (strips - 1) * uint32_t(band_rows) +
+                              get_resolve(strips - 1).height_div_8 * 8;
     layout_out.resolve_bottoms.push_back(resolve_bottom);
+    layout_out.resolve_dest_pitches.push_back(resolve.copy_dest_pitch);
     layout_out.resolve_clear_bottoms.push_back(strips_clearing == strip_count_
                                                    ? resolve_bottom
                                                    : strips_clearing *
@@ -1201,11 +1219,11 @@ void StripMerge::NoteStripWindows(const RegisterWrites& writes, uint64_t mask) {
   }
 }
 
-bool StripMerge::FindFirstStripDraws(std::vector<uint32_t>& draws_out) const {
-  draws_out.clear();
+bool StripMerge::FindFirstStripDraws(
+    std::vector<uint32_t>& own_draws_out) const {
+  own_draws_out.clear();
   // Learning sessions hash every draw's state. A draw of the first strip that
-  // doesn't match the second strip's next one must be the first strip's own
-  // (not a resolve: own resolves are compared per strip in DeriveLayout).
+  // doesn't match the second strip's next one must be the first strip's own.
   const Strip& first = strips_[0];
   const Strip& second = strips_[1];
   if (first.draw_states.size() != first.draw_kinds.size() ||
@@ -1214,38 +1232,48 @@ bool StripMerge::FindFirstStripDraws(std::vector<uint32_t>& draws_out) const {
     return false;
   }
   size_t j = 0;
+  uint32_t own_draws = 0;
   for (size_t i = 0; i < first.draw_kinds.size(); ++i) {
+    const bool own = (first.draw_kinds[i] & kDrawKindOwn) != 0;
+    own_draws += own;
     if (j < second.draw_kinds.size() &&
         first.draw_kinds[i] == second.draw_kinds[j] &&
         first.draw_states[i] == second.draw_states[j]) {
       ++j;
       continue;
     }
-    if (first.draw_kinds[i] != kDrawKindOwn) {
-      draws_out.clear();
+    if (!own) {
+      own_draws_out.clear();
       return false;
     }
-    draws_out.push_back(uint32_t(i));
+    own_draws_out.push_back(own_draws - 1);
   }
   if (j != second.draw_kinds.size()) {
-    draws_out.clear();
+    own_draws_out.clear();
     return false;
   }
   return true;
 }
 
-bool StripMerge::DropFirstStripDraws(const std::vector<uint32_t>& draws) {
-  if (draws.empty()) {
+bool StripMerge::DropFirstStripDraws(const std::vector<uint32_t>& own_draws) {
+  if (own_draws.empty()) {
     return true;
   }
   Strip& first = strips_[0];
-  for (uint32_t draw : draws) {
-    if (draw >= first.draw_kinds.size() ||
-        first.draw_kinds[draw] != kDrawKindOwn) {
-      failure_strip_ = 0;
-      Fail("a draw only the first strip does isn't its own");
-      return false;
+  // Among all the strip's draws.
+  std::vector<uint32_t> draws;
+  uint32_t own_draw = 0;
+  for (size_t i = 0;
+       i < first.draw_kinds.size() && draws.size() < own_draws.size(); ++i) {
+    if ((first.draw_kinds[i] & kDrawKindOwn) &&
+        own_draw++ == own_draws[draws.size()]) {
+      draws.push_back(uint32_t(i));
     }
+  }
+  if (draws.size() != own_draws.size()) {
+    failure_strip_ = 0;
+    Fail("strip-own draws differ between strips");
+    return false;
   }
   // Every vector indexed by draw, without the dropped ones.
   auto drop = [&draws](auto& per_draw) {
@@ -1279,6 +1307,10 @@ bool StripMerge::DropFirstStripDraws(const std::vector<uint32_t>& draws) {
             return std::binary_search(draws.cbegin(), draws.cend(), v.draw);
           }),
       first.own_draw_vertices.end());
+  for (ResolveRecord& resolve : first.own_resolves) {
+    resolve.first_strip_only =
+        std::binary_search(draws.cbegin(), draws.cend(), resolve.draw);
+  }
   first.draws -= std::min(first.draws, uint32_t(draws.size()));
   return true;
 }
@@ -1534,6 +1566,7 @@ void StripMerge::OnPacketType3(uint32_t header, uint32_t opcode,
                                uint64_t bin_mask, uint64_t bin_select,
                                const RingBuffer::ReadRange& payload) {
   current_packet_own_ = false;
+  resolve_own_ = false;
   RestoreWindowScissor();
   bool predicated = (header & 1) != 0;
   if (opcode == xenos::PM4_XE_SWAP) {
@@ -1888,7 +1921,11 @@ bool StripMerge::BeforeDraw(bool counted_by_query) {
   // registers). The window scissor is extended below, after this.
   uint8_t kind = current_packet_own_ ? kDrawKindOwn : 0;
   if (is_resolve()) {
-    kind |= kDrawKindResolve;
+    // A shared packet resolves a strip's own rows if the strip's own
+    // registers place them.
+    resolve_own_ = current_packet_own_ ||
+                   (IsStripSurface(strip) && SeesOwnPlacement(strip));
+    kind = resolve_own_ ? kDrawKindOwn | kDrawKindResolve : kDrawKindResolve;
   } else if (strip.query_addresses.empty() &&
              !register_file_.values[XE_GPU_REG_RB_COLOR_MASK]) {
     auto depth_control = register_file_.Get<reg::RB_DEPTHCONTROL>();
@@ -1897,6 +1934,7 @@ bool StripMerge::BeforeDraw(bool counted_by_query) {
     }
   }
   strip.draw_kinds.push_back(kind);
+  strip.own_draws += (kind & kDrawKindOwn) ? 1 : 0;
   if (kind & kDrawKindNoOutput) {
     strip.draw_own_snapshots.push_back(0);
     strip.draw_own_states.push_back(0);
@@ -1954,14 +1992,12 @@ bool StripMerge::BeforeDraw(bool counted_by_query) {
     // The merged first strip drew and resolved this strip's rows.
     return false;
   }
-  if (std::binary_search(layout_.first_strip_draws.cbegin(),
-                         layout_.first_strip_draws.cend(), strip.draws - 1)) {
+  if ((kind & kDrawKindOwn) &&
+      std::binary_search(layout_.first_strip_draws.cbegin(),
+                         layout_.first_strip_draws.cend(),
+                         strip.own_draws - 1)) {
     // Into the first band alone, in the first strip's window.
-    if ((kind & (kDrawKindOwn | kDrawKindResolve)) != kDrawKindOwn) {
-      Fail("a draw only the first strip does isn't its own");
-    } else {
-      first_strip_draw_ = true;
-    }
+    first_strip_draw_ = !(kind & kDrawKindResolve);
     frame_space_ = false;
     return true;
   }
@@ -1978,6 +2014,30 @@ bool StripMerge::BeforeDraw(bool counted_by_query) {
     window_br = window.br;
   }
   return true;
+}
+
+bool StripMerge::IsStripSurface(const Strip& strip) const {
+  if (layout().IsValid()) {
+    return IsSurfaceBanded();
+  }
+  if (strip.own_resolves.empty()) {
+    return true;
+  }
+  // The strips' surface is that of their first own resolve (DeriveLayout).
+  const ResolveRecord& resolve = strip.own_resolves.front();
+  auto rb_surface_info = register_file_.Get<reg::RB_SURFACE_INFO>();
+  return resolve.pitch_tiles_at_32bpp == SurfacePitchTiles(rb_surface_info) &&
+         resolve.msaa_samples == rb_surface_info.msaa_samples;
+}
+
+bool StripMerge::SeesOwnPlacement(const Strip& strip) const {
+  return std::any_of(strip.own_shadow.cbegin(), strip.own_shadow.cend(),
+                     [this](const OwnLatest& own) {
+                       return (own.reg == XE_GPU_REG_RB_COPY_DEST_BASE ||
+                               own.reg == XE_GPU_REG_PA_SC_WINDOW_OFFSET) &&
+                              !own.stale &&
+                              register_file_.values[own.reg] == own.value;
+                     });
 }
 
 void StripMerge::TakeBackFailedDraw() {
@@ -2255,7 +2315,7 @@ uint64_t StripMerge::HashResolveState() const {
   set(XE_GPU_REG_RB_COPY_DEST_PITCH,
       values[XE_GPU_REG_RB_COPY_DEST_PITCH] & 0x3FFF);
   constexpr uint32_t kClearBits = 0x300;
-  if (current_packet_own_) {
+  if (resolve_own_) {
     // A strip-own resolve: whether it clears and with what is compared in
     // DeriveLayout (the last strip's may not clear), and its rectangle's
     // vertices are each strip's own copy, compared as coordinates there.
@@ -2586,7 +2646,7 @@ uint32_t StripMerge::NoteResolve(TraceWriter& trace_writer,
                                  uint32_t& clear_bottom_out) {
   clear_bottom_out = 0;
   bool banded = IsSurfaceBanded();
-  bool own = current_packet_own();
+  bool own = resolve_own();
   if (merging()) {
     if (failed()) {
       // Resolved as the first strip's own.
@@ -2643,6 +2703,7 @@ uint32_t StripMerge::NoteResolve(TraceWriter& trace_writer,
       resolve_info.IsCopyingDepth() ? resolve_info.depth_edram_info
                                     : resolve_info.color_edram_info;
   ResolveRecord record;
+  record.draw = strips_[strip_index_].draws - 1;
   record.edram_info = edram_info.packed;
   record.coordinate_info = resolve_info.coordinate_info.packed;
   record.height_div_8 = resolve_info.height_div_8;
@@ -2653,6 +2714,7 @@ uint32_t StripMerge::NoteResolve(TraceWriter& trace_writer,
   dest_coordinates.height_aligned_div_32 = 0;
   record.copy_dest_coordinate_info = dest_coordinates.packed;
   record.copy_dest_base = resolve_info.copy_dest_base;
+  record.copy_dest_pitch = register_file_.values[XE_GPU_REG_RB_COPY_DEST_PITCH];
   record.copy_control = resolve_info.rb_copy_control.value;
   record.dest_pitch_aligned =
       resolve_info.copy_dest_coordinate_info.pitch_aligned_div_32 << 5;
@@ -2686,6 +2748,11 @@ uint32_t StripMerge::TakeMergedResolveBottom(uint32_t& clear_bottom_out) {
   if (merged_resolves_ >= layout_.resolve_bottoms.size() ||
       merged_resolves_ >= layout_.resolve_clear_bottoms.size()) {
     Fail("more strip-own resolves than the verified sessions had");
+    return 0;
+  }
+  if (register_file_.values[XE_GPU_REG_RB_COPY_DEST_PITCH] !=
+      layout_.resolve_dest_pitches[merged_resolves_]) {
+    Fail("a strip-own resolve to a texture of another size");
     return 0;
   }
   clear_bottom_out = layout_.resolve_clear_bottoms[merged_resolves_];

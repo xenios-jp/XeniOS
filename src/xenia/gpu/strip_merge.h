@@ -117,19 +117,24 @@ class StripMerge {
     // Per strip-own resolve of a strip, in order: the frame row the merged
     // first strip's resolve reaches. Every strip but the last resolves its
     // band's rows; the last one's may stop short (at its window or the
-    // frame), or not.
+    // frame), or not. The band's bottom for one only the first strip does.
     std::vector<uint32_t> resolve_bottoms;
     // Per strip-own resolve: the frame row its clear reaches, 0 if it doesn't
     // clear. D3D clears the next tile's EDRAM with each tile's resolve, in
     // every strip (575207D7) or every strip but the last (425307D5): the
     // merged resolve clears the bands of the strips whose resolves clear.
     std::vector<uint32_t> resolve_clear_bottoms;
-    // Indices among the first strip's draws (and resolves) of its own draws
-    // the later strips don't do, ascending: D3D clears the first tile with a
+    // Indices among the first strip's own draws and resolves of those the
+    // later strips don't do, ascending: D3D clears the first tile with a
     // quad masked to it alone (425307D5, 4D5307D5), the later tiles start
     // from what the previous tile's clearing resolve left. The merged first
-    // strip draws them into the first band alone, as the first strip does.
+    // strip does them in the first band alone, as the first strip does.
+    // Among its own ones, as the shared draws may be more or fewer in another
+    // frame.
     std::vector<uint32_t> first_strip_draws;
+    // Per strip-own resolve: RB_COPY_DEST_PITCH of the first strip's. The
+    // same draws can resolve to a texture of another size.
+    std::vector<uint32_t> resolve_dest_pitches;
     // The registers of strip-own float constants that differ between the
     // strips in another way than the strip's frame row, ascending. No draw of
     // the verified sessions read them.
@@ -215,12 +220,18 @@ class StripMerge {
 
   // What NoteResolve records for DeriveLayout, from draw_util::ResolveInfo.
   struct ResolveRecord {
+    // Index among the strip's draws (and resolves).
+    uint32_t draw = 0;
+    // The later strips don't do it (DropFirstStripDraws).
+    bool first_strip_only = false;
     uint32_t edram_info = 0;
     uint32_t coordinate_info = 0;
     uint32_t height_div_8 = 0;
     uint32_t copy_dest_info = 0;
     uint32_t copy_dest_coordinate_info = 0;
     uint32_t copy_dest_base = 0;
+    // RB_COPY_DEST_PITCH.
+    uint32_t copy_dest_pitch = 0;
     uint32_t copy_control = 0;
     // From copy_dest_coordinate_info (kept there without the height, which
     // shrinks by a strip each strip) and the destination format.
@@ -298,6 +309,10 @@ class StripMerge {
   }
   // The packet being executed is strip-own.
   bool current_packet_own() const { return current_packet_own_; }
+  // The resolve being executed is the strip's own: its packet is, or a packet
+  // every strip runs resolves the strip surface to where the strip's own
+  // registers place it.
+  bool resolve_own() const { return resolve_own_; }
   // The merged first strip failed at the draw BeforeDraw let through, before
   // drawing it: it's drawn as the first strip's own, and isn't among those the
   // recovered later strips have had counted for them.
@@ -501,6 +516,8 @@ class StripMerge {
     uint32_t draws = 0;
     // Those of the draws that are resolves, in a recovered session.
     uint32_t recovered_resolves = 0;
+    // Those of the draws that are the strip's own, resolves included.
+    uint32_t own_draws = 0;
     void Clear();
   };
 
@@ -512,14 +529,15 @@ class StripMerge {
   void EndSession();
   // False if a packet is predicated on some strips but not all.
   bool CheckMasks();
-  // Learning: the first strip's own draws the second strip doesn't do, found
-  // by matching the strips' draws in order. False if they don't match that
-  // way (the comparisons below then fail with the reason).
-  bool FindFirstStripDraws(std::vector<uint32_t>& draws_out) const;
+  // Learning: the first strip's own draws and resolves the second strip
+  // doesn't do (Layout::first_strip_draws), found by matching the strips'
+  // draws in order. False if they don't match that way (the comparisons below
+  // then fail with the reason).
+  bool FindFirstStripDraws(std::vector<uint32_t>& own_draws_out) const;
   // Removes the first strip's draws the later strips don't do from what is
-  // compared draw by draw. False (and the session failed) if one isn't the
-  // first strip's own draw.
-  bool DropFirstStripDraws(const std::vector<uint32_t>& draws);
+  // compared draw by draw. False (and the session failed) if the first strip
+  // has fewer own draws.
+  bool DropFirstStripDraws(const std::vector<uint32_t>& own_draws);
   // Compares strip `index` with the first one, of the session's layout. False
   // if they differ.
   bool CompareStrip(uint32_t index, const Layout& layout);
@@ -553,6 +571,11 @@ class StripMerge {
   // those masked to the later ones included, so that a draw can be merged in
   // what they make together. mask: the strips the packet runs in.
   void NoteStripWindows(const RegisterWrites& writes, uint64_t mask);
+  // Whether the current RB_SURFACE_INFO is the strips' surface: the layout's,
+  // or without one, that of the strip's first own resolve.
+  bool IsStripSurface(const Strip& strip) const;
+  // Whether a resolve sees the strip's own destination or window offset.
+  bool SeesOwnPlacement(const Strip& strip) const;
   // Bit i: whether the shaders read own_float_constants_[i]. Only the draws
   // reading a strip-own constant need the strips' values of it to fit: D3D
   // restores the constants its own draws changed in each strip, to what the
@@ -618,6 +641,7 @@ class StripMerge {
   std::string failure_reason_;
   uint32_t failure_strip_ = 0;
   bool current_packet_own_ = false;
+  bool resolve_own_ = false;
   bool first_strip_draw_ = false;
   // checking_draw_tiles: the EDRAM bases of render targets the strips before
   // the last drew on the strip surface.
