@@ -755,6 +755,10 @@ class Shader {
     // on the shader type and SQ_VS/PS_CONST registers. Each bit corresponds to
     // a storage index from the type base.
     uint64_t float_bitmap[256 / 64];
+    // Bitmap of the components of the float constants read by the shader, bit
+    // index * 4 + component. Like in float_bitmap, all with
+    // float_dynamic_addressing.
+    uint64_t float_component_bitmap[256 * 4 / 64];
     // Bitmap of all loop constants read by the shader.
     // Each bit corresponds to a storage index [0-31].
     uint32_t loop_bitmap;

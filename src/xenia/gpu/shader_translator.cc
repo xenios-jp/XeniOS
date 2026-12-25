@@ -252,6 +252,8 @@ void Shader::AnalyzeUcode(StringBuffer& ucode_disasm_buffer) {
     constant_register_map_.float_count = 256;
     memset(constant_register_map_.float_bitmap, UINT8_MAX,
            sizeof(constant_register_map_.float_bitmap));
+    memset(constant_register_map_.float_component_bitmap, UINT8_MAX,
+           sizeof(constant_register_map_.float_component_bitmap));
   } else {
     constant_register_map_.float_count = 0;
     for (int i = 0; i < 4; ++i) {
@@ -1105,6 +1107,15 @@ void Shader::GatherOperandInformation(const InstructionOperand& operand) {
         // indexed.
         constant_register_map_.float_bitmap[operand.storage_index >> 6] |=
             uint64_t(1) << (operand.storage_index & 63);
+        for (uint32_t i = 0; i < operand.component_count; ++i) {
+          const SwizzleSource component = operand.components[i];
+          if (component <= SwizzleSource::kW) {
+            const uint32_t bit =
+                operand.storage_index * 4 + uint32_t(component);
+            constant_register_map_.float_component_bitmap[bit >> 6] |=
+                uint64_t(1) << (bit & 63);
+          }
+        }
       } else {
         constant_register_map_.float_dynamic_addressing = true;
       }

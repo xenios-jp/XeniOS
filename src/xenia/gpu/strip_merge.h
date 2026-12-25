@@ -45,7 +45,8 @@ class TraceWriter;
 // - Learning: sessions run normally. A session is verified when the shared
 //   state of every strip is identical, the strip-own writes are the window
 //   offset, window scissor, copy destination base and float constants
-//   varying linearly with the strip (the strip's frame row), the strip-own
+//   varying linearly with the strip (the strip's frame row) or not read by
+//   any draw, the strip-own
 //   resolves tile the destination, and the draw-level checks pass (see
 //   CheckDraw). kLearnSessions verified sessions with the same layout in a
 //   row enable merging. Each tiling session of a frame (by its
@@ -123,6 +124,10 @@ class StripMerge {
     // from what the previous tile's clearing resolve left. The merged first
     // strip draws them into the first band alone, as the first strip does.
     std::vector<uint32_t> first_strip_draws;
+    // The registers of strip-own float constants that differ between the
+    // strips in another way than the strip's frame row, ascending. No draw of
+    // the verified sessions read them.
+    std::vector<uint32_t> unread_own_constants;
 
     bool IsValid() const { return strip_count >= 2 && band_rows && frame_rows; }
     uint32_t frame_bottom() const { return frame_rows; }
@@ -380,6 +385,8 @@ class StripMerge {
     uint32_t value;
     // Written by something other than the strip's own packets since.
     bool stale = false;
+    // A draw's shaders read it while it held the strip's own value.
+    bool read = false;
   };
   struct OwnValue {
     uint32_t reg;
@@ -418,6 +425,9 @@ class StripMerge {
     // strips' windows differ at it.
     std::vector<uint32_t> draw_window_br;
     std::vector<uint8_t> draw_window;
+    // Per draw: GetOwnConstantsRead (CheckDraw). None for what CheckDraw
+    // doesn't see: draws that draw nothing, and resolves.
+    std::vector<uint64_t> draw_own_constants_read;
     // Per draw: which of own_snapshot_starts holds the strip-own values the
     // draw sees (the registers still holding the strip's own latest value).
     std::vector<uint32_t> draw_own_snapshots;
@@ -492,6 +502,18 @@ class StripMerge {
   bool CheckOwnValues(uint32_t reg, const uint32_t* values, uint8_t kind,
                       int32_t& band_rows, uint32_t& window_br_first,
                       uint32_t& frame_rows);
+  // Bit i: whether the shaders read own_float_constants_[i]. Only the draws
+  // reading a strip-own constant need the strips' values of it to fit: D3D
+  // restores the constants its own draws changed in each strip, to what the
+  // strip's last draws had left (4D530805).
+  uint64_t GetOwnConstantsRead(const Shader* vertex_shader,
+                               const Shader* pixel_shader) const;
+  // Whether a draw may read the strip's own value of a register.
+  bool ReadsOwnRegister(const Strip& strip, size_t draw, uint32_t reg) const;
+  // Marks the strip's own constants that the draw's shaders read
+  // (OwnLatest::read). Fails a merged session for one that the verified
+  // sessions' draws didn't read.
+  void NoteOwnFloatReads(const DrawInfo& draw);
   uint64_t HashDrawOwnState(Strip& strip, uint8_t kind);
   // SET_CONSTANT, SET_CONSTANT2, SET_SHADER_CONSTANTS and LOAD_ALU_CONSTANT.
   // False for other packets.
@@ -604,6 +626,8 @@ class StripMerge {
   uint64_t sessions_ = 0;
   // Float constant vectors (0-511) strip-own packets have written.
   std::vector<uint32_t> own_float_constants_;
+  // DeriveLayout: Layout::unread_own_constants of the session so far.
+  std::vector<uint32_t> unread_own_constants_;
 
   std::vector<uint32_t> draw_state_scratch_;
 };

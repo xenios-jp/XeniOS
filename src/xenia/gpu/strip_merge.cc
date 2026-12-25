@@ -158,6 +158,7 @@ bool StripMerge::Layout::operator==(const Layout& other) const {
       resolve_bottoms != other.resolve_bottoms ||
       resolve_clear_bottoms != other.resolve_clear_bottoms ||
       first_strip_draws != other.first_strip_draws ||
+      unread_own_constants != other.unread_own_constants ||
       pitch_tiles_at_32bpp != other.pitch_tiles_at_32bpp ||
       msaa_samples != other.msaa_samples ||
       window_br_first != other.window_br_first ||
@@ -189,6 +190,7 @@ void StripMerge::Strip::Clear() {
   draw_kinds.clear();
   draw_window_br.clear();
   draw_window.clear();
+  draw_own_constants_read.clear();
   draw_own_snapshots.clear();
   own_snapshot_starts.clear();
   own_snapshot_values.clear();
@@ -577,6 +579,7 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
     Fail("a single strip");
     return false;
   }
+  unread_own_constants_.clear();
   const Strip& first = strips_[0];
   int32_t band_rows = 0;
   uint32_t window_br_first = 0;
@@ -616,6 +619,7 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
   }
   uint32_t checked[kMaxStrips];
   std::fill(std::begin(checked), std::end(checked), UINT32_MAX);
+  uint64_t checked_constants_read = 0;
   uint32_t values[kMaxStrips];
   // Per draw: whether the strips' window offset, and any of their window
   // registers, differ at it.
@@ -623,7 +627,8 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
   uint8_t differs = 0;
   constexpr uint8_t kOffsetDiffers = 1 << 0, kWindowDiffers = 1 << 1;
   for (size_t d = 0; d < draw_count; ++d) {
-    bool same = true;
+    // Which values matter depends on the constants the draw reads.
+    bool same = first.draw_own_constants_read[d] == checked_constants_read;
     for (uint32_t k = 0; k < strip_count_; ++k) {
       same &= strips_[k].draw_own_snapshots[d] == checked[k];
     }
@@ -632,6 +637,7 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
       window_differs[d] = differs;
       continue;
     }
+    checked_constants_read = first.draw_own_constants_read[d];
     differs = 0;
     uint32_t first_begin = 0, first_end = 0;
     for (uint32_t k = 0; k < strip_count_; ++k) {
@@ -681,6 +687,8 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
             }
           }
         }
+      } else if (!ReadsOwnRegister(first, d, reg)) {
+        continue;
       }
       if (!CheckOwnValues(reg, values, first.draw_kinds[d], band_rows,
                           window_br_first, frame_rows)) {
@@ -754,8 +762,12 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
     layout_out.msaa_samples = layout_.msaa_samples;
     layout_out.resolve_bottoms = layout_.resolve_bottoms;
     layout_out.resolve_clear_bottoms = layout_.resolve_clear_bottoms;
+    // A draw reading another one has failed the session (NoteOwnFloatReads).
+    layout_out.unread_own_constants = layout_.unread_own_constants;
     return true;
   }
+  std::sort(unread_own_constants_.begin(), unread_own_constants_.end());
+  layout_out.unread_own_constants = unread_own_constants_;
   if (first.own_resolves.empty()) {
     Fail("no strip-own resolve");
     return false;
@@ -1022,9 +1034,22 @@ bool StripMerge::CheckOwnValues(uint32_t reg, const uint32_t* values,
   for (uint32_t k = 2; linear && k < strip_count_; ++k) {
     linear = floats[k] == slope * float(k);
   }
-  if (!linear || !set_band_rows(std::abs(int32_t(slope)))) {
-    Fail("a strip-own constant isn't the strip's frame row");
-    return false;
+  if (linear && set_band_rows(std::abs(int32_t(slope)))) {
+    return true;
+  }
+  // Whatever else it is, it doesn't matter if no draw reads it: D3D restores
+  // the constants its own draws changed in each strip.
+  for (uint32_t k = 0; k < strip_count_; ++k) {
+    for (const OwnLatest& own : strips_[k].own_shadow) {
+      if (own.reg == reg && own.read) {
+        Fail("a strip-own constant isn't the strip's frame row");
+        return false;
+      }
+    }
+  }
+  if (std::find(unread_own_constants_.cbegin(), unread_own_constants_.cend(),
+                reg) == unread_own_constants_.cend()) {
+    unread_own_constants_.push_back(reg);
   }
   return true;
 }
@@ -1093,6 +1118,7 @@ bool StripMerge::DropFirstStripDraws(const std::vector<uint32_t>& draws) {
   drop(first.draw_kinds);
   drop(first.draw_window_br);
   drop(first.draw_window);
+  drop(first.draw_own_constants_read);
   drop(first.draw_own_snapshots);
   drop(first.draw_own_states);
   drop(first.draw_states);
@@ -1703,6 +1729,7 @@ bool StripMerge::BeforeDraw() {
   strip.draw_window_br.push_back(
       register_file_.values[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR]);
   strip.draw_window.push_back(0);
+  strip.draw_own_constants_read.push_back(0);
   if (mode_ == Mode::kMerged) {
     if (strip_index_) {
       // The merged first strip drew and resolved this strip's rows.
@@ -2031,6 +2058,80 @@ bool StripMerge::IsFrameSpace() const {
                                 : window_br == candidate_.window_br_first;
 }
 
+uint64_t StripMerge::GetOwnConstantsRead(const Shader* vertex_shader,
+                                         const Shader* pixel_shader) const {
+  uint64_t read = 0;
+  for (uint32_t i = 0; i < 64; ++i) {
+    // Those not known yet count as read.
+    bool is_read = i >= own_float_constants_.size();
+    if (!is_read) {
+      const uint32_t vector_index = own_float_constants_[i];
+      const Shader* shader = vector_index >= 256 ? pixel_shader : vertex_shader;
+      const uint32_t local_index = vector_index & 255;
+      is_read =
+          shader && (shader->constant_register_map().float_dynamic_addressing ||
+                     (shader->float_constants_with_effect()[local_index >> 6] >>
+                      (local_index & 63)) &
+                         1);
+    }
+    read |= uint64_t(is_read) << i;
+  }
+  return read;
+}
+
+bool StripMerge::ReadsOwnRegister(const Strip& strip, size_t draw,
+                                  uint32_t reg) const {
+  if (reg < XE_GPU_REG_SHADER_CONSTANT_000_X ||
+      reg >= XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0) {
+    return true;
+  }
+  const size_t i = size_t(
+      std::find(own_float_constants_.cbegin(), own_float_constants_.cend(),
+                (reg - XE_GPU_REG_SHADER_CONSTANT_000_X) >> 2) -
+      own_float_constants_.cbegin());
+  if (i >= 64 || draw >= strip.draw_own_constants_read.size() ||
+      ((strip.draw_own_constants_read[draw] >> i) & 1)) {
+    return true;
+  }
+  // One no draw of the strip reads goes on to CheckOwnValues, which adds it to
+  // Layout::unread_own_constants if the strips' values don't fit.
+  return std::none_of(
+      strip.own_shadow.cbegin(), strip.own_shadow.cend(),
+      [reg](const OwnLatest& own) { return own.reg == reg && own.read; });
+}
+
+void StripMerge::NoteOwnFloatReads(const DrawInfo& draw) {
+  for (OwnLatest& own : strips_[strip_index_].own_shadow) {
+    if (own.read || own.stale || own.reg < XE_GPU_REG_SHADER_CONSTANT_000_X ||
+        own.reg >= XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 ||
+        register_file_.values[own.reg] != own.value) {
+      continue;
+    }
+    const uint32_t index = own.reg - XE_GPU_REG_SHADER_CONSTANT_000_X;
+    const Shader* shader =
+        index < 256 * 4 ? draw.vertex_shader : draw.pixel_shader;
+    const uint32_t local_index = index & (256 * 4 - 1);
+    if (!shader ||
+        !((shader->constant_register_map()
+               .float_component_bitmap[local_index >> 6] >>
+           (local_index & 63)) &
+          1) ||
+        !(shader->constant_register_map().float_dynamic_addressing ||
+          (shader->float_constants_with_effect()[local_index >> 8] >>
+           ((local_index >> 2) & 63)) &
+              1)) {
+      continue;
+    }
+    own.read = true;
+    if (mode_ == Mode::kMerged &&
+        std::find(layout_.unread_own_constants.cbegin(),
+                  layout_.unread_own_constants.cend(),
+                  own.reg) != layout_.unread_own_constants.cend()) {
+      Fail("a draw reads a strip-own constant the strips' draws didn't");
+    }
+  }
+}
+
 bool StripMerge::ReadsOwnConstants(const Shader* shader,
                                    bool is_pixel_shader) const {
   if (!shader) {
@@ -2065,7 +2166,10 @@ void StripMerge::CheckDraw(const DrawInfo& draw) {
         window |= kDrawWindowScissorOffsetDisabled;
       }
       strip.draw_window.back() = window;
+      strip.draw_own_constants_read.back() =
+          GetOwnConstantsRead(draw.vertex_shader, draw.pixel_shader);
     }
+    NoteOwnFloatReads(draw);
   }
   if (mode_ == Mode::kLearn && session_open_) {
     // The draw's state as its shaders read it (BeforeDraw hashed every
