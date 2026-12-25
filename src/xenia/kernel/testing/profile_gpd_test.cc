@@ -142,6 +142,31 @@ struct Console {
 
 }  // namespace
 
+TEST_CASE("A profile file grows past 512 free places", "[gpd]") {
+  GpdInfoTitle gpd(kTitleId);
+  // Longer each time, so what it leaves is never enough for the next one.
+  constexpr size_t kSaves = 990;
+  for (size_t size = 1; size <= kSaves; ++size) {
+    const UserSetting setting = MakeSetting(kSettingIds[0], size, 1);
+    gpd.UpsertSetting(&setting);
+    const UserSetting other = MakeSetting(kSettingIds[1], 1000 - size, 2);
+    gpd.UpsertSetting(&other);
+    if (size < 500 || size > 530) {
+      continue;
+    }
+    CAPTURE(size);
+    const auto file = gpd.Serialize();
+    REQUIRE(Get<uint32_t>(file, 20) <= Get<uint32_t>(file, 16));
+  }
+  const auto file = gpd.Serialize();
+  GpdInfoTitle read(kTitleId, file);
+  REQUIRE(read.IsValid());
+  REQUIRE(Holds(read, kSettingIds[0], kSaves, 1));
+  REQUIRE(Holds(read, kSettingIds[1], 1000 - kSaves, 2));
+  // The free places a reader finds are all in the file's data.
+  REQUIRE(read.Serialize() == file);
+}
+
 // 584111F7 fills one request for each signed-in player in turn, with a buffer
 // for each, and doesn't wait in between. Other titles have their lists on the
 // stack.
