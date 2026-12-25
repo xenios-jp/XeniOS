@@ -1567,6 +1567,11 @@ static bool ProcessApcList(PPCContext* ctx, X_KTHREAD* current_thread,
                               xe::countof(normal_args));
     }
 
+    // The thread may have been terminated while the routines ran.
+    if (auto* scheduler = ctx->kernel_state->guest_scheduler()) {
+      scheduler->ExitIfTerminated();
+    }
+
     unlocked_irql = xeKeKfAcquireSpinLock(ctx, &current_thread->apc_lock);
   }
 
