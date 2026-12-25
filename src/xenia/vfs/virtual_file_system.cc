@@ -512,6 +512,13 @@ X_STATUS VirtualFileSystem::ExtractContentFile(
   if (entry->can_map()) {
     auto map = entry->OpenMapped(xe::MappedMemory::Mode::kRead);
 
+    if (!map) {
+      // A disc image cut short ends before the file does.
+      fclose(file);
+      in_file->Destroy();
+      return X_STATUS_END_OF_FILE;
+    }
+
     size_t remaining_size = map->size();
     size_t offset = 0;
 

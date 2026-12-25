@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -22,6 +23,7 @@
 #include "xenia/base/byte_order.h"
 #include "xenia/base/math.h"
 #include "xenia/base/memory.h"
+#include "xenia/vfs/devices/disc_image_device.h"
 #include "xenia/vfs/devices/host_path_device.h"
 #include "xenia/vfs/devices/null_device.h"
 #include "xenia/vfs/devices/stfs_xbox.h"
@@ -100,6 +102,80 @@ TEST_CASE("GDFX directory padding", "[gdfx]") {
     const GdfxPartitionInfo partition = {0, 1, kGdfxSectorSize};
     REQUIRE(!GdfxFindFile(image.data(), image.size(), partition, "a.bin"));
   }
+}
+
+TEST_CASE("A disc image cut short inside its directories isn't opened",
+          "[gdfx]") {
+  // The root directory, at sector 40, is the last thing in the image.
+  constexpr size_t kRoot = 40 * kGdfxSectorSize;
+  constexpr size_t kSecond = kRoot + 0x40;
+  std::vector<uint8_t> image(kSecond + 14 + std::strlen("default.xex"));
+  std::memcpy(&image[32 * kGdfxSectorSize], kGdfxMagic, kGdfxMagicSize);
+  const uint32_t root[] = {40, kGdfxSectorSize};
+  std::memcpy(&image[32 * kGdfxSectorSize + kGdfxMagicSize], root,
+              sizeof(root));
+  WriteGdfxEntry(image, kRoot, 0, 0x40 / 4, 33, 0x10, "a.bin");
+  WriteGdfxEntry(image, kSecond, 0, 0, 34, 0x100, "default.xex");
+
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / "xenia-vfs-test-cut-short.iso";
+  const auto opens = [&](size_t size) {
+    std::ofstream(path, std::ios::binary)
+        .write(reinterpret_cast<const char*>(image.data()),
+               std::streamsize(size));
+    DiscImageDevice device("\\Device\\Cdrom0", path);
+    return device.Initialize() && device.ResolvePath("default.xex") != nullptr;
+  };
+  CHECK(opens(image.size()));
+  // In the second entry's name, in its fields, and in the first entry.
+  CHECK_FALSE(opens(image.size() - 1));
+  CHECK_FALSE(opens(kSecond + 13));
+  CHECK_FALSE(opens(kSecond));
+  CHECK_FALSE(opens(kRoot + 15));
+  CHECK_FALSE(opens(kRoot));
+  std::filesystem::remove(path);
+}
+
+TEST_CASE("A damaged disc image doesn't crash", "[gdfx]") {
+  constexpr size_t kRoot = 40 * kGdfxSectorSize;
+  constexpr size_t kSecond = kRoot + 0x40;
+  std::vector<uint8_t> image(41 * kGdfxSectorSize);
+  std::memcpy(&image[32 * kGdfxSectorSize], kGdfxMagic, kGdfxMagicSize);
+  const uint32_t root[] = {40, kGdfxSectorSize};
+  std::memcpy(&image[32 * kGdfxSectorSize + kGdfxMagicSize], root,
+              sizeof(root));
+  WriteGdfxEntry(image, kRoot, 0, 0x40 / 4, 33, 0x10, "a.bin");
+
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / "xenia-vfs-test-damaged.iso";
+  DiscImageDevice device("\\Device\\Cdrom0", path);
+  const auto opens = [&] {
+    std::ofstream(path, std::ios::binary)
+        .write(reinterpret_cast<const char*>(image.data()),
+               std::streamsize(image.size()));
+    return device.Initialize();
+  };
+
+  SECTION("A file past the end of the image has no map") {
+    WriteGdfxEntry(image, kSecond, 0, 0, 40, kGdfxSectorSize + 1,
+                   "default.xex");
+    REQUIRE(opens());
+    const auto map = [&](const char* name) {
+      return device.ResolvePath(name)->OpenMapped(MappedMemory::Mode::kRead, 0,
+                                                  0);
+    };
+    REQUIRE(map("a.bin"));
+    CHECK(map("a.bin")->size() == 0x10);
+    CHECK_FALSE(map("default.xex"));
+
+    const auto extracted = std::filesystem::temp_directory_path();
+    std::atomic<uint64_t> progress = 0;
+    CHECK(VirtualFileSystem::ExtractContentFile(
+              device.ResolvePath("default.xex"), extracted, progress) ==
+          X_STATUS_END_OF_FILE);
+    std::filesystem::remove(extracted / "default.xex");
+  }
+  std::filesystem::remove(path);
 }
 
 template <typename T>

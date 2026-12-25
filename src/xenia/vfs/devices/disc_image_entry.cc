@@ -46,6 +46,11 @@ std::unique_ptr<MappedMemory> DiscImageEntry::OpenMapped(
 
   size_t real_offset = data_offset_ + offset;
   size_t real_length = length ? std::min(length, data_size_) : data_size_;
+  // The image can end before the file does: a copy that was cut short.
+  if (real_offset > mmap_->size() ||
+      real_length > mmap_->size() - real_offset) {
+    return nullptr;
+  }
   return mmap_->Slice(real_offset, real_length);
 }
 

@@ -103,7 +103,14 @@ DiscImageDevice::Error DiscImageDevice::ReadAllEntries(
 bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
                                 uint32_t entry_ordinal,
                                 DiscImageEntry* parent) {
-  const uint8_t* p = buffer + (entry_ordinal * 4);
+  // The image can end before its directories do: a copy that was cut short.
+  const size_t offset = size_t(buffer - state->ptr) + size_t(entry_ordinal) * 4;
+  if (offset + 14 > state->size) {
+    XELOGE("GDFX directory entry at 0x{:X} is past the end of the image",
+           offset);
+    return false;
+  }
+  const uint8_t* p = state->ptr + offset;
 
   uint16_t node_l = xe::load<uint16_t>(p + 0);
   uint16_t node_r = xe::load<uint16_t>(p + 2);
@@ -116,6 +123,11 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
   if (node_l == kGdfxPaddingOffset) {
     const uint32_t padded_ordinal = GdfxPaddedEntryOrdinal(entry_ordinal);
     return !padded_ordinal || ReadEntry(state, buffer, padded_ordinal, parent);
+  }
+
+  if (offset + 14 + name_length > state->size) {
+    XELOGE("GDFX name at 0x{:X} goes past the end of the image", offset + 14);
+    return false;
   }
 
   if (node_l && !ReadEntry(state, buffer, node_l, parent)) {
@@ -144,6 +156,7 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
       // Not a leaf - read in children.
       if (state->size < state->game_offset + (sector * kGdfxSectorSize)) {
         // Out of bounds read.
+        XELOGE("GDFX directory {} is past the end of the image", name);
         return false;
       }
       // Read child list.
