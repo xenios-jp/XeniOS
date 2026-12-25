@@ -31,16 +31,20 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/xam/achievement_manager.h"
+#include "xenia/kernel/xam/content_manager.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/user_profile.h"
 #include "xenia/kernel/xam/user_settings.h"
 #include "xenia/kernel/xam/user_tracker.h"
+#include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xam/xam_ordinals.h"
 #include "xenia/kernel/xam/xam_state.h"
 #include "xenia/kernel/xam/xdbf/gpd_info_profile.h"
 #include "xenia/kernel/xam/xdbf/gpd_info_title.h"
 #include "xenia/kernel/xam/xdbf/spa_info.h"
 #include "xenia/kernel/xthread.h"
+#include "xenia/vfs/entry.h"
+#include "xenia/vfs/virtual_file_system.h"
 
 #include "third_party/catch/include/catch.hpp"
 
@@ -575,6 +579,27 @@ TEST_CASE("A profile can be looked at while another's files wait", "[gpd]") {
   console.profiles()->Logout(0, false);
   GpdInfoProfile saved(xe::filesystem::ReadAllBytes(console.dashboard()));
   REQUIRE(Holds(saved, kSettingIds[0], 982, 1));
+}
+
+TEST_CASE("The title data of an add-on is closed after it is read", "[gpd]") {
+  Console console;
+  const fs::path package = console.root / "content" / "0000000000000000" /
+                           "584111F7" / "00000002" / "ADDON";
+  fs::create_directories(package);
+  REQUIRE(xe::filesystem::CreateEmptyFile(package / "spa.bin"));
+  XCONTENT_AGGREGATE_DATA data = {};
+  data.device_id = uint32_t(DummyDeviceId::HDD);
+  data.content_type = XContentType::kMarketplaceContent;
+  data.title_id = kTitleId;
+  data.set_file_name("ADDON");
+  uint32_t license = 0;
+  auto* kernel_state = console.emulator->kernel_state();
+  REQUIRE(kernel_state->xam_state()->content_manager()->OpenContent(
+              "addon", 0, data, license) == X_ERROR_SUCCESS);
+  const auto* entry =
+      kernel_state->file_system()->ResolvePath("addon:\\spa.bin");
+  REQUIRE(entry);
+  REQUIRE_FALSE(entry->has_open_files());
 }
 
 // A DLL's entry point runs with the global critical region held.

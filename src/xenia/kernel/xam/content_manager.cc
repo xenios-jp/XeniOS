@@ -1633,8 +1633,9 @@ std::vector<uint8_t> ContentManager::ReadSpaData(vfs::Entry* spa_file_update) {
   std::vector<uint8_t> data(spa_file_update->size());
 
   size_t read_bytes = 0;
-  if (file->ReadSync(std::span<uint8_t>(data.data(), spa_file_update->size()),
-                     0, &read_bytes) != X_STATUS_SUCCESS) {
+  const X_STATUS result = file->ReadSync(data, 0, &read_bytes);
+  file->Destroy();
+  if (result != X_STATUS_SUCCESS || read_bytes != data.size()) {
     return {};
   }
   return data;
