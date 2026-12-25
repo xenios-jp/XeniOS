@@ -604,6 +604,32 @@ std::optional<std::filesystem::path> ContentManager::FindPackageInContentRoot(
   return std::nullopt;
 }
 
+bool ContentManager::IsCacheStale(const std::filesystem::path& content_root,
+                                  const uint32_t title_id,
+                                  const std::filesystem::path& cache_path) {
+  const auto cached = xe::filesystem::ListFiles(cache_path);
+  if (cached.empty()) {
+    return false;
+  }
+  const uint64_t oldest =
+      std::ranges::min(cached, {}, &xe::filesystem::FileInfo::write_timestamp)
+          .write_timestamp;
+  const auto package_root =
+      content_root / fmt::format("{:016X}", 0) /
+      fmt::format("{:08X}", title_id) /
+      fmt::format("{:08X}",
+                  static_cast<uint32_t>(XContentType::kMarketplaceContent));
+  return std::ranges::any_of(
+      xe::filesystem::ListFiles(package_root), [&](const auto& package) {
+        const auto path = package.path / package.name;
+        // Windows keeps the creation time when a package is written over.
+        return std::max(package.create_timestamp, package.write_timestamp) >
+                       oldest
+                   ? vfs::XContentContainerDevice::IsContainerFile(path)
+                   : vfs::XContentContainerDevice::IsCutShort(path);
+      });
+}
+
 std::optional<std::filesystem::path> ContentManager::FindDiscInstallPackage(
     const uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data) const {
   if (!IsDiscInstallType(data.content_type) || IsDiscContent(data)) {

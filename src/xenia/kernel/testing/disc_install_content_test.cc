@@ -8,6 +8,7 @@
  */
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <random>
@@ -189,6 +190,46 @@ TEST_CASE("A package that ends before its content is cut short",
   REQUIRE_FALSE(XContentContainerDevice::IsCutShort(temp.path / "none"));
   WriteBytes(package, std::vector<uint8_t>(0x1000, 0));
   REQUIRE_FALSE(XContentContainerDevice::IsCutShort(package));
+}
+
+TEST_CASE("A cache is stale when a package is newer or cut short",
+          "[disc_install_content]") {
+  TempFolder temp;
+  const fs::path package = InstallFolder(temp.path) / "545408A700000003";
+  const fs::path cache = temp.path / "cache";
+  const auto is_stale = [&] {
+    return ContentManager::IsCacheStale(temp.path / "content", kTitleId, cache);
+  };
+  const auto write_cache = [&](const char* name, const std::chrono::hours age) {
+    WriteBytes(cache / name, {1});
+    fs::last_write_time(cache / name, fs::file_time_type::clock::now() - age);
+  };
+  std::vector<uint8_t> bytes = PackageBytes(0x3000);
+  WriteBytes(package, bytes);
+  REQUIRE_FALSE(is_stale());
+
+  write_cache("index.dat", std::chrono::hours(-1));
+  REQUIRE_FALSE(is_stale());
+  // Repaired in place.
+  const auto write_time = fs::last_write_time(package);
+  fs::last_write_time(package, write_time + std::chrono::hours(2));
+  REQUIRE(is_stale());
+  fs::last_write_time(package, write_time);
+  REQUIRE_FALSE(is_stale());
+  // One old file is enough, whatever else the title cached since.
+  write_cache("old.dat", std::chrono::hours(1));
+  REQUIRE(is_stale());
+
+  fs::remove(cache / "old.dat");
+  bytes.pop_back();
+  WriteBytes(package, bytes);
+  REQUIRE(is_stale());
+
+  // Only packages count.
+  WriteBytes(package, {1});
+  REQUIRE_FALSE(is_stale());
+  write_cache("old.dat", std::chrono::hours(1));
+  REQUIRE_FALSE(is_stale());
 }
 
 TEST_CASE("An install that was cut short isn't used",

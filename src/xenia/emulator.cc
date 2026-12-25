@@ -3192,6 +3192,13 @@ X_STATUS Emulator::PrepareLaunch(const std::filesystem::path& path,
     file_system_->RegisterDevice(std::move(cache_device));
     file_system_->RegisterSymbolicLink("\\Device\\cache0", "\\CACHE");
     file_system_->RegisterSymbolicLink("\\Device\\cache1", "\\CACHE");
+    // Some titles keep an index of their packages there, and don't notice when
+    // one they couldn't read is missing from it. They build it again.
+    if (kernel::xam::ContentManager::IsCacheStale(content_root_, *title_id_,
+                                                  cache_root / cache_name)) {
+      XELOGI("Emptying the title's cache: its packages changed since");
+      EmptyTitleCache();
+    }
   } else {
     XELOGE("Unable to scan the title's cache path");
   }

@@ -303,6 +303,11 @@ class ContentManager {
       const std::filesystem::path& content_root, const uint64_t xuid,
       const uint32_t title_id, const XContentType content_type,
       const std::string_view file_name);
+  // Whether what a title cached may describe packages it couldn't read: an
+  // installed one is cut short, or newer than the oldest cached file.
+  static bool IsCacheStale(const std::filesystem::path& content_root,
+                           const uint32_t title_id,
+                           const std::filesystem::path& cache_path);
   // Whether a package can be opened by |name|, which FATX has to allow.
   static bool IsValidPackageFileName(std::string_view name);
 
