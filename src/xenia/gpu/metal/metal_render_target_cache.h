@@ -272,7 +272,7 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
     uint64_t transfer_generation_ = 0;
     uint32_t components_written_since_transfer_ = 0b1111;
     bool needs_initial_clear_ = true;
-    bool contents_undefined_ = false;
+    bool contents_undefined_ = true;
     bool measure_reuse_ = false;
     uint32_t reuse_height_ = 0;
     bool clear_deferred_ = false;

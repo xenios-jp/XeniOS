@@ -158,6 +158,19 @@ TEST_CASE("Clear draw writes only the color attachment asked for",
   device->release();
 }
 
+TEST_CASE("The first clear of a new render target has to reach all of it",
+          "[metal_transfer]") {
+  MetalRenderTargetCache::MetalRenderTarget target({});
+  CHECK(target.needs_initial_clear());
+  CHECK(target.contents_undefined());
+  // Also when the first clear is a guest one left for the next pass.
+  target.DeferDepthClear(0.0f, 0);
+  CHECK(target.contents_undefined());
+  target.SetNeedsInitialClear(false);
+  CHECK_FALSE(target.needs_initial_clear());
+  CHECK_FALSE(target.contents_undefined());
+}
+
 }  // namespace test
 }  // namespace metal
 }  // namespace gpu
