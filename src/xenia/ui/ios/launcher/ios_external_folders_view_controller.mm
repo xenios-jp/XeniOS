@@ -76,9 +76,10 @@ NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
 // Shows the last known list at once and refreshes it in the background:
 // resolving the bookmarks can block on an unreachable share or drive.
 - (void)reloadFolders {
-  std::vector<xe::ui::IOSExternalLibraryLocation> cached;
-  if (xe::ui::CachedIOSExternalLibraryLocations(&cached)) {
-    folders_ = std::move(cached);
+  // Until they are listed, as they were saved: a server that is gone can hold up the listing, and
+  // its folder has to be there to be unlinked.
+  if (!xe::ui::CachedIOSExternalLibraryLocations(&folders_)) {
+    folders_ = xe::ui::SavedIOSExternalLibraryLocations();
   }
   if (self.isViewLoaded) {
     [self.tableView reloadData];
@@ -219,7 +220,7 @@ NSString* const kXeniaIOSExternalLibraryDidChangeNotification =
                                            @"external folders view controller: user-visible text")
                        : ToNSString(folder.name);
   NSString* message =
-      folder.network_share
+      folder.network_share && !xe_host_is_mac()
           ? NSLocalizedString(
                 @"\"%@\" is on a server that isn't connected. Open the Files app, tap "
                 @"the server once, then come back. If it still says Not connected, "

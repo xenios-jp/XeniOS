@@ -66,6 +66,10 @@ struct IOSExternalLibraryLocation {
   bool available = false;      // Bookmark resolved without going stale.
   bool network_share = false;  // On a server connected in the Files app.
 };
+// The linked folders as they were saved, without opening any or asking a server,
+// so it is cheap on the main thread. One that is on a server, or is gone, counts
+// as not available.
+std::vector<IOSExternalLibraryLocation> SavedIOSExternalLibraryLocations();
 // Resolves every saved bookmark, which can block on an unreachable share or
 // drive: call it off the main thread.
 std::vector<IOSExternalLibraryLocation> ListIOSExternalLibraryLocations();
@@ -173,6 +177,11 @@ void InstallIOSNetworkFileRecovery();
 // walk). For showing the library at once while the real scan runs; entries
 // are display-only until the scan replaces them. Empty on first launch.
 std::vector<IOSDiscoveredGame> LoadCachedIOSGameLibrary();
+
+// Takes out the games of the linked folders whose drive or share isn't connected
+// now, for showing the last result (which has them) before a scan. Asks no
+// server, so it is cheap on the main thread. Only a Mac can tell.
+void DropIOSGamesOfDisconnectedFolders(std::vector<IOSDiscoveredGame>* games);
 
 void ApplyIOSCompatibilityDataToDiscoveredGames(NSDictionary* compat_data,
                                                 std::vector<IOSDiscoveredGame>* games);

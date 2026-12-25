@@ -12,16 +12,21 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <strings.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <ctime>
 #include <map>
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <system_error>
-#include <ctime>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -38,6 +43,7 @@
 #include "xenia/ui/ios/launcher/ios_content_management.h"
 #include "xenia/ui/ios/launcher/ios_file_transfer.h"
 #include "xenia/ui/ios/launcher/ios_library_walk.h"
+#include "xenia/ui/ios/shared/ios_host_capabilities.h"
 #include "xenia/ui/ios/shared/ios_system_utils.h"
 #include "xenia/ui/ios/shared/ios_view_helpers.h"
 
@@ -88,7 +94,10 @@ struct IOSGameLibraryScanRoot {
   std::filesystem::path path;
   bool is_external = false;
   bool is_network_share = false;
-  // Set for a linked folder; valid while the scan holds its access.
+  // A linked folder's saved record. The folder is opened when the scan gets to it, so one that
+  // doesn't answer holds up no other.
+  NSDictionary* record = nil;
+  // Set once a linked folder is open; valid while the scan holds its access.
   NSURL* url = nil;
   std::string external_location_name;
 };
@@ -128,7 +137,70 @@ bool TryMakeRelativePathInDirectory(const std::filesystem::path& path,
   return true;
 }
 
+constexpr char kSMBMountDirectory[] = "/com.apple.filesystems.smbclientd/";
+
+// What a path is on, without asking a server.
+enum class PathVolume { kStartupDisk, kLocalDrive, kServer, kGone };
+
+#if TARGET_OS_MACCATALYST
+constexpr std::string_view kVolumesDirectory = "/Volumes/";
+
+// From the list of mounted volumes as the system has it (MNT_NOWAIT: a server that doesn't
+// answer isn't waited for). A path below /Volumes that is on none of them, or one on the
+// startup disk that isn't there, is on a drive or share that is disconnected.
+PathVolume VolumeOfPath(const std::string& path) {
+  // A few more than there are now, for any mounted in between.
+  std::vector<struct statfs> mounts(std::max(getfsstat(nullptr, 0, MNT_NOWAIT), 0) + 4);
+  const int count =
+      getfsstat(mounts.data(), int(mounts.size() * sizeof(struct statfs)), MNT_NOWAIT);
+  PathVolume volume =
+      path.starts_with(kVolumesDirectory) ? PathVolume::kGone : PathVolume::kStartupDisk;
+  size_t longest = 1;  // "/" says nothing.
+  for (int i = 0; i < count; ++i) {
+    const std::string_view mount = mounts[i].f_mntonname;
+    if (mount.size() > longest && path.starts_with(mount) &&
+        (path.size() == mount.size() || path[mount.size()] == '/')) {
+      longest = mount.size();
+      volume = mounts[i].f_flags & MNT_LOCAL ? PathVolume::kLocalDrive : PathVolume::kServer;
+    }
+  }
+  if (volume == PathVolume::kStartupDisk && access(path.c_str(), F_OK) != 0) {
+    volume = PathVolume::kGone;
+  }
+  return volume;
+}
+
+// A share, connected or not. A drive that is unplugged looks the same as a share that is
+// disconnected; neither can be read.
+bool IsNetworkSharePath(const std::string& path) {
+  const PathVolume volume = VolumeOfPath(path);
+  return volume == PathVolume::kServer ||
+         (volume == PathVolume::kGone && path.starts_with(kVolumesDirectory));
+}
+#else
+// iOS mounts the shares connected in the Files app in one place. What else a path is on can't be
+// told: a linked folder can't be looked at until it is opened.
+PathVolume VolumeOfPath(const std::string& path) {
+  return path.find(kSMBMountDirectory) != std::string::npos ? PathVolume::kServer
+                                                            : PathVolume::kStartupDisk;
+}
+
+bool IsNetworkSharePath(const std::string& path) {
+  return VolumeOfPath(path) == PathVolume::kServer;
+}
+#endif
+
+// Whether using the path can wait for a server, or for a drive or share that is gone.
+bool MayAskServer(NSString* path) {
+  return [path isKindOfClass:[NSString class]] &&
+         VolumeOfPath([path UTF8String]) > PathVolume::kLocalDrive;
+}
+
 std::filesystem::path WeaklyCanonicalOrAbsolute(const std::filesystem::path& path) {
+  // Resolving links asks the server about every folder of the path.
+  if (IsNetworkSharePath(path.string())) {
+    return path.lexically_normal();
+  }
   std::error_code ec;
   std::filesystem::path canonical = std::filesystem::weakly_canonical(path, ec);
   if (!ec) {
@@ -160,8 +232,8 @@ const char* BoolForLog(bool value) { return value ? "true" : "false"; }
 // The last listing of the linked folders, so the main thread can read their
 // availability without resolving bookmarks (an unreachable share or drive can
 // block a resolve for a long time). Filled by ListIOSExternalLibraryLocations,
-// which every library scan runs on its background queue; dropped whenever the
-// saved locations change.
+// which the library runs on its background queue after every scan; dropped
+// whenever the saved locations change.
 std::mutex g_location_cache_mutex;
 std::vector<IOSExternalLibraryLocation> g_location_cache;
 bool g_location_cache_valid = false;
@@ -171,6 +243,14 @@ void InvalidateExternalLibraryLocationCache() {
   g_location_cache.clear();
   g_location_cache_valid = false;
 }
+
+// The folders on servers that couldn't be opened, by saved path: whether a call that timed out is
+// still waiting for the server. Such a call can't be ended and holds a thread, so there is only
+// ever one for a folder: who asks for the same folder meanwhile waits for the first call's answer.
+std::mutex g_unopened_folders_mutex;
+std::map<std::string, bool> g_unopened_folders;
+std::set<std::string> g_folders_being_opened;
+std::condition_variable g_folder_answered;
 
 // The linked folders used since the app started, by saved path. Each is opened
 // once and stays open until it is unlinked: on a network share a single
@@ -220,6 +300,17 @@ bool HoldExternalLibraryFolder(NSString* path, NSURL* url) {
   return granted;
 }
 
+// Where a folder is now: a held one can be at another path than its saved one. Doesn't look at it.
+NSString* CurrentExternalLibraryPath(NSString* path) {
+  std::lock_guard<std::mutex> lock(g_held_folders_mutex);
+  for (const HeldExternalLibraryFolder& held : g_held_folders) {
+    if ([held.path isEqualToString:path] && held.url.path.length > 0) {
+      return [[held.url.path retain] autorelease];
+    }
+  }
+  return path;
+}
+
 // Nil when the folder isn't held or can't be read now (the share was
 // disconnected).
 NSURL* HeldExternalLibraryURL(NSString* path) {
@@ -245,21 +336,18 @@ NSURL* HeldExternalLibraryURL(NSString* path) {
   return url;
 }
 
-constexpr char kSMBMountDirectory[] = "/com.apple.filesystems.smbclientd/";
-
-// Where iOS mounts the shares connected in the Files app.
-bool IsNetworkSharePath(const std::string& path) {
-  return path.find(kSMBMountDirectory) != std::string::npos;
-}
-
 // The path without the six random characters iOS puts before a share's name at
-// every mount, so the same folder compares equal after a reconnect.
+// every mount, so the same folder compares equal after a reconnect, and
+// without the "/private" that only some calls put before a path.
 std::string StableExternalLibraryPath(NSString* path) {
   constexpr size_t kMountPrefixLength = 6;
   std::string stable = [path isKindOfClass:[NSString class]] ? [path UTF8String] : "";
   const size_t mount = stable.find(kSMBMountDirectory);
   if (mount != std::string::npos) {
     stable.erase(mount + sizeof(kSMBMountDirectory) - 1, kMountPrefixLength);
+  }
+  if (stable.starts_with("/private/")) {
+    stable.erase(0, std::strlen("/private"));
   }
   return stable;
 }
@@ -494,11 +582,14 @@ struct ExternalLibraryResolution {
   NSURLBookmarkResolutionOptions options;
   const char* name;
 };
-// The first is for every use; the second may connect to the server.
+// The first is for every use; the second may connect to the server. Not on a Mac: there it asks
+// the user to connect, or waits for a server that is gone.
 const ExternalLibraryResolution kExternalLibraryResolutions[] = {
     {NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutImplicitStartAccessing,
      "no UI"},
+#if !TARGET_OS_MACCATALYST
     {NSURLBookmarkResolutionWithoutImplicitStartAccessing, "may connect"},
+#endif
 };
 
 // Nil, with the reason logged, if this style of the record's bookmark is absent
@@ -532,8 +623,7 @@ NSURL* ResolveExternalLibraryBookmarks(NSDictionary* record, NSError** error) {
   // Resolving a network folder's bookmark asks the server: never on the main
   // thread. The scans resolve it, and keep it open, in the background.
   NSString* saved_path = [record objectForKey:kExternalLibraryPathKey];
-  if ([NSThread isMainThread] && [saved_path isKindOfClass:[NSString class]] &&
-      IsNetworkSharePath([saved_path UTF8String])) {
+  if ([NSThread isMainThread] && MayAskServer(saved_path)) {
     XELOGW("iOS: Not resolving a network folder's bookmark on the main thread");
     return nil;
   }
@@ -570,7 +660,16 @@ NSURL* ResolveExternalLibraryRecordNow(NSDictionary* record, NSError** error) {
   return ResolveExternalLibraryBookmarks(record, error);
 }
 
-NSURL* ResolveExternalLibraryRecord(NSDictionary* record, BOOL* stale, NSError** error) {
+// How long opening a folder on a server may take.
+#if TARGET_OS_MACCATALYST
+constexpr std::chrono::seconds kOpenServerFolderTimeout{5};
+#else
+constexpr std::chrono::seconds kOpenServerFolderTimeout = kIOSLibraryServerCallTimeout;
+#endif
+
+// Without `ask_again`, a folder on a server that couldn't be opened the last time isn't tried.
+NSURL* ResolveExternalLibraryRecord(NSDictionary* record, BOOL* stale, NSError** error,
+                                    bool ask_again) {
   if (stale) {
     *stale = NO;
   }
@@ -580,32 +679,68 @@ NSURL* ResolveExternalLibraryRecord(NSDictionary* record, BOOL* stale, NSError**
   NSString* path = [record objectForKey:kExternalLibraryPathKey];
   // On the main thread a network folder isn't asked at all (see HeldExternalLibraryURL and
   // ResolveExternalLibraryBookmarks). Elsewhere a server that doesn't answer is given up on.
-  if ([NSThread isMainThread] || ![path isKindOfClass:[NSString class]] ||
-      !IsNetworkSharePath([path UTF8String])) {
+  if ([NSThread isMainThread] || !MayAskServer(path)) {
     return ResolveExternalLibraryRecordNow(record, error);
   }
+  const std::string key = [path UTF8String];
+  {
+    std::unique_lock<std::mutex> lock(g_unopened_folders_mutex);
+    g_folder_answered.wait(lock, [&] { return !g_folders_being_opened.contains(key); });
+    const auto unopened = g_unopened_folders.find(key);
+    if (unopened != g_unopened_folders.end() && (!ask_again || unopened->second)) {
+      return nil;
+    }
+    g_folders_being_opened.insert(key);
+  }
+  // Written under g_unopened_folders_mutex. Whoever is done last, the call or this, frees it.
+  struct Answer {
+    bool returned = false;
+    NSURL* url = nil;
+    NSError* error = nil;
+    ~Answer() {
+      [url release];
+      [error release];
+    }
+  };
+  const auto answer = std::make_shared<Answer>();
   [record retain];
-  auto resolved = CallIOSLibraryIOWithTimeout(
-      [record]() {
-        NSURL* url = nil;
-        NSError* resolve_error = nil;
-        @autoreleasepool {
-          url = [ResolveExternalLibraryRecordNow(record, &resolve_error) retain];
-          [resolve_error retain];
-        }
-        [record release];
-        return std::make_pair(url, resolve_error);
-      },
-      kIOSLibraryServerCallTimeout);
-  if (!resolved) {
-    XELOGW("iOS: A network folder didn't answer in {} s", kIOSLibraryServerCallTimeout.count());
+  const bool answered =
+      CallIOSLibraryIOWithTimeout(
+          [record, key, answer]() {
+            NSURL* url = nil;
+            NSError* resolve_error = nil;
+            @autoreleasepool {
+              url = [ResolveExternalLibraryRecordNow(record, &resolve_error) retain];
+              [resolve_error retain];
+            }
+            [record release];
+            std::lock_guard<std::mutex> lock(g_unopened_folders_mutex);
+            answer->returned = true;
+            answer->url = url;
+            answer->error = resolve_error;
+            if (url) {
+              g_unopened_folders.erase(key);
+            } else {
+              g_unopened_folders[key] = false;
+            }
+            return true;
+          },
+          kOpenServerFolderTimeout)
+          .has_value();
+  std::lock_guard<std::mutex> lock(g_unopened_folders_mutex);
+  g_folders_being_opened.erase(key);
+  g_folder_answered.notify_all();
+  if (!answered) {
+    if (!answer->returned) {
+      g_unopened_folders[key] = true;
+    }
+    XELOGW("iOS: A network folder didn't answer in {} s", kOpenServerFolderTimeout.count());
     return nil;
   }
   if (error) {
-    *error = [[resolved->second retain] autorelease];
+    *error = [[answer->error retain] autorelease];
   }
-  [resolved->second release];
-  return [resolved->first autorelease];
+  return [[answer->url retain] autorelease];
 }
 
 NSString* ExternalLibraryRecordName(NSDictionary* record, NSURL* resolved_url) {
@@ -623,18 +758,25 @@ BOOL RecordPathContainsGamePath(NSDictionary* record,
   if (![stored_path isKindOfClass:[NSString class]] || stored_path.length == 0) {
     return NO;
   }
-  std::filesystem::path root_path =
-      WeaklyCanonicalOrAbsolute(std::filesystem::path(std::string([stored_path UTF8String])));
-  return PathIsInDirectory(normalized_game_path, root_path);
+  for (NSString* path in @[ stored_path, CurrentExternalLibraryPath(stored_path) ]) {
+    const std::filesystem::path root = WeaklyCanonicalOrAbsolute(std::string([path UTF8String]));
+    if (PathIsInDirectory(normalized_game_path, root)) {
+      return YES;
+    }
+  }
+  return NO;
 }
 
+// Opens the folder only if its saved path doesn't say.
 BOOL ExternalLibraryRecordContainsPath(NSDictionary* record,
                                        const std::filesystem::path& normalized_game_path,
                                        NSURL** resolvedURL, NSError** resolveError) {
   BOOL record_matches_path = RecordPathContainsGamePath(record, normalized_game_path);
   BOOL stale = NO;
   NSError* local_resolve_error = nil;
-  NSURL* url = ResolveExternalLibraryRecord(record, &stale, &local_resolve_error);
+  NSURL* url = record_matches_path
+                   ? nil
+                   : ResolveExternalLibraryRecord(record, &stale, &local_resolve_error, false);
   if (url.path.length > 0) {
     std::filesystem::path root_path =
         WeaklyCanonicalOrAbsolute(std::filesystem::path(std::string([url.path UTF8String])));
@@ -1126,6 +1268,11 @@ static void SaveExternalLibraryRecord(NSDictionary* new_record) {
     }
   }
   [records addObject:new_record];
+  {
+    // The user could open it just now, so it is asked again.
+    std::lock_guard<std::mutex> lock(g_unopened_folders_mutex);
+    g_unopened_folders.erase([path UTF8String]);
+  }
   [[NSUserDefaults standardUserDefaults] setObject:records
                                             forKey:kExternalLibraryLocationsDefaultsKey];
   InvalidateExternalLibraryLocationCache();
@@ -1154,6 +1301,43 @@ void LinkIOSExternalLibraryLocation(NSURL* folder_url,
   });
 }
 
+std::vector<IOSExternalLibraryLocation> SavedIOSExternalLibraryLocations() {
+  std::vector<IOSExternalLibraryLocation> locations;
+  for (NSDictionary* record in ExternalLibraryLocationRecords()) {
+    NSString* path = [record objectForKey:kExternalLibraryPathKey];
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) {
+      continue;
+    }
+    IOSExternalLibraryLocation location;
+    NSString* name = ExternalLibraryRecordName(record, nil);
+    location.name = [name UTF8String] ?: "";
+    location.path = std::filesystem::path(std::string([path UTF8String]));
+    location.network_share = MayAskServer(path);
+    location.available = !location.network_share;
+    locations.push_back(std::move(location));
+  }
+  return locations;
+}
+
+void DropIOSGamesOfDisconnectedFolders(std::vector<IOSDiscoveredGame>* games) {
+  @autoreleasepool {
+    std::vector<std::string> gone;
+    for (NSDictionary* record in ExternalLibraryLocationRecords()) {
+      NSString* path = [record objectForKey:kExternalLibraryPathKey];
+      if ([path isKindOfClass:[NSString class]] &&
+          VolumeOfPath([path UTF8String]) == PathVolume::kGone) {
+        gone.push_back(StableExternalLibraryPath(path) + "/");
+      }
+    }
+    std::erase_if(*games, [&](const IOSDiscoveredGame& game) {
+      const std::string path = StableExternalLibraryPath(ToNSString(game.path.string()));
+      return game.is_external &&
+             std::any_of(gone.begin(), gone.end(),
+                         [&](const std::string& root) { return path.starts_with(root); });
+    });
+  }
+}
+
 std::vector<IOSExternalLibraryLocation> ListIOSExternalLibraryLocations() {
   std::vector<IOSExternalLibraryLocation> locations;
   for (NSDictionary* record in ExternalLibraryLocationRecords()) {
@@ -1162,7 +1346,7 @@ std::vector<IOSExternalLibraryLocation> ListIOSExternalLibraryLocations() {
     }
     BOOL stale = NO;
     NSError* error = nil;
-    NSURL* url = ResolveExternalLibraryRecord(record, &stale, &error);
+    NSURL* url = ResolveExternalLibraryRecord(record, &stale, &error, true);
     IOSExternalLibraryLocation location;
     NSString* name = ExternalLibraryRecordName(record, url);
     location.name =
@@ -1314,12 +1498,16 @@ BOOL RemoveIOSExternalLibraryLocationAtRoot(const std::filesystem::path& path,
           WeaklyCanonicalOrAbsolute(std::filesystem::path(
               std::string([stored_path UTF8String]))) == normalized_root;
     }
-    BOOL stale = NO;
-    NSURL* url = ResolveExternalLibraryRecord(record, &stale, nullptr);
-    if (!record_matches_root && url.path.length > 0) {
-      record_matches_root =
-          WeaklyCanonicalOrAbsolute(std::filesystem::path(
-              std::string([url.path UTF8String]))) == normalized_root;
+    // A folder that is found by its saved path isn't opened: its server may be gone.
+    NSURL* url = nil;
+    if (!record_matches_root) {
+      BOOL stale = NO;
+      url = ResolveExternalLibraryRecord(record, &stale, nullptr, false);
+      if (url.path.length > 0) {
+        record_matches_root =
+            WeaklyCanonicalOrAbsolute(std::filesystem::path(std::string([url.path UTF8String]))) ==
+            normalized_root;
+      }
     }
     if (!record_matches_root) {
       continue;
@@ -1373,7 +1561,19 @@ XeniaIOSExternalLibraryAccess* StartIOSExternalLibraryAccessForPath(
   // every bookmark (each can block on an unreachable share) to find that out.
   const bool path_in_documents = PathIsInDirectory(
       normalized_game_path, WeaklyCanonicalOrAbsolute(xe_get_ios_documents_path()));
+  // Only the folder the game is in is opened. The others are tried only if no saved path says
+  // where it is (a folder that moved since it was linked).
+  NSMutableArray<NSDictionary*>* records = [NSMutableArray array];
   for (NSDictionary* record in ExternalLibraryLocationRecords()) {
+    if (RecordPathContainsGamePath(record, normalized_game_path)) {
+      [records addObject:record];
+    }
+  }
+  const bool found_by_path = records.count > 0;
+  if (!found_by_path && !path_in_documents) {
+    [records setArray:ExternalLibraryLocationRecords()];
+  }
+  for (NSDictionary* record in records) {
     BOOL stale = NO;
     NSError* resolve_error = nil;
     std::filesystem::path matched_relative_path;
@@ -1385,10 +1585,7 @@ XeniaIOSExternalLibraryAccess* StartIOSExternalLibraryAccessForPath(
       record_matches_path =
           TryMakeRelativePathInDirectory(normalized_game_path, root_path, &matched_relative_path);
     }
-    if (path_in_documents && !record_matches_path) {
-      continue;
-    }
-    NSURL* url = ResolveExternalLibraryRecord(record, &stale, &resolve_error);
+    NSURL* url = ResolveExternalLibraryRecord(record, &stale, &resolve_error, found_by_path);
     if (url.path.length > 0) {
       std::filesystem::path root_path =
           WeaklyCanonicalOrAbsolute(std::filesystem::path(std::string([url.path UTF8String])));
@@ -1409,17 +1606,23 @@ XeniaIOSExternalLibraryAccess* StartIOSExternalLibraryAccessForPath(
       *relativePath = std::move(matched_relative_path);
     }
     if (!url || stale) {
-      if (error && [stored_path isKindOfClass:[NSString class]] &&
-          IsNetworkSharePath([stored_path UTF8String])) {
-        *error = [NSError
-            errorWithDomain:@"XeniaIOSExternalLibrary"
-                       code:2006
-                   userInfo:@{
-                     NSLocalizedDescriptionKey : NSLocalizedString(
-                         @"The network folder isn't connected. Open the Files app, tap the server "
-                         @"once, then come back. If that doesn't help, link the folder again.",
-                         @"game library store: user-visible text")
-                   }];
+      if (error && MayAskServer(stored_path)) {
+        NSString* message =
+            xe_host_is_mac()
+                ? [NSString
+                      stringWithFormat:
+                          NSLocalizedString(
+                              @"\u201c%@\u201d can\u2019t be reached. Connect the drive or server, "
+                              @"or remove the folder with Manage Folders\u2026 under Add Games.",
+                              @"game library store: user-visible text"),
+                          ExternalLibraryRecordName(record, nil)]
+                : NSLocalizedString(
+                      @"The network folder isn't connected. Open the Files app, tap the server "
+                      @"once, then come back. If that doesn't help, link the folder again.",
+                      @"game library store: user-visible text");
+        *error = [NSError errorWithDomain:@"XeniaIOSExternalLibrary"
+                                     code:2006
+                                 userInfo:@{NSLocalizedDescriptionKey : message}];
       } else if (error) {
         *error = resolve_error
                      ?: [NSError errorWithDomain:@"XeniaIOSExternalLibrary"
@@ -1452,8 +1655,12 @@ NSArray<XeniaIOSExternalLibraryAccess*>* StartIOSExternalLibraryAccessForAllLoca
     if (use_cache && !cached[index++].available) {
       continue;
     }
+    // A game that is in this folder opens it itself.
+    if (xe_host_is_mac() && MayAskServer([record objectForKey:kExternalLibraryPathKey])) {
+      continue;
+    }
     BOOL stale = NO;
-    NSURL* url = ResolveExternalLibraryRecord(record, &stale, nullptr);
+    NSURL* url = ResolveExternalLibraryRecord(record, &stale, nullptr, false);
     if (!url || stale || url.path.length == 0) {
       continue;
     }
@@ -2080,9 +2287,13 @@ struct LibraryScanNumbers {
   size_t files_read = 0;
   size_t files_unchanged = 0;
   size_t timeouts = 0;
-  // A folder on this device stopped answering (a sleeping or busy drive) or couldn't be listed,
-  // so the scan missed games there that are still on it.
-  bool local_root_stalled = false;
+  // The linked folders (by StableExternalLibraryPath) the scan didn't read all of, so it missed
+  // games there that may still be on them.
+  struct UnreadRoot {
+    bool answered = false;  // Some of it was read, so its other games can be looked for.
+    bool stalled = false;   // It stopped answering: nothing more is asked of it.
+  };
+  std::map<std::string, UnreadRoot> unread_roots;
   size_t probes = 0;
   size_t probes_answered = 0;
   int stuck_at_start = 0;
@@ -2151,29 +2362,16 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
     scan_roots.push_back({.path = documents_root});
   }
 
-  for (NSDictionary* record in external_records) {
-    BOOL stale = NO;
-    NSError* resolve_error = nil;
-    NSURL* url = ResolveExternalLibraryRecord(record, &stale, &resolve_error);
-    if (!url || stale || url.path.length == 0) {
-      XELOGW("iOS: Skipping unavailable external library bookmark: {}",
-             DescribeErrorForLog(resolve_error));
+  // The folders on this device first: a server that is gone holds up nothing before it.
+  for (const bool on_server : {false, true}) {
+    for (NSDictionary* record in external_records) {
       NSString* saved_path = [record objectForKey:kExternalLibraryPathKey];
-      if ([saved_path isKindOfClass:[NSString class]] &&
-          IsNetworkSharePath([saved_path UTF8String])) {
-        *share_failed = true;
+      const std::string path =
+          [saved_path isKindOfClass:[NSString class]] ? [saved_path UTF8String] : "";
+      if (MayAskServer(saved_path) == on_server) {
+        scan_roots.push_back({path, true, on_server, record});
       }
-      continue;
     }
-    XeniaIOSExternalLibraryAccess* access =
-        [[[XeniaIOSExternalLibraryAccess alloc] initWithURL:url] autorelease];
-    [external_accesses addObject:access];
-    NSString* name = ExternalLibraryRecordName(record, url);
-    XELOGD("iOS library scan: linked external root path='{}' stale={}",
-           url.path ? xe::strip_pii([url.path UTF8String]) : "", BoolForLog(stale));
-    const std::string path([url.path UTF8String]);
-    scan_roots.push_back({path, true, IsNetworkSharePath(path), url,
-                          name ? std::string([name UTF8String]) : std::string()});
   }
 
   std::set<std::filesystem::path> seen_paths;
@@ -2207,12 +2405,42 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
       }
     }
     for (size_t root_index = 0; root_index < scan_roots.size(); ++root_index) {
-      const auto& root = scan_roots[root_index];
+      IOSGameLibraryScanRoot& root = scan_roots[root_index];
       if (stop) {
         break;
       }
       if (deep && deferred[root_index].empty()) {
         continue;
+      }
+      if (!deep && root.record) {
+        const bool on_server = root.is_network_share;
+        if (on_server && progress && !games.empty()) {
+          // Opening the folder can take a while: show what there is.
+          progress(games, true);
+        }
+        BOOL stale = NO;
+        NSError* resolve_error = nil;
+        NSURL* url = ResolveExternalLibraryRecord(root.record, &stale, &resolve_error, true);
+        if (!url || stale || url.path.length == 0) {
+          XELOGW("iOS: Skipping unavailable external library bookmark: {}",
+                 DescribeErrorForLog(resolve_error));
+          if (on_server) {
+            *share_failed = true;
+            numbers->unread_roots.try_emplace(
+                StableExternalLibraryPath(ToNSString(root.path.string())));
+          }
+          continue;
+        }
+        [external_accesses
+            addObject:[[[XeniaIOSExternalLibraryAccess alloc] initWithURL:url] autorelease]];
+        NSString* name = ExternalLibraryRecordName(root.record, url);
+        XELOGD("iOS library scan: linked external root path='{}' stale={}",
+               xe::strip_pii([url.path UTF8String]), BoolForLog(stale));
+        const std::string path([url.path UTF8String]);
+        root.path = path;
+        root.is_network_share = IsNetworkSharePath(path);
+        root.url = url;
+        root.external_location_name = name ? std::string([name UTF8String]) : std::string();
       }
       std::error_code ec;
       // A root on a server is read with timeouts, off this thread: once a call
@@ -2223,11 +2451,12 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
       const auto call_timeout =
           slow_root ? std::chrono::duration_cast<std::chrono::seconds>(kIOSLibraryServerCallTimeout)
                     : kLocalLibraryCallTimeout;
+      const std::string stable_root = StableExternalLibraryPath(ToNSString(root.path.string()));
       bool root_stalled = false;
       const auto give_up_on_root = [&](const char* what) {
         root_stalled = true;
         *share_failed = true;
-        numbers->local_root_stalled |= !slow_root;
+        numbers->unread_roots[stable_root].stalled = true;
         ++numbers->timeouts;
         XELOGW("iOS library scan: {} didn't answer in {} s; skipping the rest of the folder ({} "
                "calls still blocked)",
@@ -2267,7 +2496,7 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
             CallIOSLibraryIOWithTimeout(
                 [root_path, root_url]() {
                   @autoreleasepool {
-                    PrepareNetworkFolderForScan({root_path, true, true, root_url, {}});
+                    PrepareNetworkFolderForScan({root_path, true, true, nil, root_url, {}});
                   }
                   [root_url release];
                   return true;
@@ -2603,13 +2832,18 @@ static std::vector<IOSDiscoveredGame> ScanIOSGameLibraryImpl(
       }
       if (root.is_network_share && walk.folder_errors) {
         *share_failed = true;
+        numbers->unread_roots.try_emplace(stable_root);
       }
       // A linked folder that couldn't be listed at all (the app lost its access to the drive) has
       // games the scan never saw, not none.
       if (!deep && walk.folder_errors && !walk.entries_seen &&
           walk.last_error != std::errc::no_such_file_or_directory) {
         *share_failed = true;
-        numbers->local_root_stalled |= !slow_root;
+        numbers->unread_roots.try_emplace(stable_root);
+      }
+      if (const auto unread = numbers->unread_roots.find(stable_root);
+          unread != numbers->unread_roots.end() && (deep || walk.entries_seen)) {
+        unread->second.answered = true;
       }
       XELOGD("iOS library scan: finished root path='{}' external={} "
              "candidates={} added={} merged={} duplicate_paths={} "
@@ -2686,8 +2920,10 @@ void AddMissingIOSGames(const std::vector<IOSDiscoveredGame>& from,
 }
 
 // The games of the last result that a scan which didn't get everywhere may have
-// missed. A linked folder's games are gone once it is unlinked.
-static std::vector<IOSDiscoveredGame> GamesAScanMissed(bool only_network) {
+// missed: all of them if it was stopped, else those in the folders it didn't
+// read all of. A linked folder's games are gone once it is unlinked.
+static std::vector<IOSDiscoveredGame> GamesAScanMissed(
+    bool stopped, const std::map<std::string, LibraryScanNumbers::UnreadRoot>& unread_roots) {
   std::vector<std::string> roots;
   for (NSDictionary* record in ExternalLibraryLocationRecords()) {
     const std::string root =
@@ -2696,15 +2932,35 @@ static std::vector<IOSDiscoveredGame> GamesAScanMissed(bool only_network) {
       roots.push_back(root + "/");
     }
   }
+  // Whether the folders still answer. Once one doesn't, the rest of the games are kept unasked.
+  bool answers = true;
   std::vector<IOSDiscoveredGame> missed = LoadCachedIOSGameLibrary();
   std::erase_if(missed, [&](const IOSDiscoveredGame& game) {
-    if (only_network && !IsIOSSlowLibraryPath(game.path)) {
+    const std::string path = StableExternalLibraryPath(ToNSString(game.path.string()));
+    if (game.is_external && std::none_of(roots.begin(), roots.end(), [&](const auto& root) {
+          return path.starts_with(root);
+        })) {
       return true;
     }
-    const std::string path = StableExternalLibraryPath(ToNSString(game.path.string()));
-    return game.is_external && std::none_of(roots.begin(), roots.end(), [&](const auto& root) {
-             return path.starts_with(root);
-           });
+    if (stopped) {
+      return false;
+    }
+    const auto unread =
+        std::find_if(unread_roots.begin(), unread_roots.end(),
+                     [&](const auto& root) { return path.starts_with(root.first + "/"); });
+    if (unread == unread_roots.end()) {
+      return true;
+    }
+    if (!answers || !unread->second.answered || unread->second.stalled) {
+      return false;
+    }
+    const auto gone = CallIOSLibraryIOWithTimeout(
+        [file = game.path]() {
+          return access(file.c_str(), F_OK) != 0 && (errno == ENOENT || errno == ENOTDIR);
+        },
+        kServerProbeTimeout);
+    answers = gone.has_value();
+    return gone.value_or(false);
   });
   return missed;
 }
@@ -2758,13 +3014,28 @@ std::vector<IOSDiscoveredGame> ScanIOSGameLibrary(NSDictionary* title_name_cache
                   .count();
     XELOGI("iOS library scan: found {} games in {} ms, the deeper folders walked by {} ms",
            games.size(), found_ms, deep_ms);
-    // Refresh the cached folder availability while still off the main thread.
-    ListIOSExternalLibraryLocations();
     const bool stopped = stop;
     *complete = !stopped && !share_failed;
+    if (!stopped) {
+      // The games of a folder that couldn't be opened are kept for one scan, as its server may
+      // only be waking up, then go until it answers. At once on a Mac, where a share that is
+      // connected answers, and when the user asked for the scan.
+      static std::mutex unopened_mutex;
+      static std::set<std::string> unopened_before;
+      std::lock_guard<std::mutex> lock(unopened_mutex);
+      std::set<std::string> unopened;
+      std::erase_if(numbers.unread_roots, [&](const auto& root) {
+        if (root.second.answered) {
+          return false;
+        }
+        unopened.insert(root.first);
+        return list_everything || xe_host_is_mac() || unopened_before.contains(root.first);
+      });
+      unopened_before = std::move(unopened);
+    }
     if (!*complete) {
       const size_t found = games.size();
-      AddMissingIOSGames(GamesAScanMissed(!stopped && !numbers.local_root_stalled), &games);
+      AddMissingIOSGames(GamesAScanMissed(stopped, numbers.unread_roots), &games);
       SortDiscoveredGames(&games);
       XELOGI("iOS library scan: {}: found {} games, kept {} from the last scan",
              stopped ? "stopped early" : "a folder couldn't be read", found,
@@ -2874,7 +3145,7 @@ static bool RecoverNetworkFile(std::filesystem::path* path, int error, int attem
       }
       // Connects the share again if it can; it may be mounted at another path.
       BOOL stale = NO;
-      if (NSURL* url = ResolveExternalLibraryRecord(record, &stale, nil)) {
+      if (NSURL* url = ResolveExternalLibraryRecord(record, &stale, nil, true)) {
         *path = std::string([url.path UTF8String]) + in_root;
       }
       return true;

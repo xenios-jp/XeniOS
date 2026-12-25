@@ -756,6 +756,7 @@ static bool XeCanInterpret() {
   // rescan in the background.
   library_saved_read_from_ms_ = xe_ms_since_launch();
   discovered_games_ = xe::ui::LoadCachedIOSGameLibrary();
+  xe::ui::DropIOSGamesOfDisconnectedFolders(&discovered_games_);
   [self finishImportedGamesRefresh];
   // Logged with the first scan's result: the log isn't open yet.
   library_saved_shown_ms_ = xe_ms_since_launch();
@@ -4075,6 +4076,9 @@ static bool XeJITUsable() {
       }
       [completion_copy release];
     });
+    // Refresh the cached folder availability while still off the main thread, and after the games
+    // are shown: a server that doesn't answer holds this up.
+    xe::ui::ListIOSExternalLibraryLocations();
   });
 }
 

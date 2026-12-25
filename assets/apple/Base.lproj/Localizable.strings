@@ -6807,6 +6807,9 @@
 /* Gamertag sheet: text above the field; %@ is the profile's name */
 "“%@” becomes this gamertag. Friends find you by it, and your saves and achievements stay." = "“%@” becomes this gamertag. Friends find you by it, and your saves and achievements stay.";
 
+/* game library store: user-visible text */
+"“%@” can’t be reached. Connect the drive or server, or remove the folder with Manage Folders… under Add Games." = "“%@” can’t be reached. Connect the drive or server, or remove the folder with Manage Folders… under Add Games.";
+
 /* Library: a dropped folder couldn't be opened; %@ is its name */
 "“%@” couldn’t be added." = "“%@” couldn’t be added.";
 
