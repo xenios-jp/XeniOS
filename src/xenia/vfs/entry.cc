@@ -189,25 +189,30 @@ X_STATUS Entry::Rename(Entry* new_parent, std::string_view name,
     }
   }
 
-  if (!RenameEntryInternal(new_parent, name)) {
+  // A replaced file keeps its name. It may differ in case, and a drive that
+  // tells cases apart would keep both files.
+  const std::string new_name(existing ? existing->name() : name);
+  if (!RenameEntryInternal(new_parent, new_name)) {
     return X_STATUS_ACCESS_DENIED;
   }
 
-  if (existing) {
-    std::erase_if(new_parent->children_, [existing](const auto& child) {
-      return child.get() == existing;
-    });
-  }
-  if (new_parent != parent_) {
+  if (existing || new_parent != parent_) {
     auto it = std::ranges::find(parent_->children_, this,
                                 &std::unique_ptr<Entry>::get);
-    new_parent->children_.push_back(std::move(*it));
+    std::unique_ptr<Entry> self = std::move(*it);
     parent_->children_.erase(it);
+    if (existing) {
+      // In its place: of two names that differ in case, the first is found.
+      *std::ranges::find(new_parent->children_, existing,
+                         &std::unique_ptr<Entry>::get) = std::move(self);
+    } else {
+      new_parent->children_.push_back(std::move(self));
+    }
     parent_ = new_parent;
   }
-  path_ = xe::utf8::join_guest_paths(new_parent->path(), name);
+  path_ = xe::utf8::join_guest_paths(new_parent->path(), new_name);
   absolute_path_ = xe::utf8::join_guest_paths(device_->mount_path(), path_);
-  name_ = name;
+  name_ = new_name;
   return X_STATUS_SUCCESS;
 }
 

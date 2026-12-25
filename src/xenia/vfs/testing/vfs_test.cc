@@ -928,6 +928,7 @@ TEST_CASE("Host path rename checks the target name", "[vfs_rename]") {
     REQUIRE(device.ResolvePath("old.bin") == old_entry);
     REQUIRE(device.ResolvePath("new.bin") == entry);
     REQUIRE(read("old.bin") == "old");
+    REQUIRE(read("new.bin") == "new");
   }
 
   SECTION("An existing file is replaced with replace") {
@@ -936,6 +937,43 @@ TEST_CASE("Host path rename checks the target name", "[vfs_rename]") {
     REQUIRE(device.ResolvePath("new.bin") == nullptr);
     REQUIRE(device.ResolvePath("")->child_count() == 2);
     REQUIRE(read("old.bin") == "new");
+  }
+
+  SECTION("A file named in another case is replaced too") {
+    REQUIRE(entry->Rename("cache:\\OLD.BIN", true) == X_STATUS_SUCCESS);
+    REQUIRE(device.ResolvePath("old.bin") == entry);
+    REQUIRE(entry->name() == "old.bin");
+    REQUIRE(read("old.bin") == "new");
+    HostPathDevice again("test:", temporary.path, false);
+    REQUIRE(again.Initialize());
+    REQUIRE(again.ResolvePath("")->child_count() == 2);
+  }
+
+  SECTION("Of two names that differ in case, one is replaced each time") {
+    std::ofstream(temporary.path / "OLD.BIN") << "other";
+    if (read("old.bin") == "other") {
+      return;  // The drive doesn't tell cases apart.
+    }
+    HostPathDevice both("test:", temporary.path, false);
+    REQUIRE(both.Initialize());
+    const std::string found = both.ResolvePath("old.bin")->name();
+    Entry* added =
+        both.ResolvePath("")->CreateEntry("added.bin", kFileAttributeNormal);
+    REQUIRE(added);
+    REQUIRE(added->Rename("cache:\\old.bin", true) == X_STATUS_SUCCESS);
+    REQUIRE(both.ResolvePath("old.bin") == added);
+    REQUIRE(added->name() == found);
+    REQUIRE(read(found.c_str()).empty());
+    REQUIRE(read(found == "old.bin" ? "OLD.BIN" : "old.bin") ==
+            (found == "old.bin" ? "other" : "old"));
+  }
+
+  SECTION("Nothing changes when the drive refuses") {
+    REQUIRE(std::filesystem::remove(temporary.path / "new.bin"));
+    REQUIRE(entry->Rename("cache:\\OLD.BIN", true) == X_STATUS_ACCESS_DENIED);
+    REQUIRE(device.ResolvePath("old.bin") == old_entry);
+    REQUIRE(device.ResolvePath("new.bin") == entry);
+    REQUIRE(read("old.bin") == "old");
   }
 
   SECTION("An open file is not replaced") {
@@ -958,6 +996,7 @@ TEST_CASE("Host path rename checks the target name", "[vfs_rename]") {
     REQUIRE(entry->Rename("cache:\\NEW.BIN") == X_STATUS_OBJECT_NAME_COLLISION);
     REQUIRE(entry->Rename("cache:\\NEW.BIN", true) == X_STATUS_ACCESS_DENIED);
     REQUIRE(entry->name() == "new.bin");
+    REQUIRE(read("new.bin") == "new");
   }
 }
 
