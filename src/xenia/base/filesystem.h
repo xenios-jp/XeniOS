@@ -136,8 +136,9 @@ class FileHandle {
   virtual bool SetTimes(uint64_t create_timestamp, uint64_t access_timestamp,
                         uint64_t write_timestamp) = 0;
 
-  // Flushes any pending write buffers to the underlying filesystem.
-  virtual void Flush() = 0;
+  // Hands what was written to the drive, which stores it before anything
+  // written later. False when some of it can't be stored.
+  virtual bool Flush() = 0;
 
  protected:
   explicit FileHandle(const std::filesystem::path& path) : path_(path) {}

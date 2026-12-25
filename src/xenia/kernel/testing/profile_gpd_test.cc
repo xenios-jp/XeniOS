@@ -167,6 +167,57 @@ TEST_CASE("A profile file grows past 512 free places", "[gpd]") {
   REQUIRE(read.Serialize() == file);
 }
 
+TEST_CASE("A profile file survives a save that fails", "[gpd]") {
+#if XE_PLATFORM_WIN32
+  WARN("needs a limit on file sizes");
+#else
+  Console console;
+  console.Save(kSettingIds[0], 982, 1);
+  const auto before = xe::filesystem::ReadAllBytes(console.dashboard());
+  REQUIRE(GpdInfoProfile(before).IsValid());
+
+  // As a full disk does: the first part of the file is still written.
+  rlimit limit;
+  REQUIRE(getrlimit(RLIMIT_FSIZE, &limit) == 0);
+  const auto old_handler = signal(SIGXFSZ, SIG_IGN);
+  const rlimit small = {before.size() / 2, limit.rlim_max};
+  REQUIRE(setrlimit(RLIMIT_FSIZE, &small) == 0);
+  console.Save(kSettingIds[0], 982, 2);
+  REQUIRE(setrlimit(RLIMIT_FSIZE, &limit) == 0);
+  signal(SIGXFSZ, old_handler);
+
+  REQUIRE(xe::filesystem::ReadAllBytes(console.dashboard()) == before);
+  // The next one that fits saves everything.
+  console.Save(kSettingIds[1], 982, 3);
+  GpdInfoProfile after(xe::filesystem::ReadAllBytes(console.dashboard()));
+  REQUIRE(after.IsValid());
+  REQUIRE(Holds(after, kSettingIds[0], 982, 2));
+  REQUIRE(Holds(after, kSettingIds[1], 982, 3));
+#endif
+}
+
+TEST_CASE("A profile file survives a drive that refuses the new one", "[gpd]") {
+#if XE_PLATFORM_WIN32
+  WARN("needs a file that takes everything and keeps nothing");
+#else
+  Console console;
+  console.Save(kSettingIds[0], 982, 1);
+  const auto before = xe::filesystem::ReadAllBytes(console.dashboard());
+  REQUIRE(GpdInfoProfile(before).IsValid());
+  // Writing succeeds there, but not the flush that says it is stored.
+  fs::create_symlink("/dev/null", console.folder() / "FFFE07D1.gpd.tmp");
+  console.Save(kSettingIds[0], 982, 2);
+  REQUIRE_FALSE(fs::is_symlink(console.dashboard()));
+  REQUIRE(xe::filesystem::ReadAllBytes(console.dashboard()) == before);
+  // The next one, to a file again, saves everything.
+  console.Save(kSettingIds[1], 982, 3);
+  GpdInfoProfile after(xe::filesystem::ReadAllBytes(console.dashboard()));
+  REQUIRE(after.IsValid());
+  REQUIRE(Holds(after, kSettingIds[0], 982, 2));
+  REQUIRE(Holds(after, kSettingIds[1], 982, 3));
+#endif
+}
+
 // 584111F7 fills one request for each signed-in player in turn, with a buffer
 // for each, and doesn't wait in between. Other titles have their lists on the
 // stack.

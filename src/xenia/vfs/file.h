@@ -47,6 +47,9 @@ class File {
   }
 
   virtual X_STATUS SetLength(size_t length) { return X_STATUS_NOT_IMPLEMENTED; }
+  // Hands what was written to the drive, so that it's there before whatever is
+  // done to the file next.
+  virtual X_STATUS Flush() { return X_STATUS_SUCCESS; }
   // Sets the FILETIMEs that aren't 0.
   virtual X_STATUS SetTimes(uint64_t create_timestamp,
                             uint64_t access_timestamp,

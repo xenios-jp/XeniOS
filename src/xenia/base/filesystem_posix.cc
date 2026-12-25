@@ -258,7 +258,19 @@ class PosixFileHandle : public FileHandle {
                                convertWinFiletimeToTimespec(write_timestamp)};
     return futimens(handle_, times) == 0;
   }
-  void Flush() override { fsync(handle_); }
+  bool Flush() override {
+#if XE_PLATFORM_APPLE
+    // After fsync alone, the drive may store what is written later first.
+    if (fcntl(handle_, F_BARRIERFSYNC) != -1) {
+      return true;
+    }
+    // Not every file system has it.
+    if (errno != ENOTSUP && errno != ENOTTY && errno != EINVAL) {
+      return false;
+    }
+#endif
+    return fsync(handle_) == 0;
+  }
 
  private:
   int handle_ = -1;

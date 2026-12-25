@@ -223,21 +223,35 @@ bool UserProfile::WriteGpd(const uint32_t title_id) {
   vfs::File* file = nullptr;
   vfs::FileAction action;
 
-  const std::string mounted_path =
-      fmt::format("User_{:016X}:\\{:08X}.gpd", xuid_, title_id);
+  // Written beside the old file, which stays until the new one is whole.
+  const std::string name = fmt::format("{:08X}.gpd", title_id);
+  X_STATUS result = kernel_state()->file_system()->OpenFile(
+      nullptr, fmt::format("User_{:016X}:\\{}.tmp", xuid_, name),
+      vfs::FileDisposition::kOverwriteIf, vfs::FileAccess::kGenericWrite, false,
+      true, &file, &action);
 
-  const X_STATUS result = kernel_state()->file_system()->OpenFile(
-      nullptr, mounted_path, vfs::FileDisposition::kOverwriteIf,
-      vfs::FileAccess::kGenericWrite, false, true, &file, &action);
-
+  if (result == X_STATUS_SUCCESS) {
+    size_t written_bytes = 0;
+    result = file->WriteSync(data, 0, &written_bytes);
+    if (result == X_STATUS_SUCCESS) {
+      // The drive can refuse what it seemed to take.
+      result = file->Flush();
+    }
+    vfs::Entry* entry = file->entry();
+    file->Destroy();
+    if (result == X_STATUS_SUCCESS) {
+      result = written_bytes == data.size()
+                   ? entry->Rename(entry->parent(), name, true)
+                   : X_STATUS_DISK_FULL;
+    }
+    if (result != X_STATUS_SUCCESS) {
+      entry->Delete();
+    }
+  }
   if (result != X_STATUS_SUCCESS) {
+    XELOGE("Cannot save {} of profile {:016X}: {:08X}", name, xuid_, result);
     return false;
   }
-
-  size_t written_bytes = 0;
-  file->WriteSync(std::span<uint8_t>(data.data(), data.size()), 0,
-                  &written_bytes);
-  file->Destroy();
   return true;
 }
 

@@ -169,7 +169,7 @@ class Win32FileHandle : public FileHandle {
                        access_timestamp ? &access : nullptr,
                        write_timestamp ? &write : nullptr) != FALSE;
   }
-  void Flush() override { FlushFileBuffers(handle_); }
+  bool Flush() override { return FlushFileBuffers(handle_) != 0; }
 
  private:
   HANDLE handle_ = nullptr;
