@@ -1996,6 +1996,59 @@ void RenderTargetCache::GetHostDepthStoreRectangleInfo(
   group_count_y_out = (transfer_rectangle.height_pixels * pixel_size_y) >> 3;
 }
 
+uint32_t RenderTargetCache::ResolveCopyDumpRectangle::GetSourceDispatches(
+    uint32_t base_tiles, uint32_t pitch_tiles, uint32_t row_length_used,
+    uint32_t edram_tile_count, SourceDispatch* dispatches_out) const {
+  const RenderTargetKey key = render_target->key();
+  uint32_t count = 0;
+  auto add = [&](uint32_t offset, uint32_t width_tiles, uint32_t height_tiles) {
+    if (!width_tiles || !height_tiles) {
+      return;
+    }
+    assert_true(count < kMaxSourceDispatches);
+    SourceDispatch& dispatch = dispatches_out[count++];
+    dispatch.offset = offset;
+    dispatch.width_tiles = width_tiles;
+    dispatch.height_tiles = height_tiles;
+    // The bands of a strip-merged render target really are past the EDRAM size.
+    const uint32_t tile = base_tiles + offset;
+    dispatch.source_first_tile = key.GetNonWrappedTileIndex(
+        key.strip_merged ? tile : tile & (edram_tile_count - 1),
+        edram_tile_count);
+  };
+  Dispatch dispatches[kMaxDispatches];
+  const uint32_t dispatch_count =
+      GetDispatches(pitch_tiles, row_length_used, dispatches);
+  for (uint32_t i = 0; i < dispatch_count; ++i) {
+    const Dispatch& dispatch = dispatches[i];
+    // How many tiles after the first the render target's base comes.
+    const uint32_t to_base =
+        edram_tile_count - ((base_tiles + dispatch.offset - key.base_tiles) &
+                            (edram_tile_count - 1));
+    uint32_t row = to_base / pitch_tiles;
+    const uint32_t column = to_base % pitch_tiles;
+    if (key.strip_merged || row >= dispatch.height_tiles ||
+        (row + 1 == dispatch.height_tiles && column >= dispatch.width_tiles)) {
+      add(dispatch.offset, dispatch.width_tiles, dispatch.height_tiles);
+      continue;
+    }
+    if (column >= dispatch.width_tiles) {
+      // Between two rows of the dispatch.
+      ++row;
+    }
+    add(dispatch.offset, dispatch.width_tiles, row);
+    if (column && column < dispatch.width_tiles) {
+      const uint32_t row_offset = dispatch.offset + row * pitch_tiles;
+      add(row_offset, column, 1);
+      add(row_offset + column, dispatch.width_tiles - column, 1);
+      ++row;
+    }
+    add(dispatch.offset + row * pitch_tiles, dispatch.width_tiles,
+        dispatch.height_tiles - row);
+  }
+  return count;
+}
+
 void RenderTargetCache::GetResolveCopyRectanglesToDump(
     uint32_t base, uint32_t row_length, uint32_t rows, uint32_t pitch,
     std::vector<ResolveCopyDumpRectangle>& rectangles_out) const {

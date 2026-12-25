@@ -1713,16 +1713,16 @@ bool MetalResolveEncoder::DirectResolveRenderTargets(
     uint32_t pixels_per_thread = GetEdramDumpShaderResolvePixelsPerThread(
         rt_key.Is64bpp(), resolve_average, true);
 
-    ResolveCopyDumpRectangle::Dispatch
-        dispatches[ResolveCopyDumpRectangle::kMaxDispatches];
-    uint32_t dispatch_count =
-        rect.GetDispatches(dump_pitch, dump_row_length_used, dispatches);
+    ResolveCopyDumpRectangle::SourceDispatch
+        dispatches[ResolveCopyDumpRectangle::kMaxSourceDispatches];
+    uint32_t dispatch_count = rect.GetSourceDispatches(
+        dump_base, dump_pitch, dump_row_length_used,
+        render_target_cache_.edram_tile_count(), dispatches);
     for (uint32_t i = 0; i < dispatch_count; ++i) {
-      const ResolveCopyDumpRectangle::Dispatch& dispatch = dispatches[i];
+      const ResolveCopyDumpRectangle::SourceDispatch& dispatch = dispatches[i];
       uint32_t dispatch_first_tile = dump_base + dispatch.offset;
       EdramDumpShaderOffsets offsets;
-      offsets.dispatch_first_tile = rt_key.GetNonWrappedTileIndex(
-          dispatch_first_tile, render_target_cache_.edram_tile_count());
+      offsets.dispatch_first_tile = dispatch.source_first_tile;
       offsets.source_base_tiles = rt_key.base_tiles;
       push_constants[kEdramDumpShaderPushConstantOffsets] = offsets.offsets;
 

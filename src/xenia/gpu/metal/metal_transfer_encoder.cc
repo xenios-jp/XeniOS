@@ -699,16 +699,17 @@ void MetalTransferEncoder::DumpRenderTargets(
 
     pitches.source_pitch = rt_key.GetPitchTiles();
 
-    MetalRenderTargetCache::ResolveCopyDumpRectangle::Dispatch dispatches
-        [MetalRenderTargetCache::ResolveCopyDumpRectangle::kMaxDispatches];
-    uint32_t dispatch_count =
-        rect.GetDispatches(dump_pitch, dump_row_length_used, dispatches);
+    MetalRenderTargetCache::ResolveCopyDumpRectangle::SourceDispatch
+        dispatches[MetalRenderTargetCache::ResolveCopyDumpRectangle::
+                       kMaxSourceDispatches];
+    uint32_t dispatch_count = rect.GetSourceDispatches(
+        dump_base, dump_pitch, dump_row_length_used,
+        render_target_cache_.edram_tile_count(), dispatches);
     for (uint32_t i = 0; i < dispatch_count; ++i) {
-      const MetalRenderTargetCache::ResolveCopyDumpRectangle::Dispatch&
+      const MetalRenderTargetCache::ResolveCopyDumpRectangle::SourceDispatch&
           dispatch = dispatches[i];
       EdramDumpShaderOffsets offsets;
-      offsets.dispatch_first_tile = rt_key.GetNonWrappedTileIndex(
-          dump_base + dispatch.offset, render_target_cache_.edram_tile_count());
+      offsets.dispatch_first_tile = dispatch.source_first_tile;
       offsets.source_base_tiles = rt_key.base_tiles;
 
       uint32_t push_constants[kEdramDumpShaderPushConstantCount] = {};

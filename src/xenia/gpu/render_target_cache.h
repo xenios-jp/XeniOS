@@ -761,6 +761,19 @@ class RenderTargetCache {
       }
       return dispatch_count;
     }
+    // A dispatch with the tile of the render target its first tile is, counted
+    // like GetNonWrappedTileIndex. The rest of its tiles follow that one.
+    struct SourceDispatch : Dispatch {
+      uint32_t source_first_tile;
+    };
+    // The tile at the render target's base can split one dispatch into four.
+    static constexpr uint32_t kMaxSourceDispatches = kMaxDispatches + 3;
+    // GetDispatches for a dump from base_tiles, split where the render target's
+    // tiles start over: the tile at its base comes after its last one there.
+    uint32_t GetSourceDispatches(uint32_t base_tiles, uint32_t pitch_tiles,
+                                 uint32_t row_length_used,
+                                 uint32_t edram_tile_count,
+                                 SourceDispatch* dispatches_out) const;
     uint32_t GetTileCount(uint32_t row_length_used) const {
       if (!rows) {
         return 0;
