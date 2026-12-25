@@ -46,20 +46,21 @@ class TraceWriter;
 //   state of every strip is identical, the strip-own writes are the window
 //   offset, window scissor, copy destination base, the occlusion query
 //   address and float constants varying linearly with the strip (the strip's
-//   frame row) or not read by any draw, the strip-own
-//   resolves tile the destination, and the draw-level checks pass (see
-//   CheckDraw). kLearnSessions verified sessions with the same layout in a
-//   row enable merging. Each tiling session of a frame (by its
-//   order since the last swap) learns on its own.
-// - Merged session, first strip: the window scissor bottom of the strip's
-//   frame-space draws is extended to the frame bottom; render targets at the
-//   strip surface pitch and MSAA are "merged" ones, N bands tall, whose EDRAM
-//   ownership is the first strip's tiles; draws that address the band itself
-//   (window offset 0, like the clear quads) are replicated into every band;
-//   strip-own resolves cover every strip's rows into the first strip's
-//   destination. Later strips: draws and resolves are skipped, every other
-//   packet runs, so the register state and the guest-visible handshake
-//   (interrupts, waits, memory writes, events) are those of normal execution.
+//   frame row) or not read by any draw, the strip-own resolves tile the
+//   destination, and the draw-level checks pass (see CheckDraw).
+//   kLearnSessions verified sessions with the same layout in a row enable
+//   merging. Each tiling session of a frame (by its order since the last
+//   swap) learns on its own.
+// - Merged session, first strip: the window scissor of a draw the strips'
+//   windows cut into bands is the frame's one they make together; render
+//   targets at the strip surface pitch and MSAA are "merged" ones, N bands
+//   tall, whose EDRAM ownership is the first strip's tiles; draws that address
+//   the band itself (window offset 0, like the clear quads) are replicated
+//   into every band; strip-own resolves cover every strip's rows into the
+//   first strip's destination. Later strips: draws and resolves are skipped,
+//   every other packet runs, so the register state and the guest-visible
+//   handshake (interrupts, waits, memory writes, events) are those of normal
+//   execution.
 // - Occlusion queries: each strip counts its own samples into its own slot,
 //   and the game adds them up. The merged first strip counts every strip's
 //   into its slot, the later ones count none.
@@ -107,7 +108,9 @@ class StripMerge {
     // The surface the strips render to, as RenderTargetCache keys have it.
     uint32_t pitch_tiles_at_32bpp = 0;
     xenos::MsaaSamples msaa_samples = xenos::MsaaSamples::k1X;
-    // PA_SC_WINDOW_SCISSOR_BR of the first strip's frame-space draws.
+    // PA_SC_WINDOW_SCISSOR_BR of the first strip's draws in the whole strip.
+    // Draws in smaller windows are merged in what their strips' ones make
+    // together (CombineWindows).
     uint32_t window_br_first = 0;
     uint64_t strip_bits[kMaxStrips] = {};
     uint64_t strip_bits_union = 0;
@@ -200,14 +203,14 @@ class StripMerge {
     bool session_open = false;
     bool recording = false;
     bool failed = false;
-    bool window_br_extended = false;
+    bool frame_space = false;
     bool first_strip_draw = false;
     bool operator==(const DrawRole& other) const;
     bool operator!=(const DrawRole& other) const { return !(*this == other); }
   };
   DrawRole draw_role() const {
-    return {sessions_,  strip_index_, uint32_t(mode_),     session_open_,
-            recording_, failed_,      window_br_extended_, first_strip_draw_};
+    return {sessions_,  strip_index_, uint32_t(mode_), session_open_,
+            recording_, failed_,      frame_space_,    first_strip_draw_};
   }
 
   // What NoteResolve records for DeriveLayout, from draw_util::ResolveInfo.
@@ -261,7 +264,8 @@ class StripMerge {
   // Type 0 and 1 register writes while recording.
   void OnPacketType01(uint32_t header, const RingBuffer::ReadRange& payload);
   // Before each draw or resolve while a session is open. False to skip it.
-  bool BeforeDraw();
+  // counted_by_query: an occlusion query is counting samples.
+  bool BeforeDraw(bool counted_by_query);
   // An unpredicated swap: the next tiling session is the frame's first.
   void OnSwap();
 
@@ -312,8 +316,9 @@ class StripMerge {
   bool IsSurfaceBanded() const;
   // The surface's pitch in 32bpp tiles.
   static uint32_t SurfacePitchTiles(reg::RB_SURFACE_INFO surface_info);
-  // The current window scissor is the first strip's frame-space one (when
-  // merging, after BeforeDraw extended it).
+  // The strips' windows cut the current draw of the first strip into bands (as
+  // far as known at the draw): it's drawn once into the frame, others into
+  // every band.
   bool IsFrameSpace() const;
   // Draw-level checks (first strip, see the class comment). Fails the session
   // for memexport, for shaders reading strip-own constants in draws that don't
@@ -411,6 +416,9 @@ class StripMerge {
   enum DrawKind : uint8_t {
     kDrawKindOwn = 1 << 0,
     kDrawKindResolve = 1 << 1,
+    // Writes neither color nor depth, and no query counts it: what it sees
+    // isn't compared.
+    kDrawKindNoOutput = 1 << 2,
   };
   // RB_HIZCONTROL hiz_enable, the only bit of it Xenia reads.
   static constexpr uint32_t kHiZEnableBit = 1 << 1;
@@ -422,6 +430,17 @@ class StripMerge {
     // PA_SC_WINDOW_SCISSOR_TL window_offset_disable.
     kDrawWindowScissorOffsetDisabled = 1 << 2,
   };
+  // PA_SC_WINDOW_SCISSOR_TL and _BR.
+  struct WindowScissor {
+    uint32_t tl = 0;
+    uint32_t br = 0;
+    bool operator==(const WindowScissor& other) const {
+      return tl == other.tl && br == other.br;
+    }
+    bool operator!=(const WindowScissor& other) const {
+      return !(*this == other);
+    }
+  };
   struct Strip {
     uint64_t bits = 0;
     std::vector<Record> records;
@@ -431,10 +450,15 @@ class StripMerge {
     std::vector<uint64_t> draw_own_states;
     // Per draw: DrawKind bits.
     std::vector<uint8_t> draw_kinds;
-    // Per draw: PA_SC_WINDOW_SCISSOR_BR, and DrawWindow bits (CheckDraw), for
-    // DeriveLayout to check that a draw addresses the frame exactly when the
-    // strips' windows differ at it.
+    // Per draw: whether it was checked (or merged) as one addressing the frame
+    // (IsFrameSpace), its window scissor, the one it's merged in (the first
+    // strip's, with a layout to check against), and DrawWindow bits
+    // (CheckDraw), for DeriveLayout to check that a draw addresses the frame
+    // exactly when the strips' windows differ at it.
+    std::vector<uint8_t> draw_frame_space;
+    std::vector<uint32_t> draw_window_tl;
     std::vector<uint32_t> draw_window_br;
+    std::vector<WindowScissor> draw_merged_windows;
     std::vector<uint8_t> draw_window;
     // Per draw: GetOwnConstantsRead (CheckDraw). None for what CheckDraw
     // doesn't see: draws that draw nothing, and resolves.
@@ -453,14 +477,15 @@ class StripMerge {
       uint64_t hash;
       // For MatchClippedQuad: the vertex shader, the vertices (host endian)
       // if it has one binding of at most kMaxClippedQuadDwords, and whether
-      // the vertex rows are the band's pixel rows with pixel centers at
-      // integers (no viewport y scale or offset, no window offset, D3D pixel
-      // centers).
+      // the vertex rows are the band's pixel rows (no viewport y scale or
+      // offset, no window offset), with the band's top edge at row_top (-0.5
+      // with D3D's pixel centers at integers, else 0).
       uint64_t vertex_shader_hash = 0;
       std::vector<uint32_t> words;
       // The EDRAM tile height in pixel rows of the surface it draws to.
       uint32_t tile_height = 16;
       bool rows_are_band_rows = false;
+      float row_top = 0.0f;
     };
     std::vector<OwnDrawVertices> own_draw_vertices;
     // The strip's latest own value of every register it wrote itself, sorted
@@ -516,8 +541,18 @@ class StripMerge {
   // of kind `kind` that sees them. False (and the session failed) if merging
   // can't reproduce them.
   bool CheckOwnValues(uint32_t reg, const uint32_t* values, uint8_t kind,
-                      int32_t& band_rows, uint32_t& window_br_first,
-                      uint32_t& frame_rows);
+                      int32_t& band_rows);
+  // Whether the windows are those of `count` strips in the whole strip each:
+  // the same columns, one band below the other, the last one maybe clipped.
+  static bool AreStripWindows(const WindowScissor* windows, uint32_t count);
+  // The window of the frame that the strips' windows cut into bands, for a
+  // draw in a smaller window than the strip. False if they aren't cut from one.
+  static bool CombineWindows(const WindowScissor* windows, uint32_t count,
+                             uint32_t band_rows, WindowScissor& window_out);
+  // The first strip: remembers the windows its packets set for every strip,
+  // those masked to the later ones included, so that a draw can be merged in
+  // what they make together. mask: the strips the packet runs in.
+  void NoteStripWindows(const RegisterWrites& writes, uint64_t mask);
   // Bit i: whether the shaders read own_float_constants_[i]. Only the draws
   // reading a strip-own constant need the strips' values of it to fit: D3D
   // restores the constants its own draws changed in each strip, to what the
@@ -587,7 +622,15 @@ class StripMerge {
   // checking_draw_tiles: the EDRAM bases of render targets the strips before
   // the last drew on the strip surface.
   std::vector<uint32_t> banded_bases_;
-  bool window_br_extended_ = false;
+  bool frame_space_ = false;
+  // The merged first strip's window scissor registers hold the window of the
+  // current draw in the frame, window_saved_ being the guest's.
+  bool window_extended_ = false;
+  WindowScissor window_saved_;
+  // NoteStripWindows: the latest window of every strip, and which of its
+  // registers are known (bit 0 TL, bit 1 BR).
+  WindowScissor strip_windows_[kMaxStrips];
+  uint8_t strip_windows_set_[kMaxStrips] = {};
   // An unmerged session that leaves the carry the next (merged) one starts
   // its later bands with, if it is verified: seeding_ while every strip so
   // far has been copied.
