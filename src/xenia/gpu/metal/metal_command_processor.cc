@@ -980,19 +980,25 @@ bool MetalCommandProcessor::TileResolveWritesOverlap(uint32_t start,
   return false;
 }
 
+bool MetalCommandProcessor::OpenRenderPassWritesMemory(uint32_t start,
+                                                       uint32_t length) const {
+  if (!current_render_encoder_) {
+    return false;
+  }
+  return render_encoder_shared_memory_hazards_.HasWriteAccess(start, length) ||
+         TileResolveWritesOverlap(start, length) ||
+         (render_target_cache_ &&
+          render_target_cache_->PostPassResolvesWrite(start, length));
+}
+
 MTL::RenderPassDescriptor* MetalCommandProcessor::GetRenderPassForLoad(
     uint32_t source_start, uint32_t source_length) const {
   if (!current_render_encoder_ || !current_render_pass_descriptor_ ||
       RenderEncoderResolveOnly()) {
     return nullptr;
   }
-  // What the pass writes to guest memory - from its draws, its tile resolves
-  // or the resolves left to its end - lands only as or after it ends.
-  if (render_encoder_shared_memory_hazards_.HasWriteAccess(source_start,
-                                                           source_length) ||
-      TileResolveWritesOverlap(source_start, source_length) ||
-      (render_target_cache_ && render_target_cache_->PostPassResolvesWrite(
-                                   source_start, source_length))) {
+  // What the pass writes to guest memory lands only as or after it ends.
+  if (OpenRenderPassWritesMemory(source_start, source_length)) {
     return nullptr;
   }
   return current_render_pass_descriptor_;

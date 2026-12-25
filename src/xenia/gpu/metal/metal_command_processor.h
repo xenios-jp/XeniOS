@@ -318,6 +318,9 @@ class MetalCommandProcessor : public CommandProcessor,
   bool CanKeepRenderPassAfterTileResolve(bool takes_draws_after) const;
   void NoteTileResolveWrite(uint32_t start, uint32_t length);
   bool TileResolveWritesOverlap(uint32_t start, uint32_t length) const;
+  // Whether the open render pass, if any, writes the guest memory range: from
+  // its draws, its tile resolves or the resolves left to its end.
+  bool OpenRenderPassWritesMemory(uint32_t start, uint32_t length) const;
   // A texture load inside the open pass, by a vertex function with
   // rasterization off writing a new image that later draws of the pass
   // sample. The descriptor of the pass, or null if there's none or it may not

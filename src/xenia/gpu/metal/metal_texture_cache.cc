@@ -2318,11 +2318,30 @@ bool MetalTextureCache::TryGpuLoadTexture(Texture& texture, bool load_base,
   // A load of data the GPU wrote earlier in the command buffer ending an open
   // pass is done before the same pass in later frames instead. Loads of the
   // texture elsewhere in the frame, which end no pass, keep that: entries of
-  // passes no longer reading it go once loaded before them for nothing.
-  if (!load_ahead && use_current_command_buffer &&
-      command_processor_->HasActiveRenderEncoder() &&
-      ((load_base && !snapshot_length[0]) ||
-       (load_mips && !snapshot_length[1]))) {
+  // passes no longer reading it go once loaded before them for nothing. So do
+  // those of a load repeated before any draw bound the texture; if the pass
+  // itself writes the data, as a resolve in tile memory does, loading before it
+  // doesn't help, and the texture isn't kept for such passes again. Until then
+  // it is: a resolve can refresh a part of a texture that is up to date.
+  const bool ends_pass = !load_ahead && use_current_command_buffer &&
+                         command_processor_->HasActiveRenderEncoder() &&
+                         ((load_base && !snapshot_length[0]) ||
+                          (load_mips && !snapshot_length[1]));
+  const bool repeated = !loading_pass_splitting_textures_ &&
+                        metal_texture->loaded_before_pass_unused_;
+  const bool pass_writes_data =
+      ends_pass && (repeated || metal_texture->pass_writes_repeat_load_) &&
+      ((load_base && command_processor_->OpenRenderPassWritesMemory(
+                         base_guest_address, texture.GetGuestBaseSize())) ||
+       (load_mips && command_processor_->OpenRenderPassWritesMemory(
+                         mips_guest_address, texture.GetGuestMipsSize())));
+  if (repeated) {
+    metal_texture->loaded_before_pass_unused_ = false;
+    metal_texture->pass_writes_repeat_load_ |= pass_writes_data;
+    ErasePassSplittingTexture(metal_texture,
+                              metal_texture->loaded_before_pass_draw_index_);
+  }
+  if (ends_pass && !pass_writes_data) {
     SetPassSplittingTexture(
         metal_texture, command_processor_->render_encoder_frame_draw_index());
   }

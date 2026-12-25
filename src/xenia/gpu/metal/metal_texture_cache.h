@@ -461,6 +461,8 @@ class MetalTextureCache : public TextureCache {
     // loaded_before_pass_draw_index_, and not bound since.
     bool loaded_before_pass_unused_ = false;
     uint32_t loaded_before_pass_draw_index_ = 0;
+    // A load before a pass was repeated in it, for data the pass itself wrote.
+    bool pass_writes_repeat_load_ = false;
     // Its keys in pass_splitting_textures_, the latest last.
     std::vector<uint32_t> pass_splitting_draw_indices_;
   };
