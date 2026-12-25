@@ -87,6 +87,12 @@ BOOL IsUsablePairingFile(NSURL* url) {
 // needs a remote pairing, and since iOS 27 the device no longer answers a
 // lockdown host over LocalDevVPN (measured on iOS 27.3: it resets the
 // connection), so a remote pairing can't be made from one on the device.
+// iloader writes both kinds into one file, which the helper can read.
+BOOL IsLockdownPairing(NSDictionary* pairing) {
+  return (pairing[@"HostCertificate"] || pairing[@"DeviceCertificate"]) &&
+         !(pairing[@"private_key"] && pairing[@"public_key"] && pairing[@"identifier"]);
+}
+
 BOOL IsLockdownPairingFile(NSURL* url) {
   // Asked for on every refresh of the launcher: remembered per file state.
   static NSDate* checked_date;
@@ -98,10 +104,9 @@ BOOL IsLockdownPairingFile(NSURL* url) {
   if (checked_date && [checked_date isEqualToDate:date]) {
     return checked_result;
   }
-  NSDictionary* plist = [NSDictionary dictionaryWithContentsOfURL:url];
   [checked_date release];
   checked_date = [date retain];
-  checked_result = plist[@"HostCertificate"] || plist[@"DeviceCertificate"];
+  checked_result = IsLockdownPairing([NSDictionary dictionaryWithContentsOfURL:url]);
   return checked_result;
 }
 
@@ -291,7 +296,7 @@ static void PairingAdvertisementReply(DNSServiceRef __unused service,
        @[ @"pairingFile.plist", @"rpPairingFile.plist", @"ALTPairingFile.mobiledevicepairing" ]) {
     NSURL* placed = [documents URLByAppendingPathComponent:name];
     if (!IsUsablePairingFile(placed) ||
-        [[NSDictionary dictionaryWithContentsOfURL:placed] objectForKey:@"HostCertificate"]) {
+        IsLockdownPairing([NSDictionary dictionaryWithContentsOfURL:placed])) {
       // Nothing, or a lockdown pairing file, which stays where its tool put it.
       continue;
     }
@@ -323,19 +328,15 @@ static void PairingAdvertisementReply(DNSServiceRef __unused service,
   if (scoped) {
     [url stopAccessingSecurityScopedResource];
   }
+  NSDictionary* pairing = data ? [NSPropertyListSerialization propertyListWithData:data
+                                                                           options:0
+                                                                            format:nil
+                                                                             error:nil]
+                               : nil;
   NSError* failure = nil;
   if (!data) {
     failure = read_error;
-  } else if ([[NSPropertyListSerialization propertyListWithData:data
-                                                        options:NSPropertyListImmutable
-                                                         format:nil
-                                                          error:nil]
-                 isKindOfClass:[NSDictionary class]] &&
-             [(NSDictionary*)[NSPropertyListSerialization
-                 propertyListWithData:data
-                              options:NSPropertyListImmutable
-                               format:nil
-                                error:nil] objectForKey:@"HostCertificate"]) {
+  } else if ([pairing isKindOfClass:[NSDictionary class]] && IsLockdownPairing(pairing)) {
     failure = BuiltInJITError(1, LockdownPairingFileMessage());
   } else if (data.length == 0 || data.length > kMaxPairingFileSize) {
     failure = BuiltInJITError(
