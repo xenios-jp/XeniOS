@@ -643,6 +643,9 @@ constexpr const char kXboxEmulatorMissingMessage[] =
 constexpr const char kEmulatorSetupFailedMessage[] =
     "Xenia couldn't start the emulator. Close the app and open it again. If this keeps "
     "happening, share the log.";
+constexpr const char kJitRefusedMessage[] =
+    "iOS didn't let Xenia set up JIT. Start the game again to play it with the slower "
+    "interpreter, or close the app and open it again to try JIT once more.";
 constexpr const char kSubsystemSetupFailedMessage[] =
     "Xenia couldn't set up the game's graphics, audio or input. Close the app and open it "
     "again. If this keeps happening, share the log.";
@@ -3027,7 +3030,9 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
       emulator_cpu_initialized_.store(false, std::memory_order_release);
       static_cast<ui::IOSWindowedAppContext&>(app_context()).SetProfileServicesReady(false);
       if (launched_with_game) {
-        notify_game_exited(kEmulatorSetupFailedMessage);
+        notify_game_exited(!use_interpreter && cpu::backend::IOSJitMemory::MappingRefused()
+                               ? kJitRefusedMessage
+                               : kEmulatorSetupFailedMessage);
       }
       return;
     }

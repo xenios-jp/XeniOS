@@ -108,6 +108,7 @@ struct IOSJitMemory::Impl {
     uint8_t* write_base = nullptr;
     bool initialized = false;
     bool in_use = false;
+    bool refused = false;
     size_t size = 0;
     // Whether IsSameMemory recognised the write view as the execute view's
     // memory when it was made, so it can tell a replaced write view later.
@@ -228,6 +229,7 @@ struct IOSJitMemory::Impl {
             writable ? "the code region's memory" : "mapped read-write");
         uint8_t* write = MapWriteAlias(state.execute_base, size);
         if (!write) {
+          state.refused = true;
           return false;
         }
         state.write_base = write;
@@ -250,6 +252,7 @@ struct IOSJitMemory::Impl {
     auto* execute = MapExecuteRegionLow(size);
     if (execute == MAP_FAILED) {
       XELOGW("iOS JIT persistent dual-map setup (RX base) failed");
+      state.refused = true;
       execute_base = nullptr;
       write_base = nullptr;
       return false;
@@ -263,6 +266,7 @@ struct IOSJitMemory::Impl {
     uint8_t* write = MapWriteAlias(execute, size);
     if (!write) {
       munmap(execute, size);
+      state.refused = true;
       execute_base = nullptr;
       write_base = nullptr;
       return false;
@@ -668,6 +672,12 @@ bool IOSJitMemory::NeedsAttachedTool() {
 }
 
 bool IOSJitMemory::ToolAttached() { return Impl::IsDebuggerAttached(); }
+
+bool IOSJitMemory::MappingRefused() {
+  auto& state = Impl::IOSPersistentGeneratedCodeMappingState();
+  std::lock_guard<std::mutex> lock(state.mutex);
+  return state.refused;
+}
 
 IOSJitMemory::~IOSJitMemory() {
   if (impl_->write) {

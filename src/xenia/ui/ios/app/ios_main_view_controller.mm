@@ -1078,9 +1078,10 @@ static bool XeCanInterpret() {
 
 - (BOOL)shouldTryBuiltInJITAutomatically {
   return xe::ui::TryIOSJITAutomatically(
-      [XeniaIOSBuiltInJIT isReadyToUse], GetUserDefaultBool(kXeniaAutoBuiltInJITPreferenceKey, true),
-      self.appContext && self.appContext->interpreter_requested(), automatic_jit_failed_,
-      on_cellular_only_);
+      [XeniaIOSBuiltInJIT isReadyToUse],
+      GetUserDefaultBool(kXeniaAutoBuiltInJITPreferenceKey, true),
+      self.appContext && self.appContext->interpreter_requested(),
+      automatic_jit_failed_ || xe::cpu::backend::IOSJitMemory::MappingRefused(), on_cellular_only_);
 }
 
 - (void)turnOnBuiltInJITAtLaunchIfPaired {
@@ -5629,7 +5630,7 @@ static bool XeJITUsable() {
   // Check the actual attachment at launch. The poll may not have seen
   // the tool connect or disconnect yet.
   const bool configured = self.appContext && self.appContext->interpreter_requested();
-  const bool usable = XeJITUsable();
+  const bool usable = XeJITUsable() && !xe::cpu::backend::IOSJitMemory::MappingRefused();
   if (!usable && !configured) {
     [self noteJITTurnedOff];
   }
@@ -8045,7 +8046,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 }
 
 - (void)presentGameLaunchFailureAlertWithMessage:(NSString*)message {
-  if ([self noteJITTurnedOff]) {
+  if (!xe::cpu::backend::IOSJitMemory::MappingRefused() && [self noteJITTurnedOff]) {
     // The setup failed because the JIT tool detached; say how to fix that instead.
     [self presentJITTurnedOffAlertForLaunchPath:std::filesystem::path() displayName:nil];
     return;

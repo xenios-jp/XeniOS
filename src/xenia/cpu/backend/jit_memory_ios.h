@@ -43,6 +43,8 @@ class IOSJitMemory {
   // whether it still is.
   static bool NeedsAttachedTool();
   static bool ToolAttached();
+  // Whether iOS refused the code region: JIT doesn't work in this process.
+  static bool MappingRefused();
   // Whether the JIT tool has to prepare the code region (devices with TXM,
   // and every device since iOS 27). Elsewhere having been debugged is enough.
   static bool NeedsToolPreparation();
