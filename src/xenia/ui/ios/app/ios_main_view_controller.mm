@@ -8090,10 +8090,16 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   UIAlertController* alert = [UIAlertController
       alertControllerWithTitle:NSLocalizedString(@"Game Isn't Responding",
                                                  @"Alert title: the game is not stopping")
-                       message:NSLocalizedString(@"The game is taking too long to stop. You can "
-                                                 @"wait a little longer, or force-quit XeniOS from "
-                                                 @"the app switcher and open it again.",
-                                                 @"Alert message: the game is not stopping")
+                       message:xe_host_is_mac()
+                                   ? NSLocalizedString(
+                                         @"The game is taking too long to stop. You can wait a "
+                                         @"little longer, or quit XeniOS and open it again.",
+                                         @"Alert message: the game is not stopping (Mac)")
+                                   : NSLocalizedString(
+                                         @"The game is taking too long to stop. You can wait a "
+                                         @"little longer, or force-quit XeniOS from the app "
+                                         @"switcher and open it again.",
+                                         @"Alert message: the game is not stopping")
                 preferredStyle:UIAlertControllerStyleAlert];
   [alert addAction:[UIAlertAction
                        actionWithTitle:NSLocalizedString(@"Share Log",

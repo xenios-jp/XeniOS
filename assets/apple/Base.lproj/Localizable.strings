@@ -5706,6 +5706,9 @@
 /* Alert message: the game is not stopping */
 "The game is taking too long to stop. You can wait a little longer, or force-quit XeniOS from the app switcher and open it again." = "The game is taking too long to stop. You can wait a little longer, or force-quit XeniOS from the app switcher and open it again.";
 
+/* Alert message: the game is not stopping (Mac) */
+"The game is taking too long to stop. You can wait a little longer, or quit XeniOS and open it again." = "The game is taking too long to stop. You can wait a little longer, or quit XeniOS and open it again.";
+
 /* game panel: Patches tab; a version of the game */
 "the game without an update" = "the game without an update";
 
