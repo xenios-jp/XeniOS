@@ -307,8 +307,9 @@ class BaseHeap {
   // Frees the page range in page_table_ and the free block tracker.
   void ReleasePages(uint32_t start_page_number, uint32_t page_count);
 
-  // Removes (or splits) the free block covering the given page range.
-  void RemoveFreeBlock(uint32_t start_page, uint32_t page_count);
+  // Removes (or splits) the free block covering the given page range. False if
+  // no single block covers it.
+  bool RemoveFreeBlock(uint32_t start_page, uint32_t page_count);
 
   // Inserts a free block and coalesces with adjacent free blocks.
   void InsertFreeBlock(uint32_t start_page, uint32_t page_count);

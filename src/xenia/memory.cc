@@ -2479,23 +2479,20 @@ void BaseHeap::RebuildFreeBlocks() {
   }
 }
 
-void BaseHeap::RemoveFreeBlock(uint32_t start_page, uint32_t page_count) {
-  if (free_blocks_.empty()) {
-    return;
-  }
-
+bool BaseHeap::RemoveFreeBlock(uint32_t start_page, uint32_t page_count) {
   // Find the free block that contains the allocated range.
   auto it = free_blocks_.upper_bound(start_page);
-  if (it != free_blocks_.begin()) {
-    --it;
+  if (it == free_blocks_.begin()) {
+    return false;
   }
+  --it;
 
-  // Verify the block actually contains our range.
   uint32_t block_start = it->first;
   uint32_t block_count = it->second;
   uint32_t block_end = block_start + block_count;
-  assert_true(start_page >= block_start &&
-              start_page + page_count <= block_end);
+  if (start_page + page_count > block_end) {
+    return false;
+  }
 
   free_blocks_.erase(it);
 
@@ -2509,31 +2506,31 @@ void BaseHeap::RemoveFreeBlock(uint32_t start_page, uint32_t page_count) {
   if (alloc_end < block_end) {
     free_blocks_[alloc_end] = block_end - alloc_end;
   }
+  return true;
 }
 
 void BaseHeap::InsertFreeBlock(uint32_t start_page, uint32_t page_count) {
   uint32_t new_start = start_page;
-  uint32_t new_count = page_count;
+  uint32_t new_end = start_page + page_count;
 
-  // Try to merge with block immediately after.
-  auto it_after = free_blocks_.find(start_page + page_count);
-  if (it_after != free_blocks_.end()) {
-    new_count += it_after->second;
-    free_blocks_.erase(it_after);
-  }
-
-  // Try to merge with block immediately before.
-  auto it_at = free_blocks_.lower_bound(start_page);
-  if (it_at != free_blocks_.begin()) {
-    auto it_before = std::prev(it_at);
-    if (it_before->first + it_before->second == start_page) {
+  // Merge with the block before, and with every block that starts inside the
+  // range or right after it. Regions overlap when pages of an existing one are
+  // reserved again, so parts of the range may be free already.
+  auto it = free_blocks_.upper_bound(start_page);
+  if (it != free_blocks_.begin()) {
+    auto it_before = std::prev(it);
+    if (it_before->first + it_before->second >= start_page) {
       new_start = it_before->first;
-      new_count += it_before->second;
+      new_end = std::max(new_end, it_before->first + it_before->second);
       free_blocks_.erase(it_before);
     }
   }
+  while (it != free_blocks_.end() && it->first <= new_end) {
+    new_end = std::max(new_end, it->first + it->second);
+    it = free_blocks_.erase(it);
+  }
 
-  free_blocks_[new_start] = new_count;
+  free_blocks_[new_start] = new_end - new_start;
 }
 
 void BaseHeap::Reset() {
@@ -2589,7 +2586,6 @@ bool BaseHeap::AllocFixed(uint32_t base_address, uint32_t size,
   // - If we are reserving, the entire range must not be already reserved.
   // - If we are committing it's ok for pages within the range to already be
   //   committed.
-  const bool is_pure_reserve = allocation_type == kMemoryAllocationReserve;
   for (uint32_t page_number = start_page_number; page_number <= end_page_number;
        ++page_number) {
     uint32_t state = page_table_[page_number].state;
@@ -2657,16 +2653,10 @@ bool BaseHeap::AllocFixed(uint32_t base_address, uint32_t size,
   }
 
   // Update free block tracker if any pages transitioned from free.
-  if (had_free_pages) {
-    if (is_pure_reserve) {
-      // Pure reserve: validation confirmed all pages were free, so the range
-      // is within a single coalesced free block.
-      RemoveFreeBlock(start_page_number, page_count);
-    } else {
-      // Mixed state (commit upgraded to reserve+commit): pages may span
-      // multiple free blocks, rebuild from page_table_.
-      RebuildFreeBlocks();
-    }
+  // A range that was free throughout lies in one coalesced block. A mixed one
+  // may touch several, rebuild from page_table_ then.
+  if (had_free_pages && !RemoveFreeBlock(start_page_number, page_count)) {
+    RebuildFreeBlocks();
   }
 
   return true;
@@ -2799,7 +2789,9 @@ bool BaseHeap::AllocRange(uint32_t low_address, uint32_t high_address,
   }
 
   // Update free block tracker.
-  RemoveFreeBlock(start_page_number, page_count);
+  if (!RemoveFreeBlock(start_page_number, page_count)) {
+    assert_always();
+  }
 
   // Allocate from host.
   if (allocation_type == kMemoryAllocationReserve) {
@@ -3000,10 +2992,12 @@ void BaseHeap::ReleasePages(uint32_t start_page_number, uint32_t page_count) {
   for (uint32_t page_number = start_page_number;
        page_number < start_page_number + page_count; ++page_number) {
     auto& page_entry = page_table_[page_number];
+    if (page_entry.state) {
+      unreserved_page_count_++;
+    }
     const uint32_t initialized = page_entry.initialized;
     page_entry.qword = 0;
     page_entry.initialized = initialized;
-    unreserved_page_count_++;
   }
 
   // Insert freed block into tracker with coalescing.

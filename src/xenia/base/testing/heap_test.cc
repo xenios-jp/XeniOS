@@ -7,6 +7,8 @@
  ******************************************************************************
  */
 
+#include <algorithm>
+#include <random>
 #include <utility>
 #include <vector>
 
@@ -474,6 +476,78 @@ TEST_CASE("heap_release_range", "[heap]") {
     CHECK(RegionOf(h.heap(), 0x80000000) ==
           std::pair<uint32_t, uint32_t>(0x80000000, 0x3000));
     CHECK(h.unreserved_page_count() == 253);
+  }
+}
+
+TEST_CASE("heap_free_blocks_match_pages", "[heap]") {
+  // Reserves, commits and releases ranges at random, also across the borders of
+  // existing regions, and checks that the search only ever sees the free pages.
+  constexpr uint32_t kBase = 0x80000000;
+  constexpr uint32_t kPageSize = 0x1000;
+  constexpr uint32_t kPages = 128;
+  VirtualHeap heap;
+  heap.Initialize(nullptr, nullptr, HeapType::kGuestXex, kBase,
+                  kPages * kPageSize, kPageSize);
+  heap.set_skip_host_protect(true);
+
+  bool queried = true;
+  auto is_free = [&](uint32_t page) {
+    HeapAllocationInfo info = {};
+    queried &= heap.QueryRegionInfo(kBase + page * kPageSize, &info);
+    return !(info.state & kMemoryAllocationReserve);
+  };
+  // First fit from the bottom, one page short of the end like the search.
+  auto expected = [&](uint32_t count) {
+    uint32_t run = 0;
+    for (uint32_t page = 0; page < kPages; ++page) {
+      run = is_free(page) ? run + 1 : 0;
+      if (run == count) {
+        return kBase + (page + 1 - count) * kPageSize;
+      }
+    }
+    return 0u;
+  };
+
+  std::mt19937 rng(248);
+  for (int step = 0; step < 20000; ++step) {
+    const uint32_t page = rng() % kPages;
+    const uint32_t count = 1 + rng() % std::min(16u, kPages - page);
+    const uint32_t address = kBase + page * kPageSize;
+    switch (rng() % 4) {
+      case 0:
+        heap.AllocFixed(address, count * kPageSize, kPageSize,
+                        kMemoryAllocationReserve | kMemoryAllocationCommit,
+                        kMemoryProtectRead);
+        break;
+      case 1:
+        heap.AllocFixed(address, count * kPageSize, kPageSize,
+                        kMemoryAllocationReserve, kMemoryProtectRead);
+        break;
+      default:
+        if (!is_free(page)) {
+          heap.Release(address);
+        }
+        break;
+    }
+    uint32_t free_pages = 0;
+    for (uint32_t i = 0; i < kPages; ++i) {
+      free_pages += is_free(i);
+    }
+    REQUIRE(heap.unreserved_page_count() == free_pages);
+    const uint32_t wanted = 1 + rng() % 8;
+    const uint32_t expected_address = expected(wanted);
+    uint32_t found = 0;
+    const bool ok = heap.AllocRange(
+        kBase, kBase + kPages * kPageSize - 1, wanted * kPageSize, kPageSize,
+        kMemoryAllocationReserve, kMemoryProtectRead, false, &found);
+    if (ok) {
+      REQUIRE(found == expected_address);
+      REQUIRE(heap.Release(found));
+    } else {
+      REQUIRE((!expected_address || expected_address + wanted * kPageSize ==
+                                        kBase + kPages * kPageSize));
+    }
+    REQUIRE(queried);
   }
 }
 
