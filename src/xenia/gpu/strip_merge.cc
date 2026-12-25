@@ -27,7 +27,7 @@
 #include "xenia/memory.h"
 
 // TODO(xenios-jp): sessions that fail verification (Learning, strip_merge.h)
-// run unmerged. Not handled: side-by-side tiles, strips holding queries, and a
+// run unmerged. Not handled: side-by-side tiles, visibility queries, and a
 // carry that is exact only while consecutive frames are equal.
 DEFINE_bool(strip_merge, true,
             "Render the strips of predicated tiling (Halo 3) as one "
@@ -91,6 +91,7 @@ PacketPolicy GetPacketPolicy(uint32_t opcode) {
     case xenos::PM4_INVALIDATE_STATE:
     case xenos::PM4_DRAW_INDX:
     case xenos::PM4_DRAW_INDX_2:
+    case xenos::PM4_EVENT_WRITE_ZPD:
       return PacketPolicy::kRecord;
     case xenos::PM4_VIZ_QUERY:
       // With visibility tests disabled this only sets the event initiator.
@@ -98,7 +99,6 @@ PacketPolicy GetPacketPolicy(uint32_t opcode) {
       // draws and queries that actually count samples.
       return cvars::occlusion_query_viz ? PacketPolicy::kViolation
                                         : PacketPolicy::kRecord;
-    case xenos::PM4_EVENT_WRITE_ZPD:
     case xenos::PM4_DRAW_INDX_BIN:
     case xenos::PM4_DRAW_INDX_2_BIN:
       return PacketPolicy::kViolation;
@@ -198,7 +198,9 @@ void StripMerge::Strip::Clear() {
   own_shadow.clear();
   own_float_registers.clear();
   std::fill(std::begin(floats_written), std::end(floats_written), 0);
+  query_addresses.clear();
   draws = 0;
+  recovered_resolves = 0;
 }
 
 void StripMerge::OnBinSelect(uint64_t bin_select, bool tracing) {
@@ -246,6 +248,7 @@ void StripMerge::BeginSession(uint64_t bin_select) {
   strip_bits_union_ = 0;
   failed_ = false;
   merged_resolves_ = 0;
+  merged_draws_ = 0;
   failure_reason_.clear();
   failure_strip_ = 0;
   window_br_extended_ = false;
@@ -617,6 +620,30 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
       return false;
     }
   }
+  for (uint32_t k = 1; k < strip_count_; ++k) {
+    const Strip& strip = strips_[k];
+    // Every strip counts its own samples, into its own slot (5553083B). The
+    // merged first strip counts those of every strip into its slot, the later
+    // ones none into theirs: the same for a game adding the slots up, which it
+    // can only do with slots no other strip uses.
+    const std::vector<uint32_t>& slots = strip.query_addresses;
+    bool query_slots = slots.size() == first.query_addresses.size();
+    for (uint32_t j = 0; query_slots && j < k; ++j) {
+      const std::vector<uint32_t>& others = strips_[j].query_addresses;
+      query_slots =
+          std::find_first_of(slots.cbegin(), slots.cend(), others.cbegin(),
+                             others.cend()) == slots.cend();
+    }
+    if (!query_slots) {
+      failure_strip_ = k;
+      Fail("an occlusion query without a slot per strip");
+      return false;
+    }
+  }
+  if (!draw_count) {
+    Fail("no strip window");
+    return false;
+  }
   uint32_t checked[kMaxStrips];
   std::fill(std::begin(checked), std::end(checked), UINT32_MAX);
   uint64_t checked_constants_read = 0;
@@ -905,6 +932,10 @@ bool StripMerge::CheckOwnValues(uint32_t reg, const uint32_t* values,
   uint32_t mask = UINT32_MAX;
   if (reg == XE_GPU_REG_RB_HIZCONTROL) {
     mask = (kind & kDrawKindResolve) ? 0 : kHiZEnableBit;
+  }
+  if (reg == XE_GPU_REG_RB_SAMPLE_COUNT_ADDR) {
+    // Read by the query events, not by draws: compared at them (DeriveLayout).
+    mask = 0;
   }
   bool equal = true;
   for (uint32_t k = 1; k < strip_count_; ++k) {
@@ -1404,14 +1435,6 @@ void StripMerge::OnPacketType3(uint32_t header, uint32_t opcode,
   if (policy == PacketPolicy::kViolation) {
     if (executed) {
       switch (opcode) {
-        case xenos::PM4_EVENT_WRITE_ZPD:
-          // Each strip counts its own samples (5553083B points
-          // RB_SAMPLE_COUNT_ADDR at a slot per strip): one merged strip
-          // would count every strip's into the first one's.
-          // TODO(xenios-jp): with fake reports nothing is counted, so such a
-          // session could merge.
-          Fail("an occlusion query in a strip");
-          break;
         case xenos::PM4_VIZ_QUERY:
           Fail("a visibility query");
           break;
@@ -1435,9 +1458,15 @@ void StripMerge::OnPacketType3(uint32_t header, uint32_t opcode,
   if (writes_registers) {
     NoteFloatWrites(writes.base, writes.count);
   }
-  if (opcode == xenos::PM4_DRAW_INDX && PayloadDwordCount(payload) &&
+  // With visibility tests disabled, every draw is drawn.
+  if (cvars::occlusion_query_viz && opcode == xenos::PM4_DRAW_INDX &&
+      PayloadDwordCount(payload) &&
       (PayloadDword(payload, 0) & (uint32_t(1) << 8))) {
     Fail("a draw conditional on a visibility query");
+  }
+  if (opcode == xenos::PM4_EVENT_WRITE_ZPD) {
+    strip.query_addresses.push_back(
+        register_file_.values[XE_GPU_REG_RB_SAMPLE_COUNT_ADDR]);
   }
   if (!predicated || !(bin_mask & strip.bits)) {
     // Shared, or executed for the first tile only.
@@ -1689,6 +1718,7 @@ bool StripMerge::BeforeDraw() {
   Strip& strip = strips_[strip_index_];
   ++strip.draws;
   first_strip_draw_ = false;
+  draw_counted_ = false;
   if (!recording_) {
     return true;
   }
@@ -1713,15 +1743,21 @@ bool StripMerge::BeforeDraw() {
       }
     }
   }
+  auto is_resolve = [this] {
+    return register_file_.Get<reg::RB_MODECONTROL>().edram_mode ==
+           xenos::EdramMode::kCopy;
+  };
   if (mode_ == Mode::kRecovered) {
+    if (is_resolve()) {
+      ++strip.recovered_resolves;
+    }
     return true;
   }
   // What the draw sees of the strips' own registers, compared in every
   // session (merged ones too: the later strips' skipped draws still see their
   // registers). The window scissor is extended below, after this.
   uint8_t kind = current_packet_own_ ? kDrawKindOwn : 0;
-  if (register_file_.Get<reg::RB_MODECONTROL>().edram_mode ==
-      xenos::EdramMode::kCopy) {
+  if (is_resolve()) {
     kind |= kDrawKindResolve;
   }
   strip.draw_kinds.push_back(kind);
@@ -1745,6 +1781,11 @@ bool StripMerge::BeforeDraw() {
       }
       return true;
     }
+    if (failed_) {
+      return true;
+    }
+    draw_counted_ = !(kind & kDrawKindResolve);
+    merged_draws_ += draw_counted_;
     // Extended for this draw only: the next packet restores it.
     uint32_t& window_br =
         register_file_.values[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR];
@@ -1756,6 +1797,23 @@ bool StripMerge::BeforeDraw() {
   }
   strip.draw_states.push_back(HashDrawState());
   return true;
+}
+
+void StripMerge::TakeBackFailedDraw() {
+  if (!failed_ || !draw_counted_) {
+    return;
+  }
+  draw_counted_ = false;
+  --merged_draws_;
+  RestoreWindowScissor();
+}
+
+bool StripMerge::DrawCountedInFirstStrip() const {
+  if (!session_open_ || mode_ != Mode::kRecovered || !strip_index_) {
+    return false;
+  }
+  const Strip& strip = strips_[strip_index_];
+  return strip.draws - strip.recovered_resolves <= merged_draws_;
 }
 
 void StripMerge::RestoreWindowScissor() {
@@ -1802,6 +1860,8 @@ uint64_t StripMerge::HashDrawState(const DrawInfo* draw) {
   exclude(XE_GPU_REG_RB_COPY_DEST_BASE);
   // Written by events, not read by draws.
   exclude(XE_GPU_REG_VGT_EVENT_INITIATOR);
+  // Read by the query events (Strip::query_addresses).
+  exclude(XE_GPU_REG_RB_SAMPLE_COUNT_ADDR);
   // The copy destination height: Halo 3 sets it, shrinking by a strip, for
   // each strip's resolve. Strip-own resolves are compared with it
   // (DeriveLayout, dest_height_aligned); draws don't read it.

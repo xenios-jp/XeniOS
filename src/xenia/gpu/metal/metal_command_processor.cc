@@ -3188,6 +3188,8 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           strip_merge_draw.banded &&
           (!strip_merge_draw.frame_space || strip_merge_first_band_only_);
     }
+    // One that failed is drawn as the first strip's own.
+    strip_merge_.TakeBackFailedDraw();
   }
 
   const DrawStateKey state_key =
@@ -3285,6 +3287,12 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           "MetalCommandProcessor::IssueDraw - RenderTargetCache::Update "
           "failed");
       return false;
+    }
+    if (strip_merge_.merging() && strip_merge_.failed()) {
+      // The render targets can't be merged: only the first strip's own rows
+      // are drawn, the later strips draw theirs.
+      strip_merge_replicate_draw_ = false;
+      strip_merge_.TakeBackFailedDraw();
     }
     scene_upscale_.OnTargets(regs, normalized_color_mask);
     if (render_target_cache_->last_update_depth_clear_retargeted()) {
@@ -4625,7 +4633,12 @@ bool MetalCommandProcessor::IssueDraw(
                          ? texture_cache_->draw_resolution_scale_x() *
                                texture_cache_->draw_resolution_scale_y()
                          : 1,
-                     false, draw_util::IsVIZSurveyDraw(regs));
+                     false,
+                     // Like a survey, a recovered strip's draw isn't counted by
+                     // the report: the merged first strip's draw into its band
+                     // was.
+                     draw_util::IsVIZSurveyDraw(regs) ||
+                         strip_merge_.DrawCountedInFirstStrip());
 
   if (msl_bound_pipeline_state_ != pipeline) {
     render_enc_.setRenderPipelineState(pipeline);
@@ -5626,6 +5639,9 @@ bool MetalCommandProcessor::IsDrawCountedByVIZQuery() const {
 void MetalCommandProcessor::CountDepthClearSamples(uint64_t samples,
                                                    bool in_open_pass) {
   if (in_open_pass && active_segment_.segment_active) {
+    return;
+  }
+  if (strip_merge_.DrawCountedInFirstStrip()) {
     return;
   }
   AddZPDPassedSamples(samples);

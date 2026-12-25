@@ -44,9 +44,9 @@ class TraceWriter;
 //   (strip-own), and compared across strips when they end.
 // - Learning: sessions run normally. A session is verified when the shared
 //   state of every strip is identical, the strip-own writes are the window
-//   offset, window scissor, copy destination base and float constants
-//   varying linearly with the strip (the strip's frame row) or not read by
-//   any draw, the strip-own
+//   offset, window scissor, copy destination base, the occlusion query
+//   address and float constants varying linearly with the strip (the strip's
+//   frame row) or not read by any draw, the strip-own
 //   resolves tile the destination, and the draw-level checks pass (see
 //   CheckDraw). kLearnSessions verified sessions with the same layout in a
 //   row enable merging. Each tiling session of a frame (by its
@@ -60,6 +60,9 @@ class TraceWriter;
 //   destination. Later strips: draws and resolves are skipped, every other
 //   packet runs, so the register state and the guest-visible handshake
 //   (interrupts, waits, memory writes, events) are those of normal execution.
+// - Occlusion queries: each strip counts its own samples into its own slot,
+//   and the game adds them up. The merged first strip counts every strip's
+//   into its slot, the later ones count none.
 // - At the end, the merged render targets stay in the EDRAM ownership, their
 //   last band holding what the last strip leaves; one moves into its ordinary
 //   twin only for what can't read the band (RenderTargetCache::EndStripMerge).
@@ -291,6 +294,14 @@ class StripMerge {
   }
   // The packet being executed is strip-own.
   bool current_packet_own() const { return current_packet_own_; }
+  // The merged first strip failed at the draw BeforeDraw let through, before
+  // drawing it: it's drawn as the first strip's own, and isn't among those the
+  // recovered later strips have had counted for them.
+  void TakeBackFailedDraw();
+  // The session recovered from a failed merged first strip, and this later
+  // strip's draw is one that one drew into every band: an occlusion query has
+  // counted its samples there already.
+  bool DrawCountedInFirstStrip() const;
   // The merged first strip's current draw is one the later strips don't do
   // (Layout::first_strip_draws): it goes into the first band alone.
   bool first_strip_only_draw() const { return first_strip_draw_; }
@@ -459,7 +470,12 @@ class StripMerge {
     // Float constant vectors (vertex 0-255, pixel 256-511) the strip's packets
     // have set since the session began.
     uint64_t floats_written[8] = {};
+    // Where the strip's occlusion queries write (RB_SAMPLE_COUNT_ADDR at each
+    // event).
+    std::vector<uint32_t> query_addresses;
     uint32_t draws = 0;
+    // Those of the draws that are resolves, in a recovered session.
+    uint32_t recovered_resolves = 0;
     void Clear();
   };
 
@@ -560,6 +576,10 @@ class StripMerge {
   bool failed_ = false;
   // Strip-own resolves the merged first strip has done.
   uint32_t merged_resolves_ = 0;
+  // Draws the merged first strip has drawn for every strip, without those only
+  // it does, and whether the current one is counted among them.
+  uint32_t merged_draws_ = 0;
+  bool draw_counted_ = false;
   std::string failure_reason_;
   uint32_t failure_strip_ = 0;
   bool current_packet_own_ = false;

@@ -1681,6 +1681,9 @@ void CommandProcessor::UpdateQuerySegment(uint32_t scale_area, bool count_total,
   // Surveys are killed after hi-Z on hardware, so no report counts them.
   const bool report = !survey && segment.report_measuring();
   if (!segment.report && !report && !viz) {
+    // The draw's own segment, if it gets one, is opened for what it is
+    // (OpenQuerySegment).
+    segment.survey = survey;
     return;
   }
   count_total &= report;
