@@ -990,10 +990,18 @@ class Shader {
     SwizzleSource offset_component;
     uint32_t multiplier_constant;
     SwizzleSource multiplier_components[4];
+    // Whether c[offset] is added in another instruction.
+    bool offset_added;
   };
-  // Every memexport site of the shader, or empty if any is not proven.
+  // Every memexport site of the shader by stream constant, in ascending order
+  // like memexport_stream_constants(), or empty if any is not proven.
   const std::vector<VertexIndexedMemExport>& vertex_indexed_memexports() const {
     return vertex_indexed_memexports_;
+  }
+  // Whether any of them is at an offset added to the scaled index afterwards,
+  // like in shaders moving memory, which fill whole streams.
+  bool vertex_indexed_memexport_offset_added() const {
+    return vertex_indexed_memexport_offset_added_;
   }
   // Whether every vfetch_full of the shader either has no stride or is indexed
   // by r0.x holding the guest vertex index. Then a vertex fetch reads only
@@ -1005,6 +1013,10 @@ class Shader {
   struct VertexFetchStride {
     uint32_t fetch_constant;
     uint32_t stride_words;
+    // The offsets of the words fetched with this constant and stride, none if
+    // the end isn't above the minimum.
+    int32_t min_word_offset = INT32_MAX;
+    int32_t end_word_offset = INT32_MIN;
   };
   const std::vector<VertexFetchStride>& vertex_fetch_strides() const {
     return vertex_fetch_strides_;
@@ -1016,8 +1028,9 @@ class Shader {
     return vertex_fetch_end_word_offset_;
   }
 
-  // c# registers used as the addend in MAD operations to eA.
-  const std::set<uint32_t>& memexport_stream_constants() const {
+  // c# registers used as the addend in MAD operations to eA, each one once, in
+  // ascending order.
+  const std::vector<uint32_t>& memexport_stream_constants() const {
     return memexport_stream_constants_;
   }
 
@@ -1282,13 +1295,14 @@ class Shader {
   // end of the shader, for the last memory export (or exports if the end has
   // multiple predecessor chains exporting to memory).
   uint8_t memexport_eM_potentially_written_before_end_ = 0;
-  std::set<uint32_t> memexport_stream_constants_;
+  std::vector<uint32_t> memexport_stream_constants_;
   // One entry per memexport site, in analysis order. Site order is stable for a
   // given shader because analysis runs once and walks the ucode in order.
   std::vector<MemExportStream> memexport_streams_;
   // Set during analysis if the shader contains any cond_call.
   bool uses_subroutine_calls_ = false;
   std::vector<VertexIndexedMemExport> vertex_indexed_memexports_;
+  bool vertex_indexed_memexport_offset_added_ = false;
   bool vertex_fetches_vertex_indexed_ = false;
   std::vector<VertexFetchStride> vertex_fetch_strides_;
   int32_t vertex_fetch_min_word_offset_ = 0;

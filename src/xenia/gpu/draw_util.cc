@@ -1109,14 +1109,18 @@ uint32_t GetNormalizedColorMask(const RegisterFile& regs,
 }
 
 namespace {
-// The elements [first, end) that the export sites of a stream can write for
-// vertex indices, or false if they are not provably bounded.
+// The elements [first, end) that the export sites of a stream, those from site
+// on with its constant, can write for vertex indices, or false if they are not
+// provably bounded. vertex_stride_out is how many elements the next vertex is
+// further on, 0 if not known, and vertex_elements_out how many a vertex reaches
+// from its first one.
 bool GetVertexIndexedMemExportElements(
     const RegisterFile& regs, const Shader& shader,
-    uint32_t float_constants_base, uint32_t stream_constant,
-    const xenos::xe_gpu_memexport_stream_t& stream,
+    const Shader::VertexIndexedMemExport* site, uint32_t float_constants_base,
+    uint32_t stream_constant, const xenos::xe_gpu_memexport_stream_t& stream,
     const VertexIndexRange& vertex_indices, uint32_t& first_out,
-    uint32_t& end_out) {
+    uint32_t& end_out, uint32_t& vertex_stride_out,
+    uint32_t& vertex_elements_out) {
   // dword_1 is 2^23 plus an element offset in the mantissa, so that adding an
   // integer index below 2^23 to it places the element index in the mantissa.
   if ((stream.dword_1 >> 23) != 0x96) {
@@ -1145,27 +1149,33 @@ bool GetVertexIndexedMemExportElements(
     return true;
   };
   int64_t index_min = INT64_MAX, index_max = INT64_MIN;
-  for (const Shader::VertexIndexedMemExport& site :
-       shader.vertex_indexed_memexports()) {
-    if (site.stream_constant != stream_constant) {
-      continue;
-    }
+  int64_t offset_min = INT64_MAX, offset_max = INT64_MIN;
+  int64_t stride = 0;
+  const Shader::VertexIndexedMemExport* const sites_end =
+      shader.vertex_indexed_memexports().data() +
+      shader.vertex_indexed_memexports().size();
+  for (; site != sites_end && site->stream_constant == stream_constant;
+       ++site) {
     // Only the index lane may be scaled, by exactly 1, so the product leaves
     // the base, format and count lanes of the descriptor unchanged.
     uint32_t multiplier[4], scale_bits, offset_bits;
     for (uint32_t i = 0; i < 4; ++i) {
-      if (!constant(site.multiplier_constant, site.multiplier_components[i],
+      if (!constant(site->multiplier_constant, site->multiplier_components[i],
                     multiplier[i]) ||
           multiplier[i] != (i == 1 ? 0x3F800000u : 0u)) {
         return false;
       }
     }
     int64_t scale, offset;
-    if (!constant(site.scale_constant, site.scale_component, scale_bits) ||
-        !constant(site.offset_constant, site.offset_component, offset_bits) ||
+    if (!constant(site->scale_constant, site->scale_component, scale_bits) ||
+        !constant(site->offset_constant, site->offset_component, offset_bits) ||
         !integer(scale_bits, scale) || !integer(offset_bits, offset)) {
       return false;
     }
+    // All sites have to advance alike.
+    stride = offset_min > offset_max || stride == scale ? scale : 0;
+    offset_min = std::min(offset_min, offset);
+    offset_max = std::max(offset_max, offset);
     for (uint32_t vertex_index : {vertex_indices.first, vertex_indices.last}) {
       int64_t product = int64_t(vertex_index) * scale;
       int64_t index = product + offset;
@@ -1183,30 +1193,74 @@ bool GetVertexIndexedMemExportElements(
   // The shader stores eM# to element index + #, for elements from 0 to below
   // the count.
   int64_t element_offset = stream.dword_1 & 0x7FFFFF;
+  const uint32_t eM_count =
+      32 - xe::lzcnt(uint32_t(shader.memexport_eM_written()));
   int64_t first = std::max(index_min + element_offset, int64_t(0));
-  int64_t end =
-      std::min(index_max + element_offset +
-                   (32 - xe::lzcnt(uint32_t(shader.memexport_eM_written()))),
-               int64_t(stream.index_count));
+  int64_t end = std::min(index_max + element_offset + eM_count,
+                         int64_t(stream.index_count));
   if (first >= end) {
     first = end = 0;
   }
   first_out = uint32_t(first);
   end_out = uint32_t(end);
+  // Only if the range starts with the first vertex.
+  vertex_stride_out =
+      stride > 0 && index_min + element_offset >= 0 ? uint32_t(stride) : 0;
+  vertex_elements_out = uint32_t(offset_max - offset_min + eM_count);
   return true;
+}
+
+// Whether a memory export stream touches a buffer the vertex shader fetches
+// from at the vertex index.
+bool IsMemExportStreamFetched(const RegisterFile& regs, const Shader& shader,
+                              uint32_t base_address, uint32_t size_bytes) {
+  if (!shader.vertex_fetches_vertex_indexed()) {
+    return false;
+  }
+  for (const Shader::VertexFetchStride& stride :
+       shader.vertex_fetch_strides()) {
+    const xenos::xe_gpu_vertex_fetch_t fetch =
+        regs.GetVertexFetch(stride.fetch_constant);
+    const uint32_t fetch_address = xenos::CpuToGpu(fetch.address << 2);
+    if (fetch_address < base_address + size_bytes &&
+        base_address < fetch_address + (fetch.size << 2)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void AddMemExportStream(std::vector<MemExportRange>& ranges,
+                        uint32_t base_address_dwords, uint32_t size_bytes) {
+  // Try to reduce the number of shared memory operations when writing
+  // different elements into the same buffer through different exports
+  // (happens in 4D5307E6).
+  for (MemExportRange& range : ranges) {
+    if (range.base_address_dwords == base_address_dwords) {
+      range.size_bytes = std::max(range.size_bytes, size_bytes);
+      return;
+    }
+  }
+  // Add a new range if haven't expanded an existing one.
+  ranges.emplace_back(base_address_dwords, size_bytes);
 }
 }  // namespace
 
-void AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
+bool AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
                         std::vector<MemExportRange>& ranges_out,
-                        const VertexIndexRange* vertex_indices) {
+                        const VertexIndexRange* vertex_indices,
+                        std::vector<MemExportRange>* vertex_ranges_out) {
   if (!shader.memexport_eM_written()) {
     // The shader has eA writes, but no real exports.
-    return;
+    return false;
   }
+  bool narrowed = false;
   uint32_t float_constants_base = shader.type() == xenos::ShaderType::kVertex
                                       ? regs.Get<reg::SQ_VS_CONST>().base
                                       : regs.Get<reg::SQ_PS_CONST>().base;
+  const std::vector<Shader::VertexIndexedMemExport>& sites =
+      shader.vertex_indexed_memexports();
+  size_t site_index = 0;
   for (uint32_t constant_index : shader.memexport_stream_constants()) {
     xenos::xe_gpu_memexport_stream_t stream =
         regs.GetMemExportStream(float_constants_base + constant_index);
@@ -1234,38 +1288,95 @@ void AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
     // Mask to physical like the shader - the guest may use a mirror window.
     uint32_t stream_base_address_dwords =
         xenos::CpuToGpu(uint32_t(stream.base_address) << 2) >> 2;
-    uint32_t first_element, end_element;
-    if (vertex_indices &&
-        GetVertexIndexedMemExportElements(
-            regs, shader, float_constants_base, constant_index, stream,
-            *vertex_indices, first_element, end_element)) {
+    AddMemExportStream(ranges_out, stream_base_address_dwords,
+                       stream_size_bytes);
+    if (!vertex_indices) {
+      continue;
+    }
+    if (shader.vertex_indexed_memexport_offset_added() &&
+        !IsMemExportStreamFetched(regs, shader, stream_base_address_dwords << 2,
+                                  stream_size_bytes)) {
+      // Moving memory elsewhere usually fills the stream, not worth a proof.
+      AddMemExportStream(*vertex_ranges_out, stream_base_address_dwords,
+                         stream_size_bytes);
+      continue;
+    }
+    // Both are in ascending order.
+    while (site_index < sites.size() &&
+           sites[site_index].stream_constant < constant_index) {
+      ++site_index;
+    }
+    uint32_t first_element, end_element, vertex_stride, vertex_elements;
+    if (GetVertexIndexedMemExportElements(
+            regs, shader, sites.data() + site_index, float_constants_base,
+            constant_index, stream, *vertex_indices, first_element, end_element,
+            vertex_stride, vertex_elements)) {
+      narrowed = true;
       if (first_element != end_element) {
         uint32_t element_size_bytes = format_info.bits_per_pixel >> 3;
         uint32_t first_byte = (stream_base_address_dwords << 2) +
                               first_element * element_size_bytes;
         uint32_t end_byte = (stream_base_address_dwords << 2) +
                             end_element * element_size_bytes;
-        ranges_out.emplace_back(first_byte >> 2,
-                                end_byte - (first_byte & ~uint32_t(3)));
+        vertex_ranges_out->emplace_back(
+            first_byte >> 2, end_byte - (first_byte & ~uint32_t(3)),
+            vertex_stride * element_size_bytes,
+            vertex_elements * element_size_bytes + (first_byte & 3));
       }
       continue;
     }
-    // Try to reduce the number of shared memory operations when writing
-    // different elements into the same buffer through different exports
-    // (happens in 4D5307E6).
-    bool range_reused = false;
-    for (MemExportRange& range : ranges_out) {
-      if (range.base_address_dwords == stream_base_address_dwords) {
-        range.size_bytes = std::max(range.size_bytes, stream_size_bytes);
-        range_reused = true;
-        break;
+    AddMemExportStream(*vertex_ranges_out, stream_base_address_dwords,
+                       stream_size_bytes);
+  }
+  return narrowed;
+}
+
+uint32_t GetMemExportUnorderedVertexCount(
+    const RegisterFile& regs, const Shader& vertex_shader,
+    const std::vector<MemExportRange>& ranges, uint32_t first_vertex) {
+  if (!vertex_shader.vertex_fetches_vertex_indexed()) {
+    return UINT32_MAX;
+  }
+  uint32_t count = UINT32_MAX;
+  for (const Shader::VertexFetchStride& fetch :
+       vertex_shader.vertex_fetch_strides()) {
+    if (fetch.min_word_offset >= fetch.end_word_offset) {
+      continue;
+    }
+    // What the first vertex fetches.
+    const int64_t stride = int64_t(fetch.stride_words) << 2;
+    const int64_t fetch_start =
+        int64_t(xenos::CpuToGpu(
+            regs.GetVertexFetch(fetch.fetch_constant).address << 2)) +
+        first_vertex * stride + int64_t(fetch.min_word_offset) * 4;
+    const int64_t fetch_size =
+        int64_t(fetch.end_word_offset - fetch.min_word_offset) * 4;
+    for (const MemExportRange& range : ranges) {
+      if (range.vertex_stride_bytes != stride || !stride) {
+        continue;
+      }
+      // Vertex a exports what vertex b fetches if (a - b) * stride is above
+      // after and below before.
+      const int64_t distance =
+          fetch_start - (int64_t(range.base_address_dwords) << 2);
+      const int64_t after = distance - int64_t(range.vertex_size_bytes);
+      const int64_t before = distance + fetch_size;
+      if (after >= -stride && before <= stride) {
+        // Only its own.
+        continue;
+      }
+      // The nearest ones above and below b, other than b itself.
+      const int64_t above = after < stride ? 1 : after / stride + 1;
+      if (above * stride < before) {
+        count = uint32_t(std::min(int64_t(count), above));
+      }
+      const int64_t below = -before < stride ? 1 : -before / stride + 1;
+      if (-below * stride > after) {
+        count = uint32_t(std::min(int64_t(count), below));
       }
     }
-    // Add a new range if haven't expanded an existing one.
-    if (!range_reused) {
-      ranges_out.emplace_back(stream_base_address_dwords, stream_size_bytes);
-    }
   }
+  return count;
 }
 
 XE_NOINLINE

@@ -122,11 +122,11 @@ namespace {
 // MTL::RenderStageVertex does not order. Matches PrimitiveProcessor::Process
 // before it can read or convert indices.
 bool IsPureMemexportDraw(const RegisterFile& regs, bool rasterization_done,
-                         bool vertex_memexport, bool has_export_range,
-                         bool has_pixel_shader, bool has_guest_index_buffer) {
+                         bool vertex_memexport, bool has_pixel_shader,
+                         bool has_guest_index_buffer) {
   const auto initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
-  return !rasterization_done && vertex_memexport && has_export_range &&
-         !has_pixel_shader && !has_guest_index_buffer &&
+  return !rasterization_done && vertex_memexport && !has_pixel_shader &&
+         !has_guest_index_buffer &&
          initiator.source_select == xenos::SourceSelect::kAutoIndex &&
          !(xenos::IsMajorModeExplicit(initiator.major_mode,
                                       initiator.prim_type) &&
@@ -1110,6 +1110,45 @@ bool MetalCommandProcessor::DrawOverlapsPendingWrites(
     }
   }
   return false;
+}
+
+void MetalCommandProcessor::GatherMemexportRanges(
+    const Shader& vertex_shader, const Shader* pixel_shader,
+    const draw_util::VertexIndexRange* vertex_indices) {
+  const RegisterFile& regs = *register_file_;
+  const bool used_vertex = vertex_shader.memexport_eM_written() != 0;
+  const bool used_pixel =
+      pixel_shader && pixel_shader->memexport_eM_written() != 0;
+  const bool narrowed =
+      used_vertex && draw_util::AddMemExportRanges(
+                         regs, vertex_shader, memexport_ranges_, vertex_indices,
+                         &memexport_ordering_ranges_);
+  if (used_pixel) {
+    draw_util::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
+  }
+  memexport_ranges_awaited_ = IsMemexportAwaited(used_vertex, used_pixel);
+  if (!vertex_indices) {
+    memexport_ordering_ranges_ = memexport_ranges_;
+  }
+  if (!narrowed) {
+    return;
+  }
+  // For a single, bounded vertex export the ordering range covers every byte
+  // the shader can write. Watch just those pages for guest accesses instead of
+  // holding later signals behind the whole stream. Leave the normal fence path
+  // in place if the bound or read watch is unavailable.
+  if (!memexport_ranges_awaited_ && !memexport_watch_holdoff_frames_ &&
+      memexport_ranges_.size() == 1 && memexport_ordering_ranges_.size() == 1 &&
+      memexport_ordering_ranges_[0].size_bytes <
+          memexport_ranges_[0].size_bytes &&
+      ResolveReadWatchActive()) {
+    memexport_ranges_[0] = memexport_ordering_ranges_[0];
+    memexport_ranges_awaited_ = true;
+  }
+  if (vertex_indices->first < vertex_indices->last) {
+    memexport_unordered_vertices_ = draw_util::GetMemExportUnorderedVertexCount(
+        regs, vertex_shader, memexport_ordering_ranges_, vertex_indices->first);
+  }
 }
 
 bool MetalCommandProcessor::DrawExportsOverlapPassReads() const {
@@ -2974,47 +3013,33 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   bool memexport_used_pixel =
       pixel_shader && (pixel_shader->memexport_eM_written() != 0);
   bool memexport_used = memexport_used_vertex || memexport_used_pixel;
-  memexport_ranges_.clear();
-  if (memexport_used_vertex) {
-    draw_util::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
-  }
-  if (memexport_used_pixel) {
-    draw_util::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
-  }
-  memexport_ranges_awaited_ =
-      IsMemexportAwaited(memexport_used_vertex, memexport_used_pixel);
-  const bool pure_memexport_draw =
+  bool pure_memexport_draw =
+      memexport_used &&
       IsPureMemexportDraw(regs, is_rasterization_done, memexport_used_vertex,
-                          !memexport_ranges_.empty(), pixel_shader != nullptr,
+                          pixel_shader != nullptr,
                           index_buffer_info != nullptr);
   // A pure memexport draw is ordered only against what its vertex indices can
   // reach. Auto-indexed guest vertex indices are VGT_INDX_OFFSET plus 0 to
   // below the index count.
   draw_util::VertexIndexRange pure_vertex_indices;
   const draw_util::VertexIndexRange* vertex_indices = nullptr;
-  memexport_ordering_ranges_ = memexport_ranges_;
   if (pure_memexport_draw && index_count) {
     pure_vertex_indices.first = regs.Get<reg::VGT_INDX_OFFSET>().indx_offset;
     if (uint64_t(pure_vertex_indices.first) + index_count <=
         (uint64_t(1) << 24)) {
       pure_vertex_indices.last = pure_vertex_indices.first + index_count - 1;
       vertex_indices = &pure_vertex_indices;
-      memexport_ordering_ranges_.clear();
-      draw_util::AddMemExportRanges(regs, *vertex_shader,
-                                    memexport_ordering_ranges_, vertex_indices);
-      // For a single, bounded vertex export the ordering range covers every
-      // byte the shader can write. Watch just those pages for guest accesses
-      // instead of holding later signals behind the whole stream. Leave the
-      // normal fence path in place if the bound or read watch is unavailable.
-      if (!memexport_ranges_awaited_ && !memexport_watch_holdoff_frames_ &&
-          memexport_ranges_.size() == 1 &&
-          memexport_ordering_ranges_.size() == 1 &&
-          memexport_ordering_ranges_[0].size_bytes <
-              memexport_ranges_[0].size_bytes &&
-          ResolveReadWatchActive()) {
-        memexport_ranges_[0] = memexport_ordering_ranges_[0];
-        memexport_ranges_awaited_ = true;
-      }
+    }
+  }
+  memexport_ranges_.clear();
+  memexport_ordering_ranges_.clear();
+  memexport_ranges_awaited_ = false;
+  memexport_unordered_vertices_ = UINT32_MAX;
+  if (memexport_used) {
+    GatherMemexportRanges(*vertex_shader, pixel_shader, vertex_indices);
+    if (memexport_ranges_.empty()) {
+      pure_memexport_draw = false;
+      vertex_indices = nullptr;
     }
   }
   // What such a draw can fetch, for ordering later exports of the pass after
@@ -4706,21 +4731,53 @@ bool MetalCommandProcessor::IssueDraw(
       UseRenderEncoderResource(draw_index_buffer.buffer,
                                MTL::ResourceUsageRead);
     }
-    DrawStripMergeBands([&]() {
-      if (draw_index_buffer.indexed) {
+    const uint32_t point_count =
+        primitive_processing_result.guest_draw_vertex_count;
+    if (memexport_unordered_vertices_ < point_count &&
+        host_vertex_shader_type ==
+            Shader::HostVertexShaderType::kPointListAsTriangleStrip) {
+      // Points moving memory over itself: each has to fetch before a later one
+      // exports there.
+      const uint32_t point_indices =
+          draw_index_buffer.index_count / point_count;
+      const uint32_t index_size =
+          draw_index_buffer.index_type == MTL::IndexTypeUInt16
+              ? sizeof(uint16_t)
+              : sizeof(uint32_t);
+      for (uint32_t point = 0; point < point_count;
+           point += memexport_unordered_vertices_) {
+        if (point) {
+          render_enc_.memoryBarrier(MTL::BarrierScopeBuffers,
+                                    MTL::RenderStageVertex,
+                                    MTL::RenderStageVertex);
+        }
         render_enc_.drawIndexedPrimitives(
             draw_index_buffer.primitive_type,
-            NS::UInteger(draw_index_buffer.index_count),
+            NS::UInteger(
+                std::min(memexport_unordered_vertices_, point_count - point) *
+                point_indices),
             draw_index_buffer.index_type, draw_index_buffer.buffer,
-            NS::UInteger(draw_index_buffer.offset), NS::UInteger(1),
-            NS::Integer(0), NS::UInteger(0));
-      } else {
-        render_enc_.drawPrimitives(draw_index_buffer.primitive_type,
-                                   NS::UInteger(0),
-                                   NS::UInteger(draw_index_buffer.index_count),
-                                   NS::UInteger(1), NS::UInteger(0));
+            NS::UInteger(draw_index_buffer.offset +
+                         uint64_t(point) * point_indices * index_size),
+            NS::UInteger(1), NS::Integer(0), NS::UInteger(0));
       }
-    });
+    } else {
+      DrawStripMergeBands([&]() {
+        if (draw_index_buffer.indexed) {
+          render_enc_.drawIndexedPrimitives(
+              draw_index_buffer.primitive_type,
+              NS::UInteger(draw_index_buffer.index_count),
+              draw_index_buffer.index_type, draw_index_buffer.buffer,
+              NS::UInteger(draw_index_buffer.offset), NS::UInteger(1),
+              NS::Integer(0), NS::UInteger(0));
+        } else {
+          render_enc_.drawPrimitives(
+              draw_index_buffer.primitive_type, NS::UInteger(0),
+              NS::UInteger(draw_index_buffer.index_count), NS::UInteger(1),
+              NS::UInteger(0));
+        }
+      });
+    }
   }
 #if XE_PLATFORM_IOS
   if (pass_observer_) {

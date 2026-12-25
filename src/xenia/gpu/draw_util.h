@@ -605,9 +605,19 @@ inline uint32_t GetD3D10SampleIndexForGuest2xMSAA(
 struct MemExportRange {
   uint32_t base_address_dwords;
   uint32_t size_bytes;
+  // For a range narrowed to vertex indices: the first vertex exports no more
+  // than vertex_size_bytes from the start, and each next one the same amount
+  // vertex_stride_bytes further on. 0 if that's not known.
+  uint32_t vertex_stride_bytes;
+  uint32_t vertex_size_bytes;
 
-  explicit MemExportRange(uint32_t base_address_dwords, uint32_t size_bytes)
-      : base_address_dwords(base_address_dwords), size_bytes(size_bytes) {}
+  explicit MemExportRange(uint32_t base_address_dwords, uint32_t size_bytes,
+                          uint32_t vertex_stride_bytes = 0,
+                          uint32_t vertex_size_bytes = 0)
+      : base_address_dwords(base_address_dwords),
+        size_bytes(size_bytes),
+        vertex_stride_bytes(vertex_stride_bytes),
+        vertex_size_bytes(vertex_size_bytes) {}
 };
 
 // Guest vertex indices [first, last] of a draw, both below 2^24.
@@ -618,12 +628,25 @@ struct VertexIndexRange {
 
 // Gathers memory ranges involved in memexports in the shader with the float
 // constants from the registers, adding them to ranges_out. With the draw's
-// vertex indices, the ranges of streams whose every export site the vertex
-// shader proves to be addressed by the vertex index are narrowed to the
-// elements those indices can reach.
-void AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
-                        std::vector<MemExportRange>& ranges_out,
-                        const VertexIndexRange* vertex_indices = nullptr);
+// vertex indices, also adds them to vertex_ranges_out, there with the ranges of
+// streams whose every export site the vertex shader proves to be addressed by
+// the vertex index narrowed to the elements those indices can reach. Streams at
+// an offset added to the scaled index are narrowed only if they touch a buffer
+// the shader fetches from. Returns whether any was narrowed.
+bool AddMemExportRanges(
+    const RegisterFile& regs, const Shader& shader,
+    std::vector<MemExportRange>& ranges_out,
+    const VertexIndexRange* vertex_indices = nullptr,
+    std::vector<MemExportRange>* vertex_ranges_out = nullptr);
+
+// How many consecutive vertices of a draw exporting to ranges, narrowed to its
+// vertex indices from first_vertex on, can run in any order: none of them
+// fetches what another one exports. UINT32_MAX if that's any number of them, or
+// if the addresses aren't known to follow the vertex index, or advance by
+// another amount than the fetches.
+uint32_t GetMemExportUnorderedVertexCount(
+    const RegisterFile& regs, const Shader& vertex_shader,
+    const std::vector<MemExportRange>& ranges, uint32_t first_vertex);
 
 // To avoid passing values that the shader won't understand (even though
 // Direct3D 9 shouldn't pass them anyway).

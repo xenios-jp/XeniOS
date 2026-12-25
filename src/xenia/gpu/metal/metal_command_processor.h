@@ -1291,6 +1291,9 @@ class MetalCommandProcessor : public CommandProcessor,
   // memexport_ranges_, narrowed for a pure memexport draw to what its vertex
   // indices can reach.
   std::vector<draw_util::MemExportRange> memexport_ordering_ranges_;
+  // How many of the draw's vertices in a row can run in any order, below its
+  // vertex count when a pure memexport draw writes over its own source.
+  uint32_t memexport_unordered_vertices_ = UINT32_MAX;
   // What the pure memexport draws of the current render encoder can fetch,
   // narrowed like their exports (start, end). Their whole fetch ranges go to
   // the hazard tracker as coarse reads.
@@ -1301,6 +1304,12 @@ class MetalCommandProcessor : public CommandProcessor,
   // Whether a pixel shader of the current render encoder fetches vertices, so
   // not every earlier read of the pass is done in the vertex stage.
   bool render_encoder_pixel_stage_fetches_ = false;
+  // Fills memexport_ranges_ and memexport_ordering_ranges_, both empty before,
+  // and what depends on them. With the vertex indices of a pure memexport draw,
+  // the latter are narrowed to them.
+  void GatherMemexportRanges(const Shader& vertex_shader,
+                             const Shader* pixel_shader,
+                             const draw_util::VertexIndexRange* vertex_indices);
   // Whether the draw's exports overlap what earlier draws of the pass read.
   bool DrawExportsOverlapPassReads() const;
   // Whether the draw's shared memory reads or exports overlap writes not yet

@@ -541,6 +541,8 @@ void Shader::AnalyzeVertexIndexing() {
   };
   bool fetches_proven = true;
   std::vector<VertexFetchStride> fetch_strides;
+  // Of the last vfetch_full, in fetch_strides.
+  size_t fetch_stride_index = 0;
   int32_t fetch_min_offset = INT32_MAX, fetch_end_offset = INT32_MIN;
   VertexFetchInstruction previous_vfetch_full;
   std::memset(&previous_vfetch_full, 0, sizeof(previous_vfetch_full));
@@ -611,23 +613,32 @@ void Shader::AnalyzeVertexIndexing() {
           }
           VertexFetchStride stride = {op.vertex_fetch().fetch_constant_index(),
                                       fetch.attributes.stride};
-          if (std::none_of(fetch_strides.begin(), fetch_strides.end(),
-                           [&](const VertexFetchStride& other) {
-                             return other.fetch_constant ==
-                                        stride.fetch_constant &&
-                                    other.stride_words == stride.stride_words;
-                           })) {
+          const auto found = std::find_if(
+              fetch_strides.begin(), fetch_strides.end(),
+              [&](const VertexFetchStride& other) {
+                return other.fetch_constant == stride.fetch_constant &&
+                       other.stride_words == stride.stride_words;
+              });
+          fetch_stride_index = size_t(found - fetch_strides.begin());
+          if (found == fetch_strides.end()) {
             fetch_strides.push_back(stride);
           }
         }
         uint32_t words = xenos::GetVertexFormatNeededWords(
             fetch.attributes.data_format, 0b1111);
         if (words && fetch.result.GetUsedResultComponents()) {
+          const int32_t end_offset =
+              fetch.attributes.offset + int32_t(32 - xe::lzcnt(words));
           fetch_min_offset =
               std::min(fetch_min_offset, fetch.attributes.offset);
-          fetch_end_offset =
-              std::max(fetch_end_offset, fetch.attributes.offset +
-                                             int32_t(32 - xe::lzcnt(words)));
+          fetch_end_offset = std::max(fetch_end_offset, end_offset);
+          if (fetch_stride_index < fetch_strides.size()) {
+            VertexFetchStride& stride = fetch_strides[fetch_stride_index];
+            stride.min_word_offset =
+                std::min(stride.min_word_offset, fetch.attributes.offset);
+            stride.end_word_offset =
+                std::max(stride.end_word_offset, end_offset);
+          }
         }
         write(fetch.result);
         continue;
@@ -721,6 +732,25 @@ void Shader::AnalyzeVertexIndexing() {
         value.offset_component = SwizzleSource::k0;
         scalar_value = value;
       }
+      // addsc of such a product gives it an offset.
+      if (!conditional &&
+          (instr.scalar_opcode == ucode::AluScalarOpcode::kAddsc0 ||
+           instr.scalar_opcode == ucode::AluScalarOpcode::kAddsc1) &&
+          instr.scalar_result.storage_target ==
+              InstructionStorageTarget::kRegister &&
+          !instr.scalar_result.is_clamped &&
+          is_plain(instr.scalar_operands[0],
+                   InstructionStorageSource::kConstantFloat)) {
+        const Affine* product = find(instr.scalar_operands[1], 0);
+        if (product && product->value.offset_component == SwizzleSource::k0) {
+          scalar_value = product->value;
+          scalar_value->offset_constant =
+              instr.scalar_operands[0].storage_index;
+          scalar_value->offset_component =
+              instr.scalar_operands[0].GetComponent(0);
+          scalar_value->offset_added = true;
+        }
+      }
       if (!conditional &&
           (instr.scalar_opcode == ucode::AluScalarOpcode::kTruncs ||
            instr.scalar_opcode == ucode::AluScalarOpcode::kFloors) &&
@@ -755,6 +785,14 @@ void Shader::AnalyzeVertexIndexing() {
     }
   }
   if (exports_proven) {
+    std::stable_sort(
+        exports.begin(), exports.end(),
+        [](const VertexIndexedMemExport& a, const VertexIndexedMemExport& b) {
+          return a.stream_constant < b.stream_constant;
+        });
+    vertex_indexed_memexport_offset_added_ = std::any_of(
+        exports.begin(), exports.end(),
+        [](const VertexIndexedMemExport& site) { return site.offset_added; });
     vertex_indexed_memexports_ = std::move(exports);
   }
   if (fetches_proven) {
@@ -978,7 +1016,13 @@ void Shader::GatherAluInstructionInformation(
       InstructionStorageTarget::kExportAddress) {
     uint32_t memexport_stream_constant = instr.GetMemExportStreamConstant();
     if (memexport_stream_constant != UINT32_MAX) {
-      memexport_stream_constants_.insert(memexport_stream_constant);
+      const auto place = std::lower_bound(memexport_stream_constants_.begin(),
+                                          memexport_stream_constants_.end(),
+                                          memexport_stream_constant);
+      if (place == memexport_stream_constants_.end() ||
+          *place != memexport_stream_constant) {
+        memexport_stream_constants_.insert(place, memexport_stream_constant);
+      }
       // Additionally record how the format lane of this site's export address
       // is built, so the host can check on the CPU whether that lane is
       // invariant for a draw, and specialize the translation if it is.
