@@ -97,7 +97,13 @@ UIInterfaceOrientation xe_current_interface_orientation(UIView* view);
 // URL context helpers.
 NSURL* xe_first_open_url_context_url(NSSet<UIOpenURLContext*>* url_contexts);
 
-// Device hardware identification.
+// The platform and system version a compatibility report names: "ios", or "macos" from a Mac, with
+// the Mac's own version ("26.1").
+NSString* xe_report_platform(void);
+NSString* xe_report_os_version(void);
+
+// Device hardware identification. A Mac's machine is its model ("Mac16,1"), its display name the
+// chip ("Mac (M4 Pro)").
 NSString* xe_device_machine(void);
 NSString* xe_device_display_name_for_machine(NSString* raw_machine);
 NSString* xe_device_display_name(void);

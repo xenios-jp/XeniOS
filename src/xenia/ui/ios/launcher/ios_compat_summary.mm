@@ -11,6 +11,7 @@
 #import "xenia/ui/ios/launcher/ios_compat_summary.h"
 
 #import "xenia/ui/ios/launcher/ios_compat_formatting.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 
 static BOOL xe_compat_entry_has_summary_fields(NSDictionary* entry) {
   if (!entry) {
@@ -174,15 +175,18 @@ static BOOL xe_compat_summary_has_status_data(NSDictionary* summary) {
   return status.length > 0 && ![status isEqualToString:@"untested"];
 }
 
-static BOOL xe_compat_platform_is_ios(NSString* platform) {
-  return platform.length > 0 && [platform caseInsensitiveCompare:@"ios"] == NSOrderedSame;
+// The reports that say how a game runs here: iOS ones, and on a Mac those from Macs too.
+static BOOL xe_compat_platform_counts_here(NSString* platform) {
+  return platform.length > 0 &&
+         ([platform caseInsensitiveCompare:@"ios"] == NSOrderedSame ||
+          (xe_host_is_mac() && [platform caseInsensitiveCompare:@"macos"] == NSOrderedSame));
 }
 
-static BOOL xe_compat_report_is_ios(NSDictionary* report) {
-  return xe_compat_platform_is_ios(xe_string_from_object(report[@"platform"]));
+static BOOL xe_compat_report_counts_here(NSDictionary* report) {
+  return xe_compat_platform_counts_here(xe_string_from_object(report[@"platform"]));
 }
 
-static BOOL xe_compat_summary_is_ios_report_backed(NSDictionary* summary) {
+static BOOL xe_compat_summary_is_backed_here(NSDictionary* summary) {
   if (!summary) {
     return NO;
   }
@@ -190,14 +194,14 @@ static BOOL xe_compat_summary_is_ios_report_backed(NSDictionary* summary) {
   BOOL has_nested_report = NO;
   NSDictionary* best = xe_dictionary_from_object(summary[@"bestReport"]);
   if (best) {
-    if (!xe_compat_report_is_ios(best)) {
+    if (!xe_compat_report_counts_here(best)) {
       return NO;
     }
     has_nested_report = YES;
   }
   NSDictionary* latest = xe_dictionary_from_object(summary[@"latestReport"]);
   if (latest) {
-    if (!xe_compat_report_is_ios(latest)) {
+    if (!xe_compat_report_counts_here(latest)) {
       return NO;
     }
     has_nested_report = YES;
@@ -206,7 +210,7 @@ static BOOL xe_compat_summary_is_ios_report_backed(NSDictionary* summary) {
     return YES;
   }
 
-  return xe_compat_platform_is_ios(xe_string_from_object(summary[@"platform"]));
+  return xe_compat_platform_counts_here(xe_string_from_object(summary[@"platform"]));
 }
 
 static NSArray<NSDictionary*>* xe_compat_ios_reports_from_compat_info(NSDictionary* compat_info) {
@@ -218,7 +222,7 @@ static NSArray<NSDictionary*>* xe_compat_ios_reports_from_compat_info(NSDictiona
   NSMutableArray<NSDictionary*>* ios_reports = [NSMutableArray arrayWithCapacity:raw_reports.count];
   for (id raw in raw_reports) {
     NSDictionary* report = xe_dictionary_from_object(raw);
-    if (report && xe_compat_report_is_ios(report)) {
+    if (report && xe_compat_report_counts_here(report)) {
       [ios_reports addObject:report];
     }
   }
@@ -250,11 +254,12 @@ NSDictionary* xe_preferred_summary_from_compat_info(NSDictionary* compat_info) {
   // One verdict from every iOS report. The website feed's prebuilt summary
   // may be global across Apple platforms, so it's used only when it's backed
   // by an iOS report; otherwise the summary comes from the raw iOS reports.
-  // Never use a populated macOS/global summary for iOS badges or details.
+  // Never use a populated macOS/global summary for iOS badges or details. On a
+  // Mac, macOS reports count as iOS ones do.
   NSDictionary* summaries = xe_dictionary_from_object(compat_info[@"summaries"]);
   NSDictionary* all_summary = xe_dictionary_from_object(summaries[@"all"]);
   if (xe_compat_summary_has_status_data(all_summary) &&
-      xe_compat_summary_is_ios_report_backed(all_summary)) {
+      xe_compat_summary_is_backed_here(all_summary)) {
     return xe_compat_flatten_summary_detail_fields(all_summary);
   }
 

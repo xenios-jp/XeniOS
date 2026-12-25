@@ -91,10 +91,10 @@ UIImage* xe_sanitized_report_screenshot(UIImage* image) {
     @"title" : title,
     @"status" : status ?: @"",
     @"perf" : perf ?: @"",
-    @"platform" : @"ios",
+    @"platform" : xe_report_platform(),
     @"device" : device_display ?: @"Unknown",
     @"deviceMachine" : device_machine ?: @"Unknown",
-    @"osVersion" : [UIDevice currentDevice].systemVersion ?: @"",
+    @"osVersion" : xe_report_os_version() ?: @"",
     @"arch" : @"arm64",
     @"gpuBackend" : @"msl",
     @"notes" : notes ?: @"",
@@ -197,9 +197,8 @@ UIImage* xe_sanitized_report_screenshot(UIImage* image) {
             }
 
             NSDictionary* local_report =
-                xe_build_local_compat_report(device_display, device_machine,
-                                             [UIDevice currentDevice].systemVersion, status, perf,
-                                             notes, build_info);
+                xe_build_local_compat_report(device_display, device_machine, xe_report_os_version(),
+                                             status, perf, notes, build_info);
             NSDictionary* compat_info =
                 xe_update_cached_compat_entry_for_submission(title_id, title, local_report,
                                                              issue_url);

@@ -455,21 +455,36 @@ NSURL* xe_first_open_url_context_url(NSSet<UIOpenURLContext*>* url_contexts) {
   return context.URL;
 }
 
-NSString* xe_device_machine(void) {
-  size_t size = 0;
-  sysctlbyname("hw.machine", nullptr, &size, nullptr, 0);
-  if (size == 0) {
-    return @"Unknown";
-  }
+NSString* xe_report_platform(void) { return xe_host_is_mac() ? @"macos" : @"ios"; }
 
-  char* machine = static_cast<char*>(malloc(size));
-  if (!machine) {
-    return @"Unknown";
+NSString* xe_report_os_version(void) {
+  if (!xe_host_is_mac()) {
+    return UIDevice.currentDevice.systemVersion;
   }
-  sysctlbyname("hw.machine", machine, &size, nullptr, 0);
-  NSString* value = [NSString stringWithCString:machine encoding:NSUTF8StringEncoding];
-  free(machine);
-  return value ?: @"Unknown";
+  // UIDevice gives a Mac app the iOS version it matches.
+  const NSOperatingSystemVersion version = NSProcessInfo.processInfo.operatingSystemVersion;
+  NSString* text = [NSString
+      stringWithFormat:@"%ld.%ld", (long)version.majorVersion, (long)version.minorVersion];
+  return version.patchVersion ? [text stringByAppendingFormat:@".%ld", (long)version.patchVersion]
+                              : text;
+}
+
+// Nil if the system doesn't have it.
+static NSString* xe_sysctl_string(const char* name) {
+  size_t size = 0;
+  if (sysctlbyname(name, nullptr, &size, nullptr, 0) != 0 || size == 0) {
+    return nil;
+  }
+  std::string value(size, '\0');
+  if (sysctlbyname(name, value.data(), &size, nullptr, 0) != 0) {
+    return nil;
+  }
+  return [NSString stringWithUTF8String:value.c_str()];
+}
+
+NSString* xe_device_machine(void) {
+  // On a Mac hw.machine is only "arm64".
+  return xe_sysctl_string(xe_host_is_mac() ? "hw.model" : "hw.machine") ?: @"Unknown";
 }
 
 NSString* xe_device_display_name_for_machine(NSString* raw_machine) {
@@ -557,6 +572,12 @@ NSString* xe_device_display_name_for_machine(NSString* raw_machine) {
 }
 
 NSString* xe_device_display_name(void) {
+  NSString* chip = xe_host_is_mac() ? xe_sysctl_string("machdep.cpu.brand_string") : nil;
+  if (chip.length > 0) {
+    return
+        [NSString stringWithFormat:@"Mac (%@)", [chip stringByReplacingOccurrencesOfString:@"Apple "
+                                                                                withString:@""]];
+  }
   return xe_device_display_name_for_machine(xe_device_machine());
 }
 

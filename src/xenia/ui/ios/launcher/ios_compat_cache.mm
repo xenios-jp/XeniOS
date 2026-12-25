@@ -47,11 +47,11 @@ NSDictionary* xe_build_local_compat_report(NSString* device, NSString* device_ma
                                            NSString* os_version, NSString* status, NSString* perf,
                                            NSString* notes, NSDictionary* build_info) {
   NSMutableDictionary* report = [NSMutableDictionary
-      dictionaryWithObjectsAndKeys:device ?: @"Unknown", @"device", @"ios", @"platform",
-                                   os_version ?: @"", @"osVersion", @"arm64", @"arch", @"msl",
-                                   @"gpuBackend", status ?: @"nothing", @"status", perf ?: @"n/a",
-                                   @"perf", xe_current_iso_date_string(), @"date", notes ?: @"",
-                                   @"notes", @"app", @"source", nil];
+      dictionaryWithObjectsAndKeys:device ?: @"Unknown", @"device", xe_report_platform(),
+                                   @"platform", os_version ?: @"", @"osVersion", @"arm64", @"arch",
+                                   @"msl", @"gpuBackend", status ?: @"nothing", @"status",
+                                   perf ?: @"n/a", @"perf", xe_current_iso_date_string(), @"date",
+                                   notes ?: @"", @"notes", @"app", @"source", nil];
   if ([device_machine isKindOfClass:[NSString class]] && device_machine.length > 0) {
     report[@"deviceMachine"] = device_machine;
   }

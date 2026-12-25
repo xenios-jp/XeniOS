@@ -10,7 +10,6 @@
 #import "xenia/ui/ios/shared/ios_crash_reporting.h"
 
 #include <sys/stat.h>
-#include <sys/sysctl.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -852,15 +851,6 @@ NSString* ReportContext(NSDictionary* details, NSArray* patches, NSString* times
       stringWithFormat:@"XeniOS %@ (build %@, %@)\n", build[@"appVersion"] ?: @"?",
                        build[@"buildNumber"] ?: @"?", build[@"commitShort"] ?: @"?"];
   NSString* model = xe_device_machine();
-  if (![model containsString:@","]) {
-    // A Mac names its model in hw.model.
-    size_t size = 0;
-    if (!sysctlbyname("hw.model", nullptr, &size, nullptr, 0) && size) {
-      std::string value(size, '\0');
-      sysctlbyname("hw.model", value.data(), &size, nullptr, 0);
-      model = @(value.c_str());
-    }
-  }
   NSString* name = xe_device_display_name_for_machine(model);
 #if TARGET_OS_MACCATALYST
   NSString* os = @"macOS";

@@ -3319,6 +3319,9 @@
 
 /* system link view controller: button row */
 "Make a Private Room" = "Make a Private Room";
+/* compat report cells: label text (Mac) */
+"macOS Version" = "macOS Version";
+
 
 /* Profile page: alert button */
 "Make Code" = "Make Code";

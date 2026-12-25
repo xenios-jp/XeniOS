@@ -10,6 +10,7 @@
 #import "xenia/ui/ios/launcher/ios_compat_report_cells.h"
 
 #import "xenia/ui/ios/launcher/ios_compat_data.h"
+#import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
@@ -51,8 +52,11 @@
       cell.detailTextLabel.text = xe_device_display_name();
       break;
     case 1:
-      cell.textLabel.text = NSLocalizedString(@"iOS Version", @"compat report cells: label text");
-      cell.detailTextLabel.text = [UIDevice currentDevice].systemVersion;
+      cell.textLabel.text =
+          xe_host_is_mac()
+              ? NSLocalizedString(@"macOS Version", @"compat report cells: label text (Mac)")
+              : NSLocalizedString(@"iOS Version", @"compat report cells: label text");
+      cell.detailTextLabel.text = xe_report_os_version();
       break;
     case 2:
       cell.textLabel.text = NSLocalizedString(@"Graphics", @"compat report cells: label text");
