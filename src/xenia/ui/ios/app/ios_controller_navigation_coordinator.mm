@@ -201,9 +201,7 @@ UIButton* RowMenuButton(UITableViewCell* cell) {
   if (cell.accessoryView) {
     [queue addObject:cell.accessoryView];
   }
-  if (cell.contentView) {
-    [queue addObject:cell.contentView];
-  }
+  [queue addObject:cell.contentView];
   while (queue.count) {
     UIView* view = queue.firstObject;
     [queue removeObjectAtIndex:0];
@@ -764,6 +762,11 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
       [table_view scrollToRowAtIndexPath:selected
                         atScrollPosition:UITableViewScrollPositionMiddle
                                 animated:YES];
+    } else if (![table_view cellForRowAtIndexPath:selected]) {
+      // Scrolled out of sight by hand, where a row has no cell to act on.
+      [table_view scrollToRowAtIndexPath:selected
+                        atScrollPosition:UITableViewScrollPositionNone
+                                animated:NO];
     }
     [table_view layoutIfNeeded];
     ShowCursorRing(table_view, selected);
@@ -771,9 +774,9 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
     [_ringTable addObject:table_view];
   }
 
+  UITableViewCell* cell = [table_view cellForRowAtIndexPath:selected];
   // Left and right change a slider or stepper in the row by one step.
-  if ((actions.navigate_left || actions.navigate_right) && selected) {
-    UITableViewCell* cell = [table_view cellForRowAtIndexPath:selected];
+  if ((actions.navigate_left || actions.navigate_right) && cell) {
     const double direction = actions.navigate_right ? 1.0 : -1.0;
     if (UIStepper* stepper = (UIStepper*)RowControlOfClass(cell, [UIStepper class])) {
       const double value = std::min(stepper.maximumValue,
@@ -793,8 +796,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
     }
   }
 
-  if (actions.accept && selected) {
-    UITableViewCell* cell = [table_view cellForRowAtIndexPath:selected];
+  if (actions.accept && cell) {
     UISwitch* toggle = (UISwitch*)RowControlOfClass(cell, [UISwitch class]);
     UIButton* pop_up = RowMenuButton(cell);
     if (toggle && toggle.enabled) {
