@@ -229,6 +229,7 @@ class UserProfile {
   friend class UserTracker;
   friend class GpdAchievementBackend;
   friend class ProfileManager;
+  friend class XamState;
 
  private:
   uint64_t xuid_;

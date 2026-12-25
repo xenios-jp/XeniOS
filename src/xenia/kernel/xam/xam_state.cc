@@ -161,18 +161,21 @@ void XamState::LoadSpaInfo(const SpaInfo* info) {
   if (!info) {
     return;
   }
+  // Also one save for all that a title's start changes.
+  std::lock_guard gpd_lock(UserProfile::gpd_mutex);
   // Check if we have loaded SpaInfo already. If yes then check currently loaded
   // version.
-  if (spa_info_) {
+  if (!spa_infos_.empty()) {
     // Trying to load spa with lower version, for whatever reason.
-    if (*info <= *spa_info_) {
+    if (*info <= *spa_infos_.back()) {
       return;
     }
   }
 
-  spa_info_ = std::make_unique<SpaInfo>(*info);
-  spa_info_->Load();
-  user_tracker_->UpdateSpaInfo(spa_info_.get());
+  spa_infos_.push_back(std::make_unique<SpaInfo>(*info));
+  spa_infos_.back()->Load();
+  spa_info_ = spa_infos_.back().get();
+  user_tracker_->UpdateSpaInfo(spa_info_);
 }
 
 void XamState::SetContentRegisterCallback(uint32_t callback) {

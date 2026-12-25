@@ -11,8 +11,10 @@
 #define XENIA_KERNEL_XAM_XAM_STATE_H_
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "xenia/kernel/xam/achievement_manager.h"
 #include "xenia/kernel/xam/app_manager.h"
@@ -50,7 +52,7 @@ class XamState {
 
   UserTracker* user_tracker() const { return user_tracker_.get(); }
   DashMouse* dash_mouse() const { return dash_mouse_.get(); }
-  SpaInfo* spa_info() const { return spa_info_.get(); }
+  SpaInfo* spa_info() const { return spa_info_; }
 
   UserProfile* GetUserProfile(uint32_t user_index) const;
   UserProfile* GetUserProfile(uint64_t xuid) const;
@@ -102,7 +104,10 @@ class XamState {
   std::unique_ptr<ProfileManager> profile_manager_;
   std::unique_ptr<DashMouse> dash_mouse_;
 
-  std::unique_ptr<SpaInfo> spa_info_;
+  // Every version of the title's data that was loaded. The older ones stay, as
+  // threads can still be using what they got from them.
+  std::vector<std::unique_ptr<SpaInfo>> spa_infos_;
+  std::atomic<SpaInfo*> spa_info_ = nullptr;
 
   // Custom XAM stuff
   std::array<uint32_t, 0x12> language_fallback_address_{};

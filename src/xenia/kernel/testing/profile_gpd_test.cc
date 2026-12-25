@@ -8,6 +8,7 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -692,6 +693,44 @@ TEST_CASE("A title's file is used when the list doesn't name it", "[gpd]") {
         std::max(totals, 15) - 10);
   CHECK(total(UserSettingId::XPROFILE_GAMERCARD_ACHIEVEMENTS_EARNED) ==
         std::max(totals, 6) - 1);
+}
+
+// A package can bring newer title data while the title runs.
+TEST_CASE("Title data can be replaced while it is in use", "[gpd]") {
+  Console console;
+  auto* xam_state = console.emulator->kernel_state()->xam_state();
+  const auto load = [&](uint16_t version) {
+    auto bytes = MakeSpa();
+    // After the header's section header, the title's id and type.
+    const size_t header = bytes.size() - sizeof(TitleHeaderData);
+    REQUIRE(Get<uint32_t>(bytes, header) == kTitleId);
+    Set(bytes, header + 8, version);
+    const SpaInfo spa(bytes);
+    xam_state->LoadSpaInfo(&spa);
+  };
+  load(1);
+  std::atomic<bool> stop = false;
+  std::vector<std::thread> threads;
+  for (uint32_t id = 1; id <= 2; ++id) {
+    threads.emplace_back([&, id]() {
+      while (!stop) {
+        xam_state->user_tracker()->UnlockAchievement(Console::kXuid, id);
+        // As the achievement's message box does.
+        const auto* achievement = xam_state->spa_info()->GetAchievement(id);
+        if (!achievement || achievement->id != id) {
+          stop = true;
+        }
+      }
+    });
+  }
+  for (uint16_t version = 2; version < 300 && !stop; ++version) {
+    load(version);
+  }
+  const bool wrong = stop.exchange(true);
+  for (auto& thread : threads) {
+    thread.join();
+  }
+  REQUIRE_FALSE(wrong);
 }
 
 // 584111F7 fills one request for each signed-in player in turn, with a buffer
