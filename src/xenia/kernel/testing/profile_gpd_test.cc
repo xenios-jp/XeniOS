@@ -629,6 +629,25 @@ TEST_CASE("A DLL can use a profile while it is saved", "[gpd]") {
   REQUIRE_FALSE(stuck);
 }
 
+// The app replaces a signed-in profile's files and then signs it out and in.
+TEST_CASE("An imported profile file isn't replaced at sign-out", "[gpd]") {
+  // Mounted once, so that signing in again lists the folder anew.
+  Console console([](const fs::path&) {});
+  console.Save(kSettingIds[0], 982, 1);
+  const fs::path path = console.dashboard();
+  GpdInfoProfile imported;
+  const UserSetting setting = MakeSetting(kSettingIds[0], 500, 2);
+  imported.UpsertSetting(&setting);
+  REQUIRE(xe::filesystem::WriteAllBytes(path, imported.Serialize()));
+  console.profiles()->Logout(0, false);
+  REQUIRE(xe::filesystem::ReadAllBytes(path) == imported.Serialize());
+  console.profiles()->Login(Console::kXuid, 0, false);
+  const auto read = console.tracker()->GetSetting(
+      console.profiles()->GetProfile(uint8_t(0)), kDashboardID, kSettingIds[0]);
+  REQUIRE(read);
+  REQUIRE(read->get_extended_data().size() == 500);
+}
+
 TEST_CASE("A title's file is used when the list doesn't name it", "[gpd]") {
   auto spa_bytes = MakeSpa();
   SpaInfo spa(spa_bytes);

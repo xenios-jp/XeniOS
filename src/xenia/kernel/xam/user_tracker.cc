@@ -50,7 +50,6 @@ bool UserTracker::RemoveUser(uint64_t xuid) {
   }
 
   tracked_xuids_.erase(xuid);
-  FlushUserData(xuid);
   return true;
 }
 
