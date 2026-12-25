@@ -12,7 +12,9 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include <objc/message.h>
+#include <chrono>
 #include <cstdint>
+#include <thread>
 
 #include "xenia/base/logging.h"
 
@@ -796,7 +798,8 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
 }
 
 // Saves among |urls| go to their games, for one profile; |others| gets the rest. Beside saves,
-// files are skipped except on a Mac (games come one at a time) and folders go on.
+// files are skipped except on a Mac (games come one at a time) and folders go on. A big folder on a
+// slow drive goes on after 2 s, and is searched to its end without |others|.
 - (void)importSavesFromURLs:(NSArray<NSURL*>*)urls others:(void (^)(NSArray<NSURL*>*))others {
   for (NSURL* url in urls) {
     [url startAccessingSecurityScopedResource];
@@ -805,20 +808,39 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
     NSMutableArray<NSURL*>* saves = [NSMutableArray array];
     NSMutableArray<NSURL*>* rest = [NSMutableArray array];
     NSMutableArray<NSURL*>* files = [NSMutableArray array];
+    NSMutableArray<NSURL*>* unsearched = [NSMutableArray array];
     for (NSURL* url in urls) {
       const std::filesystem::path path(url.path.UTF8String);
       std::error_code ec;
-      [(xe_has_saves(path)                                            ? saves
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      bool timed_out = false;
+      const bool has_saves = xe_has_saves(path, [&] {
+        if (others) {
+          return timed_out = std::chrono::steady_clock::now() > deadline;
+        }
+        // A running game may be on this drive, and use the saves.
+        while ([_host documentImportCoordinatorGameRunning]) {
+          std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+        return false;
+      });
+      [(has_saves                                                     ? saves
         : xe_host_is_mac() || std::filesystem::is_directory(path, ec) ? rest
                                                                       : files) addObject:url];
+      if (timed_out) {
+        [unsearched addObject:url];
+      }
     }
     dispatch_async(dispatch_get_main_queue(), ^{
       [self chooseSaveProfile:saves.count ? nil : @""
                          then:^(NSString* profile) {
                            NSArray<NSURL*>* go =
                                saves.count ? rest : [rest arrayByAddingObjectsFromArray:files];
-                           if (go.count) {
+                           if (go.count && others) {
                              others(go);
+                           }
+                           if (unsearched.count) {
+                             [self importSavesFromURLs:unsearched others:nil];
                            }
                            if (profile.length) {
                              [self addSaves:saves skipping:files profile:profile];
