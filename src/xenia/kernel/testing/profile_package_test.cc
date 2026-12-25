@@ -235,6 +235,9 @@ TEST_CASE("Profile package options leave things out", "[profile_package]") {
   TempFolder temp;
   const fs::path content = temp.path / "content";
   MakeProfile(content, "Bo");
+  const fs::path folder = ProfilePackageProfileFolder(content, kXuid);
+  WriteText(folder / "FFFE07D1.gpd.tmp", "half a save");
+  WriteText(folder / "FFFE07D1.1DC0.damaged", "before the repair");
   const fs::path package = temp.path / "Bo.xeniosprofile";
   ProfileExportOptions options;
   options.saves = false;

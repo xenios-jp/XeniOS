@@ -28,6 +28,7 @@
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
+#include "xenia/kernel/xam/achievement_manager.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/user_profile.h"
 #include "xenia/kernel/xam/user_settings.h"
@@ -36,6 +37,7 @@
 #include "xenia/kernel/xam/xam_state.h"
 #include "xenia/kernel/xam/xdbf/gpd_info_profile.h"
 #include "xenia/kernel/xam/xdbf/gpd_info_title.h"
+#include "xenia/kernel/xam/xdbf/spa_info.h"
 #include "xenia/kernel/xthread.h"
 
 #include "third_party/catch/include/catch.hpp"
@@ -86,6 +88,45 @@ T Get(const std::vector<uint8_t>& file, size_t offset) {
 template <typename T>
 void Set(std::vector<uint8_t>& file, size_t offset, T value) {
   xe::store_and_swap<T>(file.data() + offset, value);
+}
+
+// A title's own data: its id and two achievements, for 10 and 20 points.
+std::vector<uint8_t> MakeSpa() {
+  std::vector<uint8_t> header(sizeof(XdbfSectionHeader) +
+                              sizeof(TitleHeaderData));
+  Set(header, 0, kXdbfSignatureXthd);
+  Set(header, 4, uint32_t(1));
+  Set(header, sizeof(XdbfSectionHeader), kTitleId);
+  Set(header, sizeof(XdbfSectionHeader) + 4, uint32_t(1));
+  std::vector<uint8_t> achievements(sizeof(XdbfSectionHeaderEx) +
+                                    2 * sizeof(AchievementTableEntry));
+  Set(achievements, 0, kXdbfSignatureXach);
+  Set(achievements, 4, uint32_t(1));
+  Set(achievements, 12, uint16_t(2));
+  for (uint16_t i = 0; i < 2; ++i) {
+    const size_t entry =
+        sizeof(XdbfSectionHeaderEx) + i * sizeof(AchievementTableEntry);
+    Set(achievements, entry, uint16_t(i + 1));
+    Set(achievements, entry + 12, uint16_t(10 * (i + 1)));
+  }
+  std::vector<uint8_t> spa(sizeof(XdbfHeader) + 2 * sizeof(XdbfEntry));
+  Set(spa, 0, kXdbfSignatureXdbf);
+  Set(spa, 4, uint32_t(0x10000));
+  Set(spa, 8, uint32_t(2));
+  Set(spa, 12, uint32_t(2));
+  size_t entry = sizeof(XdbfHeader);
+  uint32_t offset = 0;
+  for (const auto& [id, data] : {std::pair(kXdbfIdXach, &achievements),
+                                 std::pair(kXdbfIdXthd, &header)}) {
+    Set(spa, entry, uint16_t(SpaSection::kMetadata));
+    Set(spa, entry + 2, id);
+    Set(spa, entry + 10, offset);
+    Set(spa, entry + 14, uint32_t(data->size()));
+    entry += sizeof(XdbfEntry);
+    offset += uint32_t(data->size());
+    spa.insert(spa.end(), data->begin(), data->end());
+  }
+  return spa;
 }
 
 // A signed-in profile in a folder of its own.
@@ -141,6 +182,170 @@ struct Console {
 };
 
 }  // namespace
+
+TEST_CASE("A profile file that is cut short keeps what is whole", "[gpd]") {
+  const auto file = MakeTitle().Serialize();
+  REQUIRE_FALSE(GpdInfoTitle(kTitleId, file).is_damaged());
+  size_t most = 0;
+  // Every size in the last part, some of the others.
+  for (size_t size = 0; size < file.size();
+       size += size + 5000 < file.size() ? 97 : 1) {
+    CAPTURE(size);
+    // Exactly as long as what is there, for the address sanitizer.
+    const std::vector<uint8_t> cut(file.begin(), file.begin() + size);
+    GpdInfoTitle gpd(kTitleId, cut);
+    size_t kept = 0;
+    for (const uint32_t id : kSettingIds) {
+      if (gpd.GetSetting(id)) {
+        REQUIRE(Holds(gpd, id, 982, uint8_t(id)));
+        ++kept;
+      }
+    }
+    if (const auto image = gpd.GetImage(0x8000); !image.empty()) {
+      REQUIRE(image.size() == 3000);
+      REQUIRE(std::ranges::count(image, 0x89) == 3000);
+      ++kept;
+    }
+    REQUIRE(kept >= most);
+    most = kept;
+    REQUIRE(gpd.IsValid() == (kept != 0));
+    if (gpd.IsValid()) {
+      REQUIRE(gpd.is_damaged());
+      REQUIRE_FALSE(GpdInfoTitle(kTitleId, gpd.Serialize()).is_damaged());
+    }
+  }
+  REQUIRE(most == 3);  // All but the setting that was cut.
+}
+
+TEST_CASE("A profile file with wrong tables keeps its entries", "[gpd]") {
+  auto title = MakeTitle();
+  // A free place before the end.
+  const UserSetting longer = MakeSetting(kSettingIds[0], 990, 1);
+  title.UpsertSetting(&longer);
+  const auto file = title.Serialize();
+  const size_t entry_count = 8, entry_used = 12, free_count = 16,
+               free_used = 20;
+  const size_t entry = sizeof(XdbfHeader);
+  const uint32_t entries = Get<uint32_t>(file, entry_used);
+  const size_t next = entry + entries * sizeof(XdbfEntry);
+  const size_t free =
+      entry + Get<uint32_t>(file, entry_count) * sizeof(XdbfEntry);
+  REQUIRE(Get<uint32_t>(file, free_used) == 2);
+  const uint32_t end = Get<uint32_t>(file, free + 8);
+  enum Outcome { kWhole, kOneLost, kPartlyWrong, kNothing };
+  const struct {
+    const char* what;
+    std::vector<std::pair<size_t, uint32_t>> changes;
+    Outcome outcome;
+  } cases[] = {
+      {"nothing", {}, kWhole},
+      {"signature", {{0, 0}}, kNothing},
+      {"no entries at all", {{entry_count, 0xFFFFFFFF}}, kNothing},
+      {"data after the end", {{free_count, 0x20000000}}, kNothing},
+      {"more entries than places", {{entry_used, 513}}, kPartlyWrong},
+      {"entries past the end", {{entry_used, 0xFFFFFFFF}}, kPartlyWrong},
+      // As up to 2.4.7.
+      {"more free places than room", {{free_used, 1024}}, kWhole},
+      {"no free place, not even the end", {{free_used, 0}}, kWhole},
+      {"an end before the data", {{free + 8, 16}}, kWhole},
+      {"an end past the file", {{free + 8, end + 512}}, kWhole},
+      {"the end listed first",
+       {{free, end},
+        {free + 4, 0xFFFFFFFF - end},
+        {free + 8, Get<uint32_t>(file, free)},
+        {free + 12, Get<uint32_t>(file, free + 4)}},
+       kWhole},
+      {"a free place past the end", {{free, end + 100}}, kWhole},
+      {"a free place in an entry", {{free, 4}}, kWhole},
+      {"an empty entry past the end",
+       {{next, 0x00030000}, {next + 10, end + 64}, {entry_used, entries + 1}},
+       kWhole},
+      {"a short achievement",
+       {{next, 0x00010000}, {next + 14, 8}, {entry_used, entries + 1}},
+       kPartlyWrong},
+      {"a picture past the end", {{entry + 10, 0xFFFFFF00}}, kOneLost},
+      {"a picture larger than the file", {{entry + 14, 0xFFFFFF00}}, kOneLost},
+      {"a picture in another entry", {{entry + 10, 3000}}, kPartlyWrong},
+  };
+  for (const auto& test : cases) {
+    CAPTURE(test.what);
+    auto changed = file;
+    for (const auto& [offset, value] : test.changes) {
+      Set(changed, offset, value);
+    }
+    GpdInfoTitle gpd(kTitleId, changed);
+    REQUIRE(gpd.IsValid() == (test.outcome != kNothing));
+    if (test.outcome == kNothing) {
+      continue;
+    }
+    REQUIRE(gpd.is_damaged() == (test.outcome != kWhole));
+    // Also after the next saves.
+    for (int save = 0; save < 3; ++save) {
+      CAPTURE(save);
+      REQUIRE(Holds(gpd, kSettingIds[0], 990, 1));
+      REQUIRE(Holds(gpd, kSettingIds[1], 982, uint8_t(kSettingIds[1])));
+      REQUIRE(Holds(gpd, kSettingIds[2], 982 + save, uint8_t(kSettingIds[2])));
+      REQUIRE(gpd.GetImage(0x8000).size() ==
+              (test.outcome == kOneLost ? 0 : 3000));
+      const UserSetting setting =
+          MakeSetting(kSettingIds[2], 983 + save, uint8_t(kSettingIds[2]));
+      gpd.UpsertSetting(&setting);
+      const auto saved = gpd.Serialize();
+      gpd = GpdInfoTitle(kTitleId, saved);
+      REQUIRE(gpd.IsValid());
+      REQUIRE_FALSE(gpd.is_damaged());
+      REQUIRE(gpd.Serialize() == saved);
+    }
+  }
+}
+
+TEST_CASE("Whatever a profile file holds, using it stays inside it", "[gpd]") {
+  GpdInfoProfile dashboard;
+  dashboard.AddNewTitle(kTitleId, u"A title", 20, 400);
+  const std::vector<uint8_t> files[] = {MakeTitle().Serialize(),
+                                        dashboard.Serialize()};
+  std::mt19937 random(1);
+  size_t used = 0;
+  for (int i = 0; i < 20000; ++i) {
+    CAPTURE(i);
+    auto file = files[i & 1];
+    // Mostly the header and the first entries, where the counts and places are.
+    const size_t reach = random() % 4 ? 24 + 8 * 18 : file.size();
+    for (int n = random() % 4 + 1; n; --n) {
+      file[random() % reach] = uint8_t(random());
+    }
+    if (random() % 4 == 0) {
+      file.resize(random() % file.size());
+      file.shrink_to_fit();
+    }
+    GpdInfoTitle title(kTitleId, file);
+    GpdInfoProfile profile(file);
+    if (!title.IsValid()) {
+      continue;
+    }
+    ++used;
+    title.GetImage(0x8000);
+    title.GetString(0x8000);
+    title.GetTotalGamerscore();
+    title.GetGamerscore();
+    title.GetUnlockedAchievementCount();
+    for (const auto* info : profile.GetTitlesInfo()) {
+      profile.GetTitleName(info->title_id);
+      if (auto* title_info = profile.GetTitleInfo(info->title_id)) {
+        title_info->gamerscore_earned = 1;
+      }
+    }
+    for (const uint32_t id : kSettingIds) {
+      title.GetSetting(id);
+      const UserSetting setting = MakeSetting(id, random() % 1000, 7);
+      title.UpsertSetting(&setting);
+    }
+    const auto saved = title.Serialize();
+    REQUIRE(GpdInfoTitle(kTitleId, saved).IsValid());
+  }
+  // Most damage above is to bytes that a file may hold.
+  REQUIRE(used > 1000);
+}
 
 TEST_CASE("A profile file grows past 512 free places", "[gpd]") {
   GpdInfoTitle gpd(kTitleId);
@@ -215,6 +420,84 @@ TEST_CASE("A profile file survives a drive that refuses the new one", "[gpd]") {
   REQUIRE(after.IsValid());
   REQUIRE(Holds(after, kSettingIds[0], 982, 2));
   REQUIRE(Holds(after, kSettingIds[1], 982, 3));
+#endif
+}
+
+TEST_CASE("The original of a damaged profile file is kept", "[gpd]") {
+  const bool dashboard_damaged = GENERATE(false, true);
+  const bool usable = GENERATE(false, true);
+  CAPTURE(dashboard_damaged, usable);
+  GpdInfoProfile listing;
+  listing.AddNewTitle(kTitleId, u"A title");
+  for (const uint32_t id : {kSettingIds[1], kSettingIds[2]}) {
+    const UserSetting setting = MakeSetting(id, 982, 7);
+    listing.UpsertSetting(&setting);
+  }
+  auto dashboard = listing.Serialize();
+  auto title = MakeTitle().Serialize();
+  auto& damaged = dashboard_damaged ? dashboard : title;
+  // The last setting, or all of the data.
+  damaged.resize(usable ? damaged.size() - 900 : 10000);
+  Console console([&](const fs::path& folder) {
+    REQUIRE(xe::filesystem::WriteAllBytes(folder / "FFFE07D1.gpd", dashboard));
+    REQUIRE(xe::filesystem::WriteAllBytes(folder / "584111F7.gpd", title));
+  });
+  const auto kept = [&]() {
+    size_t copies = 0;
+    for (const auto& file : fs::directory_iterator(console.folder())) {
+      copies += file.path().extension() == ".damaged" &&
+                xe::filesystem::ReadAllBytes(file.path()) == damaged;
+    }
+    return copies;
+  };
+  REQUIRE(kept() == 1);
+  // The game finds what was whole.
+  const auto size = [&](uint32_t id) {
+    auto* user = console.profiles()->GetProfile(uint8_t(0));
+    const auto setting = console.tracker()->GetSetting(
+        user, dashboard_damaged ? kDashboardID : kTitleId, id);
+    return setting ? setting->get_extended_data().size() : 0;
+  };
+  REQUIRE(size(kSettingIds[1]) == (usable || !dashboard_damaged ? 982 : 0));
+  // What it saves now is whole, and no second copy is made of it.
+  console.Save(kSettingIds[0], 982, 1);
+  GpdInfoProfile saved(xe::filesystem::ReadAllBytes(console.dashboard()));
+  REQUIRE(saved.IsValid());
+  REQUIRE_FALSE(saved.is_damaged());
+  REQUIRE(Holds(saved, kSettingIds[0], 982, 1));
+  console.profiles()->Logout(0);
+  console.profiles()->Login(Console::kXuid, 0);
+  REQUIRE(kept() == 1);
+  REQUIRE(size(kSettingIds[1]) == (usable || !dashboard_damaged ? 982 : 0));
+}
+
+TEST_CASE("A profile file that can't be read is left alone", "[gpd]") {
+#if XE_PLATFORM_WIN32
+  WARN("needs a file without read permission");
+#else
+  const auto file = MakeTitle().Serialize();
+  fs::path path;
+  Console console([&](const fs::path& folder) {
+    path = folder / "FFFE07D1.gpd";
+    REQUIRE(xe::filesystem::WriteAllBytes(path, file));
+    fs::permissions(path, fs::perms::none);
+  });
+  console.Save(kSettingIds[0], 982, 1);
+  size_t files = 0;
+  for (const auto& entry : fs::directory_iterator(console.folder())) {
+    files += entry.path().filename().string().starts_with("FFFE07D1.gpd");
+  }
+  REQUIRE(files == 1);
+  fs::permissions(path, fs::perms::owner_all);
+  REQUIRE(xe::filesystem::ReadAllBytes(path) == file);
+  // The next sign-in finds everything.
+  console.profiles()->Logout(0);
+  REQUIRE(xe::filesystem::ReadAllBytes(path) == file);
+  console.profiles()->Login(Console::kXuid, 0);
+  const auto setting = console.tracker()->GetSetting(
+      console.profiles()->GetProfile(uint8_t(0)), kDashboardID, kSettingIds[0]);
+  REQUIRE(setting);
+  REQUIRE(setting->get_extended_data().size() == 982);
 #endif
 }
 

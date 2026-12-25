@@ -8,6 +8,7 @@
  */
 
 #include "xenia/kernel/xam/xdbf/gpd_info.h"
+#include "xenia/base/logging.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/user_settings.h"
 
@@ -30,7 +31,72 @@ GpdInfo::GpdInfo(const uint32_t title_id) : XdbfFile(), title_id_(title_id) {
 }
 
 GpdInfo::GpdInfo(const uint32_t title_id, const std::vector<uint8_t> buffer)
-    : XdbfFile({buffer.data(), buffer.size()}), title_id_(title_id) {}
+    : XdbfFile({buffer.data(), buffer.size()}), title_id_(title_id) {
+  // What is read as a struct has to hold one.
+  damaged_ |= std::erase_if(entries_, [](const Entry& entry) {
+                return !IsSyncEntry(&entry) &&
+                       entry.data.size() <
+                           (IsEntryOfSection(&entry, GpdSection::kAchievement)
+                                ? sizeof(X_XDBF_GPD_ACHIEVEMENT)
+                            : IsEntryOfSection(&entry, GpdSection::kTitle)
+                                ? sizeof(X_XDBF_GPD_TITLE_PLAYED)
+                                : 0);
+              }) != 0;
+  if (!header_.entry_count || (damaged_ && entries_.empty())) {
+    free_entries_.clear();
+    return;
+  }
+  header_.entry_used = static_cast<uint32_t>(entries_.size());
+
+  std::vector<XdbfFileLoc> places;
+  for (const Entry& entry : entries_) {
+    places.push_back({entry.info.offset, entry.info.size});
+  }
+  // Of two in one place, one has the other's data.
+  damaged_ |= !ArePlacesApart(places, 0xFFFFFFFF);
+  // Serialize makes a file that ends at the last free place. Up to 2.4.7 the
+  // count of them went wrong after some 600 saves, with every entry in place.
+  if (!free_entries_.empty()) {
+    places.insert(places.end(), free_entries_.begin(), free_entries_.end() - 1);
+  }
+  if (free_entries_.empty() ||
+      uint64_t(CalculateDataStartOffset()) + free_entries_.back().offset >
+          buffer.size() ||
+      !ArePlacesApart(places, free_entries_.back().offset)) {
+    XELOGW("The free places in {:08X}.gpd can't be right, making them anew",
+           title_id);
+    PlaceEntries();
+  }
+  // Whatever its size says, there's room after the end.
+  XdbfFileLoc& end = free_entries_.back();
+  end.size = 0xFFFFFFFF - end.offset;
+}
+
+bool GpdInfo::ArePlacesApart(std::vector<XdbfFileLoc> places, uint32_t end) {
+  std::erase_if(places, [](const XdbfFileLoc& place) { return !place.size; });
+  std::ranges::sort(places, {}, [](const XdbfFileLoc& place) {
+    return uint32_t(place.offset);
+  });
+  uint64_t used = 0;
+  for (const XdbfFileLoc& place : places) {
+    if (place.offset < used) {
+      return false;
+    }
+    used = uint64_t(place.offset) + place.size;
+  }
+  return used <= end;
+}
+
+void GpdInfo::PlaceEntries() {
+  uint32_t offset = 0;
+  for (Entry& entry : entries_) {
+    entry.info.offset = offset;
+    offset += entry.info.size;
+  }
+  free_entries_.assign(1, {offset, 0xFFFFFFFF - offset});
+  header_.free_used = 1;
+  header_.free_count = std::max<uint32_t>(header_.free_count, 1);
+}
 
 std::span<const uint8_t> GpdInfo::GetImage(uint64_t id) const {
   const Entry* entry = GetEntry(static_cast<uint16_t>(GpdSection::kImage), id);

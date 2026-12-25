@@ -832,6 +832,9 @@ void CollectProfile(const std::filesystem::path& content_root, uint64_t xuid,
     const bool top_level = entry.host_path.parent_path() == profile_folder;
     if (top_level && name == kAccountName) {
       entry.kind = FileKind::kAccount;
+    } else if (EndsWithNoCase(name, ".gpd.tmp") ||
+               EndsWithNoCase(name, ".damaged")) {
+      continue;  // What a save or a repair left.
     } else if (EndsWithNoCase(name, ".gpd")) {
       if (!gpds) {
         continue;

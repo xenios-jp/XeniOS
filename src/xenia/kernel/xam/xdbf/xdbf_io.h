@@ -178,6 +178,8 @@ class XdbfFile {
   XdbfHeader header_ = {};
   std::vector<Entry> entries_ = {};
   std::vector<XdbfFileLoc> free_entries_ = {};
+  // Some of the entries were lost.
+  bool damaged_ = false;
 
   // Gets an entry in the given section.
   // If the entry is not found the returned block will be nullptr.
@@ -187,7 +189,9 @@ class XdbfFile {
 
  private:
   bool LoadHeader(const XdbfHeader* header);
-  void LoadEntries(const XdbfEntry* table_of_content, const uint8_t* data_ptr);
+  // Leaves out those that can't be right.
+  void LoadEntries(const XdbfEntry* table_of_content,
+                   std::span<const uint8_t> data);
   void LoadFreeEntries(const XdbfFileLoc* free_entries);
 };
 

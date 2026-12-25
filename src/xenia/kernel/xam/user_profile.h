@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -219,6 +220,8 @@ class UserProfile {
 
   GpdInfoProfile dashboard_gpd_;
   std::map<uint32_t, GpdInfoTitle> games_gpd_;
+  // Files that are there but couldn't be read, which no save may replace.
+  std::set<uint32_t> read_only_gpds_;
   std::vector<Property> properties_;  // Includes contexts!
   std::mutex prop_mutex;              // 5841089C
 
@@ -233,7 +236,12 @@ class UserProfile {
   void WriteProfileIcon(XTileType tile_type,
                         std::span<const uint8_t> icon_data);
   std::vector<uint8_t> LoadGpd(const uint32_t title_id);
+  // Whether what was loaded from the file can be used. The original of a
+  // damaged one is kept, so that no save replaces it.
+  bool CheckGpd(const uint32_t title_id, const GpdInfo& gpd,
+                std::span<const uint8_t> file);
   bool WriteGpd(const uint32_t title_id);
+  X_STATUS WriteFile(const std::string& name, std::span<const uint8_t> data);
   bool RemoveGpd(const uint32_t title_id);
 };
 

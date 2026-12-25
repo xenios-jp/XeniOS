@@ -9,6 +9,8 @@
 
 #include "xenia/kernel/xam/xdbf/xdbf_io.h"
 
+#include <algorithm>
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -24,16 +26,22 @@ XdbfFile::XdbfFile(const std::span<const uint8_t> buffer) {
     return;
   }
 
-  ptr += sizeof(XdbfHeader);
+  // The counts and places come from the file. Without the start of the data it
+  // is left as empty as a missing one.
+  const uint64_t free_offset =
+      sizeof(XdbfHeader) + uint64_t(header_.entry_count) * sizeof(XdbfEntry);
+  const uint64_t data_offset =
+      free_offset + uint64_t(header_.free_count) * sizeof(XdbfFileLoc);
+  if (data_offset > buffer.size()) {
+    header_ = {};
+    return;
+  }
 
-  const XdbfFileLoc* free_ptr = reinterpret_cast<const XdbfFileLoc*>(
-      ptr + (sizeof(XdbfEntry) * header_.entry_count));
-
-  const uint8_t* data_ptr = reinterpret_cast<const uint8_t*>(free_ptr) +
-                            (sizeof(XdbfFileLoc) * header_.free_count);
-
-  LoadEntries(reinterpret_cast<const XdbfEntry*>(ptr), data_ptr);
-  LoadFreeEntries(free_ptr);
+  LoadEntries(reinterpret_cast<const XdbfEntry*>(ptr + sizeof(XdbfHeader)),
+              buffer.subspan(size_t(data_offset)));
+  if (header_.free_used <= header_.free_count) {
+    LoadFreeEntries(reinterpret_cast<const XdbfFileLoc*>(ptr + free_offset));
+  }
 }
 
 bool XdbfFile::LoadHeader(const XdbfHeader* header) {
@@ -52,14 +60,26 @@ uint32_t XdbfFile::CalculateEntriesSize() const {
 }
 
 void XdbfFile::LoadEntries(const XdbfEntry* table_of_content,
-                           const uint8_t* data_ptr) {
-  if (!table_of_content || !data_ptr) {
-    return;
+                           std::span<const uint8_t> data) {
+  const uint32_t count =
+      std::min<uint32_t>(header_.entry_used, header_.entry_count);
+  damaged_ = count != header_.entry_used;
+  uint64_t total = 0;
+  for (uint32_t i = 0; i < count; i++, table_of_content++) {
+    const uint32_t size = table_of_content->size;
+    if (!size && !table_of_content->section) {
+      continue;  // Blank.
+    }
+    // A wrong size can let entries share data, but not without end.
+    if (size && (uint64_t(table_of_content->offset) + size > data.size() ||
+                 total + size > uint64_t(data.size()) * 2)) {
+      damaged_ = true;
+      continue;
+    }
+    total += size;
+    entries_.push_back({table_of_content, data.data()});
   }
-
-  for (uint32_t i = 0; i < header_.entry_used; i++) {
-    entries_.push_back({table_of_content++, data_ptr});
-  }
+  header_.entry_used = static_cast<uint32_t>(entries_.size());
 }
 
 void XdbfFile::LoadFreeEntries(const XdbfFileLoc* free_entries) {

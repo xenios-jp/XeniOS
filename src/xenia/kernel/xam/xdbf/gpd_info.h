@@ -156,8 +156,11 @@ class GpdInfo : public XdbfFile {
 
   ~GpdInfo() = default;
 
-  // Normally GPD ALWAYS contains one free entry that indicates EOF
+  // Normally GPD ALWAYS contains one free entry that indicates EOF. A file
+  // without anything that can be used is loaded without any.
   bool IsValid() const { return !free_entries_.empty(); }
+  // Not everything the file had could be loaded.
+  bool is_damaged() const { return damaged_; }
   // r/w image, setting, string.
   std::span<const uint8_t> GetImage(uint64_t id) const;
   void AddImage(uint32_t id, std::span<const uint8_t> image_data);
@@ -186,6 +189,10 @@ class GpdInfo : public XdbfFile {
   static constexpr uint32_t base_entry_count = 512;
 
   uint32_t title_id_ = 0;
+
+  static bool ArePlacesApart(std::vector<XdbfFileLoc> places, uint32_t end);
+  // One after the other, with all the room behind them.
+  void PlaceEntries();
 
   void InsertEntry(Entry* entry);
 

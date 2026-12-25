@@ -11,6 +11,7 @@
 
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/png_utils.h"
+#include "xenia/base/threading.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/xdbf/gpd_info.h"
@@ -64,24 +65,57 @@ const GpdInfo* UserProfile::GetGpd(const uint32_t title_id) const {
 }
 
 void UserProfile::LoadProfileGpds() {
+  read_only_gpds_.clear();
   // First load dashboard GPD because it stores all opened games
-  dashboard_gpd_ = LoadGpd(kDashboardID);
-  if (!dashboard_gpd_.IsValid()) {
+  const std::vector<uint8_t> file = LoadGpd(kDashboardID);
+  dashboard_gpd_ = file;
+  if (!CheckGpd(kDashboardID, dashboard_gpd_, file)) {
     dashboard_gpd_ = GpdInfoProfile();
+  } else if (dashboard_gpd_.is_damaged()) {
+    WriteGpd(kDashboardID);
   }
 
   const auto gpds_to_load = dashboard_gpd_.GetTitlesInfo();
 
-  for (const auto& gpd : gpds_to_load) {
-    const auto gpd_data = LoadGpd(gpd->title_id);
-    if (gpd_data.empty()) {
+  for (const auto& title : gpds_to_load) {
+    const uint32_t title_id = title->title_id;
+    const std::vector<uint8_t> file = LoadGpd(title_id);
+    GpdInfoTitle gpd(title_id, file);
+    if (!CheckGpd(title_id, gpd, file)) {
       continue;
     }
-
+    const bool damaged = gpd.is_damaged();
     // Use insert_or_assign to replace existing GPDs when reloading
-    games_gpd_.insert_or_assign(gpd->title_id,
-                                GpdInfoTitle(gpd->title_id, gpd_data));
+    games_gpd_.insert_or_assign(title_id, std::move(gpd));
+    if (damaged) {
+      WriteGpd(title_id);
+    }
   }
+}
+
+bool UserProfile::CheckGpd(const uint32_t title_id, const GpdInfo& gpd,
+                           std::span<const uint8_t> file) {
+  if (gpd.IsValid() && !gpd.is_damaged()) {
+    return true;
+  }
+  vfs::Entry* entry = kernel_state()->file_system()->ResolvePath(
+      fmt::format("User_{:016X}:\\{:08X}.gpd", xuid_, title_id));
+  if (!entry || read_only_gpds_.contains(title_id)) {
+    return false;
+  }
+  const std::string name = fmt::format("{:08X}.{:X}.damaged", title_id,
+                                       Clock::QueryHostSystemTime());
+  const X_STATUS result = gpd.IsValid()
+                              ? WriteFile(name, file)
+                              : entry->Rename(entry->parent(), name, false);
+  XELOGE(
+      "{:08X}.gpd of profile {:016X} is damaged, {} of it can be used, kept "
+      "as {}: {:08X}",
+      title_id, xuid_, gpd.IsValid() ? "a part" : "nothing", name, result);
+  if (result != X_STATUS_SUCCESS) {
+    read_only_gpds_.insert(title_id);
+  }
+  return gpd.IsValid();
 }
 
 void UserProfile::LoadProfileIcon(XTileType tile_type) {
@@ -188,71 +222,86 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
     return {};
   }
 
-  vfs::File* file;
-  auto result = entry->Open(vfs::FileAccess::kFileReadData, &file);
-  if (result != X_STATUS_SUCCESS) {
-    XELOGW("User {} (XUID: {:016X}) cannot open profile GPD!", name(), xuid());
-    return {};
+  X_STATUS result = X_STATUS_SUCCESS;
+  // What keeps it from being read may only last a moment.
+  for (int tries = 0; tries < 3; ++tries) {
+    if (tries) {
+      xe::threading::Sleep(std::chrono::milliseconds(100));
+    }
+    vfs::File* file;
+    result = entry->Open(vfs::FileAccess::kFileReadData, &file);
+    if (result != X_STATUS_SUCCESS) {
+      continue;
+    }
+    entry->update();  // Its size may be from sign-in.
+    std::vector<uint8_t> data(entry->size());
+    size_t read_size = 0;
+    result = file->ReadSync(data, 0, &read_size);
+    file->Destroy();
+    entry->update();  // Another program may be writing it.
+    if (result == X_STATUS_SUCCESS &&
+        (read_size != data.size() || entry->size() != data.size())) {
+      result = X_STATUS_END_OF_FILE;
+    }
+    if (result == X_STATUS_SUCCESS) {
+      return data;
+    }
   }
 
-  std::vector<uint8_t> data(entry->size());
-
-  size_t read_size = 0;
-  result = file->ReadSync(std::span<uint8_t>(data.data(), entry->size()), 0,
-                          &read_size);
-  if (result != X_STATUS_SUCCESS || read_size != entry->size()) {
-    XELOGW(
-        "User {} (XUID: {:016X}) cannot read profile GPD! Status: {:08X} read: "
-        "{}/{} bytes",
-        name(), xuid(), result, read_size, entry->size());
-    return {};
-  }
-
-  file->Destroy();
-  return data;
+  XELOGE(
+      "User {} (XUID: {:016X}) cannot read {:08X}.gpd: {:08X}. It's left as it "
+      "is, nothing is saved to it!",
+      name(), xuid(), title_id, result);
+  read_only_gpds_.insert(title_id);
+  return {};
 }
 
 bool UserProfile::WriteGpd(const uint32_t title_id) {
   const GpdInfo* gpd = GetGpd(title_id);
-  if (!gpd) {
+  if (!gpd || read_only_gpds_.contains(title_id)) {
     return false;
   }
 
-  std::vector<uint8_t> data = gpd->Serialize();
-
-  vfs::File* file = nullptr;
-  vfs::FileAction action;
-
-  // Written beside the old file, which stays until the new one is whole.
   const std::string name = fmt::format("{:08X}.gpd", title_id);
-  X_STATUS result = kernel_state()->file_system()->OpenFile(
-      nullptr, fmt::format("User_{:016X}:\\{}.tmp", xuid_, name),
-      vfs::FileDisposition::kOverwriteIf, vfs::FileAccess::kGenericWrite, false,
-      true, &file, &action);
-
-  if (result == X_STATUS_SUCCESS) {
-    size_t written_bytes = 0;
-    result = file->WriteSync(data, 0, &written_bytes);
-    if (result == X_STATUS_SUCCESS) {
-      // The drive can refuse what it seemed to take.
-      result = file->Flush();
-    }
-    vfs::Entry* entry = file->entry();
-    file->Destroy();
-    if (result == X_STATUS_SUCCESS) {
-      result = written_bytes == data.size()
-                   ? entry->Rename(entry->parent(), name, true)
-                   : X_STATUS_DISK_FULL;
-    }
-    if (result != X_STATUS_SUCCESS) {
-      entry->Delete();
-    }
-  }
+  const X_STATUS result = WriteFile(name, gpd->Serialize());
   if (result != X_STATUS_SUCCESS) {
     XELOGE("Cannot save {} of profile {:016X}: {:08X}", name, xuid_, result);
     return false;
   }
   return true;
+}
+
+X_STATUS UserProfile::WriteFile(const std::string& name,
+                                std::span<const uint8_t> data) {
+  vfs::File* file = nullptr;
+  vfs::FileAction action;
+
+  // Written beside the old file, which stays until the new one is whole.
+  X_STATUS result = kernel_state()->file_system()->OpenFile(
+      nullptr, fmt::format("User_{:016X}:\\{}.tmp", xuid_, name),
+      vfs::FileDisposition::kOverwriteIf, vfs::FileAccess::kGenericWrite, false,
+      true, &file, &action);
+  if (result != X_STATUS_SUCCESS) {
+    return result;
+  }
+
+  size_t written_bytes = 0;
+  result = file->WriteSync(data, 0, &written_bytes);
+  if (result == X_STATUS_SUCCESS) {
+    // The drive can refuse what it seemed to take.
+    result = file->Flush();
+  }
+  vfs::Entry* entry = file->entry();
+  file->Destroy();
+  if (result == X_STATUS_SUCCESS) {
+    result = written_bytes == data.size()
+                 ? entry->Rename(entry->parent(), name, true)
+                 : X_STATUS_DISK_FULL;
+  }
+  if (result != X_STATUS_SUCCESS) {
+    entry->Delete();
+  }
+  return result;
 }
 
 bool UserProfile::RemoveGpd(const uint32_t title_id) {
