@@ -26,7 +26,7 @@ namespace ppc {
 // vexptefp: 2^(i/2048), in 2048ths, for the top 11 fraction bits.
 // fres: the result mantissa's top 12 bits, for the top 7 mantissa bits.
 
-static const uint32_t kReciprocalBase[32] = {
+const uint32_t kReciprocalBase[32] = {
     0xFFF800, 0xF83800, 0xF0EA00, 0xEA0800, 0xE38800, 0xDD6200, 0xD79000,
     0xD20800, 0xCCC800, 0xC7CA00, 0xC30800, 0xBE8000, 0xBA2C00, 0xB60800,
     0xB21400, 0xAE4A00, 0xAAA800, 0xA72C00, 0xA3D600, 0xA09E00, 0x9D8800,
@@ -34,13 +34,13 @@ static const uint32_t kReciprocalBase[32] = {
     0x888400, 0x865000, 0x841C00, 0x820C00,
 };
 
-static const uint16_t kReciprocalSlope[32] = {
+const uint16_t kReciprocalSlope[32] = {
     993, 935, 881, 832, 787, 746, 708, 672, 639, 609, 581,
     554, 530, 507, 485, 465, 446, 428, 411, 395, 380, 366,
     347, 347, 323, 323, 301, 301, 282, 282, 264, 262,
 };
 
-static const uint16_t kLog2Table[2048] = {
+const uint16_t kLog2Table[2048] = {
     0,    1,    3,    4,    6,    7,    9,    10,   12,   13,   15,   16,
     18,   19,   21,   22,   24,   25,   27,   28,   30,   31,   33,   34,
     36,   37,   39,   40,   42,   43,   45,   46,   48,   49,   51,   52,
@@ -214,7 +214,7 @@ static const uint16_t kLog2Table[2048] = {
     2041, 2042, 2043, 2044, 2044, 2045, 2046, 2047,
 };
 
-static const uint16_t kPow2Table[2048] = {
+const uint16_t kPow2Table[2048] = {
     2048, 2049, 2050, 2051, 2051, 2052, 2053, 2054, 2054, 2055, 2056, 2057,
     2057, 2058, 2059, 2060, 2060, 2061, 2062, 2063, 2063, 2064, 2065, 2066,
     2066, 2067, 2068, 2069, 2069, 2070, 2071, 2072, 2072, 2073, 2074, 2075,

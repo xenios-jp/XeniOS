@@ -29,6 +29,12 @@ uint32_t EstimatePow2(uint32_t value);
 // fres: a single-precision result for a double input
 double EstimateReciprocalSingle(double value);
 
+// Their tables, for code that computes four at a time.
+extern const uint32_t kReciprocalBase[32];
+extern const uint16_t kReciprocalSlope[32];
+extern const uint16_t kLog2Table[2048];
+extern const uint16_t kPow2Table[2048];
+
 }  // namespace ppc
 }  // namespace cpu
 }  // namespace xe

@@ -42,6 +42,8 @@ DECLARE_bool(ignore_trap_instructions);
 DECLARE_bool(release_core_in_spin_waits);
 DEFINE_bool(interp_fast, true, "Chain predecoded PowerPC interpreter handlers.",
             "CPU");
+DEFINE_bool(interp_pieces, true,
+            "Run the interpreter from streams of compiled pieces.", "CPU");
 DEFINE_bool(interp_blocks, true,
             "Use runtime-decoded PowerPC instruction blocks.", "CPU");
 DEFINE_bool(interp_sequences, true,
@@ -188,7 +190,20 @@ void delay_hint(Context* c, uint32_t pc) {
 
 bool InterpreterBackend::Initialize(Processor* processor) {
   XELOGI("PowerPC interpreter active (no JIT)");
+  if (cvars::interp_pieces) {
+    streams_ = InterpreterStreams::Create();
+  }
   return Backend::Initialize(processor);
+}
+void InterpreterBackend::CommitExecutableRange(uint32_t begin, uint32_t end) {
+  if (streams_) {
+    streams_->Invalidate(begin, end);
+  }
+}
+void InterpreterBackend::InvalidateDynamicCalls(uint32_t begin, uint32_t last) {
+  if (streams_) {
+    streams_->Invalidate(begin, last == UINT32_MAX ? last : last + 1);
+  }
 }
 std::unique_ptr<Assembler> InterpreterBackend::CreateAssembler() {
   return nullptr;
@@ -280,7 +295,7 @@ bool InterpreterBackend::ReservedStore64(Context* c, uint32_t addr,
   return ConditionalStore(c, addr, x);
 }
 
-bool InterpreterBackend::Execute(Context* c, uint32_t pc, uint32_t ra) {
+bool InterpreterBackend::ExecuteAny(Context* c, uint32_t pc, uint32_t ra) {
   auto* r = c->r;
   auto* f = c->f;
   uint32_t w = 0;
@@ -323,8 +338,18 @@ bool InterpreterBackend::Execute(Context* c, uint32_t pc, uint32_t ra) {
       return fail("invalid PC");
     }
     safepoint();
+    bool translated = false;
+    if (streams_ && (pc >> 29) == 4) {
+      pc = streams_->Run(c, pc, ra);
+      if (!(pc & 1)) {
+        continue;
+      }
+      // Run the instruction it stopped at here.
+      pc &= ~1u;
+      translated = true;
+    }
 #if defined(__clang__) && __has_attribute(musttail)
-    if (cache && pc < 0xe0000000) {
+    if (cache && !translated && pc < 0xe0000000) {
       uint32_t first = instruction(c, pc);
       pc =
           dispatch(cache, pc, first)(c, cache, pc, first, ra, cache->mapping());
@@ -1076,6 +1101,69 @@ bool InterpreterBackend::Execute(Context* c, uint32_t pc, uint32_t ra) {
     }
     pc += 4;
   }
+}
+
+bool InterpretPlain(Context* c, uint32_t pc, uint32_t w) {
+  auto* r = c->r;
+  const Op op = ppc::LookupOpcode(w);
+  const unsigned d = (w >> 21) & 31, a = (w >> 16) & 31, b = (w >> 11) & 31;
+  const uint64_t base = a ? r[a] : 0;
+  const uint32_t ea = uint32_t(base + int16_t(w));
+  const uint32_t ex = uint32_t(base + r[b]);
+  switch (op) {
+    // The accesses that InterpreterStreams takes for a device's.
+    case Op::lwz:
+      r[d] = load<uint32_t>(c, ea);
+      return true;
+    case Op::lwzx:
+      r[d] = load<uint32_t>(c, ex);
+      return true;
+    case Op::lwbrx:
+      r[d] = xe::byte_swap(load<uint32_t>(c, ex));
+      return true;
+    case Op::stw:
+      store(c, ea, uint32_t(r[d]));
+      return true;
+    case Op::stwx:
+      store(c, ex, uint32_t(r[d]));
+      return true;
+    case Op::stwbrx:
+      store(c, ex, xe::byte_swap(uint32_t(r[d])));
+      return true;
+    default:
+      return execute_math(c, op, w, ex);
+  }
+}
+
+void RunDelays(Context* c, uint32_t pc, uint32_t last) {
+  delay_hint(c, pc);
+  state_for(c).last_delay_pc = last;
+}
+
+bool CallImport(Context* c, uint32_t pc) {
+#if defined(__clang__) && __has_attribute(musttail)
+  const auto* cache = state_for(c).cache.get();
+  const auto handler = cache ? cache->imports.Lookup(pc) : nullptr;
+  if (!handler) {
+    return false;
+  }
+  c->last_safepoint_pc = pc;
+  handler(c, c->kernel_state);
+  return true;
+#else
+  return false;
+#endif
+}
+
+uint64_t LoadReserved(Context* c, uint32_t address, bool wide) {
+  Backend* backend = c->processor->backend();
+  return wide ? backend->ReservedLoad64(c, address)
+              : backend->ReservedLoad32(c, address);
+}
+bool StoreConditional(Context* c, uint32_t address, uint64_t value, bool wide) {
+  Backend* backend = c->processor->backend();
+  return wide ? backend->ReservedStore64(c, address, value)
+              : backend->ReservedStore32(c, address, uint32_t(value));
 }
 }  // namespace xe::cpu::backend
 #endif

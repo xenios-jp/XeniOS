@@ -17,6 +17,8 @@
 #if XE_ARCH_ARM64
 #include "xenia/cpu/backend/interpreter_backend.h"
 #include "xenia/cpu/raw_module.h"
+
+DECLARE_bool(interp_pieces);
 #endif
 #include "xenia/cpu/backend/interpreter_imports.h"
 
@@ -78,7 +80,14 @@ TEST_CASE("Interpreter blocks check live code and precise exits",
   auto processor = std::make_unique<Processor>(memory.get(), nullptr);
   auto engine = std::make_unique<backend::InterpreterBackend>();
   auto* interp = engine.get();
-  REQUIRE(processor->Setup(std::move(engine)));
+  // The blocks read the code each time they run and stop at any return address.
+  // The pieces, like the JIT, are told about changed code and return where a
+  // branch goes: see interpreter_pieces_test.cc.
+  const bool pieces = cvars::interp_pieces;
+  cvars::interp_pieces = false;
+  const bool ready = processor->Setup(std::move(engine));
+  cvars::interp_pieces = pieces;
+  REQUIRE(ready);
   ThreadState thread(processor.get(), 0x100);
   auto* ctx = thread.context();
   constexpr uint32_t pc = 0x82000000;
