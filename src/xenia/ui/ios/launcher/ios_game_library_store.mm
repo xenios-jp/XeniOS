@@ -1717,7 +1717,8 @@ NSString* const kScanCacheListedAllAtKey = @"listed_all_at";
 // 5: games' own names, from their executables.
 // 6: Xbox Originals packages and title update paths in linked folders.
 // 7: XNA indie games stored as launcher content.
-constexpr int kScanCacheVersion = 7;
+// 8: packages with names of 42 digits.
+constexpr int kScanCacheVersion = 8;
 // The oldest saved list still shown at launch: every version's games read
 // (GameFromCacheDictionary takes what is there), so a new build never starts
 // with an empty library; the scan then puts it right.
@@ -1979,9 +1980,9 @@ ScanFileMemo LoadScanFileMemo() {
       if (![path isKindOfClass:[NSString class]] || ![entry isKindOfClass:[NSDictionary class]]) {
         continue;
       }
-      // Old scans cached Xbox Originals and indie games as non-games. Keep successful
+      // Scans before version 7 cached Xbox Originals and indie games as non-games. Keep successful
       // reads, but probe earlier negative results once with the new scanner.
-      if (version < kScanCacheVersion && !entry[@"g"]) {
+      if (version < 7 && !entry[@"g"]) {
         continue;
       }
       auto& known = files.known()[std::filesystem::path(std::string([path UTF8String]))];

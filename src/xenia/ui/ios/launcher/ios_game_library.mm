@@ -112,7 +112,8 @@ bool IsLikelyLaunchableXContentPath(const std::filesystem::path& path) {
 
 bool LooksLikeHexContentFilename(const std::filesystem::path& path) {
   const std::string filename = path.filename().string();
-  return LooksLikeHexIdentifier(filename, 8, 40);
+  // Copies from a console have two digits after the 40 of the content ID.
+  return LooksLikeHexIdentifier(filename, 8, 40) || LooksLikeHexIdentifier(filename, 42, 42);
 }
 
 bool IsLikelyGodContainerFile(const std::filesystem::path& path) {
