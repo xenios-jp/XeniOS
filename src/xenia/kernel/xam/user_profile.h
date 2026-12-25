@@ -236,6 +236,8 @@ class UserProfile {
   void WriteProfileIcon(XTileType tile_type,
                         std::span<const uint8_t> icon_data);
   std::vector<uint8_t> LoadGpd(const uint32_t title_id);
+  // Whether there is a file for the title that can be used.
+  bool LoadTitleGpd(const uint32_t title_id);
   // Whether what was loaded from the file can be used. The original of a
   // damaged one is kept, so that no save replaces it.
   bool CheckGpd(const uint32_t title_id, const GpdInfo& gpd,

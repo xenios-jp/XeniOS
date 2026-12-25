@@ -501,6 +501,72 @@ TEST_CASE("A profile file that can't be read is left alone", "[gpd]") {
 #endif
 }
 
+TEST_CASE("A title's file is used when the list doesn't name it", "[gpd]") {
+  auto spa_bytes = MakeSpa();
+  SpaInfo spa(spa_bytes);
+  spa.Load();
+  auto title = MakeTitle();
+  for (const auto* entry : spa.GetAchievements()) {
+    const AchievementDetails details(entry, &spa, XLanguage::kEnglish);
+    title.AddAchievement(&details);
+  }
+  auto* achievement = title.GetAchievementEntry(1);
+  REQUIRE(achievement);
+  achievement->flags =
+      achievement->flags | static_cast<uint32_t>(AchievementFlags::kAchieved);
+  // Another title that is still listed, with or without the totals.
+  const int32_t totals = GENERATE(0, 5, 50);
+  CAPTURE(totals);
+  GpdInfoProfile listing;
+  listing.AddNewTitle(0x4D530001, u"Another title", 3, 40);
+  listing.GetTitleInfo(0x4D530001)->gamerscore_earned = 5;
+  listing.GetTitleInfo(0x4D530001)->achievements_unlocked = 5;
+  if (totals) {
+    for (const auto id :
+         {UserSettingId::XPROFILE_GAMERCARD_CRED,
+          UserSettingId::XPROFILE_GAMERCARD_ACHIEVEMENTS_EARNED}) {
+      const UserSetting setting(id, totals);
+      listing.UpsertSetting(&setting);
+    }
+  }
+  Console console([&](const fs::path& folder) {
+    REQUIRE(xe::filesystem::WriteAllBytes(folder / "FFFE07D1.gpd",
+                                          listing.Serialize()));
+    REQUIRE(xe::filesystem::WriteAllBytes(folder / "584111F7.gpd",
+                                          title.Serialize()));
+  });
+  console.tracker()->UpdateSpaInfo(&spa);
+
+  GpdInfoTitle saved(kTitleId, xe::filesystem::ReadAllBytes(console.folder() /
+                                                            "584111F7.gpd"));
+  REQUIRE(saved.IsValid());
+  REQUIRE(Holds(saved, kSettingIds[0], 982, uint8_t(kSettingIds[0])));
+  REQUIRE(saved.GetUnlockedAchievementCount() == 1);
+  const auto info =
+      console.tracker()->GetUserTitleInfo(Console::kXuid, kTitleId);
+  REQUIRE(info);
+  CHECK(info->achievements_count == 2);
+  CHECK(info->unlocked_achievements_count == 1);
+  CHECK(info->gamerscore_amount == 30);
+  CHECK(info->title_earned_gamerscore == 10);
+
+  // The profile's totals have it too, and lose it with the title.
+  const auto total = [&](UserSettingId id) {
+    const auto setting = console.tracker()->GetSetting(
+        console.profiles()->GetProfile(uint8_t(0)), kDashboardID, uint32_t(id));
+    return setting ? std::get<int32_t>(setting->get_host_data()) : -1;
+  };
+  CHECK(total(UserSettingId::XPROFILE_GAMERCARD_CRED) == std::max(totals, 15));
+  CHECK(total(UserSettingId::XPROFILE_GAMERCARD_ACHIEVEMENTS_EARNED) ==
+        std::max(totals, 6));
+  console.tracker()->UpdateSpaInfo(nullptr);
+  console.tracker()->RemoveTitleFromPlayedList(Console::kXuid, kTitleId);
+  CHECK(total(UserSettingId::XPROFILE_GAMERCARD_CRED) ==
+        std::max(totals, 15) - 10);
+  CHECK(total(UserSettingId::XPROFILE_GAMERCARD_ACHIEVEMENTS_EARNED) ==
+        std::max(totals, 6) - 1);
+}
+
 // 584111F7 fills one request for each signed-in player in turn, with a buffer
 // for each, and doesn't wait in between. Other titles have their lists on the
 // stack.

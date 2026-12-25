@@ -116,6 +116,9 @@ class UserTracker {
 
   void UpdateSettingValue(uint64_t xuid, uint32_t title_id,
                           UserSettingId setting_id, int32_t difference);
+  // Makes the profile's gamerscore and achievements at least those of the
+  // listed titles together.
+  void RaiseTotals(UserProfile* user);
   std::optional<UserSetting> GetGpdSetting(UserProfile* user, uint32_t title_id,
                                            uint32_t setting_id) const;
 

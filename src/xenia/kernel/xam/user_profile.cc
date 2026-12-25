@@ -77,20 +77,24 @@ void UserProfile::LoadProfileGpds() {
 
   const auto gpds_to_load = dashboard_gpd_.GetTitlesInfo();
 
-  for (const auto& title : gpds_to_load) {
-    const uint32_t title_id = title->title_id;
-    const std::vector<uint8_t> file = LoadGpd(title_id);
-    GpdInfoTitle gpd(title_id, file);
-    if (!CheckGpd(title_id, gpd, file)) {
-      continue;
-    }
-    const bool damaged = gpd.is_damaged();
-    // Use insert_or_assign to replace existing GPDs when reloading
-    games_gpd_.insert_or_assign(title_id, std::move(gpd));
-    if (damaged) {
-      WriteGpd(title_id);
-    }
+  for (const auto& gpd : gpds_to_load) {
+    LoadTitleGpd(gpd->title_id);
   }
+}
+
+bool UserProfile::LoadTitleGpd(const uint32_t title_id) {
+  const std::vector<uint8_t> file = LoadGpd(title_id);
+  GpdInfoTitle gpd(title_id, file);
+  if (!CheckGpd(title_id, gpd, file)) {
+    return false;
+  }
+  const bool damaged = gpd.is_damaged();
+  // Use insert_or_assign to replace existing GPDs when reloading
+  games_gpd_.insert_or_assign(title_id, std::move(gpd));
+  if (damaged) {
+    WriteGpd(title_id);
+  }
+  return true;
 }
 
 bool UserProfile::CheckGpd(const uint32_t title_id, const GpdInfo& gpd,

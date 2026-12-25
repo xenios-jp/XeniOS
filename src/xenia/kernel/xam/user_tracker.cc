@@ -162,25 +162,48 @@ void UserTracker::AddTitleToPlayedList(uint64_t xuid) {
   }
 
   const uint32_t title_id = spa_data_->title_id();
-  if (!user->games_gpd_.contains(title_id)) {
+  // The file can be there without the dashboard's list naming the title.
+  if (!user->games_gpd_.contains(title_id) && !user->LoadTitleGpd(title_id)) {
     user->games_gpd_.emplace(title_id, GpdInfoTitle(title_id));
     UpdateTitleGpdFile();
   }
 
   const uint64_t current_time = Clock::QueryGuestSystemTime();
 
-  auto title_info = user->dashboard_gpd_.GetTitleInfo(title_id);
-  if (!title_info) {
+  if (!user->dashboard_gpd_.GetTitleInfo(title_id)) {
     user->dashboard_gpd_.AddNewTitle(spa_data_);
     UpdateSettingValue(xuid, kDashboardID,
                        UserSettingId::XPROFILE_GAMERCARD_TITLES_PLAYED, 1);
-    title_info = user->dashboard_gpd_.GetTitleInfo(title_id);
+    RefreshTitleSummary(xuid, title_id);
   }
+  RaiseTotals(user);
   // Normally we only need to update last booted time. Everything else is filled
   // during creation time OR SPA UPDATE TIME!
-  title_info->last_played = current_time;
+  user->dashboard_gpd_.GetTitleInfo(title_id)->last_played = current_time;
 
   UpdateProfileGpd();
+}
+
+// A damaged dashboard file can have lost them, and a title that is listed again
+// brings its own back.
+void UserTracker::RaiseTotals(UserProfile* user) {
+  int32_t gamerscore = 0;
+  int32_t achievements = 0;
+  for (const auto* title : user->dashboard_gpd_.GetTitlesInfo()) {
+    gamerscore += title->gamerscore_earned;
+    achievements += title->achievements_unlocked;
+  }
+  for (const auto& [id, least] :
+       {std::pair(UserSettingId::XPROFILE_GAMERCARD_CRED, gamerscore),
+        std::pair(UserSettingId::XPROFILE_GAMERCARD_ACHIEVEMENTS_EARNED,
+                  achievements)}) {
+    const auto* setting =
+        user->dashboard_gpd_.GetSetting(static_cast<uint32_t>(id));
+    const int32_t value = setting ? int32_t(setting->base_data.s32) : 0;
+    if (value < least) {
+      UpdateSettingValue(user->xuid(), kDashboardID, id, least - value);
+    }
+  }
 }
 
 void UserTracker::RemoveTitleFromPlayedList(uint64_t xuid, uint32_t title_id) {
@@ -194,6 +217,7 @@ void UserTracker::RemoveTitleFromPlayedList(uint64_t xuid, uint32_t title_id) {
     return;
   }
 
+  RaiseTotals(user);
   // Get the number of achievements and gamer score we got from this title.
   int32_t gamerscore_earned =
       static_cast<int32_t>(title_data->gamerscore_earned);
