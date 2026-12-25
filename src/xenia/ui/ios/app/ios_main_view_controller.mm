@@ -7924,7 +7924,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 }
 
 - (void)documentImportCoordinatorPresentAlertWithTitle:(NSString*)title message:(NSString*)message {
-  XEPresentOKAlert(self, title, message);
+  XEPresentOKAlert([self topPresentedControllerForModalPresentation] ?: self, title, message);
 }
 
 - (void)documentImportCoordinatorImportTouchLayoutAtURL:(NSURL*)url {
