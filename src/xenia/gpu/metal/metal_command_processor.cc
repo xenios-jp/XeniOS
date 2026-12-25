@@ -5541,6 +5541,11 @@ MTL::RenderCommandEncoder* MetalCommandProcessor::GetRenderEncoderForDepthClear(
       !stencil_attachment || stencil_attachment->texture() != stencil_texture) {
     return nullptr;
   }
+  // The descriptor names the target again as soon as the pass has begun
+  // (RestoreDepthStencil), also if the pass itself has stand-ins for it.
+  if (EndsRenderPassForDepth()) {
+    return nullptr;
+  }
   *pass_descriptor_out = current_render_pass_descriptor_;
   DrainEncodeQueue();
   return current_render_encoder_;
@@ -5557,6 +5562,8 @@ bool MetalCommandProcessor::IsDrawCountedByQuery() const {
 }
 
 void MetalCommandProcessor::NoteDepthClearInRenderEncoder() {
+  // Else the next such pass begins with stand-ins and has to end at its clear.
+  render_pass_needs_depth_ = true;
   using RTC = MetalRenderTargetCache;
   InvalidateRenderEncoderStateAfterDrawPassTransfers(
       RTC::kDrawPassTransferEncoderMutationPipeline |
