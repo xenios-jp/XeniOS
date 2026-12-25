@@ -962,7 +962,7 @@ class Shader {
   // The float constants (as ConstantRegisterMap::float_bitmap) that
   // instructions with an effect read: not those only a vector operation
   // writing no component and changing no state reads (D3D ends shaders with
-  // `max r0._, c0, c0`). Scalar operations always count, they write ps.
+  // one). Scalar operations always count, they write ps.
   const uint64_t* float_constants_with_effect() const {
     return float_constants_with_effect_;
   }

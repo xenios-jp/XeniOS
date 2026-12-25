@@ -30,12 +30,14 @@
 // run unmerged. Not handled: side-by-side tiles, visibility queries, and a
 // carry that is exact only while consecutive frames are equal.
 DEFINE_bool(strip_merge, true,
-            "Render the strips of predicated tiling (Halo 3) as one "
-            "full-height pass sequence when every strip is verified to draw "
-            "the same thing (Metal only, see xenia/gpu/strip_merge.h).",
+            "Draw a frame that the game renders in horizontal strips "
+            "(predicated tiling) in one go, once every strip was seen to draw "
+            "the same. This is faster. Turn it off if strips of the picture "
+            "are wrong or flicker. Metal only.",
             "GPU");
 DEFINE_bool(strip_merge_log, false,
-            "Log every predicated tiling session strip merge sees.", "GPU");
+            "Log what strip_merge makes of each frame rendered in strips.",
+            "GPU.Debug");
 
 namespace xe {
 namespace gpu {
@@ -1449,12 +1451,9 @@ bool StripMerge::CheckMasks() {
 bool StripMerge::MatchClippedQuad(const Strip::OwnDrawVertices& first,
                                   const Strip::OwnDrawVertices& last,
                                   const Layout& layout) const {
-  // D3D's predicated tiling clear quad vertex shader (545407F2, 4D5307E6):
-  //   vfetch_full r1.xyz1, r0.x, vf, FMT_32_32_32_FLOAT, Stride=7
-  //   vfetch_mini r0, Offset=3, FMT_32_32_32_32_FLOAT
-  //   max o0, r0, r0; max oPos, r1, r1; max r0._, c0, c0
-  // So a vertex is 7 dwords: x, y, z, then the interpolated color. Later D3D
-  // versions (5553083B, 555308AE) have a nop in place of the last max.
+  // The vertex shaders of the quad D3D clears a tile with, in its earlier and
+  // its later versions. A vertex is 7 dwords: x, y, z, then the 4 components of
+  // the color.
   constexpr uint64_t kD3DTilingClearVertexShaders[] = {0x0A6D1DD7767FDF27,
                                                        0x1E6883FCCDE1F688};
   constexpr uint32_t kStride = 7, kRow = 1;
@@ -2327,8 +2326,8 @@ uint64_t StripMerge::HashDrawState(const DrawInfo* draw) {
     // The constants the draw's shaders don't read don't matter to it:
     // 545407F2's tiles start with constants and fetch constants the previous
     // tile's draws left, which the tile's first draw (D3D's clear quad, whose
-    // vertex shader reads c0 only in a `max r0._, c0, c0` writing nothing)
-    // doesn't read.
+    // vertex shader names c0 only in an operation without a result) doesn't
+    // read.
     // A vertex shader indexing the constants may read any of them, but only
     // those set for the draw mean anything: the ones it doesn't read directly
     // that the strip hasn't set since the session began hold what the previous
