@@ -80,7 +80,8 @@ class TraceWriter;
 //   leaves into the carry's bands. Only the tiling session of the frame that
 //   left the carry merges while it's there: another one's later strips would
 //   start from the other session's bands (425307D5 alternates two sessions
-//   over the same tiles, in other formats), so it runs unmerged.
+//   over the same tiles, in other formats), so it runs unmerged, and
+//   unrecorded.
 // - A check failing in the merged first strip recovers: its band 0 becomes the
 //   EDRAM, and the later strips run normally. A failure in a later strip of a
 //   merged session (only possible if the game changed what it draws between
@@ -555,6 +556,13 @@ class StripMerge {
   // A dormant session: no learning, its slot's dormant run counts down.
   void EndDormantSession();
   void EndSession();
+  // Whether another tiling pass of the recent frames may merge, and saves more
+  // draws than the current session's (any, if that one sits out).
+  bool HasLargerCandidate() const;
+  // The current session's merge didn't hold, was refused or found no carry.
+  void NoteFailedMerge();
+  // Notes in the session's slot how much merging it saves.
+  void NoteSessionSize();
   // Saves what the merged resolve overwrites past the first strip's rows, if
   // the strip has read it. False if it can't.
   bool SaveLaterStripRows(TraceWriter& trace_writer, uint32_t resolve_bottom);
@@ -655,9 +663,13 @@ class StripMerge {
   bool session_open_ = false;
   // The open session is recorded: the PM4 hooks see its packets. A learning
   // session stops being recorded once it failed (at its next draw), a dormant
-  // one isn't (SessionSlot::dormant_sessions).
+  // one isn't (SessionSlot::dormant_sessions, or another session of the frame
+  // has the carry).
   bool recording_ = false;
   bool dormant_ = false;
+  // The open session is a dormant one whose slot is also that of the session
+  // with the carry (kSessionSlots), and says nothing about it.
+  bool leaves_slot_ = false;
   Mode mode_ = Mode::kLearn;
   // The session merges from the first strip's first draw, if it has one: a
   // session that draws nothing (555308AE opens one before each drawing one)
@@ -740,8 +752,19 @@ class StripMerge {
     // has (doubling, up to kDormantMaxSessions; 0 for the first).
     uint32_t dormant_sessions = 0;
     uint32_t dormant_length = 0;
+    // What merging the pass saves: the later strips' draws in its last
+    // session, and the swap count then.
+    uint32_t later_draws = 0;
+    uint32_t last_swap = 0;
+    // Its failed merges in a row. From kFailedMerges on it sits out while
+    // another pass can merge, for as many times as that one learns again
+    // (kRelearnInterval), doubling, before it gets another try.
+    uint32_t failed_merges = 0;
+    uint32_t sits_out = 0;
   };
   static constexpr uint32_t kSessionSlots = 4;
+  static constexpr uint32_t kFailedMerges = 2;
+  static constexpr uint32_t kMaxSitsOutShift = 4;
   SessionSlot slots_[kSessionSlots];
   uint32_t slot_ = 0;
   // Tiling sessions since the last swap (up to the last slot).
@@ -758,6 +781,7 @@ class StripMerge {
   // has merged for kLayoutUnusedSwaps.
   Layout layout_;
   uint32_t unused_swaps_ = 0;
+  uint32_t swaps_ = 0;
   // Failures of merged sessions in a later and in the first strip, for the
   // length of the next pause.
   uint32_t later_strip_failures_ = 0;

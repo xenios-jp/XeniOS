@@ -267,12 +267,21 @@ void StripMerge::BeginSession(uint64_t bin_select) {
   }
   session_order_ = frame_session_order_++;
   SessionSlot& slot = slots_[slot_];
-  if (slot.dormant_sessions ||
+  // Another session of the frame has the carry (425307D5): this one can't
+  // merge, whatever it learns, until that one lets go of it.
+  const bool blocked = carry_session_order_ != kNoCarry &&
+                       carry_session_order_ != session_order_ &&
+                       unused_swaps_ < kLayoutUnusedSwaps;
+  // Past the last slot, that may be the one the two share: it's the other's.
+  leaves_slot_ =
+      blocked && slot_ == std::min(carry_session_order_, kSessionSlots - 1);
+  if (slot.dormant_sessions || blocked ||
       cooldown_sessions_ >= kCooldownRecordedSessions) {
-    // Its last learning sessions all failed, or merging is paused for longer
-    // than it takes to learn: only where it ends is tracked (and whether it
-    // draws), no packet is recorded.
-    if (cooldown_sessions_ >= kCooldownRecordedSessions) {
+    // Its last learning sessions all failed, it is blocked, or merging is
+    // paused for longer than it takes to learn: only where it ends is tracked
+    // (and whether it draws), no packet is recorded.
+    if (!leaves_slot_ &&
+        (blocked || cooldown_sessions_ >= kCooldownRecordedSessions)) {
       // The sessions in a row it had verified end here.
       slot.verified_sessions = 0;
     }
@@ -313,6 +322,10 @@ void StripMerge::BeginSession(uint64_t bin_select) {
       --later_strip_failures_;
     }
     first_strip_failures_ = 0;
+    // Those whose merges failed come closer to another try.
+    for (SessionSlot& other : slots_) {
+      other.sits_out -= other.sits_out != 0;
+    }
   }
   // The later bands start from the carry: without one (the first merged
   // session, or after a recovery) they would start with what the first strip
@@ -320,9 +333,16 @@ void StripMerge::BeginSession(uint64_t bin_select) {
   if (may_merge && carry_session_order_ != session_order_) {
     may_merge = false;
   }
-  // An unmerged session after which this pass may merge leaves the carry.
+  // An unmerged session after which this pass may merge leaves the carry, and
+  // so keeps the other passes from merging: not while a larger one still may.
+  const bool gives_way = !may_merge && HasLargerCandidate();
+  if (gives_way && carry_session_order_ == session_order_) {
+    // Nor does it keep the one it left before, which would only get older.
+    backend_->StripMergeDropCarry();
+    carry_session_order_ = kNoCarry;
+  }
   seed_planned_ = !may_merge && mergeable && cooldown_sessions_ <= 1 &&
-                  verified_sessions_ + 1 >= kLearnSessions;
+                  verified_sessions_ + 1 >= kLearnSessions && !gives_way;
   seeding_ = false;
   // Merging begins at the first strip's first draw (BeforeDraw).
   merge_planned_ = may_merge;
@@ -330,6 +350,36 @@ void StripMerge::BeginSession(uint64_t bin_select) {
   std::fill(std::begin(read_fetches_), std::end(read_fetches_),
             xenos::xe_gpu_texture_fetch_t());
   BeginStrip(bin_select);
+}
+
+bool StripMerge::HasLargerCandidate() const {
+  const SessionSlot& slot = slots_[slot_];
+  const uint32_t later_draws = slot.sits_out ? 0 : slot.later_draws;
+  return std::any_of(
+      std::cbegin(slots_), std::cend(slots_), [&](const SessionSlot& other) {
+        return other.later_draws > later_draws && !other.sits_out &&
+               other.candidate.IsValid() && !other.dormant_sessions &&
+               swaps_ - other.last_swap < kLayoutUnusedSwaps;
+      });
+}
+
+void StripMerge::NoteFailedMerge() {
+  SessionSlot& slot = slots_[slot_];
+  if (++slot.failed_merges >= kFailedMerges) {
+    slot.sits_out = uint32_t(1) << std::min(slot.failed_merges - kFailedMerges,
+                                            kMaxSitsOutShift);
+  }
+}
+
+void StripMerge::NoteSessionSize() {
+  SessionSlot& slot = slots_[slot_];
+  // Not from the first strip's: it may have draws only it does, which only a
+  // verified session leaves out.
+  slot.later_draws = 0;
+  for (uint32_t k = 1; k < strip_count_; ++k) {
+    slot.later_draws += strips_[k].draws;
+  }
+  slot.last_swap = swaps_;
 }
 
 void StripMerge::BeginStrip(uint64_t bin_select) {
@@ -360,6 +410,9 @@ void StripMerge::EndStrip() {
           !failed_ && backend_->StripMergeSeedCarry(candidate_, strip_index_);
       if (!seeding_) {
         carry_session_order_ = kNoCarry;
+        if (!failed_) {
+          NoteFailedMerge();
+        }
       }
     }
   }
@@ -389,6 +442,7 @@ void StripMerge::OnSwap() {
   }
   frame_sessions_ = 0;
   frame_session_order_ = 0;
+  ++swaps_;
   if (unused_swaps_ < kLayoutUnusedSwaps) {
     ++unused_swaps_;
   }
@@ -462,18 +516,24 @@ void StripMerge::EndSession() {
       later_strip_failures_ =
           std::min(later_strip_failures_ + 1, kMaxLaterStripCooldownShift);
       verified_sessions_ = 0;
+      NoteFailedMerge();
       outcome = "merged, failed";
     } else {
+      slots_[slot_].failed_merges = 0;
+      slots_[slot_].sits_out = 0;
       outcome = "merged";
     }
   } else if (mode_ == Mode::kRecovered) {
-    XELOGD(
-        "Strip merge: {} in the merged first strip, recovered; merging "
-        "paused",
-        failure_reason_);
-    cooldown_sessions_ = (kCooldownSessions << first_strip_failures_) + 1;
-    first_strip_failures_ =
-        std::min(first_strip_failures_ + 1, kMaxFirstStripCooldownShift);
+    NoteFailedMerge();
+    // The frame is right. No pause if it sits out and another pass can merge.
+    const bool pause = !slots_[slot_].sits_out || !HasLargerCandidate();
+    XELOGD("Strip merge: {} in the merged first strip, recovered{}",
+           failure_reason_, pause ? "; merging paused" : "");
+    if (pause) {
+      cooldown_sessions_ = (kCooldownSessions << first_strip_failures_) + 1;
+      first_strip_failures_ =
+          std::min(first_strip_failures_ + 1, kMaxFirstStripCooldownShift);
+    }
     verified_sessions_ = 0;
     outcome = "recovered";
   } else {
@@ -557,6 +617,7 @@ void StripMerge::EndSession() {
     slot.verified_sessions = verified_sessions_;
     slot.merged_since_learning = merged_since_learning_;
     slot.previous_strip_bits_union = previous_strip_bits_union_;
+    NoteSessionSize();
   }
   session_open_ = false;
   mode_ = Mode::kLearn;
@@ -577,7 +638,7 @@ void StripMerge::EndDormantSession() {
     // Like an empty recorded session, it doesn't take the slot.
     frame_sessions_ = slot_;
     frame_session_order_ = session_order_;
-  } else {
+  } else if (!leaves_slot_) {
     SessionSlot& slot = slots_[slot_];
     if (strip_count_ >= 2) {
       slot.previous_strip_bits_union = strip_bits_union_;
@@ -585,6 +646,7 @@ void StripMerge::EndDormantSession() {
     if (slot.dormant_sessions) {
       --slot.dormant_sessions;
     }
+    NoteSessionSize();
   }
   if (cvars::strip_merge_log) {
     XELOGI("Strip merge: session {} dormant strips {} draws {}", sessions_,
@@ -1937,6 +1999,7 @@ bool StripMerge::BeforeDraw(bool counted_by_query) {
       } else {
         // Learning would keep verifying a layout the backend never merges.
         Fail(refusal);
+        NoteFailedMerge();
       }
     }
   }

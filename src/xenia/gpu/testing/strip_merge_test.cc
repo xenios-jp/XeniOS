@@ -190,6 +190,7 @@ class Game : public StripMerge::Backend {
   // Backend.
   const char* StripMergeBegin(const StripMerge::Layout& layout) override {
     ++begins;
+    begin_carry_age = frame_number - carry_frame;
     saves.clear();
     return refusal;
   }
@@ -198,6 +199,7 @@ class Game : public StripMerge::Backend {
     ++ends;
     last_end_band = band;
     last_end_carry = carry;
+    carry_frame = carry ? frame_number : 0;
     last_end_band_tile_rows = band_tile_rows;
     if (!carry) {
       // The first band alone becomes the EDRAM: the later strips draw theirs.
@@ -211,6 +213,7 @@ class Game : public StripMerge::Backend {
   bool StripMergeSeedCarry(const StripMerge::Layout& layout,
                            uint32_t band) override {
     ++seeds;
+    carry_frame = can_seed ? frame_number : 0;
     return can_seed;
   }
   void StripMergeDropCarry() override { ++carry_drops; }
@@ -516,15 +519,13 @@ class Game : public StripMerge::Backend {
 
   void Swap() { Packet(xenos::PM4_XE_SWAP, {0, 0, 0}); }
 
-  // Whether the frame merged from start to end. What it covered and counted is
-  // in covered and counted.
-  bool Frame(const Scene& scene) {
+  // Forgets what the pass before covered and counted.
+  void BeginPass() {
     covered.clear();
     counted.clear();
     resolved_rows.clear();
     resolve_window_bottoms.clear();
     sampled.clear();
-    ++frame_number;
     every_strips_draws.clear();
     draw_index_ = 0;
     merged_draws = 0;
@@ -532,6 +533,12 @@ class Game : public StripMerge::Backend {
     skipped_draws = 0;
     recorded_packets = 0;
     counting_ = false;
+  }
+  // Whether the frame merged from start to end. What it covered and counted is
+  // in covered and counted.
+  bool Frame(const Scene& scene) {
+    ++frame_number;
+    BeginPass();
     const uint32_t ends_before = ends;
     Tiling(scene);
     const bool merged = ends != ends_before && last_end_carry;
@@ -539,6 +546,33 @@ class Game : public StripMerge::Backend {
     std::sort(covered.begin(), covered.end());
     std::sort(counted.begin(), counted.end());
     return merged;
+  }
+  // A frame of several tiling passes, any of which may be missing: which ones
+  // merged, and how many packets of each were recorded.
+  struct Passes {
+    bool merged[8] = {};
+    uint32_t packets[8] = {};
+  };
+  Passes PassFrame(const std::vector<const Scene*>& scenes) {
+    Passes result;
+    REQUIRE(scenes.size() <= xe::countof(result.merged));
+    ++frame_number;
+    uint32_t pass = 0;
+    for (const Scene* scene : scenes) {
+      if (scene) {
+        BeginPass();
+        if (before_pass) {
+          before_pass(pass);
+        }
+        const uint32_t ends_before = ends;
+        Tiling(*scene);
+        result.merged[pass] = ends != ends_before && last_end_carry;
+        result.packets[pass] = recorded_packets;
+      }
+      ++pass;
+    }
+    Swap();
+    return result;
   }
   // The frame number (from 1) of the first merged one, 0 if none.
   uint32_t FramesUntilMerged(const Scene& scene, uint32_t limit = 2000) {
@@ -808,6 +842,8 @@ class Game : public StripMerge::Backend {
   uint32_t begins = 0, ends = 0, seeds = 0, carry_drops = 0;
   uint32_t last_end_band = 0, last_end_band_tile_rows = 0;
   bool last_end_carry = false;
+  // The frame that left the carry, and how many frames before the last merge.
+  uint32_t carry_frame = 0, begin_carry_age = 0;
 
   // The frame that wrote each row of the picture, and the copies made of it.
   std::vector<uint32_t> picture = std::vector<uint32_t>(736);
@@ -822,6 +858,8 @@ class Game : public StripMerge::Backend {
   const char* refusal = nullptr;
   bool can_save = true;
   bool can_seed = true;
+  // Ahead of a pass of a PassFrame, to change the ones here for it.
+  std::function<void(uint32_t pass)> before_pass;
   bool tracing = false;
   // Draw of the merged first strip to fail at.
   uint32_t fail_at = UINT32_MAX;
@@ -1271,6 +1309,241 @@ TEST_CASE("strip_merge_layout_let_go", "[strip_merge]") {
     game.Frame(other);
     game.RequireCovered(other);
   }
+}
+
+TEST_CASE("strip_merge_two_passes", "[strip_merge]") {
+  // Two tiling passes in a frame. Only one can have the carry: the larger one,
+  // whichever comes first.
+  Game game;
+  const Game::Scene large = game.BasicScene();
+  Game::Scene small = game.BasicScene();
+  small.draws.pop_back();
+  const uint32_t large_pass = GENERATE(0u, 1u);
+  const uint32_t small_pass = 1 - large_pass;
+  auto frame = [&](bool with_large = true, bool with_small = true) {
+    const Game::Scene* scenes[2];
+    scenes[large_pass] = with_large ? &large : nullptr;
+    scenes[small_pass] = with_small ? &small : nullptr;
+    return game.PassFrame({scenes[0], scenes[1]});
+  };
+  auto until_large_merges = [&](uint32_t limit) {
+    for (uint32_t i = 1; i <= limit; ++i) {
+      const Game::Passes passes = frame();
+      REQUIRE(!passes.merged[small_pass]);
+      if (passes.merged[large_pass]) {
+        return i;
+      }
+    }
+    return uint32_t(0);
+  };
+  REQUIRE(until_large_merges(kFirstMerged));
+
+  SECTION("the other one isn't recorded") {
+    uint32_t merges = 0;
+    for (uint32_t i = 0; i < 700; ++i) {
+      const Game::Passes passes = frame();
+      merges += passes.merged[large_pass];
+      REQUIRE(passes.packets[large_pass]);
+      REQUIRE(!passes.merged[small_pass]);
+      REQUIRE(!passes.packets[small_pass]);
+    }
+    // All but one learning session in 301.
+    REQUIRE(merges >= 697);
+  }
+  SECTION("a failure doesn't give the place away") {
+    for (uint32_t i = 0; i < 3; ++i) {
+      game.fail_at = 1;
+      REQUIRE(!frame().merged[large_pass]);
+      game.fail_at = UINT32_MAX;
+      // The pause is 120, 240 and 480 sessions.
+      REQUIRE(until_large_merges((60 << i) + kFirstMerged));
+      REQUIRE(!frame().packets[small_pass]);
+    }
+  }
+  SECTION("a frame that can't merge in between") {
+    // At the session that learns again.
+    for (uint32_t i = 0; i < 299; ++i) {
+      REQUIRE(frame().merged[large_pass]);
+    }
+    Game::Scene odd = large;
+    odd.odd_state_id = 2;
+    const Game::Scene* scenes[2];
+    scenes[large_pass] = &odd;
+    scenes[small_pass] = &small;
+    REQUIRE(!game.PassFrame({scenes[0], scenes[1]}).merged[large_pass]);
+    REQUIRE(until_large_merges(kFirstMerged));
+    REQUIRE(!frame().packets[small_pass]);
+  }
+  SECTION("the large one is gone") {
+    // If it came first, the other one gets its number, has the same layout and
+    // goes on merging. If it came second, its place is kept for a while, and
+    // the other one learns again before it merges, whatever it knew.
+    uint32_t recorded = 0, frames = 0;
+    Game::Passes passes;
+    do {
+      REQUIRE(++frames <= (large_pass ? 30 + kFirstMerged : 1));
+      passes = frame(false);
+      recorded += passes.packets[small_pass] && !passes.merged[small_pass];
+    } while (!passes.merged[small_pass]);
+    REQUIRE(recorded >= (large_pass ? 2u : 0u));
+    for (uint32_t i = 0; i < 10; ++i) {
+      REQUIRE(frame(false).merged[small_pass]);
+    }
+  }
+  SECTION("a frame without one of them") {
+    // The other pass may have the number of the one that is missing.
+    frame(false);
+    REQUIRE(until_large_merges(70));
+    REQUIRE(!frame().packets[small_pass]);
+    frame(true, false);
+    REQUIRE(until_large_merges(70));
+    REQUIRE(!frame().packets[small_pass]);
+  }
+  SECTION("the merging one becomes the smaller one") {
+    // It goes on until it learns again, then the other one takes over. Neither
+    // merges onto bands from before the last frame.
+    Game::Scene shrunk = small;
+    shrunk.draws.pop_back();
+    const Game::Scene* scenes[2];
+    scenes[large_pass] = &shrunk;
+    scenes[small_pass] = &small;
+    uint32_t merges[2] = {};
+    for (uint32_t i = 0; i < 1000; ++i) {
+      const Game::Passes passes = game.PassFrame({scenes[0], scenes[1]});
+      for (uint32_t pass = 0; pass < 2; ++pass) {
+        merges[pass] += passes.merged[pass];
+        REQUIRE((!passes.merged[pass] || game.begin_carry_age == 1));
+      }
+    }
+    REQUIRE(merges[large_pass] >= 290);
+    REQUIRE(merges[large_pass] <= 300);
+    REQUIRE(merges[small_pass] >= 690);
+  }
+  SECTION("the large one fails in a later strip") {
+    // Each of its merges leaves a wrong frame and a pause, 120 sessions and
+    // then 240. There is no third one: the small one goes first.
+    Game::Scene failing = large;
+    failing.change_window = [&](uint32_t, const Game::Draw&, Game::Window&) {
+      if (game.strip_merge->merging()) {
+        failing.later_strips_skip_id = 3;
+      }
+    };
+    game.before_pass = [&](uint32_t) { failing.later_strips_skip_id = 0; };
+    const Game::Scene* scenes[2];
+    scenes[large_pass] = &failing;
+    scenes[small_pass] = &small;
+    uint32_t merges[2] = {};
+    for (uint32_t i = 0; i < 60 + 120 + 3 * kFirstMerged + 100; ++i) {
+      const Game::Passes passes = game.PassFrame({scenes[0], scenes[1]});
+      merges[0] += passes.merged[0];
+      merges[1] += passes.merged[1];
+    }
+    REQUIRE(merges[large_pass] == 2);
+    REQUIRE(merges[small_pass] >= 100);
+  }
+  SECTION("the large one doesn't hold") {
+    // After two failures in a row the small one merges instead. The large one
+    // gets another try now and then, which costs the small one a few frames.
+    enum { kFirstStrip, kRefused, kNoSeed };
+    const int failure = GENERATE(kFirstStrip, kRefused, kNoSeed);
+    CAPTURE(large_pass, failure);
+    bool holds = false;
+    uint32_t tries = 0;
+    game.before_pass = [&](uint32_t pass) {
+      const bool fails = pass == large_pass && !holds;
+      game.fail_at = fails && failure == kFirstStrip ? 1 : UINT32_MAX;
+      game.refusal = fails && failure == kRefused ? "no" : nullptr;
+      game.can_seed = !(fails && failure == kNoSeed);
+    };
+    if (failure == kNoSeed) {
+      // Merging, it needs none until it learns again.
+      for (uint32_t i = 0; i < 300; ++i) {
+        frame();
+      }
+    }
+    uint32_t frames = 0;
+    while (!frame().merged[small_pass]) {
+      // Only the first failure pauses merging, for 120 sessions.
+      REQUIRE(++frames <= 60 + 3 * kFirstMerged);
+    }
+    uint32_t merges = 0;
+    bool tried = false;
+    for (uint32_t i = 0; i < 3000; ++i) {
+      const Game::Passes passes = frame();
+      REQUIRE(!passes.merged[large_pass]);
+      merges += passes.merged[small_pass];
+      tries += passes.packets[large_pass] && !tried;
+      tried = passes.packets[large_pass] != 0;
+    }
+    // After the small one learned again 1, 3 and 7 times, 300 merges apart.
+    REQUIRE(tries == 3);
+    REQUIRE(merges >= 3000 - 9 - 3 * kFirstMerged);
+    // Once it holds, it takes over at the next try and keeps merging.
+    holds = true;
+    REQUIRE([&] {
+      for (uint32_t i = 0; i < 8 * 310; ++i) {
+        if (frame().merged[large_pass]) {
+          return true;
+        }
+      }
+      return false;
+    }());
+    for (uint32_t i = 0; i < 100; ++i) {
+      REQUIRE(frame().merged[large_pass]);
+    }
+  }
+}
+
+TEST_CASE("strip_merge_equal_passes", "[strip_merge]") {
+  // Neither saves more than the other, recorded or not: the carry stays where
+  // it is. A draw only the first strip does saves nothing.
+  Game game;
+  Game::Scene scene = game.BasicScene();
+  Game::Draw clear = scene.draws[0];
+  clear.id = 9;
+  clear.first_strip_only = true;
+  scene.draws.insert(scene.draws.begin() + 1, clear);
+  uint32_t merges[2] = {};
+  for (uint32_t i = 0; i < 1000; ++i) {
+    const Game::Passes passes = game.PassFrame({&scene, &scene});
+    merges[0] += passes.merged[0];
+    merges[1] += passes.merged[1];
+  }
+  REQUIRE(std::min(merges[0], merges[1]) == 0);
+  // All but one learning session in 301.
+  REQUIRE(std::max(merges[0], merges[1]) >= 1000 - kFirstMerged - 3);
+}
+
+TEST_CASE("strip_merge_more_passes_than_slots", "[strip_merge]") {
+  // The fourth and later tiling passes of a frame share a slot. One of them
+  // merges, whether the others there come before or after it.
+  Game game;
+  const Game::Scene large = game.BasicScene();
+  Game::Scene small = game.BasicScene();
+  small.draws.pop_back();
+  std::vector<const Game::Scene*> scenes(3, &small);
+  scenes.resize(GENERATE(5u, 6u), &large);
+  uint32_t merging = 0, merges = 0;
+  for (uint32_t i = 0; i < 700; ++i) {
+    const Game::Passes passes = game.PassFrame(scenes);
+    if (i < kFirstMerged) {
+      continue;
+    }
+    if (i == kFirstMerged) {
+      merging = uint32_t(
+          std::find(std::begin(passes.merged), std::end(passes.merged), true) -
+          std::begin(passes.merged));
+      // The one with the third session there, the first that can leave the
+      // carry.
+      REQUIRE(merging == (scenes.size() == 5 ? 3 : 5));
+    }
+    merges += passes.merged[merging];
+    for (uint32_t pass = 0; pass < scenes.size(); ++pass) {
+      REQUIRE((passes.packets[pass] != 0) == (pass == merging));
+    }
+  }
+  // All but one learning session in 301.
+  REQUIRE(merges >= 700 - kFirstMerged - 3);
 }
 
 TEST_CASE("strip_merge_every_strips_own_draw", "[strip_merge]") {
