@@ -130,6 +130,12 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
     return false;
   }
 
+  // A damaged directory can lead back into itself.
+  if (!state->open_entries.emplace(buffer, entry_ordinal).second) {
+    XELOGE("GDFX directory entry at 0x{:X} leads back to itself", offset);
+    return false;
+  }
+
   if (node_l && !ReadEntry(state, buffer, node_l, parent)) {
     return false;
   }
@@ -180,6 +186,7 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
     return false;
   }
 
+  state->open_entries.erase({buffer, entry_ordinal});
   return true;
 }
 

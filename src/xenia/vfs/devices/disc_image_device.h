@@ -11,7 +11,9 @@
 #define XENIA_VFS_DEVICES_DISC_IMAGE_DEVICE_H_
 
 #include <memory>
+#include <set>
 #include <string>
+#include <utility>
 
 #include "xenia/base/mapped_memory.h"
 #include "xenia/vfs/device.h"
@@ -70,6 +72,9 @@ class DiscImageDevice : public Device {
     size_t root_sector;  // Offset (sector) of root.
     size_t root_offset;  // Offset (bytes) of root.
     size_t root_size;    // Size (bytes) of root.
+    // The entries being read, each reached through the ones before it: the
+    // directory's table and the ordinal in it.
+    std::set<std::pair<const uint8_t*, uint32_t>> open_entries;
   } ParseState;
 
   Error Verify(ParseState* state);

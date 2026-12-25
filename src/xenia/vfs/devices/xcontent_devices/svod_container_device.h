@@ -11,7 +11,9 @@
 #define XENIA_VFS_DEVICES_XCONTENT_DEVICES_SVOD_CONTAINER_DEVICE_H_
 
 #include <array>
+#include <set>
 #include <unordered_map>
+#include <utility>
 
 #include "xenia/vfs/devices/stfs_xbox.h"
 #include "xenia/vfs/devices/xcontent_container_device.h"
@@ -82,6 +84,9 @@ class SvodContainerDevice : public XContentContainerDevice {
   // read whole, once, rather than with two reads per entry.
   std::unordered_map<size_t, std::array<uint8_t, kGdfxSectorSize>>
       directory_blocks_;
+  // The entries being read, each reached through the ones before it: the
+  // directory's block and the ordinal in it.
+  std::set<std::pair<uint32_t, uint32_t>> open_entries_;
 };
 
 }  // namespace vfs

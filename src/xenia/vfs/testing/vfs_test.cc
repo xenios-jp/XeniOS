@@ -175,6 +175,80 @@ TEST_CASE("A damaged disc image doesn't crash", "[gdfx]") {
           X_STATUS_END_OF_FILE);
     std::filesystem::remove(extracted / "default.xex");
   }
+  SECTION("A directory that leads back into itself isn't opened") {
+    WriteGdfxEntry(image, kSecond, 0, 0x40 / 4, 33, 0x10, "b.bin");
+    CHECK_FALSE(opens());
+    // A folder whose table is the one it is in.
+    WriteGdfxEntry(image, kSecond, 0, 0, 40, kGdfxSectorSize, "b");
+    image[kSecond + 12] = kGdfxFileAttributeDirectory;
+    CHECK_FALSE(opens());
+  }
+  SECTION("Two folders can share a table") {
+    image.resize(42 * kGdfxSectorSize);
+    WriteGdfxEntry(image, kRoot, 0, 0x40 / 4, 41, kGdfxSectorSize, "a");
+    WriteGdfxEntry(image, kSecond, 0, 0, 41, kGdfxSectorSize, "b");
+    image[kRoot + 12] = image[kSecond + 12] = kGdfxFileAttributeDirectory;
+    WriteGdfxEntry(image, 41 * kGdfxSectorSize, 0, 0, 33, 0x10, "c.bin");
+    REQUIRE(opens());
+    CHECK(device.ResolvePath("a\\c.bin"));
+    CHECK(device.ResolvePath("b\\c.bin"));
+  }
+  std::filesystem::remove(path);
+}
+
+TEST_CASE("A damaged SVOD package doesn't crash", "[svod]") {
+  // Without hash tables that matter, block N is 0x2000 bytes further.
+  constexpr size_t kRoot = 0x2000 + kGdfxSectorSize;
+  constexpr size_t kSecond = kRoot + 0x40;
+  std::vector<uint8_t> image(0x2000 + 3 * kGdfxSectorSize);
+  std::memcpy(&image[0x2000], kGdfxMagic, kGdfxMagicSize);
+  const uint32_t root[] = {1, kGdfxSectorSize};
+  std::memcpy(&image[0x2000 + kGdfxMagicSize], root, sizeof(root));
+  WriteGdfxEntry(image, kRoot, 0, 0x40 / 4, 2, 0x10, "a.bin");
+
+  auto header = std::make_unique<XContentContainerHeader>();
+  std::memset(header.get(), 0, sizeof(*header));
+  header->content_header.magic = XContentPackageType::kLive;
+  header->content_metadata.volume_type = XContentVolumeType::kSvod;
+  header->content_metadata.data_file_count = 1;
+
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / "xenia-vfs-test-svod";
+  const std::filesystem::path data = path.string() + ".data";
+  std::filesystem::create_directories(data);
+  const auto write = [](const std::filesystem::path& file, const void* bytes,
+                        size_t size) {
+    std::ofstream(file, std::ios::binary)
+        .write(static_cast<const char*>(bytes), std::streamsize(size));
+  };
+  write(path, header.get(), sizeof(*header));
+  std::unique_ptr<Device> device;
+  const auto opens = [&] {
+    write(data / "Data0000", image.data(), image.size());
+    device =
+        XContentContainerDevice::CreateContentDevice("\\Device\\Cdrom0", path);
+    return device && device->Initialize();
+  };
+
+  SECTION("A directory that leads back into itself isn't opened") {
+    WriteGdfxEntry(image, kSecond, 0, 0x40 / 4, 2, 0x10, "b.bin");
+    CHECK_FALSE(opens());
+    // A folder whose table is the one it is in.
+    WriteGdfxEntry(image, kSecond, 0, 0, 1, kGdfxSectorSize, "b");
+    image[kSecond + 12] = kGdfxFileAttributeDirectory;
+    CHECK_FALSE(opens());
+  }
+  SECTION("Two folders can share a table") {
+    WriteGdfxEntry(image, kRoot, 0, 0x40 / 4, 2, kGdfxSectorSize, "a");
+    WriteGdfxEntry(image, kSecond, 0, 0, 2, kGdfxSectorSize, "b");
+    image[kRoot + 12] = image[kSecond + 12] = kGdfxFileAttributeDirectory;
+    WriteGdfxEntry(image, 0x2000 + 2 * kGdfxSectorSize, 0, 0, 0, 0x10, "c.bin");
+    REQUIRE(opens());
+    CHECK(device->ResolvePath("a\\c.bin"));
+    CHECK(device->ResolvePath("b\\c.bin"));
+  }
+  device.reset();
+  std::filesystem::remove_all(data);
   std::filesystem::remove(path);
 }
 

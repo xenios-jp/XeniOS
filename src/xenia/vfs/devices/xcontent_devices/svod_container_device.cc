@@ -133,6 +133,7 @@ XContentContainerDevice::Result SvodContainerDevice::Read() {
   // Traverse all child entries
   const Result result = ReadEntry(root_data.block, 0, root_entry);
   directory_blocks_.clear();
+  open_entries_.clear();
   return result;
 }
 
@@ -203,6 +204,13 @@ SvodContainerDevice::Result SvodContainerDevice::ReadEntry(
       std::string(reinterpret_cast<const char*>(entry_data + sizeof(dir_entry)),
                   dir_entry.name_length);
   auto name = xe::win1252_to_utf8(ansi_name);
+
+  // A damaged directory can lead back into itself.
+  if (!open_entries_.emplace(block, ordinal).second) {
+    XELOGE("ReadEntrySVOD directory entry {} of block {:08X} leads to itself",
+           ordinal, block);
+    return Result::kReadError;
+  }
 
   // Read the left node
   if (dir_entry.node_l) {
@@ -290,6 +298,7 @@ SvodContainerDevice::Result SvodContainerDevice::ReadEntry(
     }
   }
 
+  open_entries_.erase({block, ordinal});
   return Result::kSuccess;
 }
 
