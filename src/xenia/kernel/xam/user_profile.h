@@ -10,11 +10,13 @@
 #ifndef XENIA_KERNEL_XAM_USER_PROFILE_H_
 #define XENIA_KERNEL_XAM_USER_PROFILE_H_
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -23,6 +25,12 @@
 #include "xenia/kernel/xam/xdbf/gpd_info_profile.h"
 #include "xenia/kernel/xam/xdbf/gpd_info_title.h"
 #include "xenia/kernel/xam/xdbf/xdbf_io.h"
+
+namespace xe {
+namespace vfs {
+class Entry;
+}  // namespace vfs
+}  // namespace xe
 
 namespace xe {
 namespace kernel {
@@ -103,6 +111,7 @@ enum class SignInState : uint32_t {
 class UserProfile {
  public:
   UserProfile(const uint64_t xuid, const X_XAMACCOUNTINFO* account_info);
+  ~UserProfile();
 
   uint64_t xuid() const { return xuid_; }
   uint64_t GetOnlineXUID() const {
@@ -177,6 +186,12 @@ class UserProfile {
                 sizeof(account_info_.passcode));
   };
 
+  // Returns once the files have what was saved so far, or after 20 seconds. For
+  // when the title or the process ends.
+  void WaitForSaves() const;
+  // Writes what was saved so far. No file is written while the lock is held.
+  [[nodiscard]] std::unique_lock<std::mutex> FinishSaves();
+
   // Public accessor for dashboard GPD (for getting title paths)
   const GpdInfoProfile& dashboard_gpd() const { return dashboard_gpd_; }
 
@@ -190,6 +205,7 @@ class UserProfile {
 
   TitleAchievementStats GetTitleAchievementStats(uint32_t title_id) const {
     TitleAchievementStats stats;
+    std::lock_guard gpd_lock(gpd_mutex);
 
     // Get the GPD for this title
     auto it = games_gpd_.find(title_id);
@@ -222,6 +238,19 @@ class UserProfile {
   std::map<uint32_t, GpdInfoTitle> games_gpd_;
   // Files that are there but couldn't be read, which no save may replace.
   std::set<uint32_t> read_only_gpds_;
+  std::set<uint32_t> unsaved_gpds_;
+  // Tried again with the next save.
+  std::set<uint32_t> failed_gpds_;
+  // Runs while there is something to write.
+  std::thread save_thread_;
+  std::atomic<bool> saving_ = false;
+  // Held while files are written. Don't wait for it with gpd_mutex or the
+  // global critical region held, as both are taken under it.
+  std::mutex write_mutex_;
+  // Held while the above are used, one for all profiles, as a title is added to
+  // every signed-in one. Files take the global critical region, so don't wait
+  // for this with that held.
+  static inline std::recursive_mutex gpd_mutex;
   std::vector<Property> properties_;  // Includes contexts!
   std::mutex prop_mutex;              // 5841089C
 
@@ -242,8 +271,13 @@ class UserProfile {
   // damaged one is kept, so that no save replaces it.
   bool CheckGpd(const uint32_t title_id, const GpdInfo& gpd,
                 std::span<const uint8_t> file);
-  bool WriteGpd(const uint32_t title_id);
-  X_STATUS WriteFile(const std::string& name, std::span<const uint8_t> data);
+  // Has the file written by save_thread_, once for all the saves until then.
+  void SaveGpd(const uint32_t title_id);
+  void RunSaveThread();
+  void WriteGpds();
+  // Writes name.tmp, which can then replace the file whole.
+  X_STATUS WriteTemporary(const std::string& name,
+                          std::span<const uint8_t> data, vfs::Entry** entry);
   bool RemoveGpd(const uint32_t title_id);
 };
 

@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <random>
 #include <span>
 #include <string>
@@ -21,6 +22,7 @@
 
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/filesystem.h"
+#include "xenia/base/mutex.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/threading.h"
 #include "xenia/cpu/export_resolver.h"
@@ -158,7 +160,9 @@ struct Console {
     fs::remove_all(root, ec);
   }
 
+  // With all that was saved in it.
   fs::path folder(uint32_t player = 0) const {
+    profiles()->WaitForSaves();
     const std::string xuid = fmt::format("{:016X}", kXuid + player);
     return root / "content" / xuid / "FFFE07D1" / "00010000" / xuid;
   }
@@ -388,6 +392,7 @@ TEST_CASE("A profile file survives a save that fails", "[gpd]") {
   const rlimit small = {before.size() / 2, limit.rlim_max};
   REQUIRE(setrlimit(RLIMIT_FSIZE, &small) == 0);
   console.Save(kSettingIds[0], 982, 2);
+  console.profiles()->WaitForSaves();
   REQUIRE(setrlimit(RLIMIT_FSIZE, &limit) == 0);
   signal(SIGXFSZ, old_handler);
 
@@ -499,6 +504,103 @@ TEST_CASE("A profile file that can't be read is left alone", "[gpd]") {
   REQUIRE(setting);
   REQUIRE(setting->get_extended_data().size() == 982);
 #endif
+}
+
+TEST_CASE("Threads that save at once each get saved", "[gpd]") {
+  Console console;
+  std::vector<std::thread> threads;
+  for (uint8_t n = 0; n < 3; ++n) {
+    threads.emplace_back([&, n]() {
+      for (int i = 0; i < 300; ++i) {
+        console.Save(kSettingIds[n], 982 - i % 7, n);
+      }
+      console.Save(kSettingIds[n], 982, n);
+    });
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+  GpdInfoProfile saved(xe::filesystem::ReadAllBytes(console.dashboard()));
+  REQUIRE(saved.IsValid());
+  for (uint8_t n = 0; n < 3; ++n) {
+    REQUIRE(Holds(saved, kSettingIds[n], 982, n));
+  }
+}
+
+TEST_CASE("The last save is written whatever comes next", "[gpd]") {
+  auto spa_bytes = MakeSpa();
+  SpaInfo spa(spa_bytes);
+  spa.Load();
+  Console console;
+  const fs::path dashboard = console.dashboard();
+  const fs::path title = console.folder() / "584111F7.gpd";
+  const auto saved = [&](uint8_t fill) {
+    GpdInfoProfile gpd(xe::filesystem::ReadAllBytes(dashboard));
+    return Holds(gpd, kSettingIds[0], 982, fill);
+  };
+  for (uint8_t i = 0; i < 20; ++i) {
+    CAPTURE(i);
+    // The player removes a title just after it started.
+    console.tracker()->UpdateSpaInfo(&spa);
+    console.tracker()->UpdateSpaInfo(nullptr);
+    console.tracker()->RemoveTitleFromPlayedList(Console::kXuid, kTitleId);
+    REQUIRE_FALSE(fs::exists(title));
+    // And signs out.
+    console.Save(kSettingIds[0], 982, i);
+    console.profiles()->Logout(0, false);
+    REQUIRE(saved(i));
+    REQUIRE_FALSE(fs::exists(title));
+    console.profiles()->Login(Console::kXuid, 0, false);
+  }
+  // The app takes the kernel down.
+  console.Save(kSettingIds[0], 982, 100);
+  console.emulator.reset();
+  REQUIRE(saved(100));
+  for (const auto& file : fs::directory_iterator(dashboard.parent_path())) {
+    CHECK(file.path().extension() != ".tmp");
+  }
+}
+
+TEST_CASE("A profile can be looked at while another's files wait", "[gpd]") {
+  Console console;
+  {
+    // As when the drive takes its time.
+    const auto write_lock =
+        console.profiles()->GetProfile(uint8_t(0))->FinishSaves();
+    console.Save(kSettingIds[0], 982, 1);
+    const auto start = std::chrono::steady_clock::now();
+    console.profiles()->GetAccountIcon(Console::kXuid + 1);
+    REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
+  }
+  console.profiles()->Logout(0, false);
+  GpdInfoProfile saved(xe::filesystem::ReadAllBytes(console.dashboard()));
+  REQUIRE(Holds(saved, kSettingIds[0], 982, 1));
+}
+
+// A DLL's entry point runs with the global critical region held.
+TEST_CASE("A DLL can use a profile while it is saved", "[gpd]") {
+  Console console;
+  std::atomic<bool> stop = false;
+  std::thread title([&]() {
+    for (uint8_t i = 0; !stop; ++i) {
+      console.Save(kSettingIds[0], 982, i);
+    }
+  });
+  const auto* profile = console.profiles()->GetProfile(uint8_t(0));
+  bool stuck = false;
+  for (int i = 0; i < 2000 && !stuck; ++i) {
+    std::this_thread::sleep_for(std::chrono::microseconds(50));
+    std::future<void> use;
+    const auto global_lock = xe::global_critical_region::AcquireDirect();
+    // Long enough for a save to have begun.
+    std::this_thread::sleep_for(std::chrono::microseconds(300));
+    use = std::async(std::launch::async,
+                     [&]() { profile->GetTitleAchievementStats(kTitleId); });
+    stuck = use.wait_for(std::chrono::seconds(5)) != std::future_status::ready;
+  }
+  stop = true;
+  title.join();
+  REQUIRE_FALSE(stuck);
 }
 
 TEST_CASE("A title's file is used when the list doesn't name it", "[gpd]") {

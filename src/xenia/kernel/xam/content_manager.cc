@@ -1029,16 +1029,24 @@ X_RESULT ContentManager::OpenContent(const std::string_view root_name,
   }
 
   // Check for SPA file in package. Check it only for DLCs
+  std::vector<uint8_t> spa_data;
   if (data.content_type == XContentType::kMarketplaceContent) {
     std::string spa_path = fmt::format("{}:\\{}", root_name, kSpaFilename);
     auto spa_update = kernel_state_->file_system()->ResolvePath(spa_path);
     if (spa_update) {
-      UpdateSpaData(spa_update);
+      spa_data = ReadSpaData(spa_update);
     }
   }
 
   open_packages_.insert(
       {string_key_insensitive::create(root_name), package.release()});
+
+  // The profiles' files are updated with it, which can't be done under the lock
+  // (UserProfile::gpd_mutex).
+  global_lock.unlock();
+  if (!spa_data.empty()) {
+    UpdateSpaData(spa_data);
+  }
 
   return X_ERROR_SUCCESS;
 }
@@ -1615,11 +1623,11 @@ uint64_t ContentManager::GetContentFreeSpace() const {
   return drive_stats.free;
 }
 
-bool ContentManager::UpdateSpaData(vfs::Entry* spa_file_update) {
+std::vector<uint8_t> ContentManager::ReadSpaData(vfs::Entry* spa_file_update) {
   vfs::File* file;
   if (spa_file_update->Open(vfs::FileAccess::kFileReadData, &file) !=
       X_STATUS_SUCCESS) {
-    return false;
+    return {};
   }
 
   std::vector<uint8_t> data(spa_file_update->size());
@@ -1627,13 +1635,17 @@ bool ContentManager::UpdateSpaData(vfs::Entry* spa_file_update) {
   size_t read_bytes = 0;
   if (file->ReadSync(std::span<uint8_t>(data.data(), spa_file_update->size()),
                      0, &read_bytes) != X_STATUS_SUCCESS) {
-    return false;
+    return {};
   }
+  return data;
+}
 
-  xam::SpaInfo new_spa_data(std::span<uint8_t>(data.data(), data.size()));
+void ContentManager::UpdateSpaData(std::span<uint8_t> data) {
+  static std::mutex mutex;  // Two packages can be opened at once.
+  std::lock_guard lock(mutex);
+  xam::SpaInfo new_spa_data(data);
   kernel_state_->xam_state()->LoadSpaInfo(&new_spa_data);
   kernel_state_->emulator()->game_info_database()->Update(&new_spa_data);
-  return true;
 }
 
 }  // namespace xam

@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -425,7 +426,8 @@ class ContentManager {
       const uint64_t xuid,
       uint32_t base_title_id = kCurrentlyRunningTitleId) const;
 
-  bool UpdateSpaData(vfs::Entry* spa_file_update);
+  std::vector<uint8_t> ReadSpaData(vfs::Entry* spa_file_update);
+  void UpdateSpaData(std::span<uint8_t> data);
 
   KernelState* kernel_state_;
   std::filesystem::path root_path_;

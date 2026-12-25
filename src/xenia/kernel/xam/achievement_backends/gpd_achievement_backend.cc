@@ -37,6 +37,7 @@ const std::optional<Achievement> GpdAchievementBackend::GetAchievementInfo(
   if (!user) {
     return std::nullopt;
   }
+  std::lock_guard gpd_lock(user->gpd_mutex);
 
   auto entry = user->games_gpd_.find(title_id);
   if (entry == user->games_gpd_.cend()) {

@@ -9,6 +9,8 @@
 
 #include "xenia/kernel/xam/user_profile.h"
 
+#include <utility>
+
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/png_utils.h"
 #include "xenia/base/threading.h"
@@ -47,6 +49,12 @@ UserProfile::UserProfile(const uint64_t xuid,
                      XTileType::kPersonalGamerTileSmall);
 }
 
+UserProfile::~UserProfile() {
+  if (save_thread_.joinable()) {
+    save_thread_.join();
+  }
+}
+
 GpdInfo* UserProfile::GetGpd(const uint32_t title_id) {
   return const_cast<GpdInfo*>(
       const_cast<const UserProfile*>(this)->GetGpd(title_id));
@@ -65,6 +73,7 @@ const GpdInfo* UserProfile::GetGpd(const uint32_t title_id) const {
 }
 
 void UserProfile::LoadProfileGpds() {
+  std::lock_guard gpd_lock(gpd_mutex);
   read_only_gpds_.clear();
   // First load dashboard GPD because it stores all opened games
   const std::vector<uint8_t> file = LoadGpd(kDashboardID);
@@ -72,7 +81,7 @@ void UserProfile::LoadProfileGpds() {
   if (!CheckGpd(kDashboardID, dashboard_gpd_, file)) {
     dashboard_gpd_ = GpdInfoProfile();
   } else if (dashboard_gpd_.is_damaged()) {
-    WriteGpd(kDashboardID);
+    SaveGpd(kDashboardID);
   }
 
   const auto gpds_to_load = dashboard_gpd_.GetTitlesInfo();
@@ -92,7 +101,7 @@ bool UserProfile::LoadTitleGpd(const uint32_t title_id) {
   // Use insert_or_assign to replace existing GPDs when reloading
   games_gpd_.insert_or_assign(title_id, std::move(gpd));
   if (damaged) {
-    WriteGpd(title_id);
+    SaveGpd(title_id);
   }
   return true;
 }
@@ -109,9 +118,13 @@ bool UserProfile::CheckGpd(const uint32_t title_id, const GpdInfo& gpd,
   }
   const std::string name = fmt::format("{:08X}.{:X}.damaged", title_id,
                                        Clock::QueryHostSystemTime());
-  const X_STATUS result = gpd.IsValid()
-                              ? WriteFile(name, file)
-                              : entry->Rename(entry->parent(), name, false);
+  X_STATUS result = X_STATUS_SUCCESS;
+  if (gpd.IsValid()) {
+    result = WriteTemporary(name, file, &entry);
+  }
+  if (result == X_STATUS_SUCCESS) {
+    result = entry->Rename(entry->parent(), name, false);
+  }
   XELOGE(
       "{:08X}.gpd of profile {:016X} is damaged, {} of it can be used, kept "
       "as {}: {:08X}",
@@ -260,27 +273,90 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
   return {};
 }
 
-bool UserProfile::WriteGpd(const uint32_t title_id) {
-  const GpdInfo* gpd = GetGpd(title_id);
-  if (!gpd || read_only_gpds_.contains(title_id)) {
-    return false;
+void UserProfile::SaveGpd(const uint32_t title_id) {
+  std::lock_guard gpd_lock(gpd_mutex);
+  unsaved_gpds_.insert(title_id);
+  if (saving_) {
+    return;
   }
-
-  const std::string name = fmt::format("{:08X}.gpd", title_id);
-  const X_STATUS result = WriteFile(name, gpd->Serialize());
-  if (result != X_STATUS_SUCCESS) {
-    XELOGE("Cannot save {} of profile {:016X}: {:08X}", name, xuid_, result);
-    return false;
+  saving_ = true;
+  if (save_thread_.joinable()) {
+    save_thread_.join();  // It's done with its last file.
   }
-  return true;
+  save_thread_ = std::thread(&UserProfile::RunSaveThread, this);
 }
 
-X_STATUS UserProfile::WriteFile(const std::string& name,
-                                std::span<const uint8_t> data) {
+void UserProfile::WaitForSaves() const {
+  // A drive may have to spin up first. A title that is stuck may never let the
+  // files be written, though.
+  for (int ms = 0; saving_ && ms < 20000; ++ms) {
+    xe::threading::Sleep(std::chrono::milliseconds(1));
+  }
+}
+
+std::unique_lock<std::mutex> UserProfile::FinishSaves() {
+  std::unique_lock write_lock(write_mutex_);
+  WriteGpds();
+  return write_lock;
+}
+
+void UserProfile::RunSaveThread() {
+  xe::threading::set_name("Profile Files");
+  while (true) {
+    {
+      std::lock_guard write_lock(write_mutex_);
+      WriteGpds();
+    }
+    {
+      std::lock_guard gpd_lock(gpd_mutex);
+      if (unsaved_gpds_.empty()) {
+        saving_ = false;
+        return;
+      }
+    }
+    // FinishSaves gets its turn, however often the title saves.
+    xe::threading::Sleep(std::chrono::milliseconds(1));
+  }
+}
+
+void UserProfile::WriteGpds() {
+  std::unique_lock gpd_lock(gpd_mutex);
+  std::set<uint32_t> title_ids = std::exchange(unsaved_gpds_, {});
+  title_ids.merge(failed_gpds_);
+  failed_gpds_.clear();
+  for (const uint32_t title_id : title_ids) {
+    const GpdInfo* gpd = GetGpd(title_id);
+    if (!gpd || read_only_gpds_.contains(title_id)) {
+      continue;
+    }
+    const std::string name = fmt::format("{:08X}.gpd", title_id);
+    const std::vector<uint8_t> data = gpd->Serialize();
+    vfs::Entry* entry = nullptr;
+
+    // Nobody waits for the drive, nor for the global critical region, which a
+    // thread in a DLL's entry point has when it comes for gpd_mutex.
+    gpd_lock.unlock();
+    X_STATUS result = WriteTemporary(name, data, &entry);
+    if (result == X_STATUS_SUCCESS) {
+      result = entry->Rename(entry->parent(), name, true);
+      if (result != X_STATUS_SUCCESS) {
+        entry->Delete();
+      }
+    }
+    gpd_lock.lock();
+
+    if (result != X_STATUS_SUCCESS) {
+      XELOGE("Cannot save {} of profile {:016X}: {:08X}", name, xuid_, result);
+      failed_gpds_.insert(title_id);
+    }
+  }
+}
+
+X_STATUS UserProfile::WriteTemporary(const std::string& name,
+                                     std::span<const uint8_t> data,
+                                     vfs::Entry** entry) {
   vfs::File* file = nullptr;
   vfs::FileAction action;
-
-  // Written beside the old file, which stays until the new one is whole.
   X_STATUS result = kernel_state()->file_system()->OpenFile(
       nullptr, fmt::format("User_{:016X}:\\{}.tmp", xuid_, name),
       vfs::FileDisposition::kOverwriteIf, vfs::FileAccess::kGenericWrite, false,
@@ -295,15 +371,13 @@ X_STATUS UserProfile::WriteFile(const std::string& name,
     // The drive can refuse what it seemed to take.
     result = file->Flush();
   }
-  vfs::Entry* entry = file->entry();
-  file->Destroy();
-  if (result == X_STATUS_SUCCESS) {
-    result = written_bytes == data.size()
-                 ? entry->Rename(entry->parent(), name, true)
-                 : X_STATUS_DISK_FULL;
+  if (result == X_STATUS_SUCCESS && written_bytes != data.size()) {
+    result = X_STATUS_DISK_FULL;
   }
+  *entry = file->entry();
+  file->Destroy();
   if (result != X_STATUS_SUCCESS) {
-    entry->Delete();
+    (*entry)->Delete();
   }
   return result;
 }

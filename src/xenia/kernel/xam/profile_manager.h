@@ -107,6 +107,9 @@ class ProfileManager {
   void ReloadProfiles();
   void ReloadProfile(const uint64_t xuid);
   void ReloadProfileGpds();
+  // Returns once the signed-in profiles' files have what was saved so far, for
+  // when the process ends without taking the kernel down.
+  void WaitForSaves() const;
   void SyncProfilesWithConfig();
 
   UserProfile* GetProfile(const uint64_t xuid) const;

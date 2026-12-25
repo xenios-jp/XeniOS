@@ -1151,6 +1151,7 @@ void KernelState::UnloadUserModule(const object_ref<UserModule>& module,
 
 void KernelState::TerminateTitle() {
   XELOGI("KernelState::TerminateTitle");
+  xam_state()->profile_manager()->WaitForSaves();
   if (xe::IsUnattended()) {
     xe::ExitUnattended(EXIT_SUCCESS, "title exited");
   }

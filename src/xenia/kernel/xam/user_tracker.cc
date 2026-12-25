@@ -64,6 +64,7 @@ bool UserTracker::UnlockAchievement(uint64_t xuid, uint32_t achievement_id) {
   if (!user) {
     return false;
   }
+  std::lock_guard gpd_lock(user->gpd_mutex);
 
   if (!spa_data_) {
     XELOGW("{}: Missing title SPA.", __func__);
@@ -129,11 +130,12 @@ void UserTracker::FlushUserData(const uint64_t xuid) {
   if (!user) {
     return;
   }
+  std::lock_guard gpd_lock(user->gpd_mutex);
 
-  user->WriteGpd(kDashboardID);
+  user->SaveGpd(kDashboardID);
 
   if (spa_data_) {
-    user->WriteGpd(spa_data_->title_id());
+    user->SaveGpd(spa_data_->title_id());
   }
 }
 
@@ -152,6 +154,7 @@ void UserTracker::AddTitleToPlayedList(uint64_t xuid) {
   if (!user) {
     return;
   }
+  std::lock_guard gpd_lock(user->gpd_mutex);
 
   if (!spa_data_) {
     return;
@@ -211,6 +214,9 @@ void UserTracker::RemoveTitleFromPlayedList(uint64_t xuid, uint32_t title_id) {
   if (!user) {
     return;
   }
+  // Only a file that is there can be removed, and none may come after.
+  const auto write_lock = user->FinishSaves();
+  std::lock_guard gpd_lock(user->gpd_mutex);
 
   auto title_data = user->dashboard_gpd_.GetTitleInfo(title_id);
   if (!title_data) {
@@ -262,6 +268,7 @@ std::optional<TitleInfo> UserTracker::GetUserTitleInfo(
   if (!user) {
     return std::nullopt;
   }
+  std::lock_guard gpd_lock(user->gpd_mutex);
 
   const auto title_data = user->dashboard_gpd_.GetTitleInfo(title_id);
   if (!title_data) {
@@ -295,6 +302,7 @@ std::vector<TitleInfo> UserTracker::GetPlayedTitles(uint64_t xuid) const {
   if (!user) {
     return {};
   }
+  std::lock_guard gpd_lock(user->gpd_mutex);
 
   std::vector<TitleInfo> played_titles;
 
@@ -344,6 +352,7 @@ void UserTracker::UpdateMissingAchievemntsIcons() {
     if (!user) {
       continue;
     }
+    std::lock_guard gpd_lock(user->gpd_mutex);
 
     auto game_gpd = user->games_gpd_.find(spa_data_->title_id());
     if (game_gpd == user->games_gpd_.cend()) {
@@ -368,7 +377,7 @@ void UserTracker::UpdateMissingAchievemntsIcons() {
       game_gpd->second.AddImage(entry->image_id,
                                 spa_data_->GetIcon(entry->image_id));
     }
-    user->WriteGpd(spa_data_->title_id());
+    user->SaveGpd(spa_data_->title_id());
   }
 }
 
@@ -397,6 +406,7 @@ void UserTracker::UpdateTitleGpdFile() {
     if (!user) {
       continue;
     }
+    std::lock_guard gpd_lock(user->gpd_mutex);
 
     auto game_gpd = user->games_gpd_.find(spa_data_->title_id());
     if (game_gpd == user->games_gpd_.cend()) {
@@ -431,6 +441,7 @@ void UserTracker::UpdateProfileGpd() {
     if (!user) {
       continue;
     }
+    std::lock_guard gpd_lock(user->gpd_mutex);
 
     auto title_data = user->dashboard_gpd_.GetTitleInfo(spa_data_->title_id());
     if (!title_data) {
@@ -459,6 +470,7 @@ std::vector<Achievement> UserTracker::GetUserTitleAchievements(
   if (!user) {
     return {};
   }
+  std::lock_guard gpd_lock(user->gpd_mutex);
 
   auto game_gpd = user->games_gpd_.find(title_id);
   if (game_gpd == user->games_gpd_.cend()) {
@@ -488,6 +500,7 @@ std::span<const uint8_t> UserTracker::GetAchievementIcon(
   if (!user) {
     return {};
   }
+  std::lock_guard gpd_lock(user->gpd_mutex);
 
   auto game_gpd = user->games_gpd_.find(title_id);
   if (game_gpd == user->games_gpd_.cend()) {
@@ -593,6 +606,7 @@ const Property* UserTracker::GetProperty(const uint64_t xuid,
 
 std::optional<UserSetting> UserTracker::GetGpdSetting(
     UserProfile* user, uint32_t title_id, uint32_t setting_id) const {
+  std::lock_guard gpd_lock(user->gpd_mutex);
   auto game_gpd = user->games_gpd_.find(title_id);
   if (game_gpd != user->games_gpd_.cend()) {
     auto setting = game_gpd->second.GetSetting(setting_id);
@@ -791,6 +805,7 @@ void UserTracker::UpdateSettingValue(uint64_t xuid, uint32_t title_id,
   if (!user) {
     return;
   }
+  std::lock_guard gpd_lock(user->gpd_mutex);
 
   GpdInfo* info = user->GetGpd(title_id);
   if (!info) {
@@ -820,6 +835,7 @@ void UserTracker::UpsertSetting(uint64_t xuid, uint32_t title_id,
   if (!user) {
     return;
   }
+  std::lock_guard gpd_lock(user->gpd_mutex);
 
   // Sometimes games like to ignore providing expicitly title_id, so we need to
   // check it.
@@ -902,6 +918,7 @@ std::span<const uint8_t> UserTracker::GetIcon(uint64_t xuid, uint32_t title_id,
   if (!user) {
     return {};
   }
+  std::lock_guard gpd_lock(user->gpd_mutex);
 
   if (!title_id) {
     if (kernel_state()->emulator()->is_title_open()) {
@@ -951,6 +968,7 @@ void UserTracker::RefreshTitleSummary(uint64_t xuid, uint32_t title_id) {
   if (!user) {
     return;
   }
+  std::lock_guard gpd_lock(user->gpd_mutex);
 
   auto profile_gpd = user->GetGpd(kDashboardID);
   if (!profile_gpd) {
@@ -973,7 +991,7 @@ void UserTracker::RefreshTitleSummary(uint64_t xuid, uint32_t title_id) {
   title_data->gamerscore_total = title_gpd->GetTotalGamerscore();
   title_data->gamerscore_earned = title_gpd->GetGamerscore();
 
-  user->WriteGpd(kDashboardID);
+  user->SaveGpd(kDashboardID);
 }
 
 }  // namespace xam

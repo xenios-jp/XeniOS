@@ -172,7 +172,16 @@ void ProfileManager::ReloadProfileGpds() {
   for (const auto& [user_index, profile] : logged_profiles_) {
     if (profile) {
       XELOGI("Reloading GPDs for profile {:016X}", profile->xuid());
+      const auto write_lock = profile->FinishSaves();
       profile->LoadProfileGpds();
+    }
+  }
+}
+
+void ProfileManager::WaitForSaves() const {
+  for (const auto& [user_index, profile] : logged_profiles_) {
+    if (profile) {
+      profile->WaitForSaves();
     }
   }
 }
@@ -396,6 +405,11 @@ bool ProfileManager::MountProfile(const uint64_t xuid, std::string mount_path) {
 }
 
 bool ProfileManager::DismountProfile(const uint64_t xuid) {
+  // The device frees what the profile's files are written with.
+  std::unique_lock<std::mutex> write_lock;
+  if (UserProfile* profile = GetProfile(xuid)) {
+    write_lock = profile->FinishSaves();
+  }
   return kernel_state_->file_system()->UnregisterDevice(
       fmt::format(kDefaultMountFormat, xuid) + ':');
 }

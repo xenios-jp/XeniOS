@@ -2799,7 +2799,7 @@ void EmulatorAppIOS::OnDestroy() {
     copy_patch_checks_->stopping = true;
   }
   // Stopping a game can hang (a guest thread that never exits, a wait on a thread that is
-  // itself stuck). Everything the game saved is already on disk by now, so when teardown
+  // itself stuck). What the game saved is on disk or being written by now, so when teardown
   // has not finished before iOS's termination limit, log where it was and leave.
   struct TeardownState {
     std::atomic<const char*> stage{"start"};

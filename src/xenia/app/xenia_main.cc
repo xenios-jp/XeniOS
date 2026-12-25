@@ -31,6 +31,7 @@
 #include "xenia/emulator.h"
 #include "xenia/kernel/xam/profile_package.h"
 #include "xenia/kernel/xam/xam_module.h"
+#include "xenia/kernel/xam/xam_state.h"
 #include "xenia/ui/file_picker.h"
 #include "xenia/ui/redist_installer_wx.h"
 #include "xenia/ui/window.h"
@@ -709,6 +710,10 @@ void EmulatorApp::OnDestroy() {
 
   // The profiler needs to shut down before the graphics context.
   Profiler::Shutdown();
+
+  if (emulator_ && emulator_->kernel_state()) {
+    emulator_->kernel_state()->xam_state()->profile_manager()->WaitForSaves();
+  }
 
   // TODO(DrChat): Remove this code and do a proper exit.
   XELOGI("Cheap-skate exit!");
