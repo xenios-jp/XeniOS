@@ -524,6 +524,10 @@ bool MetalFrameEffects::OnCopy(const RegisterFile& regs) {
   sources_[picture] = source;
   if (!picture) {
     has_view_ = view_index_ < views_.size() && SetUpView();
+    if (!has_view_) {
+      // Steps of the view before can still be due.
+      due_.clear();
+    }
   }
   AddDue(picture, FrameEffects::Step::When::kBefore);
   for (size_t i = 0; i < sources_.size(); ++i) {
