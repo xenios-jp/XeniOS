@@ -798,8 +798,9 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
 }
 
 // Saves among |urls| go to their games, for one profile; |others| gets the rest. Beside saves,
-// files are skipped except on a Mac (games come one at a time) and folders go on. A big folder on a
-// slow drive goes on after 2 s, and is searched to its end without |others|.
+// files are skipped except on a Mac (games come one at a time). A folder goes on unless it holds
+// saves and no game. A big one on a slow drive goes on after 2 s, and is searched to its end
+// without |others|.
 - (void)importSavesFromURLs:(NSArray<NSURL*>*)urls others:(void (^)(NSArray<NSURL*>*))others {
   for (NSURL* url in urls) {
     [url startAccessingSecurityScopedResource];
@@ -813,21 +814,26 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
       const std::filesystem::path path(url.path.UTF8String);
       std::error_code ec;
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      bool has_game = false;
       bool timed_out = false;
-      const bool has_saves = xe_has_saves(path, [&] {
+      const bool has_saves = xe_has_saves(path, [&](const std::filesystem::path& next, bool found) {
         if (others) {
-          return timed_out = std::chrono::steady_clock::now() > deadline;
+          has_game = has_game || xe::ui::IsIOSLibraryGame(next);
+          timed_out = std::chrono::steady_clock::now() > deadline;
+          return timed_out || (found && has_game);
         }
         // A running game may be on this drive, and use the saves.
         while ([_host documentImportCoordinatorGameRunning]) {
           std::this_thread::sleep_for(std::chrono::seconds(1));
         }
-        return false;
+        return found;
       });
       [(has_saves                                                     ? saves
         : xe_host_is_mac() || std::filesystem::is_directory(path, ec) ? rest
                                                                       : files) addObject:url];
-      if (timed_out) {
+      if (has_saves && (has_game || timed_out)) {
+        [rest addObject:url];
+      } else if (timed_out) {
         [unsearched addObject:url];
       }
     }
@@ -846,7 +852,9 @@ void AddFilenameExtensionContentType(NSMutableArray<UTType*>* content_types, NSS
                              [self addSaves:saves skipping:files profile:profile];
                            }
                            for (NSURL* url in profile.length ? rest : urls) {
-                             [url stopAccessingSecurityScopedResource];
+                             if (!profile.length || ![saves containsObject:url]) {
+                               [url stopAccessingSecurityScopedResource];
+                             }
                            }
                          }];
     });

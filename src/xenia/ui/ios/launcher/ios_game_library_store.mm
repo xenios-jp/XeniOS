@@ -2275,6 +2275,13 @@ static LibraryFile ClassifyLibraryFile(const std::filesystem::path& path) {
   return LibraryFile::kIgnore;
 }
 
+bool IsIOSLibraryGame(const std::filesystem::path& path) {
+  std::error_code ec;
+  IOSDiscoveredGame game;
+  return ClassifyLibraryFile(path) == LibraryFile::kGame &&
+         std::filesystem::is_regular_file(path, ec) && BuildDiscoveredGameFromPath(path, &game);
+}
+
 // Keep paths only. The game page reads the matching headers on demand.
 static std::mutex update_paths_mutex;
 static std::set<std::filesystem::path> update_paths;

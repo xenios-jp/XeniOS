@@ -158,8 +158,10 @@ struct IOSSaveImport {
   std::set<uint32_t> titles;
   std::vector<std::string> skipped;  // "item: reason"
 };
-// Asks |stop| before each file and ends without an answer once it says so.
-bool xe_has_saves(const std::filesystem::path& path, const std::function<bool()>& stop);
+// Asks |stop| before each file and folder in |path|, with whether a save was found so far, and ends
+// once it says so.
+bool xe_has_saves(const std::filesystem::path& path,
+                  const std::function<bool(const std::filesystem::path& next, bool found)>& stop);
 // Blocking. Installs every save in |path| for profile |xuid|, each for the game it names.
 void xe_import_saves(const std::filesystem::path& path, uint64_t xuid, IOSSaveImport* result);
 // "<name> saves.zip" of every profile's saves of |title_id| (0: every game), made off the main

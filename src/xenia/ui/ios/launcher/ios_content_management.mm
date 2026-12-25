@@ -991,7 +991,7 @@ namespace fs = std::filesystem;
 // USB drive and an exported zip keep saves), or a console save package anywhere. Ends early once
 // |stop| says so.
 void ForEachSave(const fs::path& root, const std::function<void(const fs::path&, uint32_t)>& visit,
-                 const std::function<bool()>& stop = {}) {
+                 const std::function<bool(const fs::path& next)>& stop = {}) {
   const auto package_title = [](const fs::path& path) -> uint32_t {
     const auto header = xe::vfs::XContentContainerDevice::ReadContainerHeader(path);
     return header && header->content_header.is_magic_valid() &&
@@ -1004,8 +1004,9 @@ void ForEachSave(const fs::path& root, const std::function<void(const fs::path&,
   if (!fs::is_directory(root, ec) && (title = package_title(root))) {
     visit(root, title);
   }
-  for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end && !(stop && stop());
-       it.increment(ec)) {
+  for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec),
+       end;
+       !ec && it != end && !(stop && stop(it->path())); it.increment(ec)) {
     const fs::path& path = it->path();
     const std::string folder = path.parent_path().parent_path().filename().string();
     char* rest = nullptr;
@@ -1071,12 +1072,13 @@ bool IsZip(const fs::path& path) {
 }
 }  // namespace
 
-bool xe_has_saves(const std::filesystem::path& path, const std::function<bool()>& stop) {
+bool xe_has_saves(const std::filesystem::path& path,
+                  const std::function<bool(const std::filesystem::path& next, bool found)>& stop) {
   bool found = IsZip(path);
   if (!found) {
     ForEachSave(
         path, [&](const fs::path&, uint32_t) { found = true; },
-        [&] { return found || stop(); });  // One is enough.
+        [&](const fs::path& next) { return stop(next, found); });
   }
   return found;
 }

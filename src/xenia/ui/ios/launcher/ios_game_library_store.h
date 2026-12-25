@@ -56,6 +56,9 @@ bool IsPathInIOSDocumentsInbox(const std::filesystem::path& path);
 // Safe from any thread.
 void CleanupIOSDocumentsInbox(const std::filesystem::path& keep_path);
 
+// Whether the library would list this file as a game. Reads it: call it off the main thread.
+bool IsIOSLibraryGame(const std::filesystem::path& path);
+
 // Candidate update files from the last scan. Callers still validate the package header.
 std::vector<std::filesystem::path> IOSLibraryUpdatePaths(uint32_t title_id);
 
