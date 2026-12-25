@@ -466,15 +466,19 @@ bool MetalCommandProcessor::CanKeepPassForTraceRestore(uint32_t start,
       TileResolveWritesOverlap(start, length)) {
     return false;
   }
-  // Fence writes still queued for the pass end have no hazard records yet.
+  return !PendingFenceWritesOverlap(start, length);
+}
+
+bool MetalCommandProcessor::PendingFenceWritesOverlap(uint32_t start,
+                                                      uint32_t length) const {
   for (const auto& fence : pending_shader_done_fence_ranges_) {
     uint64_t address = uint64_t(fence.base_address_dwords) << 2;
     if (start < address + fence.size_bytes &&
         address < uint64_t(start) + length) {
-      return false;
+      return true;
     }
   }
-  return true;
+  return false;
 }
 
 void MetalCommandProcessor::TracePlaybackWillWriteMemory(uint32_t base_ptr,
@@ -4844,6 +4848,7 @@ const char* MetalCommandProcessor::StripMergeBegin(
   if (!render_target_cache_->FlushPendingDrawPassTransfers()) {
     return "the queued render target transfers failed";
   }
+  strip_merge_save_count_ = 0;
   return render_target_cache_->BeginStripMerge(
       layout.strip_count, layout.band_tile_rows(),
       layout.last_band_clipped()
@@ -4871,6 +4876,118 @@ void MetalCommandProcessor::StripMergeDropCarry() {
   if (render_target_cache_) {
     render_target_cache_->DropStripMergeCarries();
   }
+}
+
+bool MetalCommandProcessor::StripMergeSaveMemory(uint32_t address,
+                                                 uint32_t length) {
+  if (!shared_memory_->RequestRange(address, length)) {
+    return false;
+  }
+  if (strip_merge_save_count_ == strip_merge_saves_.size()) {
+    strip_merge_saves_.emplace_back();
+  }
+  StripMergeSave& save = strip_merge_saves_[strip_merge_save_count_];
+  if (!save.buffer || save.buffer->length() < length) {
+    save.buffer = NS::TransferPtr(
+        device_->newBuffer(length, MTL::ResourceStorageModePrivate));
+  }
+  if (!save.buffer || !EnsureCommandBuffer()) {
+    return false;
+  }
+  // In a command buffer committed right before the open one, so the pass isn't
+  // ended for it, unless something in the open one writes the memory or uses
+  // the copy's buffer.
+  auto* shared_hazards = shared_memory_->hazards();
+  const bool ahead =
+      shared_hazards && save.submission != submission_current_ &&
+      !shared_hazards->HasUncommittedWrite(address, length) &&
+      !render_encoder_shared_memory_hazards_.HasWriteAccess(address, length) &&
+      !TileResolveWritesOverlap(address, length) &&
+      !PendingFenceWritesOverlap(address, length) &&
+      !shared_compute_hazards_.HasWriteAccess(address, length) &&
+      !render_target_cache_->PostPassResolvesWrite(address, length);
+  MTL::CommandBuffer* command_buffer;
+  if (ahead) {
+    command_buffer =
+        CreateAccountedCommandBuffer(CommandBufferKind::kRenderTargetResolve);
+    if (!command_buffer) {
+      return false;
+    }
+  } else {
+    EndRenderEncoder();
+    if (strip_merge_.failed()) {
+      // By a resolve of the pass: every copy has been put back.
+      return false;
+    }
+    command_buffer = EnsureCommandBuffer();
+    save.submission = submission_current_;
+  }
+  MTL::BlitCommandEncoder* encoder =
+      NewBlitEncoder(command_buffer, MetalWork::kResolve);
+  if (!encoder) {
+    if (ahead) {
+      DiscardAccountedCommandBuffer(command_buffer,
+                                    CommandBufferKind::kRenderTargetResolve);
+    }
+    return false;
+  }
+  MetalBufferHazards::Encoder hazards;
+  if (shared_memory_->hazards()) {
+    hazards.Begin(*shared_memory_->hazards(), command_buffer, encoder);
+    hazards.Access(address, length, false);
+  }
+  encoder->copyFromBuffer(shared_memory_->GetBuffer(), address,
+                          save.buffer.get(), 0, length);
+  hazards.End();
+  encoder->endEncoding();
+  if (ahead) {
+    command_buffer->commit();
+  }
+  save.address = address;
+  save.length = length;
+  ++strip_merge_save_count_;
+  return true;
+}
+
+void MetalCommandProcessor::StripMergeRestoreMemory() {
+  // The resolves to undo may be waiting for the end of the pass.
+  EndRenderEncoder();
+  MTL::CommandBuffer* command_buffer = EnsureCommandBuffer();
+  MTL::BlitCommandEncoder* encoder =
+      command_buffer ? NewBlitEncoder(command_buffer, MetalWork::kResolve)
+                     : nullptr;
+  if (!encoder) {
+    XELOGE(
+        "Strip merge: no encoder to give the memory back with, the frame may "
+        "be wrong");
+    strip_merge_save_count_ = 0;
+    return;
+  }
+  MetalBufferHazards::Encoder hazards;
+  if (shared_memory_->hazards()) {
+    hazards.Begin(*shared_memory_->hazards(), command_buffer, encoder);
+  }
+  for (size_t i = 0; i < strip_merge_save_count_; ++i) {
+    StripMergeSave& save = strip_merge_saves_[i];
+    save.submission = submission_current_;
+    if (hazards.is_active()) {
+      hazards.Access(save.address, save.length, true);
+    }
+    encoder->copyFromBuffer(save.buffer.get(), 0, shared_memory_->GetBuffer(),
+                            save.address, save.length);
+  }
+  hazards.End();
+  encoder->endEncoding();
+  for (size_t i = 0; i < strip_merge_save_count_; ++i) {
+    // As the resolves did: textures are loaded from it again.
+    texture_cache_->MarkRangeAsResolved(strip_merge_saves_[i].address,
+                                        strip_merge_saves_[i].length, false);
+  }
+  strip_merge_save_count_ = 0;
+  // Guest memory was written, so guest signals wait for it (IssueCopy).
+  resolve_last_submission_ = submission_current_;
+  resolve_unwatched_last_submission_ = submission_current_;
+  copy_resolve_writes_pending_ = true;
 }
 
 void MetalCommandProcessor::StripMergeEnd(uint32_t band, bool carry,

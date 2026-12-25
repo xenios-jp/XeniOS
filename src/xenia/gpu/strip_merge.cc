@@ -326,6 +326,9 @@ void StripMerge::BeginSession(uint64_t bin_select) {
   seeding_ = false;
   // Merging begins at the first strip's first draw (BeforeDraw).
   merge_planned_ = may_merge;
+  std::fill(std::begin(read_pages_), std::end(read_pages_), 0);
+  std::fill(std::begin(read_fetches_), std::end(read_fetches_),
+            xenos::xe_gpu_texture_fetch_t());
   BeginStrip(bin_select);
 }
 
@@ -364,6 +367,12 @@ void StripMerge::EndStrip() {
     return;
   }
   RestoreWindowScissor();
+  if (mode_ == Mode::kMerged) {
+    backend_->StripMergeFinishResolves();
+  }
+  UndoFailedResolves();
+  // The merge held to the first strip's end, or nothing is left to undo.
+  overwritten_memory_.clear();
   if (mode_ == Mode::kMerged && failed_) {
     // The later strips run normally from the first strip's band, which is what
     // the first strip leaves in EDRAM.
@@ -523,10 +532,12 @@ void StripMerge::EndSession() {
   }
   if (cvars::strip_merge_log) {
     XELOGI(
-        "Strip merge: session {} {} strips {} band {} draws {} records {}{}",
+        "Strip merge: session {} {} strips {} band {} draws {} records {} "
+        "saved {}{}",
         sessions_, outcome, strip_count_, derived.band_rows,
         strip_count_ ? strips_[0].draws : 0,
         strip_count_ ? uint32_t(strips_[0].records.size()) : 0,
+        mode_ == Mode::kLearn ? 0 : saved_bytes_,
         failure_reason_.empty()
             ? std::string()
             : fmt::format(": {} (strip {})", failure_reason_, failure_strip_));
@@ -1899,6 +1910,8 @@ bool StripMerge::BeforeDraw(bool counted_by_query) {
       if (!refusal) {
         mode_ = Mode::kMerged;
         layout_ = candidate_;
+        overwritten_memory_.clear();
+        saved_bytes_ = 0;
         ++merged_since_learning_;
       } else {
         // Learning would keep verifying a layout the backend never merges.
@@ -2040,7 +2053,61 @@ bool StripMerge::SeesOwnPlacement(const Strip& strip) const {
                      });
 }
 
+void StripMerge::UndoFailedResolves() {
+  if (!HasFailedResolves()) {
+    return;
+  }
+  overwritten_memory_.clear();
+  backend_->StripMergeRestoreMemory();
+}
+
+bool StripMerge::SaveMemory(uint32_t start, uint32_t end, bool read,
+                            size_t first_overwritten) {
+  // Overwritten before: the copy made then, if it had been read, is the one.
+  for (size_t i = first_overwritten; i < overwritten_memory_.size(); ++i) {
+    const std::pair<uint32_t, uint32_t> before = overwritten_memory_[i];
+    if (start < before.second && before.first < end) {
+      return SaveMemory(start, std::max(start, before.first), read, i + 1) &&
+             SaveMemory(std::min(end, before.second), end, read, i + 1);
+    }
+  }
+  if (start >= end) {
+    return true;
+  }
+  if (read) {
+    if (!backend_->StripMergeSaveMemory(start, end - start)) {
+      return false;
+    }
+    saved_bytes_ += end - start;
+  }
+  overwritten_memory_.emplace_back(start, end);
+  return true;
+}
+
+bool StripMerge::SaveLaterStripRows(TraceWriter& trace_writer,
+                                    uint32_t resolve_bottom) {
+  draw_util::ResolveInfo info;
+  if (!draw_util::GetResolveInfo(register_file_, *memory_, trace_writer, 1, 1,
+                                 edram_tile_count_, false, false, info,
+                                 resolve_bottom)) {
+    return false;
+  }
+  const uint32_t start =
+      info.copy_dest_base + info.GetCopyDestRowsLength(layout_.band_rows);
+  // Copies are in units of 4 bytes.
+  const uint32_t end = xe::align(
+      info.copy_dest_extent_start + info.copy_dest_extent_length, uint32_t(4));
+  if (start >= end) {
+    return true;
+  }
+  const bool read = HasReadMemory(start, end - start);
+  // Rows that don't start with a page have some of the first strip's in it.
+  return !(read && (start & ((1 << kReadPageBits) - 1))) &&
+         SaveMemory(start, end, read) && !failed_;
+}
+
 void StripMerge::TakeBackFailedDraw() {
+  UndoFailedResolves();
   if (!failed_ || !draw_counted_) {
     return;
   }
@@ -2456,6 +2523,68 @@ bool StripMerge::ReadsOwnConstants(const Shader* shader,
   return false;
 }
 
+template <typename Function>
+bool StripMerge::ForEachReadPages(uint32_t start, uint32_t length,
+                                  Function function) {
+  if (!length) {
+    return true;
+  }
+  const uint32_t first = (start & 0x1FFFFFFF) >> kReadPageBits;
+  const uint32_t last =
+      std::min((start & 0x1FFFFFFF) + (length - 1), uint32_t(0x1FFFFFFF)) >>
+      kReadPageBits;
+  for (uint32_t i = first >> 6; i <= last >> 6; ++i) {
+    uint64_t pages = ~uint64_t(0);
+    if (i == first >> 6) {
+      pages &= ~uint64_t(0) << (first & 63);
+    }
+    if (i == last >> 6) {
+      pages &= ~uint64_t(0) >> (63 - (last & 63));
+    }
+    if (!function(i, pages)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void StripMerge::NoteTextureReads(const Shader* shader) {
+  if (!shader) {
+    return;
+  }
+  for (const Shader::TextureBinding& binding : shader->texture_bindings()) {
+    const xenos::xe_gpu_texture_fetch_t fetch =
+        register_file_.GetTextureFetch(binding.fetch_constant);
+    // Draws take turns with the same textures: most have been noted before.
+    xenos::xe_gpu_texture_fetch_t& noted =
+        read_fetches_[(fetch.base_address ^ (fetch.base_address >> 8)) %
+                      xe::countof(read_fetches_)];
+    if (!std::memcmp(&fetch, &noted, sizeof(fetch))) {
+      continue;
+    }
+    noted = fetch;
+    TextureInfo info;
+    if (fetch.type != xenos::FetchConstantType::kTexture ||
+        !TextureInfo::Prepare(fetch, &info)) {
+      continue;
+    }
+    for (auto [start, length] :
+         {std::pair(info.memory.base_address, info.memory.base_size),
+          std::pair(info.memory.mip_address, info.memory.mip_size)}) {
+      ForEachReadPages(start, length, [this](size_t index, uint64_t pages) {
+        read_pages_[index] |= pages;
+        return true;
+      });
+    }
+  }
+}
+
+bool StripMerge::HasReadMemory(uint32_t start, uint32_t length) const {
+  return !ForEachReadPages(start, length, [this](size_t index, uint64_t pages) {
+    return !(read_pages_[index] & pages);
+  });
+}
+
 void StripMerge::CheckDraw(const DrawInfo& draw) {
   if (session_open_ && mode_ != Mode::kRecovered) {
     Strip& strip = strips_[strip_index_];
@@ -2476,6 +2605,12 @@ void StripMerge::CheckDraw(const DrawInfo& draw) {
     // As in DeriveLayout, a draw that draws nothing reads none.
     if (!strip.draws || !(strip.draw_kinds.back() & kDrawKindNoOutput)) {
       NoteOwnFloatReads(draw);
+    }
+    // Only a merged first strip's resolves ask for them, and a session merges
+    // from its first draw or not at all.
+    if (merging()) {
+      NoteTextureReads(draw.vertex_shader);
+      NoteTextureReads(draw.pixel_shader);
     }
   }
   if (mode_ == Mode::kLearn && session_open_) {
@@ -2651,6 +2786,7 @@ uint32_t StripMerge::NoteResolve(TraceWriter& trace_writer,
     if (failed()) {
       // Resolved as the first strip's own.
       RestoreWindowScissor();
+      UndoFailedResolves();
       return 0;
     }
     if (banded && own) {
@@ -2665,9 +2801,16 @@ uint32_t StripMerge::NoteResolve(TraceWriter& trace_writer,
         bottom = 0;
         clear_bottom_out = 0;
       }
+      if (bottom > layout_.band_rows &&
+          !SaveLaterStripRows(trace_writer, bottom)) {
+        Fail("the memory of the later strips' rows can't be saved");
+        bottom = 0;
+        clear_bottom_out = 0;
+      }
       if (!bottom) {
         // Resolved as the first strip's own.
         RestoreWindowScissor();
+        UndoFailedResolves();
       }
       return bottom;
     }
@@ -2679,6 +2822,7 @@ uint32_t StripMerge::NoteResolve(TraceWriter& trace_writer,
       // skipped, so their rows would be missing.
       Fail("a resolve of the strip's band in every strip");
     }
+    UndoFailedResolves();
     return 0;
   }
   if (!learning()) {

@@ -2927,8 +2927,7 @@ bool MetalRenderTargetCache::TryResolveDirectly(
     }
   }
   if (strip_merge_resolve_bottom() && strip_merge()->failed()) {
-    // By a resolve left to the end of the pass, so this one's rows count no
-    // more.
+    // By a resolve left to the end of the pass, which undid this one too.
     return false;
   }
   if (!resolved_directly) {
@@ -3260,12 +3259,19 @@ bool MetalRenderTargetCache::ResolveWithInfo(
   uint32_t dump_base, dump_row_length_used, dump_rows, dump_pitch;
   resolve_info.GetCopyEdramTileSpan(dump_base, dump_row_length_used, dump_rows,
                                     dump_pitch);
-  // The merge failed before this resolve wrote anything.
+  // The merge failed before this resolve wrote anything: what the ones before
+  // it wrote for the later strips is undone first.
   auto resolve_first_strip = [&]() {
     end_tile_pass("strip_merge_failed");
+    strip_merge()->UndoFailedResolves();
     return ResolveWithInfo(resolve_info, true, written_address, written_length,
                            command_buffer);
   };
+  // The resolves left to a pass end were checked when they were queued.
+  if (!flushing_post_pass_resolves_ && strip_merge() &&
+      strip_merge()->HasFailedResolves()) {
+    return resolve_first_strip();
+  }
   if (strip_merge_resolve_bottom()) {
     // Fails the merge unless one strip-merged render target has all of it.
     std::vector<ResolveCopyDumpRectangle> rectangles;

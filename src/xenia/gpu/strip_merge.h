@@ -186,6 +186,14 @@ class StripMerge {
     // already recorded, so it can't be read to verify a session.
     virtual bool StripMergeMemoryUnfinished(uint32_t address,
                                             uint32_t length) = 0;
+    // Copies guest memory as the GPU work recorded so far leaves it, ahead of
+    // a write by the merged first strip. False if it can't be copied.
+    virtual bool StripMergeSaveMemory(uint32_t address, uint32_t length) = 0;
+    // Puts all copies made since StripMergeBegin back.
+    virtual void StripMergeRestoreMemory() = 0;
+    // Runs what the merged first strip's resolves left to the end of the pass,
+    // which may still fail the merge.
+    virtual void StripMergeFinishResolves() = 0;
   };
 
   // What CheckDraw needs about the draw's shaders.
@@ -317,6 +325,13 @@ class StripMerge {
   // drawing it: it's drawn as the first strip's own, and isn't among those the
   // recovered later strips have had counted for them.
   void TakeBackFailedDraw();
+  // A merge that failed in the first strip, before what failed writes guest
+  // memory: the later strips will run normally, so what the merged resolves
+  // wrote for them is undone.
+  void UndoFailedResolves();
+  bool HasFailedResolves() const {
+    return failed_ && merging() && saved_bytes_ && !overwritten_memory_.empty();
+  }
   // The session recovered from a failed merged first strip, and this later
   // strip's draw is one that one drew into every band: an occlusion query has
   // counted its samples there already.
@@ -527,6 +542,20 @@ class StripMerge {
   // A dormant session: no learning, its slot's dormant run counts down.
   void EndDormantSession();
   void EndSession();
+  // Saves what the merged resolve overwrites past the first strip's rows, if
+  // the strip has read it. False if it can't.
+  bool SaveLaterStripRows(TraceWriter& trace_writer, uint32_t resolve_bottom);
+  bool SaveMemory(uint32_t start, uint32_t end, bool read,
+                  size_t first_overwritten = 0);
+  // Calls it with each word of read_pages_ and the memory's bits in it until it
+  // returns false. Whether it never did.
+  template <typename Function>
+  static bool ForEachReadPages(uint32_t start, uint32_t length,
+                               Function function);
+  // Notes the memory a draw of the merged first strip reads through textures.
+  void NoteTextureReads(const Shader* shader);
+  // Whether the first strip's draws so far have read any of the memory.
+  bool HasReadMemory(uint32_t start, uint32_t length) const;
   // False if a packet is predicated on some strips but not all.
   bool CheckMasks();
   // Learning: the first strip's own draws and resolves the second strip
@@ -634,6 +663,18 @@ class StripMerge {
   bool failed_ = false;
   // Strip-own resolves the merged first strip has done.
   uint32_t merged_resolves_ = 0;
+  // The 4 KB pages the first strip's draws have read through textures. A strip
+  // that reads memory and then resolves to it (434307D2 begins each strip by
+  // drawing the picture back) reads it again if it runs after the merged first
+  // strip failed, so what that resolved over it has to be undone.
+  static constexpr uint32_t kReadPageBits = 12;
+  uint64_t read_pages_[(0x20000000 >> kReadPageBits) / 64] = {};
+  // Fetch constants noted there, each at a place from its address.
+  xenos::xe_gpu_texture_fetch_t read_fetches_[256] = {};
+  // Guest memory merged resolves have overwritten (SaveLaterStripRows), as
+  // start and end, and how much of it the backend has copied before.
+  std::vector<std::pair<uint32_t, uint32_t>> overwritten_memory_;
+  uint32_t saved_bytes_ = 0;
   // Draws the merged first strip has drawn for every strip, without those only
   // it does, and whether the current one is counted among them.
   uint32_t merged_draws_ = 0;

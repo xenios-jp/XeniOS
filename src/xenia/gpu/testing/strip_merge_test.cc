@@ -51,6 +51,12 @@ class TestShader : public Shader {
     ++constant_register_map_.float_count;
     return *this;
   }
+  TestShader& Sample(uint32_t fetch_constant) {
+    TextureBinding binding = {};
+    binding.fetch_constant = fetch_constant;
+    texture_bindings_.push_back(binding);
+    return *this;
+  }
 };
 
 // The strips of the first frame differ, as its first strip sees registers never
@@ -67,6 +73,10 @@ class Game : public StripMerge::Backend {
  public:
   enum : uint32_t {
     kVertexOffset = 1 << 16,  // PA_SU_SC_MODE_CNTL vtx_window_offset_enable.
+    // Where the strips resolve to.
+    kPicture = 0x4000000,
+    kPictureRowBytes = 1280 * 4,
+    kPictureFetchConstant = 1,
   };
 
   struct Window {
@@ -90,6 +100,10 @@ class Game : public StripMerge::Backend {
     // strip.
     bool other_row = false;
     bool memexport = false;
+    // Samples the picture the strips resolve to.
+    bool samples_picture = false;
+    // Where the texture is from this draw on, if not 0.
+    uint32_t texture_address = 0;
   };
   struct Scene {
     uint32_t strips = 3;
@@ -122,6 +136,10 @@ class Game : public StripMerge::Backend {
     uint32_t bin_shift = 0;
     // Tiles beside each other instead of below each other.
     bool side_by_side = false;
+    // Off the start of the picture's first page.
+    uint32_t dest_offset = 0;
+    // The resolve at the end goes this far past the picture.
+    uint32_t end_dest_offset = 0;
   };
 
   Game()
@@ -129,7 +147,8 @@ class Game : public StripMerge::Backend {
         vertex_shader(xenos::ShaderType::kVertex, 1),
         pixel_shader(xenos::ShaderType::kPixel, 2),
         row_pixel_shader(xenos::ShaderType::kPixel, 3),
-        odd_pixel_shader(xenos::ShaderType::kPixel, 4) {
+        odd_pixel_shader(xenos::ShaderType::kPixel, 4),
+        sampling_pixel_shader(xenos::ShaderType::kPixel, 5) {
     // There can only be one at a time.
     static const std::unique_ptr<Memory> memory = [] {
       auto new_memory = std::make_unique<Memory>();
@@ -143,6 +162,7 @@ class Game : public StripMerge::Backend {
     vertex_shader.ReadFloat(0);
     row_pixel_shader.ReadFloat(100);
     odd_pixel_shader.ReadFloat(200);
+    sampling_pixel_shader.Sample(kPictureFetchConstant);
     resolve_vertices_ =
         memory_->SystemHeapAlloc(6 * sizeof(float), 0x20, kSystemHeapPhysical);
     REQUIRE(resolve_vertices_);
@@ -152,6 +172,7 @@ class Game : public StripMerge::Backend {
   // Backend.
   const char* StripMergeBegin(const StripMerge::Layout& layout) override {
     ++begins;
+    saves.clear();
     return refusal;
   }
   void StripMergeEnd(uint32_t band, bool carry,
@@ -177,6 +198,32 @@ class Game : public StripMerge::Backend {
   void StripMergeDropCarry() override { ++carry_drops; }
   bool StripMergeMemoryUnfinished(uint32_t address, uint32_t length) override {
     return false;
+  }
+
+  bool StripMergeSaveMemory(uint32_t address, uint32_t length) override {
+    REQUIRE(!((address - kPicture) % kPictureRowBytes));
+    const uint32_t row = (address - kPicture) / kPictureRowBytes;
+    // Nothing of the first strip's rows, nor past the picture's last tiles.
+    REQUIRE(row >= band_rows_);
+    REQUIRE((address - kPicture + length) <=
+            uint32_t(picture.size()) * kPictureRowBytes);
+    const uint32_t rows = (length + kPictureRowBytes - 1) / kPictureRowBytes;
+    saves.emplace_back(row,
+                       std::vector<uint32_t>(picture.begin() + row,
+                                             picture.begin() + row + rows));
+    return can_save;
+  }
+  void StripMergeRestoreMemory() override {
+    ++restores;
+    for (const auto& [row, rows] : saves) {
+      std::copy(rows.begin(), rows.end(), picture.begin() + row);
+    }
+    saves.clear();
+  }
+  void StripMergeFinishResolves() override {
+    if (fail_at_finish) {
+      strip_merge->Fail("a resolve left to the end of the pass");
+    }
   }
 
   static uint64_t StripBits(const Scene& scene, uint32_t strip) {
@@ -264,10 +311,22 @@ class Game : public StripMerge::Backend {
   }
 
   static uint32_t DestBase(const Scene& scene, uint32_t strip) {
-    return 0x4000000 + strip * scene.band_rows * (scene.dest_pitch & ~31u) * 4;
+    return kPicture + scene.dest_offset +
+           strip * scene.band_rows * (scene.dest_pitch & ~31u) * 4;
   }
 
-  void Resolve(const Scene& scene) {
+  // For sampling_pixel_shader.
+  void SetPictureTexture(uint32_t address = kPicture) {
+    const uint32_t fetch =
+        XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + 6 * kPictureFetchConstant;
+    Set(fetch, uint32_t(xenos::FetchConstantType::kTexture) |
+                   (1280 >> 5) << 22 | uint32_t(1) << 31);
+    Set(fetch + 1, uint32_t(xenos::TextureFormat::k_8_8_8_8) | address);
+    Set(fetch + 2, (1280 - 1) | (720 - 1) << 13);
+    Set(fetch + 5, uint32_t(xenos::DataDimension::k2DOrStacked) << 9);
+  }
+
+  void Resolve(const Scene& scene, uint32_t past_picture = 0) {
     for (uint32_t j = 0; j < scene.strips; ++j) {
       const uint64_t mask = StripBits(scene, j);
       Set(XE_GPU_REG_PA_SC_WINDOW_OFFSET,
@@ -301,7 +360,7 @@ class Game : public StripMerge::Backend {
     Set(XE_GPU_REG_SHADER_CONSTANT_FETCH_00_1,
         6 << 2 | uint32_t(xenos::Endian::k8in32));
     for (uint32_t k = 0; k < scene.strips; ++k) {
-      Set(XE_GPU_REG_RB_COPY_DEST_BASE, DestBase(scene, k),
+      Set(XE_GPU_REG_RB_COPY_DEST_BASE, DestBase(scene, k) + past_picture,
           StripBits(scene, k));
     }
     const Draw resolve;
@@ -383,6 +442,9 @@ class Game : public StripMerge::Backend {
               window.right | window.bottom << 16, mask);
         }
         Set(XE_GPU_REG_RB_COLOR_MASK, draw.no_output ? 0 : 0xF);
+        if (draw.texture_address) {
+          SetPictureTexture(draw.texture_address);
+        }
         for (uint32_t j = 0; j < scene.strips; ++j) {
           Set(XE_GPU_REG_PA_SU_LINE_CNTL, draw.id == scene.odd_state_id ? j : 0,
               StripBits(scene, j));
@@ -407,7 +469,7 @@ class Game : public StripMerge::Backend {
         }
         Packet(xenos::PM4_EVENT_WRITE_ZPD, {0});
       }
-      Resolve(scene);
+      Resolve(scene, scene.end_dest_offset);
     }
     Select(~uint64_t(0));
   }
@@ -421,6 +483,8 @@ class Game : public StripMerge::Backend {
     counted.clear();
     resolved_rows.clear();
     resolve_window_bottoms.clear();
+    sampled.clear();
+    ++frame_number;
     draw_index_ = 0;
     merged_draws = 0;
     skipped_draws = 0;
@@ -454,6 +518,22 @@ class Game : public StripMerge::Backend {
     REQUIRE(got_counted == counted);
   }
 
+  // The later strips sampled what they do unmerged (the first one sampled while
+  // merging).
+  void RequireLaterStripsSampled(const Scene& scene) {
+    auto later_strips = [&] {
+      auto all = sampled;
+      std::erase_if(all, [](const auto& s) { return !std::get<1>(s); });
+      return all;
+    };
+    const auto got = later_strips();
+    REQUIRE(!got.empty());
+    cvars::strip_merge = false;
+    Frame(scene);
+    cvars::strip_merge = true;
+    REQUIRE(got == later_strips());
+  }
+
   void IssueDraw(const Draw& draw) {
     if (strip_merge->session_open() && !strip_merge->BeforeDraw(counting_)) {
       ++skipped_draws;
@@ -481,6 +561,11 @@ class Game : public StripMerge::Backend {
         regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR] = window_br;
       }
       resolved_rows.push_back(bottom);
+      const uint32_t own_bottom = std::min((strip_ + 1) * band_rows_, 720u);
+      for (uint32_t row = strip_ * band_rows_;
+           row < std::max(bottom, own_bottom) && row < picture.size(); ++row) {
+        picture[row] = frame_number;
+      }
       resolve_window_bottoms.push_back(
           regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR] >> 16);
       return;
@@ -511,6 +596,17 @@ class Game : public StripMerge::Backend {
       }
     }
     merged_draws += strip_merge->merging() && !strip_merge->failed();
+    if (draw.samples_picture &&
+        !(strip_merge->merging() && !strip_merge->failed())) {
+      // How old what each strip sees in its rows is, in frames.
+      for (uint32_t row = strip_ * band_rows_;
+           row < std::min((strip_ + 1) * band_rows_, 720u); row += 8) {
+        sampled.emplace_back(draw.id, strip_, row, frame_number - picture[row]);
+      }
+    }
+    if (fail_here) {
+      restores_before_failed_draw = restores;
+    }
     const bool count =
         counting_ && !(count_checked && strip_merge->DrawCountedInFirstStrip());
     auto cover = [&](uint32_t strip, uint32_t top, uint32_t bottom) {
@@ -593,26 +689,36 @@ class Game : public StripMerge::Backend {
  public:
   RegisterFile regs;
   std::unique_ptr<StripMerge> strip_merge;
-  TestShader vertex_shader, pixel_shader, row_pixel_shader, odd_pixel_shader;
+  TestShader vertex_shader, pixel_shader, row_pixel_shader, odd_pixel_shader,
+      sampling_pixel_shader;
 
   // Of the last frame.
   std::vector<Covered> covered, counted;
   std::vector<uint32_t> resolved_rows, resolve_window_bottoms;
   // The merged first strip's last resolve, and as the strip's own.
   draw_util::ResolveInfo all_strips_resolve, first_strip_resolve;
+  // Draw, strip, row and the age of the picture sampled there.
+  std::vector<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>> sampled;
   uint32_t merged_draws = 0, skipped_draws = 0, recorded_packets = 0;
   // Of all frames.
   uint32_t begins = 0, ends = 0, seeds = 0, carry_drops = 0;
   uint32_t last_end_band = 0, last_end_band_tile_rows = 0;
   bool last_end_carry = false;
 
+  // The frame that wrote each row of the picture, and the copies made of it.
+  std::vector<uint32_t> picture = std::vector<uint32_t>(736);
+  std::vector<std::pair<uint32_t, std::vector<uint32_t>>> saves;
+  uint32_t frame_number = 0, restores = 0, restores_before_failed_draw = 0;
+
   const char* refusal = nullptr;
+  bool can_save = true;
   bool can_seed = true;
   bool tracing = false;
   // Draw of the merged first strip to fail at.
   uint32_t fail_at = UINT32_MAX;
   bool fail_in_update = false;
   bool fail_at_resolve = false;
+  bool fail_at_finish = false;
   // Asks DrawCountedInFirstStrip, as the backend has to.
   bool count_checked = true;
 };
@@ -754,6 +860,157 @@ TEST_CASE("strip_merge_resolve_cut_to_the_first_strip", "[strip_merge]") {
   REQUIRE(cut.copy_dest_extent_start == own.copy_dest_extent_start);
   REQUIRE(cut.copy_dest_extent_length == own.copy_dest_extent_length);
   REQUIRE(cut.strip_merge_clear_bottom == 0);
+}
+
+TEST_CASE("strip_merge_failure_after_a_merged_resolve", "[strip_merge]") {
+  // The merged first strip has resolved every strip's rows when the merge
+  // fails. The later strips, run normally, begin by drawing the picture before
+  // back (434307D2), so they have to find it.
+  enum FailAt { kDraw, kUpdate, kResolve, kFinish, kSave, kCount };
+  for (uint32_t fail = 0; fail < kCount; ++fail) {
+    CAPTURE(fail);
+    Game game;
+    Game::Scene scene = game.BasicScene();
+    // Twice to the same memory: what counts is the picture before the first.
+    scene.resolve_before_id = 4;
+    scene.draws[1].pixel_shader = &game.sampling_pixel_shader;
+    scene.draws[1].samples_picture = true;
+    game.SetPictureTexture();
+    REQUIRE(game.FramesUntilMerged(scene) == kFirstMerged);
+    // The rows of the later strips, once.
+    REQUIRE(game.saves.size() == 1);
+    REQUIRE(game.saves[0].first == 256);
+    REQUIRE(game.saves[0].second.size() == 736 - 256);
+    REQUIRE(game.restores == 0);
+    game.fail_at = fail == kDraw || fail == kUpdate ? 3 : UINT32_MAX;
+    game.fail_in_update = fail == kUpdate;
+    game.fail_at_finish = fail == kFinish;
+    game.can_save = fail != kSave;
+    if (fail == kResolve) {
+      // The last draw's resolve, not the one before it.
+      scene.change_window = [&](uint32_t, const Game::Draw& draw,
+                                Game::Window&) {
+        game.fail_at_resolve = draw.id == 4;
+      };
+    }
+    REQUIRE(!game.Frame(scene));
+    REQUIRE(game.restores == (fail == kSave ? 0 : 1));
+    if (fail == kDraw || fail == kUpdate) {
+      // Before the draw that failed, which may write memory.
+      REQUIRE(game.restores_before_failed_draw == 1);
+    }
+    game.can_save = true;
+    game.RequireLaterStripsSampled(scene);
+  }
+}
+
+TEST_CASE("strip_merge_saves_only_what_is_read", "[strip_merge]") {
+  // The picture isn't sampled, or only between two resolves to it: what the
+  // first of them overwrites is of no use to any strip.
+  for (bool samples : {false, true}) {
+    CAPTURE(samples);
+    Game game;
+    Game::Scene scene = game.BasicScene();
+    if (samples) {
+      game.SetPictureTexture();
+      scene.resolve_before_id = 3;
+      scene.draws[3].pixel_shader = &game.sampling_pixel_shader;
+      scene.draws[3].samples_picture = true;
+    }
+    REQUIRE(game.FramesUntilMerged(scene) == kFirstMerged);
+    REQUIRE(game.saves.empty());
+    game.fail_at_finish = true;
+    REQUIRE(!game.Frame(scene));
+    REQUIRE(game.restores == 0);
+    if (samples) {
+      game.RequireLaterStripsSampled(scene);
+    }
+  }
+}
+
+TEST_CASE("strip_merge_reads_taking_turns", "[strip_merge]") {
+  // Draws take turns with textures in one fetch constant. Whether the picture
+  // is among them has to be noted anew in every frame, whatever was noted
+  // there before.
+  constexpr uint32_t kPicture = Game::kPicture;
+  // One noted at the same place as the picture, and one that isn't.
+  for (uint32_t other : {kPicture ^ 0x808000, kPicture + 0x1000000}) {
+    CAPTURE(other);
+    Game game;
+    Game::Scene scene = game.BasicScene();
+    auto read = [&](uint32_t first, uint32_t second, uint32_t third) {
+      const uint32_t addresses[] = {first, second, third};
+      for (uint32_t i = 0; i < 3; ++i) {
+        scene.draws[1 + i].pixel_shader = &game.sampling_pixel_shader;
+        scene.draws[1 + i].texture_address = addresses[i];
+      }
+    };
+    read(other, other, other);
+    REQUIRE(game.FramesUntilMerged(scene) == kFirstMerged);
+    REQUIRE(game.saves.empty());
+    for (uint32_t i = 0; i < 3; ++i) {
+      CAPTURE(i);
+      read(kPicture, other, kPicture);
+      REQUIRE(game.Frame(scene));
+      REQUIRE(game.saves.size() == 1);
+      read(other, kPicture, other);
+      REQUIRE(game.Frame(scene));
+      REQUIRE(game.saves.size() == 1);
+      read(other, other, other);
+      REQUIRE(game.Frame(scene));
+      REQUIRE(game.saves.empty());
+    }
+  }
+}
+
+TEST_CASE("strip_merge_failure_as_reading_begins", "[strip_merge]") {
+  // The first frame drawing the picture before back, after merging without,
+  // fails once its strips are resolved.
+  for (uint32_t frames : {0, 1, 10}) {
+    CAPTURE(frames);
+    Game game;
+    Game::Scene scene = game.BasicScene();
+    game.SetPictureTexture();
+    REQUIRE(game.FramesUntilMerged(scene) == kFirstMerged);
+    scene.draws[1].pixel_shader = &game.sampling_pixel_shader;
+    scene.draws[1].samples_picture = true;
+    for (uint32_t i = 0; i < frames; ++i) {
+      REQUIRE(game.Frame(scene));
+      REQUIRE(game.saves.size() == 1);
+    }
+    game.fail_at_finish = true;
+    REQUIRE(!game.Frame(scene));
+    REQUIRE(game.restores == 1);
+    game.RequireLaterStripsSampled(scene);
+  }
+}
+
+TEST_CASE("strip_merge_reads_off_a_page", "[strip_merge]") {
+  // The later strips' rows begin inside of a page, so they can't be saved apart
+  // from the first strip's. No obstacle if the strips read them only once
+  // they're resolved; before that, merging gives up after a few frames.
+  for (uint32_t reads : {0, 3, 1}) {
+    CAPTURE(reads);
+    Game game;
+    Game::Scene scene = game.BasicScene();
+    scene.dest_offset = 0x800;
+    scene.resolve_before_id = 3;
+    scene.end_dest_offset = 0x800000;
+    game.SetPictureTexture();
+    if (reads) {
+      scene.draws[reads].pixel_shader = &game.sampling_pixel_shader;
+    }
+    REQUIRE(game.FramesUntilMerged(scene, 1000) ==
+            (reads == 1 ? 0 : kFirstMerged));
+    REQUIRE(game.saves.empty());
+    if (reads == 1) {
+      REQUIRE(game.begins == 4);
+      continue;
+    }
+    for (uint32_t i = 0; i < 100; ++i) {
+      REQUIRE(game.Frame(scene));
+    }
+  }
 }
 
 TEST_CASE("strip_merge_pauses", "[strip_merge]") {

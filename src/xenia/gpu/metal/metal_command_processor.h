@@ -552,6 +552,9 @@ class MetalCommandProcessor : public CommandProcessor,
   bool StripMergeMemoryUnfinished(uint32_t address, uint32_t length) override {
     return UnfinishedGpuWriteSubmission(address, length) != 0;
   }
+  bool StripMergeSaveMemory(uint32_t address, uint32_t length) override;
+  void StripMergeRestoreMemory() override;
+  void StripMergeFinishResolves() override { EndRenderEncoder(); }
   void StripMergeEnd(uint32_t band, bool carry,
                      uint32_t band_tile_rows) override;
   // Issues the draw once, or in each band of the merged render targets when
@@ -853,6 +856,16 @@ class MetalCommandProcessor : public CommandProcessor,
   // into the first band alone (StripMerge::first_strip_only_draw).
   bool strip_merge_replicate_draw_ = false;
   bool strip_merge_first_band_only_ = false;
+  // StripMergeSaveMemory: the copies of the merged session, the first
+  // strip_merge_save_count_ of them. The buffers are kept for the next one.
+  struct StripMergeSave {
+    NS::SharedPtr<MTL::Buffer> buffer;
+    uint32_t address, length;
+    // The last one with a copy to or from the buffer in the submission itself.
+    uint64_t submission;
+  };
+  std::vector<StripMergeSave> strip_merge_saves_;
+  size_t strip_merge_save_count_ = 0;
 
   friend class MetalSceneUpscale;
   MetalSceneUpscale scene_upscale_{*this};
@@ -1124,6 +1137,9 @@ class MetalCommandProcessor : public CommandProcessor,
   std::vector<uint64_t> completed_out_of_order_;
   std::atomic<uint64_t> failed_submissions_{0};
   bool CanKeepPassForTraceRestore(uint32_t start, uint32_t length) const;
+  // Guest fence values still queued for the end of the pass, which have no
+  // hazard records yet.
+  bool PendingFenceWritesOverlap(uint32_t start, uint32_t length) const;
   // Scratch for TracePlaybackWillWriteMemory.
   std::vector<MTL::CommandBuffer*> trace_restore_buffers_;
   std::atomic<uint32_t> pending_completion_handlers_{0};
