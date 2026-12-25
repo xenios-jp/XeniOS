@@ -988,6 +988,9 @@ void Shader::GatherAluInstructionInformation(
   for (size_t i = 0; i < instr.scalar_operand_count; ++i) {
     GatherOperandInformation(instr.scalar_operands[i]);
   }
+  if (op.vector_opcode() == AluVectorOpcode::kMaxA) {
+    first_indexed_float_constant_ = 0;
+  }
   auto note_with_effect = [this](const InstructionOperand& operand) {
     if (operand.storage_source == InstructionStorageSource::kConstantFloat &&
         operand.storage_addressing_mode ==
@@ -1118,6 +1121,15 @@ void Shader::GatherOperandInformation(const InstructionOperand& operand) {
         }
       } else {
         constant_register_map_.float_dynamic_addressing = true;
+        // ShaderInterpreter runs vertex shaders with an a0 down to -256.
+        if (type() == xenos::ShaderType::kVertex ||
+            operand.storage_addressing_mode ==
+                InstructionStorageAddressingMode::kLoopRelative) {
+          first_indexed_float_constant_ = 0;
+        } else {
+          first_indexed_float_constant_ =
+              std::min(first_indexed_float_constant_, operand.storage_index);
+        }
       }
       break;
     case InstructionStorageSource::kVertexFetchConstant:

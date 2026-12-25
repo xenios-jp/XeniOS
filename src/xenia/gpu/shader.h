@@ -966,6 +966,13 @@ class Shader {
   const uint64_t* float_constants_with_effect() const {
     return float_constants_with_effect_;
   }
+  // Whether an instruction with an effect may read the float constant, directly
+  // or by index.
+  bool MayReadFloatConstant(uint32_t index) const {
+    return (constant_register_map_.float_dynamic_addressing &&
+            index >= first_indexed_float_constant_) ||
+           ((float_constants_with_effect_[index >> 6] >> (index & 63)) & 1);
+  }
 
   // Information about memory export state at each control flow instruction. May
   // be empty if there are no eM# writes.
@@ -1269,6 +1276,9 @@ class Shader {
   std::vector<TextureBinding> texture_bindings_;
   ConstantRegisterMap constant_register_map_ = {0};
   uint64_t float_constants_with_effect_[256 / 64] = {};
+  // The lowest N of the c[N + a0] it reads. 0 if the index may be negative, as
+  // with aL and after maxa: maxas and maxasf clamp a0 to 0...255.
+  uint32_t first_indexed_float_constant_ = 256;
   std::set<uint32_t> label_addresses_;
   // Per control flow instruction index.
   std::vector<uint64_t> cf_register_components_written_;

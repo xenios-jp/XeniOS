@@ -2576,12 +2576,7 @@ uint64_t StripMerge::GetOwnConstantsRead(const Shader* vertex_shader,
     if (!is_read) {
       const uint32_t vector_index = own_float_constants_[i];
       const Shader* shader = vector_index >= 256 ? pixel_shader : vertex_shader;
-      const uint32_t local_index = vector_index & 255;
-      is_read =
-          shader && (shader->constant_register_map().float_dynamic_addressing ||
-                     (shader->float_constants_with_effect()[local_index >> 6] >>
-                      (local_index & 63)) &
-                         1);
+      is_read = shader && shader->MayReadFloatConstant(vector_index & 255);
     }
     read |= uint64_t(is_read) << i;
   }
@@ -2625,10 +2620,7 @@ void StripMerge::NoteOwnFloatReads(const DrawInfo& draw) {
                .float_component_bitmap[local_index >> 6] >>
            (local_index & 63)) &
           1) ||
-        !(shader->constant_register_map().float_dynamic_addressing ||
-          (shader->float_constants_with_effect()[local_index >> 8] >>
-           ((local_index >> 2) & 63)) &
-              1)) {
+        !shader->MayReadFloatConstant(local_index >> 2)) {
       continue;
     }
     own.read = true;

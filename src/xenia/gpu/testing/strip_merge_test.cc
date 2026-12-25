@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "third_party/catch/include/catch.hpp"
+#include "third_party/glslang/SPIRV/GLSL.std.450.h"
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/memory.h"
@@ -28,6 +29,8 @@
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/render_target_cache.h"
 #include "xenia/gpu/shader.h"
+#include "xenia/gpu/spirv_shader.h"
+#include "xenia/gpu/spirv_shader_translator.h"
 #include "xenia/gpu/strip_merge.h"
 #include "xenia/gpu/trace_writer.h"
 #include "xenia/memory.h"
@@ -1874,6 +1877,193 @@ TEST_CASE("strip_merge_own_constants_named_only", "[strip_merge]") {
     scene.draws[2].pixel_shader = &game.odd_pixel_shader;
     CHECK(!game.Frame(scene));
     CHECK(game.last_end_band == 0);
+  }
+}
+
+// What follows is of pixel constant 200, whose values don't fit, and of shaders
+// indexing the constants, from microcode.
+using Alu = std::array<uint32_t, 3>;
+
+// mul r0, c[first + a0].xxxx, r0, or with aL.
+Alu ReadIndexed(uint32_t first, bool with_a0 = true) {
+  return {(0xF << 16) | (uint32_t(ucode::AluScalarOpcode::kRetainPrev) << 26),
+          (0x6C << 16) | (uint32_t(1) << 31) | (uint32_t(with_a0) << 29),
+          (first << 16) | (uint32_t(ucode::AluVectorOpcode::kMul) << 24) |
+              (uint32_t(3) << 29)};
+}
+
+// a0 from r1 or c200, without another result.
+Alu SetA0(ucode::AluScalarOpcode opcode, bool from_c200 = false) {
+  return {uint32_t(opcode) << 26, 0,
+          (from_c200 ? 200 : 1) |
+              (uint32_t(ucode::AluVectorOpcode::kMax) << 24) |
+              (uint32_t(from_c200 ? 6 : 7) << 29)};
+}
+Alu MaxA(bool predicated = false) {
+  return {uint32_t(ucode::AluScalarOpcode::kRetainPrev) << 26,
+          uint32_t(predicated) << 28,
+          (1 << 16) | (uint32_t(ucode::AluVectorOpcode::kMaxA) << 24) |
+              (uint32_t(7) << 29)};
+}
+
+// `branch` runs if the predicate is set.
+std::unique_ptr<SpirvShader> ShaderFromUcode(
+    const std::vector<Alu>& instructions, const std::vector<Alu>& branch = {},
+    xenos::ShaderType type = xenos::ShaderType::kPixel) {
+  const uint32_t branch_exec =
+      uint32_t(1 + instructions.size()) | uint32_t(branch.size()) << 12;
+  const uint32_t branch_opcode =
+      uint32_t(branch.empty() ? ucode::ControlFlowOpcode::kExecEnd
+                              : ucode::ControlFlowOpcode::kCondExecPredEnd)
+          << 12 |
+      1 << 10;
+  std::vector<Alu> ucode = {
+      {1 | uint32_t(instructions.size()) << 12,
+       uint32_t(ucode::ControlFlowOpcode::kExec) << 12 | branch_exec << 16,
+       branch_exec >> 16 | branch_opcode << 16}};
+  ucode.insert(ucode.end(), instructions.begin(), instructions.end());
+  ucode.insert(ucode.end(), branch.begin(), branch.end());
+  auto shader = std::make_unique<SpirvShader>(
+      type, 7, ucode[0].data(), ucode.size() * 3, std::endian::native);
+  StringBuffer disassembly;
+  shader->AnalyzeUcode(disassembly);
+  UNSCOPED_INFO(disassembly.to_string());
+  return shader;
+}
+
+TEST_CASE("strip_merge_indexed_constants", "[strip_merge]") {
+  using ucode::AluScalarOpcode;
+  auto merges = [](const std::vector<Alu>& instructions,
+                   const std::vector<Alu>& branch = {}) {
+    const auto shader = ShaderFromUcode(instructions, branch);
+    REQUIRE(shader->constant_register_map().float_dynamic_addressing);
+    Game game;
+    Game::Scene scene = game.BasicScene();
+    scene.odd_constant = true;
+    scene.draws[1].pixel_shader = shader.get();
+    if (game.FramesUntilMerged(scene, 100) != kFirstMerged) {
+      return false;
+    }
+    // One reading it by index in a merged session fails the first strip.
+    const auto reading_shader = ShaderFromUcode({ReadIndexed(200)});
+    scene.draws[2].pixel_shader = reading_shader.get();
+    CHECK(!game.Frame(scene));
+    CHECK(game.last_end_band == 0);
+    return true;
+  };
+  const Alu maxas = SetA0(AluScalarOpcode::kMaxAs);
+  const Alu maxasf = SetA0(AluScalarOpcode::kMaxAsf);
+  // a0 is at least 0.
+  CHECK(merges({ReadIndexed(201)}));
+  CHECK(merges({maxas, ReadIndexed(201)}));
+  CHECK(merges({maxasf, ReadIndexed(201)}));
+  CHECK(merges({maxas, ReadIndexed(217), maxasf, ReadIndexed(201)}));
+  CHECK(!merges({maxas, ReadIndexed(200)}));
+  CHECK(!merges({maxas, ReadIndexed(199), ReadIndexed(210)}));
+  CHECK(!merges({maxas, ReadIndexed(210), ReadIndexed(199)}));
+  // As a scalar operation's operand: adds r0, c[first + a0].
+  auto read_scalar = [](uint32_t first) {
+    return Alu{(0xF << 20) | (uint32_t(AluScalarOpcode::kAdds) << 26),
+               (uint32_t(1) << 31) | (uint32_t(1) << 29),
+               first | (uint32_t(ucode::AluVectorOpcode::kMax) << 24) |
+                   (uint32_t(6) << 29)};
+  };
+  CHECK(merges({maxas, read_scalar(201)}));
+  CHECK(!merges({maxas, read_scalar(200)}));
+  // Setting a0 from it reads it.
+  CHECK(!merges({SetA0(AluScalarOpcode::kMaxAs, true), ReadIndexed(201)}));
+  CHECK(!merges({SetA0(AluScalarOpcode::kMaxAsf, true), ReadIndexed(201)}));
+  // a0 may be negative wherever maxa is.
+  CHECK(!merges({MaxA(), ReadIndexed(201)}));
+  CHECK(!merges({maxas, ReadIndexed(201), MaxA()}));
+  CHECK(!merges({maxas, MaxA(true), ReadIndexed(201)}));
+  CHECK(!merges({maxas, ReadIndexed(201)}, {MaxA()}));
+  // So may aL.
+  CHECK(!merges({maxas, ReadIndexed(201, false)}));
+  CHECK(!merges({maxas, ReadIndexed(210), ReadIndexed(201, false)}));
+  // maxa alone indexes nothing.
+  CHECK(!ShaderFromUcode({MaxA()})->MayReadFloatConstant(200));
+  // Nor does a draw indexing above it see that it isn't the row anymore.
+  {
+    const auto shader = ShaderFromUcode({maxas, ReadIndexed(201)});
+    Game game;
+    Game::Scene scene = game.BasicScene();
+    scene.draws[1].pixel_shader = &game.row_pixel_shader;
+    scene.draws[2].pixel_shader = shader.get();
+    scene.draws[2].other_row = true;
+    CHECK(game.FramesUntilMerged(scene, 100) == kFirstMerged);
+  }
+  // ShaderInterpreter's a0 may be negative after maxas.
+  for (const auto type :
+       {xenos::ShaderType::kPixel, xenos::ShaderType::kVertex}) {
+    const auto shader = ShaderFromUcode({maxas, ReadIndexed(201)}, {}, type);
+    CHECK(shader->MayReadFloatConstant(201));
+    CHECK(shader->MayReadFloatConstant(200) ==
+          (type == xenos::ShaderType::kVertex));
+  }
+}
+
+// MayReadFloatConstant goes by it.
+TEST_CASE("strip_merge_a0_not_negative", "[strip_merge]") {
+  for (const auto opcode :
+       {ucode::AluScalarOpcode::kMaxAs, ucode::AluScalarOpcode::kMaxAsf}) {
+    CAPTURE(uint32_t(opcode));
+    const auto shader = ShaderFromUcode({SetA0(opcode), ReadIndexed(201)});
+    SpirvShaderTranslator translator(SpirvShaderTranslator::Features(true),
+                                     true, false, false, false, 1, 1);
+    Shader::Translation* translation = shader->GetOrCreateTranslation(
+        translator.GetDefaultPixelShaderModification(
+            shader->GetDynamicAddressableRegisterCount(64)));
+    REQUIRE(translator.TranslateAnalyzedShader(*translation));
+    const std::vector<uint8_t>& binary = translation->translated_binary();
+    std::vector<uint32_t> spirv(binary.size() / sizeof(uint32_t));
+    std::memcpy(spirv.data(), binary.data(), binary.size());
+    // Results by id.
+    std::vector<const uint32_t*> results(spirv[3]);
+    uint32_t a0 = 0;
+    uint32_t a0_value = 0;
+    for (size_t i = 5; i < spirv.size(); i += spirv[i] >> 16) {
+      const uint32_t* instruction = &spirv[i];
+      switch (spv::Op(instruction[0] & 0xFFFF)) {
+        case spv::Op::OpName:
+          if (!std::strcmp(reinterpret_cast<const char*>(&instruction[2]),
+                           "xe_var_address_register")) {
+            a0 = instruction[1];
+          }
+          break;
+        case spv::Op::OpConstant:
+        case spv::Op::OpExtInst:
+        case spv::Op::OpConvertFToS:
+          results[instruction[2]] = instruction;
+          break;
+        case spv::Op::OpVariable:
+          if (instruction[2] == a0) {
+            // Its value before the first maxas.
+            REQUIRE((instruction[0] >> 16) == 5);
+            REQUIRE(results[instruction[4]]);
+            CHECK(results[instruction[4]][3] == 0);
+          }
+          break;
+        case spv::Op::OpStore:
+          if (instruction[1] == a0) {
+            CHECK(!a0_value);
+            a0_value = instruction[2];
+          }
+          break;
+        default:
+          break;
+      }
+    }
+    // int(clamp(x, 0.0, 255.0)).
+    const uint32_t* convert = results[a0_value];
+    REQUIRE(convert);
+    REQUIRE(spv::Op(convert[0] & 0xFFFF) == spv::Op::OpConvertFToS);
+    const uint32_t* clamp = results[convert[3]];
+    REQUIRE(clamp);
+    REQUIRE(spv::Op(clamp[0] & 0xFFFF) == spv::Op::OpExtInst);
+    CHECK(clamp[4] == GLSLstd450NClamp);
+    REQUIRE(results[clamp[6]]);
+    CHECK(results[clamp[6]][3] == 0);
   }
 }
 
