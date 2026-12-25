@@ -232,22 +232,28 @@ class AppleVoiceDevice final : public VoiceDevice {
   void RequestPermissionThenActivateLocked() {
     const AVAudioApplicationRecordPermission permission =
         [AVAudioApplication sharedInstance].recordPermission;
-    if (permission == AVAudioApplicationRecordPermissionUndetermined) {
-      dispatch_queue_t queue = queue_;
-      std::shared_ptr<DeviceCell> cell = cell_;
-      [AVAudioApplication
-          requestRecordPermissionWithCompletionHandler:^(BOOL granted) {
-            XELOGI("Voice: microphone access {}",
-                   granted ? "granted" : "denied");
-            OnQueue(queue, cell, ^(AppleVoiceDevice* device) {
-              device->RequestPermissionThenActivateLocked();
-            });
-          }];
+    if (permission != AVAudioApplicationRecordPermissionUndetermined) {
+      ActivateLocked(permission == AVAudioApplicationRecordPermissionGranted);
       return;
     }
-    if (permission != AVAudioApplicationRecordPermissionGranted) {
+    dispatch_queue_t queue = queue_;
+    std::shared_ptr<DeviceCell> cell = cell_;
+    [AVAudioApplication requestRecordPermissionWithCompletionHandler:^(BOOL granted) {
+      // The reply decides: the system may refuse without a prompt and keep
+      // reporting the permission as undetermined, so asking again on that
+      // would never end.
+      XELOGI("Voice: microphone access {}", granted ? "granted" : "denied");
+      OnQueue(queue, cell, ^(AppleVoiceDevice* device) {
+        device->ActivateLocked(granted);
+      });
+    }];
+  }
+
+  // On queue_.
+  void ActivateLocked(bool granted) {
+    if (!granted) {
       XELOGW("Voice: no microphone access ({}), voice stays off",
-             PermissionText(permission));
+             PermissionText([AVAudioApplication sharedInstance].recordPermission));
       // Tells the app's Microphone control; the session stays as it is.
       PostVoiceChatChanged(false);
       return;
