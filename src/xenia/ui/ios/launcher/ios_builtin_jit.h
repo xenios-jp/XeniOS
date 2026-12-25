@@ -80,7 +80,7 @@ extern NSNotificationName const XeniaIOSBuiltInJITPairingFileDidChangeNotificati
 
 // Starts the helper and has it attach to this process. JIT becoming usable shows
 // as it does with any tool (CS_DEBUGGED, IOSJitMemory::ToolAttached), usually
-// before `completion`: where the system checks JIT memory (TXM), the helper
+// before `completion`: where the tool has to prepare JIT memory, the helper
 // stays attached until the first game has prepared its code region, and
 // `completion` comes after that. `completion` gets nil on success. Does nothing
 // when already running.

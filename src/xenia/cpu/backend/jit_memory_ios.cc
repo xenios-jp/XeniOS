@@ -237,7 +237,7 @@ struct IOSJitMemory::Impl {
       write_base = state.write_base;
       return true;
     }
-    const bool prepare = IOSUseTXMBrokerPath();
+    const bool prepare = IOSNeedsToolPreparation();
     if (prepare && !IsDebuggerAttached()) {
       // The prepare request would trap with no one to answer it. Fail the
       // setup instead, so the launcher can say how to turn JIT back on.
@@ -255,9 +255,9 @@ struct IOSJitMemory::Impl {
       return false;
     }
 
-    // Without TXM, having been debugged is enough to run the region's code.
+    // Otherwise having been debugged is enough to run the region's code.
     if (prepare && !MaybeRequestExternalJitPrepare(execute, size)) {
-      XELOGW("iOS JIT TXM: persistent external prepare request failed");
+      XELOGW("iOS JIT: persistent external prepare request failed");
     }
 
     uint8_t* write = MapWriteAlias(execute, size);
@@ -511,17 +511,19 @@ struct IOSJitMemory::Impl {
     return major_version;
   }
 
-  static bool IOSUseTXMBrokerPath() {
+  static bool IOSNeedsToolPreparation() {
 #if XE_PLATFORM_MACCATALYST
     // A Mac process: the code cache is a MAP_JIT region (code_cache_base.h),
     // and hw.cpufamily is the Mac's, not an iPhone's.
     return false;
 #else
-    if (!IOSHasTXM()) {
-      return false;
-    }
     const int ios_major_version = IOSProductMajorVersion();
-    return ios_major_version >= 26;
+    if (IOSHasTXM()) {
+      return ios_major_version >= 26;
+    }
+    // Since iOS 27 devices without TXM don't run pages the debugger hasn't
+    // written either (seen on an A14 with 27.2.1).
+    return ios_major_version >= 27 && !IOSRunningAsAppOnMac();
 #endif
   }
 
@@ -646,14 +648,18 @@ struct IOSJitMemory::Impl {
 
 IOSJitMemory::IOSJitMemory() : impl_(std::make_unique<Impl>()) {}
 
-bool IOSJitMemory::UsesTXMPreparation() { return Impl::IOSUseTXMBrokerPath(); }
+bool IOSJitMemory::NeedsToolPreparation() {
+  return Impl::IOSNeedsToolPreparation();
+}
+
+bool IOSJitMemory::HasTXM() { return Impl::IOSHasTXM(); }
 
 void IOSJitMemory::SetExternalPrepareHook(ExternalPrepareHook hook) {
   external_prepare_hook.store(hook, std::memory_order_release);
 }
 
 bool IOSJitMemory::NeedsAttachedTool() {
-  if (!Impl::IOSUseTXMBrokerPath()) {
+  if (!Impl::IOSNeedsToolPreparation()) {
     return false;
   }
   auto& state = Impl::IOSPersistentGeneratedCodeMappingState();

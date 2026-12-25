@@ -806,9 +806,9 @@ void xe_ios_diagnostics_note_game_details(NSString* game_version) {
   }
   details[@"cpuBackend"] = @(xe::ui::CurrentSessionCPUName());
   if ([details[@"cpuBackend"] isEqual:@"jit"]) {
-    details[@"jit"] = xe::cpu::backend::IOSJitMemory::UsesTXMPreparation() ? @"txm"
-                      : xe_is_cs_debugged()                                 ? @"debugger"
-                                                                            : @"none";
+    details[@"jit"] = xe::cpu::backend::IOSJitMemory::HasTXM() ? @"txm"
+                      : xe_is_cs_debugged()                    ? @"debugger"
+                                                               : @"none";
   }
   xe_ios_session_note_crash_details(details);
 }

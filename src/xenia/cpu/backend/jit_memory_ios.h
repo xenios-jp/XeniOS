@@ -43,9 +43,10 @@ class IOSJitMemory {
   // whether it still is.
   static bool NeedsAttachedTool();
   static bool ToolAttached();
-  // Whether the JIT tool has to prepare the code region (devices with TXM).
-  // Elsewhere having been debugged is enough.
-  static bool UsesTXMPreparation();
+  // Whether the JIT tool has to prepare the code region (devices with TXM,
+  // and every device since iOS 27). Elsewhere having been debugged is enough.
+  static bool NeedsToolPreparation();
+  static bool HasTXM();
   // Whether [address, address + size) is in the writable view.
   bool Contains(const void* address, size_t size) const;
   // Makes code written at address in the writable view visible to execution.

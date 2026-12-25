@@ -804,7 +804,7 @@ static void PairingAdvertisementReply(DNSServiceRef __unused service,
     }
     // Where XeniOS will ask the tool to prepare its code region, the tool must
     // be running the script that answers, whatever the helper detects itself.
-    const BOOL force_script = xe::cpu::backend::IOSJitMemory::UsesTXMPreparation() ? YES : NO;
+    const BOOL force_script = xe::cpu::backend::IOSJitMemory::NeedsToolPreparation() ? YES : NO;
     XELOGI("iOS built-in JIT: asking the helper to attach (script forced: {})", force_script);
     [helper enableJITForPID:getpid() pairingData:self->_pairingData forceScript:force_script];
   });

@@ -1786,7 +1786,7 @@ static bool XeCanInterpret() {
 // JIT polling -- starts responsive, then backs off to avoid burning battery
 // forever when StikDebug / JIT is unavailable.
 // ---------------------------------------------------------------------------
-// On the TXM path the JIT tool prepares the code region when the first game starts, so it must
+// Where the JIT tool prepares the code region, it does so when the first game starts and must
 // still be attached then. CS_DEBUGGED stays set after it detaches, which
 // xe_check_jit_available can't tell apart.
 // The launch screen's note for a game at |path|: a game read from a network folder loads more
