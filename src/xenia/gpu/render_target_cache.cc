@@ -1959,6 +1959,50 @@ const char* RenderTargetCache::GetPipelineStandInWaitReason(
   return nullptr;
 }
 
+const char* RenderTargetCache::GetOneOffPassWaitReason(
+    uint64_t frame, reg::RB_DEPTHCONTROL normalized_depth_control,
+    uint32_t normalized_color_mask, const RingBuffer& reader, uint64_t bin_mask,
+    uint64_t bin_select) {
+  uint32_t color_target;
+  if (normalized_depth_control.z_enable ||
+      normalized_depth_control.z_write_enable ||
+      normalized_depth_control.stencil_enable ||
+      !xe::bit_scan_forward(normalized_color_mask, &color_target) ||
+      !TrackLastUpdateDrawTarget(frame)) {
+    return nullptr;
+  }
+  // The base the guest gave, not the render target's, which may have the window
+  // offset in it.
+  ResolveDestination destination = FindPassResolve(
+      reader, register_file(), bin_mask, bin_select,
+      register_file()
+          .Get<reg::RB_COLOR_INFO>(
+              reg::RB_COLOR_INFO::rt_register_indices[color_target / 4])
+          .color_base);
+  if (!destination.length) {
+    return nullptr;
+  }
+  for (const auto& [resolve_frame, written] : recent_resolves_) {
+    if (frame - resolve_frame <= kDrawTargetRecurringFrames &&
+        written.address < destination.address + destination.length &&
+        destination.address < written.address + written.length) {
+      return nullptr;
+    }
+  }
+  return "resolved to memory not written recently";
+}
+
+void RenderTargetCache::NoteResolveWritten(uint64_t frame, uint32_t address,
+                                           uint32_t length) {
+  while (!recent_resolves_.empty() &&
+         frame - recent_resolves_.front().first > kDrawTargetRecurringFrames) {
+    recent_resolves_.pop_front();
+  }
+  if (length) {
+    recent_resolves_.push_back({frame, {address, length}});
+  }
+}
+
 std::string RenderTargetCache::GetLastUpdateDrawTargetName() const {
   return last_update_draw_target_.IsEmpty()
              ? std::string("no RT")

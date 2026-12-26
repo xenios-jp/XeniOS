@@ -2855,6 +2855,11 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           *render_target_cache_, stand_in_wait_reason, skip_allowed,
           *vertex_shader, pixel_shader,
           [&]() {
+            return GetOneOffPassWaitReason(
+                *render_target_cache_, frame_current_, normalized_depth_control,
+                normalized_color_mask);
+          },
+          [&]() {
             return pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) !=
                    nullptr;
           },
@@ -3478,6 +3483,8 @@ bool D3D12CommandProcessor::IssueCopy() {
       // The resolve wrote the device buffer. Drop any stale memexport marks so
       // the output isn't overwritten with guest RAM by a later texture load.
       ClearMemexportPages(written_address, written_length);
+      render_target_cache_->NoteResolveWritten(frame_current_, written_address,
+                                               written_length);
     }
   } else {
     result = IssueCopy_ReadbackResolvePath();
@@ -3691,6 +3698,8 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
   // Readback keeps guest RAM coherent, so this is only for accuracy, but a
   // resolved page is no longer memexport output either way.
   ClearMemexportPages(written_address, written_length);
+  render_target_cache_->NoteResolveWritten(frame_current_, written_address,
+                                           written_length);
 
   if (!IsResolveDestinationResident(written_address, written_length)) {
     return true;

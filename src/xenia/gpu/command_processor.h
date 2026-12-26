@@ -90,6 +90,7 @@ constexpr uint64_t kFastZPDRetireDeadlineMs = 250;
 constexpr size_t kFastZPDCacheMaxEntries = 1024;
 
 class GraphicsSystem;
+class RenderTargetCache;
 class Shader;
 
 struct SwapState {
@@ -335,6 +336,13 @@ class CommandProcessor {
     uint32_t guest_base = 0;
     size_t length = 0;
   };
+
+  // RenderTargetCache::GetOneOffPassWaitReason for the draw being executed. The
+  // merged strips of a tiled frame are redrawn every frame.
+  const char* GetOneOffPassWaitReason(
+      RenderTargetCache& render_target_cache, uint64_t frame,
+      reg::RB_DEPTHCONTROL normalized_depth_control,
+      uint32_t normalized_color_mask) const;
 
   static constexpr uint32_t kReadbackBufferSizeIncrement = 16 * 1024 * 1024;
 

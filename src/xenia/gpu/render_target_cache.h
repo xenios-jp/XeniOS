@@ -12,6 +12,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -22,8 +23,10 @@
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/cvar.h"
+#include "xenia/base/ring_buffer.h"
 #include "xenia/gpu/draw_extent_estimator.h"
 #include "xenia/gpu/draw_util.h"
+#include "xenia/gpu/pass_resolve.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/shader.h"
@@ -319,6 +322,18 @@ class RenderTargetCache {
                                            bool vertex_memexport_used,
                                            bool pixel_memexport_used,
                                            bool storage_warm_up_running);
+  // The same for a pass drawn once into a render target that other passes use
+  // in every frame. The resolve ending the pass tells it from those: no resolve
+  // of the last frames wrote to its destination. Only draws without depth or
+  // stencil are asked about, or most of a new scene's first frame would wait.
+  // Reads on in the command buffer, so call it only for a draw whose pipeline
+  // isn't ready.
+  const char* GetOneOffPassWaitReason(
+      uint64_t frame, reg::RB_DEPTHCONTROL normalized_depth_control,
+      uint32_t normalized_color_mask, const RingBuffer& reader,
+      uint64_t bin_mask, uint64_t bin_select);
+  // Call after every resolve that wrote memory.
+  void NoteResolveWritten(uint64_t frame, uint32_t address, uint32_t length);
   std::string GetLastUpdateDrawTargetName() const;
 
   // Writes the EDRAM contents into the trace, so a replay starts from the same
@@ -1416,6 +1431,9 @@ class RenderTargetCache {
   }
   // See TrackLastUpdateDrawTarget.
   RenderTargetKey last_update_draw_target_;
+  // Where the resolves of the last kDrawTargetRecurringFrames frames and of
+  // this one wrote, by frame.
+  std::deque<std::pair<uint64_t, ResolveDestination>> recent_resolves_;
 
   // See SetDepthClearRetargetCandidate.
   bool GetDepthClearRetarget(reg::RB_DEPTHCONTROL normalized_depth_control,

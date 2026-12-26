@@ -115,19 +115,26 @@ inline bool CanInterpretVertexShader(
 
 // Gets a draw's pipeline ready as far as its async creation allows. The draw
 // waits for the real pipeline when it can't use a stand-in, or when it has
-// nothing to draw with and can't be skipped. Returns whether it has something
-// to draw with, logging the draw as skipped if not.
-template <typename HasPipeline, typename IsPending, typename Expedite>
+// nothing to draw with and can't be skipped. get_late_wait_reason is asked for
+// another reason to wait once the pipeline is known to be pending. Returns
+// whether it has something to draw with, logging the draw as skipped if not.
+template <typename GetLateWaitReason, typename HasPipeline, typename IsPending,
+          typename Expedite>
 bool AwaitDrawPipeline(const RenderTargetCache& render_target_cache,
                        const char* stand_in_wait_reason, bool skip_allowed,
                        const Shader& vertex_shader, const Shader* pixel_shader,
+                       GetLateWaitReason&& get_late_wait_reason,
                        HasPipeline&& has_pipeline, IsPending&& is_pending,
                        Expedite&& expedite) {
   const char* wait_reason = stand_in_wait_reason;
   if (!wait_reason && !skip_allowed && !has_pipeline()) {
     wait_reason = "occlusion query";
   }
-  if (wait_reason && is_pending()) {
+  bool pending = is_pending();
+  if (pending && !wait_reason) {
+    wait_reason = get_late_wait_reason();
+  }
+  if (pending && wait_reason) {
     uint64_t await_start = xe::Clock::QueryHostTickCount();
     expedite();
     XELOGI(

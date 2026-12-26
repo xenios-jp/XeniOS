@@ -3798,6 +3798,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
           *render_target_cache_, stand_in_wait_reason, skip_allowed,
           *vertex_shader, pixel_shader,
           [&]() {
+            return GetOneOffPassWaitReason(
+                *render_target_cache_, frame_current_, normalized_depth_control,
+                normalized_color_mask);
+          },
+          [&]() {
             return pipeline->pipeline.load(std::memory_order_acquire) !=
                    VK_NULL_HANDLE;
           },
@@ -4800,6 +4805,8 @@ bool VulkanCommandProcessor::IssueCopy() {
   // The resolve wrote the device buffer. Drop any stale memexport marks so the
   // output isn't overwritten with guest RAM by a later texture load.
   ClearMemexportPages(written_address, written_length);
+  render_target_cache_->NoteResolveWritten(frame_current_, written_address,
+                                           written_length);
 
   if (IsReadbackResolveEnabled() && written_length > 0 &&
       IsResolveDestinationResident(written_address, written_length)) {

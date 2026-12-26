@@ -882,11 +882,11 @@ bool MetalPipelineCache::EnqueuePipelineCompilation(
 Shader::Translation* MetalPipelineCache::GetOrCreateHostTranslation(
     SpirvShader& shader, uint64_t modification, bool allow_async,
     ShaderCompileStatus* compile_status_out,
-    std::shared_ptr<const Shader::Specialization> specialization) {
+    std::shared_ptr<const Shader::Specialization> specialization, bool queue) {
   Shader::Translation* translation = shader.GetOrCreateTranslation(
       modification, nullptr, std::move(specialization));
   ShaderCompileStatus status = GetShaderCompileStatus(translation);
-  if (status == ShaderCompileStatus::kNotQueued) {
+  if (status == ShaderCompileStatus::kNotQueued && (queue || !allow_async)) {
     // Vertex shaders go first: the placeholder a pending pixel shader draws
     // through needs one, so the draw stops being dropped sooner.
     if (allow_async &&

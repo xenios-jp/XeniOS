@@ -217,10 +217,13 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
   void UpdateDrawExactness(
       MetalShader& vertex_shader,
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result);
+  // With queue false, one that isn't ready and may be waited for later is left
+  // as it is, with its status.
   Shader::Translation* GetOrCreateHostTranslation(
       SpirvShader& shader, uint64_t modification, bool allow_async,
       ShaderCompileStatus* compile_status_out,
-      std::shared_ptr<const Shader::Specialization> specialization = {});
+      std::shared_ptr<const Shader::Specialization> specialization = {},
+      bool queue = true);
   MTL::RenderPipelineState* GetOrCreatePipelineState(
       const Shader::Translation* vertex_translation,
       const Shader::Translation* pixel_translation, const RegisterFile& regs,

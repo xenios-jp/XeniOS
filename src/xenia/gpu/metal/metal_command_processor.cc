@@ -4402,14 +4402,46 @@ bool MetalCommandProcessor::IssueDraw(
   // Memory exports are guest-visible writes. A pending generic pipeline,
   // including after a profile guard miss, must never skip the export draw.
   // Counted draws also require the guest's exact kills and alpha test.
-  const bool exact_shaders_required = ExactShadersRequired(memexport_used);
+  bool exact_shaders_required = ExactShadersRequired(memexport_used);
 
   // What a draw that may not use a stand-in spends on its own thread getting
   // its shaders and pipeline, logged when it had to build something.
-  const uint64_t stand_in_wait_start_ticks =
+  uint64_t stand_in_wait_start_ticks =
       draw_stand_in_wait_reason_ && cvars::async_shader_compilation
           ? xe::Clock::QueryHostTickCount()
           : 0;
+  // Asked once something the draw needs isn't ready.
+  bool one_off_pass_checked = false;
+  auto waits_in_one_off_pass = [&]() {
+    if (!exact_shaders_required && !one_off_pass_checked &&
+        cvars::async_shader_compilation && render_target_cache_) {
+      one_off_pass_checked = true;
+      draw_stand_in_wait_reason_ = GetOneOffPassWaitReason(
+          *render_target_cache_, frame_current_, normalized_depth_control,
+          normalized_color_mask);
+      if (draw_stand_in_wait_reason_) {
+        exact_shaders_required = true;
+        stand_in_wait_start_ticks = xe::Clock::QueryHostTickCount();
+      }
+    }
+    return exact_shaders_required;
+  };
+  auto get_translation =
+      [&](MetalShader& shader, uint64_t modification, bool allow_async,
+          MetalPipelineCache::ShaderCompileStatus& status,
+          const std::shared_ptr<const Shader::Specialization>& specialization) {
+        Shader::Translation* translation =
+            pipeline_cache_->GetOrCreateHostTranslation(
+                shader, modification, allow_async && !exact_shaders_required,
+                &status, specialization, false);
+        if (status == MetalPipelineCache::ShaderCompileStatus::kNotQueued ||
+            status == MetalPipelineCache::ShaderCompileStatus::kPending) {
+          translation = pipeline_cache_->GetOrCreateHostTranslation(
+              shader, modification, allow_async && !waits_in_one_off_pass(),
+              &status, specialization);
+        }
+        return static_cast<MetalShader::MetalTranslation*>(translation);
+      };
 
   MetalPipelineCache::ShaderCompileStatus compile_status =
       MetalPipelineCache::ShaderCompileStatus::kReady;
@@ -4418,10 +4450,9 @@ bool MetalCommandProcessor::IssueDraw(
   MetalShader::MetalTranslation* pixel_translation =
       same_state ? last_draw_.pixel_translation : nullptr;
   if (!same_state && metal_pixel_shader) {
-    pixel_translation = static_cast<MetalShader::MetalTranslation*>(
-        pipeline_cache_->GetOrCreateHostTranslation(
-            *metal_pixel_shader, pixel_shader_modification.value,
-            !exact_shaders_required, &pixel_status));
+    pixel_translation =
+        get_translation(*metal_pixel_shader, pixel_shader_modification.value,
+                        true, pixel_status, {});
     // Only spirv2air reads render targets. If it can't translate the shader,
     // blend the targets with fixed-function blending (gamma in gamma space)
     // rather than dropping the draw.
@@ -4430,10 +4461,9 @@ bool MetalCommandProcessor::IssueDraw(
       pixel_shader_modification.pixel.host_render_target_feedback = 0;
       pixel_shader_modification.pixel.color_targets_used =
           MetalPipelineCache::GetColorTargetsWritten(normalized_color_mask);
-      pixel_translation = static_cast<MetalShader::MetalTranslation*>(
-          pipeline_cache_->GetOrCreateHostTranslation(
-              *metal_pixel_shader, pixel_shader_modification.value,
-              !exact_shaders_required, &pixel_status));
+      pixel_translation =
+          get_translation(*metal_pixel_shader, pixel_shader_modification.value,
+                          true, pixel_status, {});
     }
     if (pixel_status == MetalPipelineCache::ShaderCompileStatus::kFailed) {
       return false;
@@ -4443,13 +4473,11 @@ bool MetalCommandProcessor::IssueDraw(
   MTL::RenderPipelineState* pipeline = nullptr;
   bool bound_placeholder = false;
   auto* vertex_translation =
-      same_state
-          ? last_draw_.vertex_translation
-          : static_cast<MetalShader::MetalTranslation*>(
-                pipeline_cache_->GetOrCreateHostTranslation(
-                    *metal_vertex_shader, vertex_shader_modification.value,
-                    !exact_shaders_required && cvars::async_shader_skip_draws,
-                    &compile_status, vertex_specialization));
+      same_state ? last_draw_.vertex_translation
+                 : get_translation(*metal_vertex_shader,
+                                   vertex_shader_modification.value,
+                                   cvars::async_shader_skip_draws,
+                                   compile_status, vertex_specialization);
   // Nothing can stand in for the vertex/domain shader, so its draws wait.
   if (compile_status == MetalPipelineCache::ShaderCompileStatus::kPending) {
     pipeline_cache_->LogShaderCompilePending(
@@ -4480,9 +4508,10 @@ bool MetalCommandProcessor::IssueDraw(
   if (pixel_status == MetalPipelineCache::ShaderCompileStatus::kReady) {
     pipeline = pipeline_cache_->GetOrCreatePipelineState(
         vertex_translation, pixel_translation, regs, &pipeline_compile_status);
-    if (!pipeline && exact_shaders_required &&
+    if (!pipeline &&
         pipeline_compile_status ==
-            MetalPipelineCache::PipelineCompileStatus::kPending) {
+            MetalPipelineCache::PipelineCompileStatus::kPending &&
+        waits_in_one_off_pass()) {
       pipeline_cache_->AwaitPendingPipeline();
       pipeline = pipeline_cache_->GetOrCreatePipelineState(
           vertex_translation, pixel_translation, regs,
@@ -5122,6 +5151,8 @@ bool MetalCommandProcessor::IssueCopy() {
 
   // The resolve overwrote any export output here, so no fence need await it.
   ClearMemexportPages(written_address, written_length);
+  render_target_cache_->NoteResolveWritten(frame_current_, written_address,
+                                           written_length);
   if (memexport_watch_any_pages_ &&
       written_address < SharedMemory::kBufferSize) {
     // Faults there are no longer counted as export pages.
