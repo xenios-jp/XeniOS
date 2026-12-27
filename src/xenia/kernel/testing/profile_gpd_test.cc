@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "third_party/fmt/include/fmt/format.h"
+#include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/mutex.h"
 #include "xenia/base/platform.h"
@@ -48,6 +49,9 @@
 #include "xenia/vfs/virtual_file_system.h"
 
 #include "third_party/catch/include/catch.hpp"
+
+DECLARE_string(logged_profile_slot_0_xuid);
+DECLARE_string(logged_profile_slot_1_xuid);
 
 #if !XE_PLATFORM_WIN32
 #include <signal.h>
@@ -143,10 +147,7 @@ struct Console {
     root = fs::temp_directory_path() /
            fmt::format("xenia-profile-gpd-test-{}-{}", rd(), rd());
     fs::create_directories(root);
-    emulator = std::make_unique<Emulator>("", root / "storage",
-                                          root / "content", root / "cache");
-    REQUIRE(emulator->Setup(nullptr, nullptr, false, nullptr, nullptr,
-                            nullptr) == X_STATUS_SUCCESS);
+    Start();
     X_XAMACCOUNTINFO account = {};
     std::u16string(u"Player").copy(account.gamertag, 6);
     REQUIRE(profiles()->CreateProfile(&account, kXuid));
@@ -163,6 +164,14 @@ struct Console {
     emulator.reset();
     std::error_code ec;
     fs::remove_all(root, ec);
+  }
+
+  void Start() {
+    emulator.reset();
+    emulator = std::make_unique<Emulator>("", root / "storage",
+                                          root / "content", root / "cache");
+    REQUIRE(emulator->Setup(nullptr, nullptr, false, nullptr, nullptr,
+                            nullptr) == X_STATUS_SUCCESS);
   }
 
   // With all that was saved in it.
@@ -858,6 +867,23 @@ TEST_CASE("Profile settings are taken when the title asks", "[gpd]") {
   CHECK(read->setting_count == 1);
   CHECK(reinterpret_cast<const X_USER_PROFILE_SETTING*>(read + 1)->setting_id ==
         kSettingIds[0]);
+}
+
+TEST_CASE("A profile set for two slots is signed in to the first", "[gpd]") {
+  Console console;
+  cvars::logged_profile_slot_1_xuid = cvars::logged_profile_slot_0_xuid;
+  console.Start();
+  const auto* profiles = console.profiles();
+  REQUIRE(profiles->GetProfile(uint8_t(0)));
+  REQUIRE(profiles->GetProfile(uint8_t(0))->xuid() == Console::kXuid);
+  REQUIRE_FALSE(profiles->GetProfile(uint8_t(1)));
+  REQUIRE(cvars::logged_profile_slot_1_xuid == "0000000000000000");
+
+  // Moving it is as before.
+  console.profiles()->Login(Console::kXuid, 1);
+  console.Start();
+  REQUIRE_FALSE(console.profiles()->GetProfile(uint8_t(0)));
+  REQUIRE(console.profiles()->GetProfile(uint8_t(1)));
 }
 
 }  // namespace xe::kernel::test

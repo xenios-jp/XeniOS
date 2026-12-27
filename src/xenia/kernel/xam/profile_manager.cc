@@ -126,28 +126,21 @@ ProfileManager::ProfileManager(KernelState* kernel_state,
     }
   }
 
-  if (!cvars::logged_profile_slot_0_xuid.empty()) {
-    Login(xe::string_util::from_string<uint64_t>(
-              cvars::logged_profile_slot_0_xuid, true),
-          0, false);
-  }
-
-  if (!cvars::logged_profile_slot_1_xuid.empty()) {
-    Login(xe::string_util::from_string<uint64_t>(
-              cvars::logged_profile_slot_1_xuid, true),
-          1, false);
-  }
-
-  if (!cvars::logged_profile_slot_2_xuid.empty()) {
-    Login(xe::string_util::from_string<uint64_t>(
-              cvars::logged_profile_slot_2_xuid, true),
-          2, false);
-  }
-
-  if (!cvars::logged_profile_slot_3_xuid.empty()) {
-    Login(xe::string_util::from_string<uint64_t>(
-              cvars::logged_profile_slot_3_xuid, true),
-          3, false);
+  const std::string* slots[] = {
+      &cvars::logged_profile_slot_0_xuid, &cvars::logged_profile_slot_1_xuid,
+      &cvars::logged_profile_slot_2_xuid, &cvars::logged_profile_slot_3_xuid};
+  for (uint8_t slot = 0; slot < XUserMaxUserCount; ++slot) {
+    if (slots[slot]->empty()) {
+      continue;
+    }
+    const auto xuid =
+        xe::string_util::from_string<uint64_t>(*slots[slot], true);
+    if (GetUserIndexAssignedToProfile(xuid) < slot) {
+      // Set for two slots: the first one keeps it.
+      UpdateConfig(0, slot);
+    } else {
+      Login(xuid, slot, false);
+    }
   }
 }
 
