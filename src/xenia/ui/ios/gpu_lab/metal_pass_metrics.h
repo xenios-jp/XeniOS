@@ -39,11 +39,11 @@ class MetalCommandProcessor;
 // between passes by kind; the settings that change the GPU work. Numbers only,
 // nothing of the frame's content (textures, shaders, memory, trace data). Off,
 // with no instance, unless metal_pass_metrics_interval is set.
-class MetalPassMetrics : public MetalPassObserver, public MetalSwapObserver {
+class MetalPassMetrics : public MetalPassObserver {
  public:
   // The factory for MetalCommandProcessor::SetSwapObserverFactory: one for the
   // title, or none while metal_pass_metrics_interval is 0.
-  static std::unique_ptr<MetalSwapObserver> Make(
+  static std::unique_ptr<MetalPassObserver> Make(
       MetalCommandProcessor& command_processor, uint32_t title_id);
 
   MetalPassMetrics(MetalCommandProcessor& command_processor,

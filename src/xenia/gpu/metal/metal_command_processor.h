@@ -101,7 +101,7 @@ class MetalCommandProcessor : public CommandProcessor,
   }
   // What makes the watcher of a title's frame swaps, from any thread; none
   // (the default) makes none, and the swaps then cost a test each.
-  using SwapObserverFactory = std::unique_ptr<MetalSwapObserver> (*)(
+  using SwapObserverFactory = std::unique_ptr<MetalPassObserver> (*)(
       MetalCommandProcessor& command_processor, uint32_t title_id);
   static void SetSwapObserverFactory(SwapObserverFactory factory) {
     swap_observer_factory_.store(factory, std::memory_order_relaxed);
@@ -144,6 +144,9 @@ class MetalCommandProcessor : public CommandProcessor,
 #endif
     return nullptr;
   }
+  // The descriptor of a compute or blit pass GPU Lab times, or null.
+  template <typename Descriptor>
+  NS::SharedPtr<Descriptor> SampledPass(MetalWork work);
   // Also encodes the shader-done fences written since the last pass ended, so
   // they stay ahead of the encoder the caller creates next.
   void EndSharedComputeEncoder();
@@ -616,7 +619,7 @@ class MetalCommandProcessor : public CommandProcessor,
   MetalPassObserver* pass_observer_ = nullptr;
   static inline std::atomic<SwapObserverFactory> swap_observer_factory_{
       nullptr};
-  std::unique_ptr<MetalSwapObserver> swap_observer_;
+  std::unique_ptr<MetalPassObserver> swap_observer_;
   uint32_t swap_observer_title_id_ = 0;
 #endif
 
@@ -833,9 +836,6 @@ class MetalCommandProcessor : public CommandProcessor,
   // completion_mutex_.
   std::set<uint64_t> completed_out_of_order_;
   bool DownloadEdramSnapshot();
-  bool CanKeepPassForTraceRestore(uint32_t start, uint32_t length) const;
-  // Scratch for TracePlaybackWillWriteMemory.
-  std::vector<MTL::CommandBuffer*> trace_restore_buffers_;
   std::atomic<uint32_t> pending_completion_handlers_{0};
   // Command buffers that finished with anything but Completed, and the kinds
   // already logged (bits 0-31: error codes, 32-63: other statuses), so each

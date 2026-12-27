@@ -32,12 +32,19 @@
 #include <string>
 #include <vector>
 
+#include "xenia/app/game_title_db.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/gpu/metal/metal_trace_dump.h"
 #import "xenia/ui/ios/gpu_lab/trace_viewer_ios.h"
 
 DECLARE_path(target_trace_file);
+
+// The iOS UI library asks its app for these two; the bench shows no games.
+DEFINE_path(storage_root, "", "Unused by the Trace Bench.", "Storage");
+namespace xe::app {
+const GameTitleInfo* GetGameTitleInfo(uint32_t title_id) { return nullptr; }
+}  // namespace xe::app
 
 DEFINE_bool(trace_viewer, false,
             "Trace Bench: show the replay (render targets and per-pass GPU "

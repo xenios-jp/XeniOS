@@ -237,25 +237,18 @@ MetalBufferHazards::MetalBufferHazards(MTL::Device* device,
   write_blocks_.resize(block_count);
 }
 
-bool MetalBufferHazards::TryCollectPendingAccesses(
-    uint32_t start, uint32_t length,
-    std::vector<MTL::CommandBuffer*>& out) const {
-  out.clear();
-  uint32_t end = GetEnd(start, length);
-  if (!end || (!AnyBlock(read_blocks_, start, end) &&
-               !AnyBlock(write_blocks_, start, end))) {
-    return true;
-  }
+bool MetalBufferHazards::WaitForAccesses(uint32_t start,
+                                         uint32_t length) const {
+  const uint32_t end = GetEnd(start, length);
   for (const auto& group : groups_) {
-    auto status = group->command_buffer->status();
-    if (status < MTL::CommandBufferStatusCompleted &&
-        (Overlaps(group->reads, start, end) ||
-         Overlaps(group->writes, start, end))) {
-      if (status < MTL::CommandBufferStatusCommitted) {
-        return false;
-      }
-      out.push_back(group->command_buffer.get());
+    if (!Overlaps(group->reads, start, end) &&
+        !Overlaps(group->writes, start, end)) {
+      continue;
     }
+    if (group->command_buffer->status() < MTL::CommandBufferStatusCommitted) {
+      return false;
+    }
+    group->command_buffer->waitUntilCompleted();
   }
   return true;
 }
@@ -276,17 +269,6 @@ bool MetalBufferHazards::Overlaps(const std::vector<Record>& records,
                      [start, end](const Record& record) {
                        return record.start < end && start < record.end;
                      });
-}
-
-void MetalBufferHazards::GetCommittedUnfinished(
-    std::vector<MTL::CommandBuffer*>& out) const {
-  for (const auto& group : groups_) {
-    auto status = group->command_buffer->status();
-    if (status >= MTL::CommandBufferStatusCommitted &&
-        status < MTL::CommandBufferStatusCompleted) {
-      out.push_back(group->command_buffer.get());
-    }
-  }
 }
 
 MetalBufferHazards::Group& MetalBufferHazards::GetGroup(

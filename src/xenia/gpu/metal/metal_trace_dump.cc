@@ -21,9 +21,8 @@
 #include "xenia/gpu/metal/metal_command_processor.h"
 #include "xenia/gpu/metal/metal_graphics_system.h"
 #include "xenia/gpu/metal/metal_trace_dump.h"
+#include "xenia/gpu/metal/metal_util.h"
 #include "xenia/gpu/trace_dump.h"
-#include "xenia/ui/metal/metal_api.h"
-#include "xenia/ui/metal/metal_provider.h"
 
 DEFINE_string(
     metal_trace_dump_capture, "",
@@ -57,17 +56,9 @@ class MetalTraceDump : public TraceDump {
     if (cvars::metal_trace_dump_capture.empty()) {
       return;
     }
-    auto* provider = static_cast<const ui::metal::MetalProvider*>(
-        graphics_system_->provider());
-    MTL::Device* device = provider ? provider->GetDevice() : nullptr;
-    if (!device) {
-      XELOGE("Metal trace dump: no device to capture");
-      return;
-    }
-
     MTL::CaptureManager* manager = MTL::CaptureManager::sharedCaptureManager();
-    if (!manager || !manager->supportsDestination(
-                        MTL::CaptureDestinationGPUTraceDocument)) {
+    if (!manager->supportsDestination(
+            MTL::CaptureDestinationGPUTraceDocument)) {
       XELOGE(
           "Metal trace dump: GPU trace documents unavailable - run with "
           "METAL_CAPTURE_ENABLED=1");
@@ -79,88 +70,54 @@ class MetalTraceDump : public TraceDump {
     std::error_code remove_error;
     std::filesystem::remove_all(capture_path, remove_error);
 
-    NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
+    ScopedAutoreleasePool pool;
     NS::String* path_string = NS::String::string(capture_path.string().c_str(),
                                                  NS::UTF8StringEncoding);
-    MTL::CaptureDescriptor* descriptor =
-        MTL::CaptureDescriptor::alloc()->init();
-    descriptor->setCaptureObject(device);
+    auto descriptor = NS::TransferPtr(MTL::CaptureDescriptor::alloc()->init());
+    descriptor->setCaptureObject(command_processor()->GetMetalDevice());
     descriptor->setDestination(MTL::CaptureDestinationGPUTraceDocument);
     descriptor->setOutputURL(NS::URL::fileURLWithPath(path_string));
 
     NS::Error* error = nullptr;
-    if (manager->startCapture(descriptor, &error)) {
-      capturing_ = true;
+    if (manager->startCapture(descriptor.get(), &error)) {
       XELOGI("Metal trace dump: capturing to {}",
              xe::strip_pii(xe::path_to_utf8(capture_path)));
     } else {
-      const char* message = "unknown error";
-      if (error && error->localizedDescription()) {
-        message = error->localizedDescription()->utf8String();
-      }
-      XELOGE("Metal trace dump: failed to start capture - {}", message);
+      XELOGE("Metal trace dump: failed to start capture - {}",
+             error->localizedDescription()->utf8String());
     }
-    descriptor->release();
-    pool->release();
   }
 
   void EndHostCapture() override {
     // A trace whose frame holds no swap never reaches the presenter, so there
     // would be nothing for the PNG.
-    auto* command_processor = static_cast<MetalCommandProcessor*>(
-        graphics_system_->command_processor());
-    if (command_processor && !command_processor->HasSeenSwap()) {
-      // The swap records into the command processor's command buffer, which
-      // only its own thread may touch.
-      threading::Fence swap_fence;
-      command_processor->CallInThread([&]() {
-        command_processor->ForceIssueSwap();
-        swap_fence.Signal();
-      });
-      swap_fence.Wait();
+    if (!command_processor()->HasSeenSwap()) {
+      CallAndWait([this]() { command_processor()->ForceIssueSwap(); });
     }
 
-    if (!capturing_) {
-      return;
-    }
-    capturing_ = false;
     MTL::CaptureManager* manager = MTL::CaptureManager::sharedCaptureManager();
-    if (manager && manager->isCapturing()) {
+    if (!cvars::metal_trace_dump_capture.empty() && manager->isCapturing()) {
       manager->stopCapture();
+      XELOGI("Metal trace dump: capture written to {}",
+             cvars::metal_trace_dump_capture);
     }
-    XELOGI("Metal trace dump: capture written to {}",
-           cvars::metal_trace_dump_capture);
   }
 
   void AwaitGuestMemoryWrites(uint32_t base, uint32_t size) override {
     // The GPU writes to guest memory itself, so completing the queue is enough.
-    auto* command_processor = static_cast<MetalCommandProcessor*>(
-        graphics_system_->command_processor());
-    threading::Fence fence;
-    command_processor->CallInThread([&]() {
-      command_processor->AwaitAllQueueOperationsCompletion();
-      fence.Signal();
-    });
-    fence.Wait();
+    CallAndWait(
+        [this]() { command_processor()->AwaitAllQueueOperationsCompletion(); });
   }
 
   void EndFrame(int pass, int frame) override {
     if (!cvars::metal_trace_dump_timing) {
       return;
     }
-    auto* command_processor = static_cast<MetalCommandProcessor*>(
-        graphics_system_->command_processor());
     uint64_t gpu_ns = 0, command_buffers = 0;
-    threading::Fence fence;
-    command_processor->CallInThread([&]() {
-      gpu_ns = command_processor->AwaitCompletedGpuTimeNs(&command_buffers);
-      fence.Signal();
+    CallAndWait([&]() {
+      gpu_ns = command_processor()->AwaitCompletedGpuTimeNs(&command_buffers);
     });
-    fence.Wait();
     auto now = std::chrono::steady_clock::now();
-    if (timing_frames_.empty()) {
-      timing_last_wall_ = timing_start_;
-    }
     timing_frames_.push_back(
         {pass, frame, player_->frame(frame)->commands.size(),
          gpu_ns - timing_last_gpu_ns_,
@@ -211,15 +168,27 @@ class MetalTraceDump : public TraceDump {
     if (!replay_) {
       return Run();
     }
-    int result = replay_(static_cast<MetalCommandProcessor*>(
-                             graphics_system_->command_processor()),
-                         player_.get());
+    int result = replay_(command_processor(), player_.get());
     player_.reset();
     emulator_.reset();
     return result;
   }
 
  private:
+  MetalCommandProcessor* command_processor() const {
+    return static_cast<MetalCommandProcessor*>(
+        graphics_system_->command_processor());
+  }
+  // Only the command processor's own thread may touch its command buffer.
+  void CallAndWait(const std::function<void()>& call) {
+    threading::Fence fence;
+    command_processor()->CallInThread([&]() {
+      call();
+      fence.Signal();
+    });
+    fence.Wait();
+  }
+
   ReplayFunction replay_;
   struct TimingFrame {
     int pass;
@@ -230,11 +199,9 @@ class MetalTraceDump : public TraceDump {
     uint64_t wall_ns;
   };
 
-  bool capturing_ = false;
   std::vector<TimingFrame> timing_frames_;
-  std::chrono::steady_clock::time_point timing_start_ =
+  std::chrono::steady_clock::time_point timing_last_wall_ =
       std::chrono::steady_clock::now();
-  std::chrono::steady_clock::time_point timing_last_wall_;
   uint64_t timing_last_gpu_ns_ = 0;
   uint64_t timing_last_command_buffers_ = 0;
 };

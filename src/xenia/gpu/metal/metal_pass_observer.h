@@ -71,15 +71,10 @@ class MetalPassObserver {
                                                uint32_t* first) {
     return nullptr;
   }
-};
-
-// Watches the guest frame swaps of a MetalCommandProcessor, one for each title,
-// made by the factory given to MetalCommandProcessor::SetSwapObserverFactory.
-class MetalSwapObserver {
- public:
-  virtual ~MetalSwapObserver() = default;
-  // At every guest frame swap, on the command processor's thread.
-  virtual void OnSwap() = 0;
+  // At every guest frame swap, for the one observer of each title that the
+  // factory given to MetalCommandProcessor::SetSwapObserverFactory makes,
+  // whether it is installed or not.
+  virtual void OnSwap() {}
 };
 
 #endif  // XE_PLATFORM_IOS

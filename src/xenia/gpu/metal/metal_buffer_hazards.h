@@ -59,7 +59,8 @@ class MetalBufferHazards {
     Encoder& operator=(const Encoder&) = delete;
     ~Encoder() { assert_ended(); }
 
-    // A render, compute or blit command encoder.
+    // A compute or blit command encoder, or the proxy of a render one, whose
+    // fences have to be in order with the draws.
     template <typename CommandEncoder>
     void Begin(MetalBufferHazards& hazards, MTL::CommandBuffer* command_buffer,
                CommandEncoder* encoder) {
@@ -68,9 +69,6 @@ class MetalBufferHazards {
       command_buffer_ = command_buffer;
       encoder_ = encoder;
     }
-    // Fences of a render encoder go through the draw calls' proxy, in order
-    // with the draws.
-    void SetRenderProxy(MetalRenderEncoderProxy* proxy) { encoder_ = proxy; }
     // Accesses already encoded in this still-open encoder.
     bool HasAccess(uint32_t start, uint32_t length) const {
       return HasReadAccess(start, length) || HasWriteAccess(start, length);
@@ -130,8 +128,8 @@ class MetalBufferHazards {
 
     MetalBufferHazards* hazards_ = nullptr;
     MTL::CommandBuffer* command_buffer_ = nullptr;
-    std::variant<MetalRenderEncoderProxy*, MTL::RenderCommandEncoder*,
-                 MTL::ComputeCommandEncoder*, MTL::BlitCommandEncoder*>
+    std::variant<MetalRenderEncoderProxy*, MTL::ComputeCommandEncoder*,
+                 MTL::BlitCommandEncoder*>
         encoder_;
     RangeSet reads_;
     RangeSet writes_;
@@ -145,11 +143,9 @@ class MetalBufferHazards {
 
   // Forgets the accesses of the command buffers the GPU has completed.
   void Retire();
-  // Collect unfinished command buffers accessing the range. Return false if
-  // an overlapping access hasn't been submitted yet. The buffers stay
-  // retained until Retire.
-  bool TryCollectPendingAccesses(uint32_t start, uint32_t length,
-                                 std::vector<MTL::CommandBuffer*>& out) const;
+  // Blocks until the GPU is done with the range. False if a command buffer that
+  // isn't committed yet accesses it.
+  bool WaitForAccesses(uint32_t start, uint32_t length) const;
   // Includes writes in command buffers that have not been committed.
   bool HasPendingWrite(uint32_t start, uint32_t length) const {
     return HasWriteBefore(MTL::CommandBufferStatusCompleted, start, length);
@@ -160,9 +156,6 @@ class MetalBufferHazards {
   bool HasUncommittedWrite(uint32_t start, uint32_t length) const {
     return HasWriteBefore(MTL::CommandBufferStatusCommitted, start, length);
   }
-  // The command buffers with recorded accesses that are committed and not
-  // finished. They stay retained until Retire.
-  void GetCommittedUnfinished(std::vector<MTL::CommandBuffer*>& out) const;
 
   // For a command buffer released without a commit - nothing in it will run.
   void Discard(MTL::CommandBuffer* command_buffer);

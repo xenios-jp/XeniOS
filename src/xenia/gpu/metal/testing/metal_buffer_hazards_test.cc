@@ -158,12 +158,11 @@ TEST_CASE("Hazards of random ranges", "[metal_buffer_hazards]") {
           any_read |= (other.reads & bytes).any();
           any_write |= (other.writes & bytes).any();
         }
-        std::vector<MTL::CommandBuffer*> pending;
         wrong += hazards.HasPendingWrite(start, length) != any_write;
         wrong += hazards.HasUncommittedWrite(start, length) != any_write;
         // Not submitted.
-        wrong += hazards.TryCollectPendingAccesses(start, length, pending) ==
-                 (any_read || any_write);
+        wrong +=
+            hazards.WaitForAccesses(start, length) == (any_read || any_write);
       }
     }
     pool->release();

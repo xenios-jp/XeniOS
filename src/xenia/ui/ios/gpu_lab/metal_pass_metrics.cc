@@ -116,7 +116,7 @@ MetalPassMetrics::Events MetalPassMetrics::CountEvents(const PassStats& s) {
           s.in_pass_transfers, s.standalone_transfers};
 }
 
-std::unique_ptr<MetalSwapObserver> MetalPassMetrics::Make(
+std::unique_ptr<MetalPassObserver> MetalPassMetrics::Make(
     MetalCommandProcessor& command_processor, uint32_t title_id) {
   if (cvars::metal_pass_metrics_interval <= 0 ||
       cvars::metal_pass_metrics_file.empty()) {

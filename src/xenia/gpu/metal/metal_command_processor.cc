@@ -139,47 +139,21 @@ std::string MetalCommandProcessor::MakeTitleStateSuffix() const {
 
 MetalCommandProcessor::~MetalCommandProcessor() = default;
 
-bool MetalCommandProcessor::CanKeepPassForTraceRestore(uint32_t start,
-                                                       uint32_t length) const {
-  // Keep this optimization to short passes. Removing a store and reload
-  // in long multisampled passes can change individual samples. The draw
-  // limit is a conservative replay heuristic, not a Metal hardware limit.
-  constexpr uint32_t kMaxDraws = 256;
-  if (!current_render_encoder_ ||
-      frame_draw_index_ - render_encoder_frame_draw_index_ > kMaxDraws) {
-    return false;
-  }
-  return !HasPendingFence(start, length);
-}
-
 void MetalCommandProcessor::TracePlaybackWillWriteMemory(uint32_t base_ptr,
                                                          uint32_t length) {
   resolve_writes_.Read(base_ptr, length);
   if (!length) {
     return;
   }
-  // An earlier submission may still be using the recorded bytes while an
-  // unrelated pass is open. Wait for the buffers that touch those bytes.
-  // Open encoders publish their accesses to the tracker only when they end,
-  // so check them separately and submit any work we still need to wait for.
-  const bool submit =
-      render_target_cache_->PassResolvesWrite(base_ptr, length) ||
+  // What the open encoders access is in the tracker only once they end.
+  if (render_target_cache_->PassResolvesWrite(base_ptr, length) ||
       render_encoder_shared_memory_hazards_.HasAccess(base_ptr, length) ||
       shared_compute_hazards_.HasAccess(base_ptr, length) ||
-      !shared_memory_->hazards().TryCollectPendingAccesses(
-          base_ptr, length, trace_restore_buffers_);
-  if (!submit && trace_restore_buffers_.empty()) {
-    return;
-  }
-  if (submit || !CanKeepPassForTraceRestore(base_ptr, length)) {
+      HasPendingFence(base_ptr, length) ||
+      !shared_memory_->hazards().WaitForAccesses(base_ptr, length)) {
     AwaitAllQueueOperationsCompletion();
-    // Texture uploads can use side command buffers without a submission
-    // number. Collect them after the submission has committed those loads.
-    trace_restore_buffers_.clear();
-    shared_memory_->hazards().GetCommittedUnfinished(trace_restore_buffers_);
-  }
-  for (MTL::CommandBuffer* command_buffer : trace_restore_buffers_) {
-    command_buffer->waitUntilCompleted();
+    // Texture loads can be in command buffers outside the submissions.
+    shared_memory_->hazards().WaitForAccesses(base_ptr, length);
   }
 }
 
@@ -3483,6 +3457,20 @@ Encoder* LabelWork(Encoder* encoder, MetalWork work, bool label) {
 }
 }  // namespace
 
+template <typename Descriptor>
+NS::SharedPtr<Descriptor> MetalCommandProcessor::SampledPass(MetalWork work) {
+  NS::SharedPtr<Descriptor> descriptor;
+  uint32_t first;
+  if (MTL::CounterSampleBuffer* samples = SampleWork(work, 2, first)) {
+    descriptor = NS::TransferPtr(Descriptor::alloc()->init());
+    auto* attachment = descriptor->sampleBufferAttachments()->object(0);
+    attachment->setSampleBuffer(samples);
+    attachment->setStartOfEncoderSampleIndex(first);
+    attachment->setEndOfEncoderSampleIndex(first + 1);
+  }
+  return descriptor;
+}
+
 void MetalCommandProcessor::EndEncodersOn(MTL::CommandBuffer* command_buffer) {
   if (command_buffer != current_command_buffer_) {
     return;
@@ -3499,42 +3487,23 @@ MTL::ComputeCommandEncoder* MetalCommandProcessor::NewComputeEncoder(
   EndEncodersOn(command_buffer);
   const MTL::DispatchType type =
       concurrent ? MTL::DispatchTypeConcurrent : MTL::DispatchTypeSerial;
-  uint32_t first;
-  MTL::CounterSampleBuffer* samples = SampleWork(work, 2, first);
-  if (!samples) {
-    return LabelWork(concurrent ? command_buffer->computeCommandEncoder(type)
-                                : command_buffer->computeCommandEncoder(),
-                     work, debug_labels_);
+  const auto sampled = SampledPass<MTL::ComputePassDescriptor>(work);
+  if (sampled) {
+    sampled->setDispatchType(type);
   }
-  auto* descriptor = MTL::ComputePassDescriptor::alloc()->init();
-  descriptor->setDispatchType(type);
-  auto* attachment = descriptor->sampleBufferAttachments()->object(0);
-  attachment->setSampleBuffer(samples);
-  attachment->setStartOfEncoderSampleIndex(first);
-  attachment->setEndOfEncoderSampleIndex(first + 1);
-  MTL::ComputeCommandEncoder* encoder =
-      command_buffer->computeCommandEncoder(descriptor);
-  descriptor->release();
-  return LabelWork(encoder, work, debug_labels_);
+  return LabelWork(sampled
+                       ? command_buffer->computeCommandEncoder(sampled.get())
+                       : command_buffer->computeCommandEncoder(type),
+                   work, debug_labels_);
 }
 
 MTL::BlitCommandEncoder* MetalCommandProcessor::NewBlitEncoder(
     MTL::CommandBuffer* command_buffer, MetalWork work) {
   EndEncodersOn(command_buffer);
-  uint32_t first;
-  MTL::CounterSampleBuffer* samples = SampleWork(work, 2, first);
-  if (!samples) {
-    return LabelWork(command_buffer->blitCommandEncoder(), work, debug_labels_);
-  }
-  auto* descriptor = MTL::BlitPassDescriptor::alloc()->init();
-  auto* attachment = descriptor->sampleBufferAttachments()->object(0);
-  attachment->setSampleBuffer(samples);
-  attachment->setStartOfEncoderSampleIndex(first);
-  attachment->setEndOfEncoderSampleIndex(first + 1);
-  MTL::BlitCommandEncoder* encoder =
-      command_buffer->blitCommandEncoder(descriptor);
-  descriptor->release();
-  return LabelWork(encoder, work, debug_labels_);
+  const auto sampled = SampledPass<MTL::BlitPassDescriptor>(work);
+  return LabelWork(sampled ? command_buffer->blitCommandEncoder(sampled.get())
+                           : command_buffer->blitCommandEncoder(),
+                   work, debug_labels_);
 }
 
 MTL::RenderCommandEncoder* MetalCommandProcessor::NewRenderEncoder(
@@ -3762,10 +3731,8 @@ bool MetalCommandProcessor::BeginRenderPass(uint64_t draw_key,
   }
   current_render_encoder_->retain();
   render_enc_.Attach(current_render_encoder_);
-  render_encoder_shared_memory_hazards_.Begin(shared_memory_->hazards(),
-                                              current_command_buffer_,
-                                              current_render_encoder_);
-  render_encoder_shared_memory_hazards_.SetRenderProxy(&render_enc_);
+  render_encoder_shared_memory_hazards_.Begin(
+      shared_memory_->hazards(), current_command_buffer_, &render_enc_);
   if (debug_labels_) {
     current_render_encoder_->setLabel(
         NS::String::string("XeniaRenderEncoder", NS::UTF8StringEncoding));
