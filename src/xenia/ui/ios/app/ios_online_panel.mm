@@ -3708,10 +3708,10 @@ NSString* JoinedNames(NSArray<NSString*>* names, NSUInteger shown) {
   UIImage* cover = xe_cached_game_art_thumbnail(title_id) ?: xe_cached_game_art(title_id);
   if (!cover && ![_coverFetches containsObject:@(title_id)]) {
     [_coverFetches addObject:@(title_id)];
-    __unsafe_unretained XeniaIOSPublicGamesViewController* unsafe_self = self;
+    // The block retains the page: it can be closed before the cover arrives.
     xe_fetch_game_art(title_id, ^(UIImage* image) {
-      if (image && unsafe_self.isViewLoaded) {
-        [unsafe_self reload];
+      if (image) {
+        [self reload];
       }
     });
   }
