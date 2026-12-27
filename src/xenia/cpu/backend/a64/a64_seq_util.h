@@ -274,14 +274,13 @@ inline bool NeedsPhysicalRemap() {
   return xe::memory::allocation_granularity() > 0x1000;
 }
 
-// w0 = src, plus 0x1000 when src >= 0xE0000000. The bound is not an
-// immediate operand, so it lives in w7 (A64Emitter::ReloadPhysicalRemapBound).
+// w0 = src, plus 0x1000 when src >= 0xE0000000.
 inline void ApplyPhysicalRemapW0(A64Emitter& e,
                                  const Xbyak_aarch64::WReg& src) {
-  using namespace Xbyak_aarch64;
-  e.cmp(src, e.w7);
-  e.add(e.w17, src, 1, 12);  // + 0x1000 via LSL #12
-  e.csel(e.w0, e.w17, src, HS);
+  if (src.getIdx() != e.w0.getIdx()) {
+    e.mov(e.w0, src);
+  }
+  e.EmitPhysicalRemapW0();
 }
 
 // Compute a guest memory address, returning the XReg for [x21, xN] addressing.
@@ -421,6 +420,17 @@ inline void ComputeGuestHostAddress(A64Emitter& e, const XReg& dst,
     EmitGuestTlbLookup(e, address, is_write,
                        GuestTlbCrossSize(guest, mask, size));
     e.add(dst, e.x16, address, Xbyak_aarch64::UXTW);
+    return;
+  }
+  if (!guest.is_constant && NeedsPhysicalRemap()) {
+    // Games copy to and from 0xE0000000 up with the instructions that need
+    // this, so select the address instead of branching.
+    uint32_t mask;
+    const WReg address = GuestAddressW(e, guest, &mask);
+    e.cmp(address, e.w7);
+    e.add(e.w17, address, 1, 12);
+    e.csel(e.w0, e.w17, address, Xbyak_aarch64::HS);
+    e.add(dst, e.GetMembaseReg(), e.x0);
     return;
   }
   e.add(dst, e.GetMembaseReg(), ComputeMemoryAddress(e, guest));

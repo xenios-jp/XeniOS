@@ -470,6 +470,10 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
   // address, where a longjmp back into the frame lands too. Nothing else in
   // the backend uses w7.
   void ReloadPhysicalRemapBound();
+  // Adds 0x1000 to the guest address in w0 when it is 0xE0000000 or above.
+  // Few are, so the addition is a branch away: an access after a select would
+  // wait for the comparison. Clobbers NZCV, and w17 in very large functions.
+  void EmitPhysicalRemapW0();
 
   // Whether this function translates guest addresses through the context's
   // tables rather than the membase. Decided when the function is emitted.
@@ -504,6 +508,7 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
   bool FlushV128ConstPool(bool branch_over);
   // Plant an island, only safe where a branch and data cannot split a sequence.
   bool MaybeFlushV128ConstPool();
+  void EmitPhysicalRemapTails();
 
  protected:
   Processor* processor_ = nullptr;
@@ -548,6 +553,8 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
 
   // A deque, so adding a tail doesn't move the labels already handed out
   std::deque<TailEmitter> tail_code_;
+  // Code offsets of the branches EmitPhysicalRemapW0 left to be written.
+  std::vector<size_t> physical_remap_branches_;
   std::vector<Xbyak_aarch64::Label*> label_cache_;
 
   // v128 constants needing a literal, with labels owned by label_cache_.

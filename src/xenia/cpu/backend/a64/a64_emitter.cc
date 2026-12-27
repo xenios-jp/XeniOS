@@ -124,6 +124,7 @@ bool A64Emitter::Emit(GuestFunction* function, hir::HIRBuilder* builder,
     stack_size_ = StackLayout::GUEST_STACK_SIZE;
     source_map_arena_.Reset();
     tail_code_.clear();
+    physical_remap_branches_.clear();
     label_bind_offsets_.clear();
     fpcr_mode_ = FPCRMode::Fpu;
     emitting_tail_ = false;
@@ -526,6 +527,7 @@ bool A64Emitter::Emit(hir::HIRBuilder* builder, EmitFunctionInfo& func_info) {
     }
   }
   emitting_tail_ = false;
+  EmitPhysicalRemapTails();
   code_offsets.tail = getSize();
 
   // ========================================================================
@@ -577,6 +579,7 @@ void* A64Emitter::Emplace(const EmitFunctionInfo& func_info,
 void A64Emitter::ResetPerFunctionState() {
   reset();
   tail_code_.clear();
+  physical_remap_branches_.clear();
   // reset() restarts xbyak label ids from 1, so recorded bind offsets from
   // this function must not leak into the next one.
   label_bind_offsets_.clear();
@@ -1353,6 +1356,28 @@ void A64Emitter::CallNative(void* fn) { CallNativeSafe(fn); }
 void A64Emitter::ReloadPhysicalRemapBound() {
   if (xe::memory::allocation_granularity() > 0x1000) {
     mov(w7, uint64_t(0xE0000000u));
+  }
+}
+
+void A64Emitter::EmitPhysicalRemapW0() {
+  cmp(w0, w7);
+  if (!near_tail_branches_safe_) {
+    add(w17, w0, 1, 12);
+    csel(w0, w17, w0, HS);
+    return;
+  }
+  physical_remap_branches_.push_back(getSize());
+  dd(0);
+}
+
+void A64Emitter::EmitPhysicalRemapTails() {
+  // Written without labels: there is one of these for nearly every access.
+  constexpr uint32_t kBranchHS = 0x54000002, kBranch = 0x14000000;
+  for (const size_t branch : physical_remap_branches_) {
+    const uint32_t forward = static_cast<uint32_t>(getSize() - branch) / 4;
+    rewrite(branch / 4, kBranchHS | (forward << 5));
+    add(w0, w0, 1, 12);
+    dd(kBranch | (-forward & 0x03FFFFFF));
   }
 }
 
