@@ -13,7 +13,9 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <vector>
 
+#include "xenia/base/filesystem.h"
 #include "xenia/base/memory.h"
 
 namespace xe {
@@ -50,24 +52,21 @@ struct GdfxPartitionInfo {
   uint32_t root_size;
 };
 
-inline bool GdfxVerifyMagic(const uint8_t* data, size_t size, size_t offset) {
-  if (offset + kGdfxMagicSize > size) {
-    return false;
-  }
-  return std::memcmp(data + offset, kGdfxMagic, kGdfxMagicSize) == 0;
+// Reads all of the buffer, or fails past the end of the image.
+inline bool GdfxRead(xe::filesystem::FileHandle& image, size_t offset,
+                     void* buffer, size_t length) {
+  size_t read = 0;
+  return image.Read(offset, buffer, length, &read) && read == length;
 }
 
-inline std::optional<GdfxPartitionInfo> GdfxFindPartition(const uint8_t* data,
-                                                          size_t size) {
+inline std::optional<GdfxPartitionInfo> GdfxFindPartition(
+    xe::filesystem::FileHandle& image) {
   for (size_t offset : kGdfxLikelyOffsets) {
     // Magic is at sector 32 of the game partition.
-    if (GdfxVerifyMagic(data, size, offset + (32 * kGdfxSectorSize))) {
-      size_t sector32_offset = offset + (32 * kGdfxSectorSize);
-      if (sector32_offset + 28 > size) {
-        continue;
-      }
-
-      const uint8_t* fs_ptr = data + sector32_offset;
+    uint8_t fs_ptr[kGdfxMagicSize + 8];
+    if (GdfxRead(image, offset + (32 * kGdfxSectorSize), fs_ptr,
+                 sizeof(fs_ptr)) &&
+        std::memcmp(fs_ptr, kGdfxMagic, kGdfxMagicSize) == 0) {
       uint32_t root_sector = xe::load<uint32_t>(fs_ptr + 20);
       uint32_t root_size = xe::load<uint32_t>(fs_ptr + 24);
 
@@ -110,9 +109,9 @@ inline bool GdfxEqualsIgnoreCase(const char* a, size_t a_len, const char* b,
 namespace detail {
 
 inline std::optional<GdfxFileLocation> GdfxFindFileInDirectory(
-    const uint8_t* image_data, size_t image_size, size_t game_offset,
-    const uint8_t* dir_buffer, size_t dir_size, uint32_t entry_ordinal,
-    const char* target_name, size_t target_len, int depth) {
+    size_t game_offset, const uint8_t* dir_buffer, size_t dir_size,
+    uint32_t entry_ordinal, const char* target_name, size_t target_len,
+    int depth) {
   if (depth > 100) {
     return std::nullopt;
   }
@@ -135,9 +134,9 @@ inline std::optional<GdfxFileLocation> GdfxFindFileInDirectory(
     if (!padded_ordinal) {
       return std::nullopt;
     }
-    return GdfxFindFileInDirectory(image_data, image_size, game_offset,
-                                   dir_buffer, dir_size, padded_ordinal,
-                                   target_name, target_len, depth + 1);
+    return GdfxFindFileInDirectory(game_offset, dir_buffer, dir_size,
+                                   padded_ordinal, target_name, target_len,
+                                   depth + 1);
   }
 
   if (entry_offset + 14 + name_length > dir_size) {
@@ -147,9 +146,9 @@ inline std::optional<GdfxFileLocation> GdfxFindFileInDirectory(
   const char* name = reinterpret_cast<const char*>(p + 14);
 
   if (node_l != 0) {
-    auto result = GdfxFindFileInDirectory(image_data, image_size, game_offset,
-                                          dir_buffer, dir_size, node_l,
-                                          target_name, target_len, depth + 1);
+    auto result =
+        GdfxFindFileInDirectory(game_offset, dir_buffer, dir_size, node_l,
+                                target_name, target_len, depth + 1);
     if (result) {
       return result;
     }
@@ -164,9 +163,9 @@ inline std::optional<GdfxFileLocation> GdfxFindFileInDirectory(
   }
 
   if (node_r != 0) {
-    auto result = GdfxFindFileInDirectory(image_data, image_size, game_offset,
-                                          dir_buffer, dir_size, node_r,
-                                          target_name, target_len, depth + 1);
+    auto result =
+        GdfxFindFileInDirectory(game_offset, dir_buffer, dir_size, node_r,
+                                target_name, target_len, depth + 1);
     if (result) {
       return result;
     }
@@ -178,22 +177,22 @@ inline std::optional<GdfxFileLocation> GdfxFindFileInDirectory(
 }  // namespace detail
 
 inline std::optional<GdfxFileLocation> GdfxFindFile(
-    const uint8_t* data, size_t size, const GdfxPartitionInfo& partition,
+    xe::filesystem::FileHandle& image, const GdfxPartitionInfo& partition,
     const char* filename) {
   size_t root_offset =
       partition.game_offset +
       (static_cast<size_t>(partition.root_sector) * kGdfxSectorSize);
 
-  if (root_offset + partition.root_size > size) {
+  std::vector<uint8_t> root(partition.root_size);
+  if (!GdfxRead(image, root_offset, root.data(), root.size())) {
     return std::nullopt;
   }
 
-  const uint8_t* root_buffer = data + root_offset;
   size_t filename_len = std::strlen(filename);
 
-  return detail::GdfxFindFileInDirectory(data, size, partition.game_offset,
-                                         root_buffer, partition.root_size, 0,
-                                         filename, filename_len, 0);
+  return detail::GdfxFindFileInDirectory(partition.game_offset, root.data(),
+                                         root.size(), 0, filename, filename_len,
+                                         0);
 }
 
 }  // namespace vfs

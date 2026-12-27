@@ -78,6 +78,22 @@ TEST_CASE("GDFX directory padding", "[gdfx]") {
     REQUIRE(GdfxPaddedEntryOrdinal(0xFFFF) == 0x10000);
   }
 
+  const auto find = [](const std::vector<uint8_t>& image,
+                       const GdfxPartitionInfo& partition, const char* name) {
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "xenia-vfs-test-padding.iso";
+    std::ofstream(path, std::ios::binary)
+        .write(reinterpret_cast<const char*>(image.data()),
+               std::streamsize(image.size()));
+    auto file = xe::filesystem::FileHandle::OpenExisting(
+        path, xe::filesystem::FileAccess::kGenericRead);
+    REQUIRE(file);
+    auto location = GdfxFindFile(*file, partition, name);
+    file.reset();
+    std::filesystem::remove(path);
+    return location;
+  };
+
   SECTION("A lookup follows padding to the next sector") {
     // A two sector root directory at sector 1 whose second entry didn't fit
     // in the first sector.
@@ -89,8 +105,7 @@ TEST_CASE("GDFX directory padding", "[gdfx]") {
                    "default.xex");
 
     const GdfxPartitionInfo partition = {0, 1, 2 * kGdfxSectorSize};
-    auto location =
-        GdfxFindFile(image.data(), image.size(), partition, "default.xex");
+    auto location = find(image, partition, "default.xex");
     REQUIRE(location);
     REQUIRE(location->offset == 5 * kGdfxSectorSize);
     REQUIRE(location->length == 0x100);
@@ -100,7 +115,7 @@ TEST_CASE("GDFX directory padding", "[gdfx]") {
     std::vector<uint8_t> image(4 * kGdfxSectorSize);
     std::memset(&image[kGdfxSectorSize], 0xFF, kGdfxSectorSize);
     const GdfxPartitionInfo partition = {0, 1, kGdfxSectorSize};
-    REQUIRE(!GdfxFindFile(image.data(), image.size(), partition, "a.bin"));
+    REQUIRE(!find(image, partition, "a.bin"));
   }
 }
 

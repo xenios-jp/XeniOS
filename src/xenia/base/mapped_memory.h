@@ -42,13 +42,6 @@ class MappedMemory {
   MappedMemory& operator=(MappedMemory&& mapped_memory) = delete;
   virtual ~MappedMemory() = default;
 
-  // The mapping is still backed by the object the slice was created from, a
-  // slice is not owning.
-  std::unique_ptr<MappedMemory> Slice(size_t offset, size_t length) {
-    return std::unique_ptr<MappedMemory>(
-        new MappedMemory(data() + offset, length));
-  }
-
   uint8_t* data() const { return reinterpret_cast<uint8_t*>(data_); }
   size_t size() const { return size_; }
 

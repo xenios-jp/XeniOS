@@ -885,9 +885,9 @@ Emulator::FileSignatureType Emulator::GetFileSignature(
 // Whether a disc image holds an original Xbox game rather than an Xbox 360
 // one, from the executables in its root.
 static bool IsXboxOriginalDisc(const std::filesystem::path& path) {
-  auto mmap = xe::MappedMemory::Open(path, xe::MappedMemory::Mode::kRead);
-  return mmap &&
-         vfs::FindXboxOriginalXbe(mmap->data(), mmap->size()).has_value();
+  auto image = xe::filesystem::FileHandle::OpenExisting(
+      path, xe::filesystem::FileAccess::kGenericRead);
+  return image && vfs::FindXboxOriginalXbe(*image).has_value();
 }
 
 X_STATUS Emulator::LaunchPath(const std::filesystem::path& path,

@@ -21,7 +21,6 @@ namespace vfs {
 
 std::optional<XexMetadata> ExtractIsoMetadata(
     const std::filesystem::path& path);
-std::optional<XexMetadata> ExtractIsoMetadata(const uint8_t* data, size_t size);
 
 }  // namespace vfs
 }  // namespace xe

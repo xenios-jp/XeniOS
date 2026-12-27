@@ -16,9 +16,10 @@ namespace xe {
 namespace vfs {
 
 DiscImageEntry::DiscImageEntry(Device* device, Entry* parent,
-                               const std::string_view path, MappedMemory* mmap)
+                               const std::string_view path,
+                               xe::filesystem::FileHandle* image)
     : Entry(device, parent, path),
-      mmap_(mmap),
+      image_(image),
       data_offset_(0),
       data_size_(0) {}
 
@@ -26,9 +27,9 @@ DiscImageEntry::~DiscImageEntry() = default;
 
 std::unique_ptr<DiscImageEntry> DiscImageEntry::Create(
     Device* device, Entry* parent, const std::string_view name,
-    MappedMemory* mmap) {
+    xe::filesystem::FileHandle* image) {
   auto path = xe::utf8::join_guest_paths(parent->path(), name);
-  auto entry = std::make_unique<DiscImageEntry>(device, parent, path, mmap);
+  auto entry = std::make_unique<DiscImageEntry>(device, parent, path, image);
   return std::move(entry);
 }
 
@@ -47,11 +48,13 @@ std::unique_ptr<MappedMemory> DiscImageEntry::OpenMapped(
   size_t real_offset = data_offset_ + offset;
   size_t real_length = length ? std::min(length, data_size_) : data_size_;
   // The image can end before the file does: a copy that was cut short.
-  if (real_offset > mmap_->size() ||
-      real_length > mmap_->size() - real_offset) {
+  std::error_code ec;
+  const uintmax_t image_size = std::filesystem::file_size(image_->path(), ec);
+  if (ec || real_offset > image_size ||
+      real_length > image_size - real_offset) {
     return nullptr;
   }
-  return mmap_->Slice(real_offset, real_length);
+  return MappedMemory::Open(image_->path(), mode, real_offset, real_length);
 }
 
 bool DiscImageEntry::DeleteEntryInternal(Entry* entry) { return false; }

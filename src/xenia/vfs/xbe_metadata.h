@@ -42,8 +42,8 @@ std::optional<XbeMetadata> ExtractXbeMetadata(const uint8_t* data, size_t size);
 
 // Where a disc image keeps an original Xbox game's default.xbe. Empty for an
 // Xbox 360 disc, which keeps a default.xex.
-std::optional<GdfxFileLocation> FindXboxOriginalXbe(const uint8_t* data,
-                                                    size_t size);
+std::optional<GdfxFileLocation> FindXboxOriginalXbe(
+    xe::filesystem::FileHandle& image);
 
 }  // namespace vfs
 }  // namespace xe

@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "xenia/base/filesystem.h"
 #include "xenia/base/mapped_memory.h"
 #include "xenia/vfs/entry.h"
 
@@ -24,20 +25,20 @@ class DiscImageDevice;
 class DiscImageEntry : public Entry {
  public:
   DiscImageEntry(Device* device, Entry* parent, const std::string_view path,
-                 MappedMemory* mmap);
+                 xe::filesystem::FileHandle* image);
   ~DiscImageEntry() override;
 
-  static std::unique_ptr<DiscImageEntry> Create(Device* device, Entry* parent,
-                                                const std::string_view name,
-                                                MappedMemory* mmap);
+  static std::unique_ptr<DiscImageEntry> Create(
+      Device* device, Entry* parent, const std::string_view name,
+      xe::filesystem::FileHandle* image);
 
-  MappedMemory* mmap() const { return mmap_; }
+  xe::filesystem::FileHandle* image() const { return image_; }
   size_t data_offset() const { return data_offset_; }
   size_t data_size() const { return data_size_; }
 
   X_STATUS Open(uint32_t desired_access, File** out_file) override;
 
-  bool can_map() const override { return true; }
+  bool can_map() const override { return data_size_ != 0; }
   std::unique_ptr<MappedMemory> OpenMapped(MappedMemory::Mode mode,
                                            size_t offset,
                                            size_t length) override;
@@ -47,7 +48,7 @@ class DiscImageEntry : public Entry {
 
   bool DeleteEntryInternal(Entry* entry) override;
 
-  MappedMemory* mmap_;
+  xe::filesystem::FileHandle* image_;
   size_t data_offset_;
   size_t data_size_;
 };

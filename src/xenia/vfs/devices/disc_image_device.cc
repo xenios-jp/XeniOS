@@ -27,17 +27,18 @@ DiscImageDevice::DiscImageDevice(const std::string_view mount_path,
 DiscImageDevice::~DiscImageDevice() = default;
 
 bool DiscImageDevice::Initialize() {
-  mmap_ = MappedMemory::Open(host_path_, MappedMemory::Mode::kRead);
-  if (!mmap_) {
-    XELOGE("Disc image could not be mapped");
+  image_ = xe::filesystem::FileHandle::OpenExisting(
+      host_path_, xe::filesystem::FileAccess::kGenericRead);
+  std::error_code ec;
+  image_size_ = size_t(std::filesystem::file_size(host_path_, ec));
+  if (!image_ || ec) {
+    XELOGE("Disc image could not be opened");
     return false;
   } else {
     XELOGFS("DiscImageDevice::Initialize");
   }
 
   ParseState state = {0};
-  state.ptr = mmap_->data();
-  state.size = mmap_->size();
   auto result = Verify(&state);
   if (result != Error::kSuccess) {
     XELOGE("Failed to verify disc image header: {}",
@@ -45,7 +46,7 @@ bool DiscImageDevice::Initialize() {
     return false;
   }
 
-  result = ReadAllEntries(&state, state.ptr + state.root_offset);
+  result = ReadAllEntries(&state);
   if (result != Error::kSuccess) {
     XELOGE("Failed to read all GDFX entries: {}", static_cast<int32_t>(result));
     return false;
@@ -69,7 +70,7 @@ Entry* DiscImageDevice::ResolvePath(const std::string_view path) {
 
 DiscImageDevice::Error DiscImageDevice::Verify(ParseState* state) {
   // Use shared GDFX utility to find the game partition.
-  auto partition = GdfxFindPartition(state->ptr, state->size);
+  auto partition = GdfxFindPartition(*image_);
   if (!partition) {
     return Error::kErrorFileMismatch;
   }
@@ -83,34 +84,31 @@ DiscImageDevice::Error DiscImageDevice::Verify(ParseState* state) {
   return Error::kSuccess;
 }
 
-bool DiscImageDevice::VerifyMagic(ParseState* state, size_t offset) {
-  return GdfxVerifyMagic(state->ptr, state->size, offset);
-}
-
-DiscImageDevice::Error DiscImageDevice::ReadAllEntries(
-    ParseState* state, const uint8_t* root_buffer) {
-  auto root_entry = new DiscImageEntry(this, nullptr, "", mmap_.get());
+DiscImageDevice::Error DiscImageDevice::ReadAllEntries(ParseState* state) {
+  auto root_entry = new DiscImageEntry(this, nullptr, "", image_.get());
   root_entry->attributes_ = kFileAttributeDirectory;
   root_entry_ = std::unique_ptr<Entry>(root_entry);
 
-  if (!ReadEntry(state, root_buffer, 0, root_entry)) {
+  if (!ReadEntry(state, state->root_offset, 0, root_entry)) {
     return Error::kErrorOutOfMemory;
   }
 
   return Error::kSuccess;
 }
 
-bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
+bool DiscImageDevice::ReadEntry(ParseState* state, size_t directory,
                                 uint32_t entry_ordinal,
                                 DiscImageEntry* parent) {
   // The image can end before its directories do: a copy that was cut short.
-  const size_t offset = size_t(buffer - state->ptr) + size_t(entry_ordinal) * 4;
-  if (offset + 14 > state->size) {
+  const size_t offset = directory + size_t(entry_ordinal) * 4;
+  // The fields and the longest name.
+  uint8_t p[14 + UINT8_MAX];
+  size_t read = 0;
+  if (!image_->Read(offset, p, sizeof(p), &read) || read < 14) {
     XELOGE("GDFX directory entry at 0x{:X} is past the end of the image",
            offset);
     return false;
   }
-  const uint8_t* p = state->ptr + offset;
 
   uint16_t node_l = xe::load<uint16_t>(p + 0);
   uint16_t node_r = xe::load<uint16_t>(p + 2);
@@ -122,21 +120,22 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
 
   if (node_l == kGdfxPaddingOffset) {
     const uint32_t padded_ordinal = GdfxPaddedEntryOrdinal(entry_ordinal);
-    return !padded_ordinal || ReadEntry(state, buffer, padded_ordinal, parent);
+    return !padded_ordinal ||
+           ReadEntry(state, directory, padded_ordinal, parent);
   }
 
-  if (offset + 14 + name_length > state->size) {
+  if (read < size_t(14) + name_length) {
     XELOGE("GDFX name at 0x{:X} goes past the end of the image", offset + 14);
     return false;
   }
 
   // A damaged directory can lead back into itself.
-  if (!state->open_entries.emplace(buffer, entry_ordinal).second) {
+  if (!state->open_entries.emplace(directory, entry_ordinal).second) {
     XELOGE("GDFX directory entry at 0x{:X} leads back to itself", offset);
     return false;
   }
 
-  if (node_l && !ReadEntry(state, buffer, node_l, parent)) {
+  if (node_l && !ReadEntry(state, directory, node_l, parent)) {
     return false;
   }
 
@@ -144,7 +143,7 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
   auto ansi_name = std::string(name_buffer, name_length);
   auto name = xe::win1252_to_utf8(ansi_name);
 
-  auto entry = DiscImageEntry::Create(this, parent, name, mmap_.get());
+  auto entry = DiscImageEntry::Create(this, parent, name, image_.get());
   entry->attributes_ = attributes | kFileAttributeReadOnly;
   entry->size_ = length;
   entry->allocation_size_ = xe::round_up(length, bytes_per_sector());
@@ -160,15 +159,14 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
     entry->data_size_ = 0;
     if (length) {
       // Not a leaf - read in children.
-      if (state->size < state->game_offset + (sector * kGdfxSectorSize)) {
+      if (image_size_ < state->game_offset + (sector * kGdfxSectorSize)) {
         // Out of bounds read.
         XELOGE("GDFX directory {} is past the end of the image", name);
         return false;
       }
       // Read child list.
-      uint8_t* folder_ptr =
-          state->ptr + state->game_offset + (sector * kGdfxSectorSize);
-      if (!ReadEntry(state, folder_ptr, 0, entry.get())) {
+      if (!ReadEntry(state, state->game_offset + (sector * kGdfxSectorSize), 0,
+                     entry.get())) {
         return false;
       }
     }
@@ -182,11 +180,11 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
   parent->children_.emplace_back(std::move(entry));
 
   // Read next file in the list.
-  if (node_r && !ReadEntry(state, buffer, node_r, parent)) {
+  if (node_r && !ReadEntry(state, directory, node_r, parent)) {
     return false;
   }
 
-  state->open_entries.erase({buffer, entry_ordinal});
+  state->open_entries.erase({directory, entry_ordinal});
   return true;
 }
 

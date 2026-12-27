@@ -17,7 +17,6 @@
 
 #include "third_party/zarchive/include/zarchive/zarchivereader.h"
 #include "xenia/base/filesystem.h"
-#include "xenia/base/mapped_memory.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/string.h"
 #include "xenia/vfs/devices/xcontent_container_device.h"
@@ -426,18 +425,13 @@ std::optional<XbeMetadata> ExtractFromArchive(
 
 }  // namespace
 
-std::optional<GdfxFileLocation> FindXboxOriginalXbe(const uint8_t* data,
-                                                    size_t size) {
-  auto partition = GdfxFindPartition(data, size);
-  if (!partition || GdfxFindFile(data, size, *partition, "default.xex")) {
+std::optional<GdfxFileLocation> FindXboxOriginalXbe(
+    xe::filesystem::FileHandle& image) {
+  auto partition = GdfxFindPartition(image);
+  if (!partition || GdfxFindFile(image, *partition, "default.xex")) {
     return std::nullopt;
   }
-  auto location = GdfxFindFile(data, size, *partition, "default.xbe");
-  if (!location || location->offset > size ||
-      size - location->offset < location->length) {
-    return std::nullopt;
-  }
-  return location;
+  return GdfxFindFile(image, *partition, "default.xbe");
 }
 
 std::optional<XbeMetadata> ExtractXbeMetadata(const uint8_t* data,
@@ -477,15 +471,18 @@ std::optional<XbeMetadata> ExtractXbeMetadata(
   if (auto metadata = ExtractFromPackage(path)) {
     return metadata;
   }
-  auto mmap = xe::MappedMemory::Open(path, xe::MappedMemory::Mode::kRead);
-  if (!mmap) {
-    return std::nullopt;
-  }
-  auto location = FindXboxOriginalXbe(mmap->data(), mmap->size());
+  auto image = xe::filesystem::FileHandle::OpenExisting(
+      path, xe::filesystem::FileAccess::kGenericRead);
+  auto location = image ? FindXboxOriginalXbe(*image) : std::nullopt;
   if (!location) {
     return std::nullopt;
   }
-  return ExtractXbeMetadata(mmap->data() + location->offset, location->length);
+  return ParseXbe([&](size_t offset, std::span<uint8_t> buffer) {
+    return offset <= location->length &&
+           buffer.size() <= location->length - offset &&
+           GdfxRead(*image, location->offset + offset, buffer.data(),
+                    buffer.size());
+  });
 }
 
 }  // namespace vfs
