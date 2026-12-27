@@ -13,6 +13,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -31,6 +32,7 @@
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/apps/xmp_app.h"
+#include "xenia/kernel/xnotifylistener.h"
 #include "xenia/vfs/device.h"
 #include "xenia/vfs/entry.h"
 #include "xenia/vfs/file.h"
@@ -224,6 +226,10 @@ struct Player {
 
   // Songs have the handles 1, 2 and so on.
   void AddPlaylist(uint32_t handle, std::initializer_list<const char*> names) {
+    AddPlaylist(emulator->audio_media_player(), handle, names);
+  }
+  void AddPlaylist(AudioMediaPlayer* media_player, uint32_t handle,
+                   std::initializer_list<const char*> names) {
     auto playlist = std::make_unique<XmpApp::Playlist>();
     playlist->handle = handle;
     for (const char* name : names) {
@@ -232,7 +238,7 @@ struct Player {
       song->file_path = u"\\Device\\Songs\\" + xe::to_utf16(name);
       playlist->songs.push_back(std::move(song));
     }
-    (*this)->AddPlaylist(handle, std::move(playlist));
+    media_player->AddPlaylist(handle, std::move(playlist));
   }
 
   // Leaves the worker in the middle of loading the playlist's first song.
@@ -354,6 +360,89 @@ TEST_CASE("A song set as another ends plays next", "[xmp]") {
   }
   CHECK(WaitUntil([&] { return player.songs->Reads("b") == 1; }));
   CHECK(player.songs->Reads("a") == 0);
+}
+
+TEST_CASE("The player ends at once in every state", "[xmp]") {
+  Player player;
+  // Ends |media_player| and returns how long that took. One that hangs is left
+  // behind, so that the test ends.
+  const auto end = [](std::unique_ptr<AudioMediaPlayer> media_player) {
+    const auto start = std::chrono::steady_clock::now();
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    std::thread([done, media_player = media_player.release()] {
+      delete media_player;
+      *done = true;
+    }).detach();
+    return WaitUntil([&] { return done->load(); })
+               ? std::chrono::steady_clock::now() - start
+               : std::chrono::steady_clock::duration::max();
+  };
+  enum class When {
+    kStarted,
+    kWaiting,
+    kPlaying,
+    kPaused,
+    kBetweenSongs,
+    kAfterItsPlaylist
+  };
+  const When when =
+      GENERATE(When::kStarted, When::kWaiting, When::kPlaying, When::kPaused,
+               When::kBetweenSongs, When::kAfterItsPlaylist);
+  CAPTURE(int(when));
+  auto listener = object_ref<XNotifyListener>(
+      new XNotifyListener(player.emulator->kernel_state()));
+  listener->Initialize(~uint64_t(0), 0, ~uint32_t(0));
+  // The best of a few, as a busy host delays some.
+  auto best = std::chrono::steady_clock::duration::max();
+  for (int round = 0; round < 5; ++round) {
+    auto media_player = std::make_unique<AudioMediaPlayer>(
+        player.emulator->audio_system(), player.emulator->kernel_state(),
+        nullptr);
+    media_player->Setup();
+    if (when == When::kWaiting) {
+      std::this_thread::sleep_for(50ms);
+    } else if (when != When::kStarted) {
+      player.AddPlaylist(media_player.get(), 1, {"short", "a"});
+      REQUIRE(media_player->Play(1, 0, false) == X_STATUS_SUCCESS);
+      REQUIRE(WaitUntil([&] { return media_player->IsPlaying(); }));
+    }
+    auto took = std::chrono::steady_clock::duration::max();
+    if (when == When::kBetweenSongs) {
+      // It has told the title of the start, which takes the lock as well.
+      REQUIRE(WaitUntil([&] {
+        uint32_t loaded = 0;
+        return listener->DequeueNotification(kXNotificationXmpStateChanged,
+                                             &loaded) &&
+               loaded;
+      }));
+      {
+        // Holds the player up where it tells the title of the end.
+        auto global_lock = global_critical_region::AcquireDirect();
+        REQUIRE(WaitUntil([&] { return media_player->IsIdle(); }));
+        AudioMediaPlayer* const ending = media_player.release();
+        std::promise<void> started;
+        auto result = std::async(std::launch::async, [&] {
+          started.set_value();
+          return end(std::unique_ptr<AudioMediaPlayer>(ending));
+        });
+        started.get_future().wait();
+        std::this_thread::sleep_for(20ms);
+        global_lock.unlock();
+        took = result.get();
+      }
+    } else {
+      if (when == When::kPaused) {
+        media_player->Pause();
+        REQUIRE(media_player->IsPaused());
+      } else if (when == When::kAfterItsPlaylist) {
+        REQUIRE(media_player->RemovePlaylist(1));
+      }
+      took = end(std::move(media_player));
+    }
+    REQUIRE(took != std::chrono::steady_clock::duration::max());
+    best = std::min(best, took);
+  }
+  CHECK(best < 250ms);
 }
 
 }  // namespace xe::kernel::test

@@ -215,16 +215,12 @@ AudioMediaPlayer::~AudioMediaPlayer() {
 
 void AudioMediaPlayer::WorkerThreadMain() {
   while (worker_running_) {
-    if (!IsPlaying()) {
+    // The user's own music plays without a playlist.
+    if (!IsPlaying() || !active_playlist_) {
       resume_fence_.Wait();
     }
 
-    if (!active_playlist_) {
-      xe::threading::Sleep(std::chrono::milliseconds(500));
-      continue;
-    }
-
-    if (active_song_) {
+    if (active_playlist_ && active_song_) {
       Play();
     }
   }
