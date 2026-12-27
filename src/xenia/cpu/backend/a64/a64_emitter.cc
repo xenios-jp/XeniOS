@@ -1008,22 +1008,40 @@ bool A64Emitter::TryInlinePPCGprLrSaveRestore(const hir::Instr* instr,
   const uint32_t first_slot_offset = (33 - first_gpr) * 8;
   const uint32_t lr_slot_offset = (32 - first_gpr) * 8;
 
-  ldr(w14, ptr(x20, static_cast<int32_t>(offsetof(ppc::PPCContext, r[1]))));
+  ldr(w0, ptr(x20, static_cast<int32_t>(offsetof(ppc::PPCContext, r[1]))));
   if (xe::memory::allocation_granularity() > 0x1000) {
-    // Branch-free: w15 = w14 + 0x1000, keep it only when w14 >= 0xE0000000.
-    cmp(w14, w7);
-    add(w15, w14, 1, 12);  // w15 = w14 + 0x1000 via LSL #12
-    csel(w14, w14, w15, LO);
+    EmitPhysicalRemapW0();
   }
-  add(x14, x21, w14, UXTW);
+  add(x14, x21, w0, UXTW);
   sub(x14, x14, first_slot_offset);
+
+  // Stores are what these wait for, so registers go in pairs. An odd one and
+  // the next share an aligned 16 bytes, in the context as in a frame. The
+  // context is still read one by one, as a pair would wait for two stores of
+  // guest code that wrote it that way.
+  static_assert(offsetof(ppc::PPCContext, r[1]) % 16 == 0);
+  const auto is_pair = [](unsigned guest_reg) {
+    return (guest_reg & 1) && guest_reg < 31;
+  };
+  const auto context_slot = [](unsigned guest_reg) {
+    return static_cast<int32_t>(offsetof(ppc::PPCContext, r) + guest_reg * 8);
+  };
+  const auto frame_slot = [first_gpr](unsigned guest_reg) {
+    return static_cast<int32_t>((guest_reg - first_gpr) * 8);
+  };
 
   if (function->IsSave()) {
     for (unsigned guest_reg = first_gpr; guest_reg <= 31; ++guest_reg) {
-      ldr(x15, ptr(x20, static_cast<int32_t>(
-                            offsetof(ppc::PPCContext, r[guest_reg]))));
+      ldr(x15, ptr(x20, context_slot(guest_reg)));
       rev(x15, x15);
-      str(x15, ptr(x14, static_cast<uint32_t>((guest_reg - first_gpr) * 8)));
+      if (is_pair(guest_reg)) {
+        ldr(x16, ptr(x20, context_slot(guest_reg + 1)));
+        rev(x16, x16);
+        stp(x15, x16, ptr(x14, frame_slot(guest_reg)));
+        ++guest_reg;
+      } else {
+        str(x15, ptr(x14, frame_slot(guest_reg)));
+      }
     }
 
     ldr(w15, ptr(x20, static_cast<int32_t>(offsetof(ppc::PPCContext, r[12]))));
@@ -1033,10 +1051,17 @@ bool A64Emitter::TryInlinePPCGprLrSaveRestore(const hir::Instr* instr,
   }
 
   for (unsigned guest_reg = first_gpr; guest_reg <= 31; ++guest_reg) {
-    ldr(x15, ptr(x14, static_cast<uint32_t>((guest_reg - first_gpr) * 8)));
-    rev(x15, x15);
-    str(x15, ptr(x20, static_cast<int32_t>(
-                          offsetof(ppc::PPCContext, r[guest_reg]))));
+    if (is_pair(guest_reg)) {
+      ldp(x15, x16, ptr(x14, frame_slot(guest_reg)));
+      rev(x15, x15);
+      rev(x16, x16);
+      stp(x15, x16, ptr(x20, context_slot(guest_reg)));
+      ++guest_reg;
+    } else {
+      ldr(x15, ptr(x14, frame_slot(guest_reg)));
+      rev(x15, x15);
+      str(x15, ptr(x20, context_slot(guest_reg)));
+    }
   }
 
   ldr(w16, ptr(x14, lr_slot_offset));
