@@ -40,8 +40,7 @@ namespace {
 // address and prepares the low-memory alias instead, zeroing the heap pages
 // there. Below 8 GB the address survives.
 constexpr uintptr_t kExecuteRegionLimit = uintptr_t(1) << 33;
-// The code region's size on iOS: CodeCacheBase::kGeneratedCodeSize, page
-// rounded (code_cache_base.h asserts that it fits).
+// Holds the code region, or the interpreter's table, which is larger.
 constexpr size_t kExecuteRegionReserveSize =
     IOSJitMemory::kExecuteRegionReserveSize;
 

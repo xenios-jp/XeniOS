@@ -701,13 +701,11 @@ class CodeCacheBase : public CodeCache {
   // Encoded slots and x64 rel32 need offsets below 2GB, fast-path slots need
   // the cache below 4GB.
 #if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
-  // Small enough for the debugger-prepared region to fit low in the address
-  // space (see jit_memory_ios.cc), like Dolphin's on iOS.
-  static constexpr size_t kGeneratedCodeSize = 0x1FFFFFFF;
-  // The region held for it at load, with iOS's 16 KB pages.
-  static_assert(((kGeneratedCodeSize + 0x3FFF) & ~size_t(0x3FFF)) ==
-                    IOSJitMemory::kExecuteRegionReserveSize,
-                "The held JIT region must match the code cache size");
+  // The debugger's prepare writes to every page, so all of it counts towards
+  // the app's memory limit from the start.
+  static constexpr size_t kGeneratedCodeSize = 0x17FFFFFF;
+  static_assert(kGeneratedCodeSize < IOSJitMemory::kExecuteRegionReserveSize,
+                "The code cache must fit the region held for it at load");
 #else
   static constexpr size_t kGeneratedCodeSize = 0x3FFFFFFF;
 #endif  // XE_PLATFORM_IOS
