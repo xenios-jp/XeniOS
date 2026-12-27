@@ -353,9 +353,8 @@ bool MetalFrameEffects::OnCopy(const RegisterFile& regs) {
   source.pitch = pitch.copy_dest_pitch;
   source.height = pitch.copy_dest_height;
   source.endianness = xenos::Endian(uint32_t(info.copy_dest_endian) & 3);
-  source.is_wanted = std::ranges::any_of(steps_, [&](const Step& step) {
-    return (!step.info->is_hdr || wants_hdr_) && Reads(step, size_t(picture));
-  });
+  // Not before the title has copied it (OnSwapDue).
+  source.is_wanted = false;
   if (effects_.pictures[picture].source == FrameEffects::Picture::kDepth) {
     source.format = regs.Get<reg::RB_DEPTH_INFO>().depth_format ==
                             xenos::DepthRenderTargetFormat::kD24FS8

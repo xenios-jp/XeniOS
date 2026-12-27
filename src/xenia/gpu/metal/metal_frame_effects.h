@@ -90,7 +90,13 @@ class MetalFrameEffects {
   // due now.
   bool OnSwapDue() {
     if (after_ >= 0) {
-      AddDue(std::exchange(after_, -1), FrameEffects::Step::When::kAfter);
+      const int picture = std::exchange(after_, -1);
+      sources_[picture].is_wanted =
+          std::ranges::any_of(steps_, [&](const Step& step) {
+            return (!step.info->is_hdr || wants_hdr_) &&
+                   Reads(step, size_t(picture));
+          });
+      AddDue(picture, FrameEffects::Step::When::kAfter);
     }
     return !due_.empty();
   }
