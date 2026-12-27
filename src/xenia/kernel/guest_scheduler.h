@@ -202,6 +202,11 @@ class GuestScheduler {
   // host threads instead of to a switch out and straight back in.
   void ReleaseCoreInSpinWait(uint64_t sleep_ns);
 
+  // Returns once every time critical thread that is off the core in a spin wait
+  // has polled again. On the console such a thread never stops polling, so
+  // guest code may show it a value only briefly.
+  void WaitForSpinningThreads();
+
   // Parks the running guest fiber on its CPU's blocked list and yields. Returns
   // once the dispatcher re-readies it so the wait can re-poll. A single-object
   // wait on an epoch-bumping type is re-readied only when the epoch moves past

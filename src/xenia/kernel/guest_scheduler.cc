@@ -137,6 +137,9 @@ void GuestScheduler::NoteStarvation(int cpu_index, XThread* runner,
 // and 28 for reasons nobody has characterised - kept as-is rather than
 // tidied.
 static constexpr uint32_t kBackgroundReadyMask = 0xEDB403FFu;
+// Highest priority below the real-time ones, where KeSetBasePriorityThread
+// saturates.
+static constexpr int kTimeCriticalPriority = 17;
 // Window length. The console arms its decrementer for 50000 ticks, which at
 // the Xenon timebase of 49.875 MHz is almost exactly 1 ms.
 static constexpr uint32_t kBackgroundWindowUs = 1002;
@@ -1367,16 +1370,47 @@ void GuestScheduler::ReleaseCoreInSpinWait(uint64_t sleep_ns) {
     return;
   }
   XThread* self = XThread::GetCurrentThread();
+  auto& release_tick = self->scheduler_links().spin_release_tick;
+  release_tick.store(Clock::host_tick_count_raw());
   if (DispatchWanted(self)) {
     YieldCurrentThread(false);
-    return;
+  } else {
+    // Alone on this CPU: a switch would come straight back here. A fiber
+    // readied meanwhile waits out the sleep, as one readied during a slice
+    // does.
+    if (cvars::guest_scheduler_stats) {
+      stats_.spin_sleeps.fetch_add(1, std::memory_order_relaxed);
+    }
+    xe::threading::NanoSleep(int64_t(sleep_ns));
   }
-  // Alone on this CPU: a switch would come straight back here. A fiber readied
-  // meanwhile waits out the sleep, as one readied during a slice does.
-  if (cvars::guest_scheduler_stats) {
-    stats_.spin_sleeps.fetch_add(1, std::memory_order_relaxed);
+  release_tick.store(0);
+}
+
+void GuestScheduler::WaitForSpinningThreads() {
+  const uint64_t now = Clock::host_tick_count_raw();
+  const auto released = [now](XThread* thread) {
+    const uint64_t tick = thread->scheduler_links().spin_release_tick.load();
+    return tick && tick <= now && thread->priority() >= kTimeCriticalPriority;
+  };
+  while (!shutting_down() && !dispatch_paused()) {
+    bool waiting = false;
+    {
+      std::lock_guard<std::mutex> lock(lock_);
+      for (const Cpu& cpu : cpus_) {
+        waiting |= cpu.current_thread && released(cpu.current_thread);
+        for (int prio = kTimeCriticalPriority; prio < 32; ++prio) {
+          for (XThread* thread = cpu.ready_head[prio]; thread;
+               thread = thread->scheduler_links().ready_next) {
+            waiting |= released(thread);
+          }
+        }
+      }
+    }
+    if (!waiting) {
+      return;
+    }
+    xe::threading::NanoSleep(20000);
   }
-  xe::threading::NanoSleep(int64_t(sleep_ns));
 }
 
 void GuestScheduler::SpinYield(std::chrono::milliseconds host_sleep) {

@@ -735,6 +735,8 @@ class XThread : public XObject, public cpu::Thread {
     // between. A spinning fiber has no other exit, so this separates one from
     // a thread that is merely running long.
     uint32_t unyielded_quanta = 0;
+    // Raw host ticks when a spin wait gave up the core, 0 once it polls again.
+    std::atomic<uint64_t> spin_release_tick{0};
     bool starved_out_logged = false;  // one starvation warning per thread
     // Set by an external Terminate, exits the fiber at its next
     // ExitIfTerminated check.

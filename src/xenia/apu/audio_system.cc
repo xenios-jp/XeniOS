@@ -26,6 +26,7 @@
 #include "xenia/base/string_buffer.h"
 #include "xenia/base/threading.h"
 #include "xenia/cpu/thread_state.h"
+#include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
 
 // As with normal Microsoft, there are like twelve different ways to access
@@ -216,6 +217,11 @@ void AudioSystem::WorkerThreadMain() {
       host_client->Pump(worker_thread_->thread_state());
     } else if (client_callback) {
       SCOPE_profile_cpu_i("apu", "xe::apu::AudioSystem->client_callback");
+      // A thread of XAudio2 may still have to see that the last frame cleared
+      // their barrier, and this one sets it again.
+      worker_thread_->kernel_state()
+          ->guest_scheduler()
+          ->WaitForSpinningThreads();
       uint64_t args[] = {client_callback_arg};
       processor_->Execute(worker_thread_->thread_state(), client_callback, args,
                           xe::countof(args));
