@@ -13,11 +13,8 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <UIKit/UIKit.h>
 
-#include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/ui/ios/game/surface_ios.h"
-
-DECLARE_bool(metal_presenter_use_backing_scale);
 
 namespace xe::ui::metal {
 
@@ -44,18 +41,12 @@ MetalPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
     hdr_->SetView(view);
     hdr_->Reset(layer);
   }
-  CGFloat scale = view.window.screen.scale;
-  if (scale <= 0.0 || !cvars::metal_presenter_use_backing_scale) {
-    scale = 1.0;
-  }
   layer.device = (__bridge id<MTLDevice>)device_;
   layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-  surface_scale_ = static_cast<float>(scale);
   surface_width_in_points_ = new_surface_width;
   surface_height_in_points_ = new_surface_height;
-  layer.contentsScale = scale;
-  layer.drawableSize =
-      CGSizeMake(new_surface_width * scale, new_surface_height * scale);
+  layer.contentsScale = 1.0;
+  layer.drawableSize = CGSizeMake(new_surface_width, new_surface_height);
   metal_layer_ = layer;
   // iOS synchronizes drawable presentation; displaySyncEnabled is macOS-only.
   is_vsync_implicit_out = true;

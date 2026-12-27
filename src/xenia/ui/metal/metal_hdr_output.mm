@@ -24,21 +24,16 @@
 #include <string>
 #include <vector>
 
-#include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
-
-DEFINE_bool(metal_presenter_hdr, true,
-            "Show a game brighter than white where its patch makes an HDR picture and the "
-            "screen can (EDR).",
-            "Metal");
-DEFINE_double(metal_presenter_hdr_minimum, 1.2,
-              "The least headroom of the screen with which HDR is shown.", "Metal");
 
 namespace xe {
 namespace ui {
 namespace metal {
 
 namespace {
+
+// The least headroom of the screen with which HDR is shown.
+constexpr float kMinimumHeadroom = 1.2f;
 
 constexpr char kSource[] = R"(
 #include <metal_stdlib>
@@ -279,10 +274,10 @@ bool MetalHdrOutput::Update(CAMetalLayer* layer, bool wanted) {
   const double elapsed = std::clamp(now - last_update_, 0.0, 1.0);
   last_update_ = now;
   bool on = false;
-  if (wanted && cvars::metal_presenter_hdr && layer) {
+  if (wanted && layer) {
     Poll();
     const float potential = potential_.load(std::memory_order_relaxed);
-    on = potential >= float(cvars::metal_presenter_hdr_minimum) && EnsurePipeline();
+    on = potential >= kMinimumHeadroom && EnsurePipeline();
     if (on) {
       // The screen gives more only once something asks for it.
       const float target = std::max(current_.load(std::memory_order_relaxed), 1.0f);

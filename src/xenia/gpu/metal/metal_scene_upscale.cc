@@ -20,15 +20,12 @@
 #include <utility>
 #include <vector>
 
-#include "xenia/base/cvar.h"
 #include "xenia/base/math.h"
 #include "xenia/gpu/metal/metal_command_processor.h"
 #include "xenia/gpu/metal/metal_graphics_system.h"
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/scene_matrix.h"
 #include "xenia/ui/metal/metal_presenter.h"
-
-DECLARE_bool(metal_presenter_metalfx_jitter);
 
 namespace xe {
 namespace gpu {
@@ -1045,7 +1042,7 @@ void MetalSceneUpscale::FinishScene() {
 }
 
 void MetalSceneUpscale::JitterNextFrame(bool enlarged) {
-  if (!enlarged || !cvars::metal_presenter_metalfx_jitter) {
+  if (!enlarged) {
     jitter_[0] = jitter_[1] = 0.0f;
     return;
   }

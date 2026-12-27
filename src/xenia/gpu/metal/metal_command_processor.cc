@@ -91,16 +91,11 @@ DEFINE_bool(metal_encode_thread, XE_METAL_ENCODE_THREAD_DEFAULT,
             "Metal");
 UPDATE_from_bool(metal_encode_thread, 2026, 12, 24, 12, true);
 #undef XE_METAL_ENCODE_THREAD_DEFAULT
-DEFINE_bool(metal_stand_in_exact_depth_stencil, true,
-            "A draw that writes depth or stencil and whose pixel shader "
-            "decides where (kill, alpha test, alpha to coverage, depth "
-            "output) never draws through the vertex-only placeholder while "
-            "its pipeline builds.",
-            "Metal");
 DEFINE_bool(metal_stand_in_skip_depth_stencil_draws, true,
-            "Such a draw (metal_stand_in_exact_depth_stencil) is skipped "
-            "until its pipeline is ready, writing nothing, rather than "
-            "waited for. Draws that wait for another reason still wait.",
+            "Skip a draw that writes depth or stencil and whose pixel shader "
+            "decides where (kill, alpha test, alpha to coverage, depth "
+            "output) until its pipeline is ready, rather than wait for it. "
+            "Draws that wait for another reason still wait.",
             "Metal");
 DEFINE_bool(
     metal_log_frame_gpu_waits, false,
@@ -3347,8 +3342,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     bool depth_stencil_decided_by_pixel_shader = false;
     if (render_target_cache_->update_relies_on_quad_draw()) {
       stand_in_policy_reason = "clear quad";
-    } else if (cvars::metal_stand_in_exact_depth_stencil &&
-               is_rasterization_done && pixel_shader) {
+    } else if (is_rasterization_done && pixel_shader) {
       const reg::RB_DEPTHCONTROL dc = normalized_depth_control;
       const auto keep = xenos::StencilOp::kKeep;
       const bool stencil_written =

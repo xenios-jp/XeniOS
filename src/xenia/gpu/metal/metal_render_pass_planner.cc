@@ -32,10 +32,6 @@
 #include "xenia/gpu/strip_merge.h"
 #include "xenia/gpu/xenos.h"
 
-DECLARE_bool(metal_transfer_in_draw_pass);
-DECLARE_bool(metal_defer_resolve_clears);
-DECLARE_bool(metal_resolve_store_dontcare);
-DECLARE_bool(metal_strip_merge_constant_clears);
 DECLARE_int32(metal_memory_log_rate);
 
 namespace xe {
@@ -976,11 +972,8 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
   const std::vector<Transfer>* transfer_lists = last_update_transfers();
   // Depth only into the bands of a strip-merged render target
   // (ReplaceConstantBandTransfers).
-  const uint32_t first_slot = ::cvars::metal_strip_merge_constant_clears &&
-                                      render_targets[0] &&
-                                      render_targets[0]->key().strip_merged
-                                  ? 0
-                                  : 1;
+  const uint32_t first_slot =
+      render_targets[0] && render_targets[0]->key().strip_merged ? 0 : 1;
   for (uint32_t i = first_slot; i <= xenos::kMaxColorRenderTargets; ++i) {
     if (!transfer_lists[i].empty() && render_targets[i] &&
         !(update_cutout_mask_ & (uint32_t(1) << i))) {
@@ -994,8 +987,7 @@ void MetalRenderTargetCache::ReplaceConstantSourceTransfers(
     uint32_t slot, MetalRenderTarget* dest) {
   const std::vector<Transfer>& transfers = last_update_transfers()[slot];
   const RenderTargetKey dest_key = dest->key();
-  if (::cvars::metal_strip_merge_constant_clears && dest_key.strip_merged &&
-      ReplaceConstantBandTransfers(slot, dest)) {
+  if (dest_key.strip_merged && ReplaceConstantBandTransfers(slot, dest)) {
     return;
   }
   if (dest_key.is_depth || !IsConstantClearColorFormat(dest_key)) {
@@ -1324,8 +1316,8 @@ bool MetalRenderTargetCache::ReplaceConstantBandTransfers(
 bool MetalRenderTargetCache::DeferClearQuadDepth(bool counted_by_query) {
   const PendingConstant constant = pending_constant_;
   MetalRenderTarget* depth = constant.render_target;
-  if (!::cvars::metal_defer_resolve_clears || !constant.deferrable ||
-      counted_by_query || !depth || depth != current_depth_target_ ||
+  if (!constant.deferrable || counted_by_query || !depth ||
+      depth != current_depth_target_ ||
       command_processor_.HasActiveRenderEncoder()) {
     return false;
   }
@@ -1775,14 +1767,6 @@ bool MetalRenderTargetCache::QueueOrPerformUpdateTransfers(
   const std::vector<Transfer>* update_transfers = last_update_transfers();
   const auto update_cutouts =
       GetTransferCutouts(update_cutout_mask_, update_cutouts_);
-  if (!::cvars::metal_transfer_in_draw_pass) {
-    PerformTransfersAndResolveClears(
-        1 + xenos::kMaxColorRenderTargets, accumulated_targets,
-        update_transfers, update_cutouts.data(), nullptr, nullptr, nullptr,
-        nullptr, nullptr, nullptr, update_depth_keep_dest_depth_);
-    return true;
-  }
-
   std::array<std::vector<Transfer>, 1 + xenos::kMaxColorRenderTargets>
       fallback_transfers;
   bool fallback_transfer_work = false;
@@ -3550,7 +3534,7 @@ MetalRenderTargetCache::TryPerformPairedResolveClear(
   // A whole-attachment clear needs no pass of its own: the next pass that
   // binds the targets performs it as its clear load action, and that pass
   // doesn't load the old contents either.
-  if (full_clear && ::cvars::metal_defer_resolve_clears) {
+  if (full_clear) {
     depth->DeferDepthClear(clear_depth, stencil_value);
     color->DeferColorClear(color_constants.color);
     if (IsConstantClearColorFormat(color_key)) {
@@ -3947,7 +3931,7 @@ void MetalRenderTargetCache::PlanResolveStoreActions(
   if (copied_in_tiles_out) {
     copied_in_tiles_out->clear();
   }
-  if (!::cvars::metal_resolve_store_dontcare || IsDrawResolutionScaled() ||
+  if (IsDrawResolutionScaled() ||
       (!resolve_info.IsClearingDepth() && !resolve_info.IsClearingColor()) ||
       HasPendingDrawPassTransfers()) {
     return;

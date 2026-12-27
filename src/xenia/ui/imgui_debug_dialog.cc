@@ -40,14 +40,9 @@ DECLARE_int32(occlusion_query_fake_lower_threshold);
 DECLARE_int32(occlusion_query_fake_upper_threshold);
 DECLARE_string(occlusion_query);
 DECLARE_bool(present_letterbox);
-DECLARE_bool(draw_resolution_scaled_texture_offsets);
 DECLARE_bool(readback_resolve);
-DECLARE_bool(readback_resolve_half_pixel_offset);
-DECLARE_bool(resolve_resolution_scale_fill_half_pixel_offset);
-DECLARE_bool(use_fuzzy_alpha_epsilon);
 DECLARE_bool(precise_interpolation);
 DECLARE_bool(execute_unclipped_draw_vs_on_cpu);
-DECLARE_bool(execute_unclipped_draw_vs_on_cpu_for_psi_render_backend);
 DECLARE_bool(execute_unclipped_draw_vs_on_cpu_with_scissor);
 DECLARE_bool(mrt_edram_used_range_clamp_to_min);
 DECLARE_bool(value_convert_7e3_8888_reuse);
@@ -305,19 +300,10 @@ void ImGuiDebugDialog::LoadCurrentSettings() {
   present_letterbox_ = cvars::present_letterbox;
 
   readback_resolve_ = cvars::readback_resolve;
-  draw_resolution_scaled_texture_offsets_ =
-      cvars::draw_resolution_scaled_texture_offsets;
-  readback_resolve_half_pixel_offset_ =
-      cvars::readback_resolve_half_pixel_offset;
-  resolve_resolution_scale_fill_half_pixel_offset_ =
-      cvars::resolve_resolution_scale_fill_half_pixel_offset;
 
-  use_fuzzy_alpha_epsilon_ = cvars::use_fuzzy_alpha_epsilon;
   precise_interpolation_ = cvars::precise_interpolation;
 
   execute_unclipped_draw_vs_on_cpu_ = cvars::execute_unclipped_draw_vs_on_cpu;
-  execute_unclipped_draw_vs_on_cpu_for_psi_render_backend_ =
-      cvars::execute_unclipped_draw_vs_on_cpu_for_psi_render_backend;
   execute_unclipped_draw_vs_on_cpu_with_scissor_ =
       cvars::execute_unclipped_draw_vs_on_cpu_with_scissor;
   mrt_edram_used_range_clamp_to_min_ = cvars::mrt_edram_used_range_clamp_to_min;
@@ -627,17 +613,12 @@ void ImGuiDebugDialog::OnDraw(ImGuiIO& io) {
   bool show_display = AnyMatchesFilter({"present_letterbox"});
   bool show_scaling = AnyMatchesFilter({
       "readback_resolve",
-      "draw_resolution_scaled_texture_offsets",
-      "readback_resolve_half_pixel_offset",
-      "resolve_resolution_scale_fill_half_pixel_offset",
   });
   bool show_shader = AnyMatchesFilter({
-      "use_fuzzy_alpha_epsilon",
       "precise_interpolation",
   });
   bool show_edram = AnyMatchesFilter({
       "execute_unclipped_draw_vs_on_cpu",
-      "execute_unclipped_draw_vs_on_cpu_for_psi_render_backend",
       "execute_unclipped_draw_vs_on_cpu_with_scissor",
       "mrt_edram_used_range_clamp_to_min",
       "value_convert_7e3_8888_reuse",
@@ -852,46 +833,6 @@ void ImGuiDebugDialog::OnDraw(ImGuiIO& io) {
             }
           }
 
-          if (MatchesFilter("draw_resolution_scaled_texture_offsets")) {
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            DrawLabelCell("draw_resolution_scaled_texture_offsets");
-            ImGui::TableSetColumnIndex(1);
-            if (RightAlignedCheckbox(
-                    "##draw_resolution_scaled_texture_offsets",
-                    &draw_resolution_scaled_texture_offsets_)) {
-              ApplyBoolSetting("GPU", "draw_resolution_scaled_texture_offsets",
-                               draw_resolution_scaled_texture_offsets_, true);
-            }
-          }
-
-          if (MatchesFilter("readback_resolve_half_pixel_offset")) {
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            DrawLabelCell("readback_resolve_half_pixel_offset");
-            ImGui::TableSetColumnIndex(1);
-            if (RightAlignedCheckbox("##readback_resolve_half_pixel_offset",
-                                     &readback_resolve_half_pixel_offset_)) {
-              ApplyBoolSetting("GPU", "readback_resolve_half_pixel_offset",
-                               readback_resolve_half_pixel_offset_);
-            }
-          }
-
-          if (MatchesFilter(
-                  "resolve_resolution_scale_fill_half_pixel_offset")) {
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            DrawLabelCell("resolve_resolution_scale_fill_half_pixel_offset");
-            ImGui::TableSetColumnIndex(1);
-            if (RightAlignedCheckbox(
-                    "##resolve_resolution_scale_fill_half_pixel_offset",
-                    &resolve_resolution_scale_fill_half_pixel_offset_)) {
-              ApplyBoolSetting(
-                  "GPU", "resolve_resolution_scale_fill_half_pixel_offset",
-                  resolve_resolution_scale_fill_half_pixel_offset_);
-            }
-          }
-
           ImGui::EndTable();
         }
       }
@@ -899,18 +840,6 @@ void ImGuiDebugDialog::OnDraw(ImGuiIO& io) {
       if (show_shader &&
           BeginSection("Shader / Driver Workarounds", false, filter_active)) {
         if (BeginSettingsTable("##debug_shader_driver")) {
-          if (MatchesFilter("use_fuzzy_alpha_epsilon")) {
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            DrawLabelCell("use_fuzzy_alpha_epsilon");
-            ImGui::TableSetColumnIndex(1);
-            if (RightAlignedCheckbox("##use_fuzzy_alpha_epsilon",
-                                     &use_fuzzy_alpha_epsilon_)) {
-              ApplyBoolSetting("GPU", "use_fuzzy_alpha_epsilon",
-                               use_fuzzy_alpha_epsilon_, true);
-            }
-          }
-
           if (MatchesFilter("precise_interpolation")) {
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
@@ -939,23 +868,6 @@ void ImGuiDebugDialog::OnDraw(ImGuiIO& io) {
                                      &execute_unclipped_draw_vs_on_cpu_)) {
               ApplyBoolSetting("GPU.Debug", "execute_unclipped_draw_vs_on_cpu",
                                execute_unclipped_draw_vs_on_cpu_);
-            }
-          }
-
-          if (MatchesFilter(
-                  "execute_unclipped_draw_vs_on_cpu_for_psi_render_backend")) {
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            DrawLabelCell(
-                "execute_unclipped_draw_vs_on_cpu_for_psi_render_backend");
-            ImGui::TableSetColumnIndex(1);
-            if (RightAlignedCheckbox(
-                    "##execute_unclipped_draw_vs_on_cpu_for_psi_render_backend",
-                    &execute_unclipped_draw_vs_on_cpu_for_psi_render_backend_)) {
-              ApplyBoolSetting(
-                  "GPU.Debug",
-                  "execute_unclipped_draw_vs_on_cpu_for_psi_render_backend",
-                  execute_unclipped_draw_vs_on_cpu_for_psi_render_backend_);
             }
           }
 

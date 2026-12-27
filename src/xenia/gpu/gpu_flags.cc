@@ -315,11 +315,6 @@ void SavePostprocessAntialiasing(const std::string& value) {
   OVERRIDE_PERSIST_string(postprocess_antialiasing, value);
 }
 
-DEFINE_bool(use_fuzzy_alpha_epsilon, false,
-            "Use approximate compare for alpha values to prevent flickering on "
-            "NVIDIA graphics cards",
-            "GPU");
-
 DEFINE_bool(
     alu_round_toward_zero, true,
     "Round vertex shader ALU sums and products toward zero, with unfused "

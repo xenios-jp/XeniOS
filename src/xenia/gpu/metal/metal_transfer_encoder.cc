@@ -34,15 +34,6 @@
 #include "xenia/gpu/strip_merge.h"
 #include "xenia/gpu/xenos.h"
 
-DEFINE_bool(metal_transfer_fast_divmod, true,
-            "Use fast exact div/mod in Metal transfer shaders", "Metal");
-DEFINE_bool(metal_transfer_sample_mask, true,
-            "Draw a multisampled transfer destination one sample per draw, "
-            "with the sample index in the push constants and the shader "
-            "writing the sample mask, unless the source is multisampled too",
-            "Metal");
-DECLARE_bool(metal_defer_resolve_clears);
-
 namespace xe {
 namespace gpu {
 namespace metal {
@@ -1445,7 +1436,6 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
       blit_encoder->endEncoding();
     }
 
-    const bool disable_transfer_shaders = false;
     const std::vector<Transfer>& transfers_for_shaders =
         used_blit ? filtered_transfers : transfers;
     // A transfer from a source whose clear to a guest dword is still deferred
@@ -1589,7 +1579,7 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
     // performs it as its clear load action, and that pass doesn't load the old
     // contents either.
     if (resolve_clear_via_load_action && transfers_for_shaders.empty() &&
-        !use_active_render_encoder && ::cvars::metal_defer_resolve_clears) {
+        !use_active_render_encoder) {
       if (dest_is_depth) {
         dest_metal_rt->DeferDepthClear(float(resolve_clear_depth),
                                        resolve_clear_stencil);
@@ -1701,16 +1691,7 @@ bool MetalTransferEncoder::PerformTransfersAndResolveClears(
       return false;
     }
 
-    if (!drawn_transfers.empty() && disable_transfer_shaders) {
-      static uint32_t transfer_shader_skip_log_count = 0;
-      if (transfer_shader_skip_log_count < 8) {
-        ++transfer_shader_skip_log_count;
-        XELOGW(
-            "MetalTransferEncoder::PerformTransfersAndResolveClears: "
-            "transfer shaders disabled; skipping {} transfers for RT {}",
-            drawn_transfers.size(), i);
-      }
-    } else if (!drawn_transfers.empty()) {
+    if (!drawn_transfers.empty()) {
       // The depth draw carries the guest stencil where the device allows it,
       // which leaves nothing for the clear and the per-bit draws to do.
       bool use_native_stencil_output =
@@ -2487,9 +2468,6 @@ MTL::Function* MetalTransferEncoder::GetTransferRectVertexFunction() {
 
 bool MetalTransferEncoder::TransferDrawsSamplesSeparately(
     EdramTransferShaderKey key) const {
-  if (!cvars::metal_transfer_sample_mask) {
-    return false;
-  }
   if (key.dest_msaa_samples == xenos::MsaaSamples::k1X) {
     return false;
   }
@@ -2554,7 +2532,7 @@ MTL::Function* MetalTransferEncoder::GetOrCreateTransferFragmentFunction(
       ::cvars::depth_float24_convert_in_pixel_shader;
   options.no_discard_stencil =
       ::cvars::no_discard_stencil_in_transfer_pipelines;
-  options.fast_pitch_divmod = ::cvars::metal_transfer_fast_divmod;
+  options.fast_pitch_divmod = true;
   options.branchless_d24_host_depth = true;
   options.optimize_integer_addressing = true;
 

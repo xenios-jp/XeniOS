@@ -1977,12 +1977,6 @@ bool MetalTextureCache::TryGpuLoadTexture(Texture& texture, bool load_base,
 
   const TextureCache::LoadShaderInfo& load_shader_info =
       GetLoadShaderInfo(load_shader);
-  if (texture_resolution_scaled) {
-    static uint32_t scaled_load_log_count = 0;
-    if (scaled_load_log_count < 8) {
-      ++scaled_load_log_count;
-    }
-  }
 
   bool is_block_compressed_format =
       key.format == xenos::TextureFormat::k_DXT1 ||

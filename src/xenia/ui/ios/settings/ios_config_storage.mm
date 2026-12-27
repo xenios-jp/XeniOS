@@ -20,6 +20,7 @@
 #include <limits>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "xenia/base/cvar.h"
@@ -86,9 +87,27 @@ std::string IOSConfigCustomChoiceTitle(const std::string& value) {
 }
 
 bool IOSConfigIsHiddenKey(const std::string& key) {
-  return key == "storage_root" || key == "content_root" || key == "cache_root" ||
-         key == "log_file" || key == "render_target_path" ||
-         key == "xam_dialogs_auto_answer" || key == "input_script" ||
+  // Metal has one render target path without resolution scaling, and only the other graphics
+  // backends read the rest of these.
+  static const std::set<std::string_view> kOtherBackendKeys = {
+      "render_target_path",
+      "execute_unclipped_draw_vs_on_cpu_for_psi_render_backend",
+      "async_shader_vs_interpreter_debug_color",
+      "debug_msaa_2x_as_4x",
+      "direct_host_resolve",
+      "enable_host_buffer",
+      "gamma_render_target_as_unorm16",
+      "gpu_allow_invalid_upload_range",
+      "native_stencil_value_output",
+      "no_discard_stencil_in_transfer_pipelines",
+      "non_seamless_cube_map",
+      "present_render_pass_clear",
+      "readback_resolve_half_pixel_offset",
+      "shared_memory_zero_copy",
+      "tiled_shared_memory"};
+  return kOtherBackendKeys.contains(key) || key.starts_with("draw_resolution_scale") ||
+         key == "storage_root" || key == "content_root" || key == "cache_root" ||
+         key == "log_file" || key == "xam_dialogs_auto_answer" || key == "input_script" ||
          key == "input_script_offset" || key == "input_script_keystrokes";
 }
 

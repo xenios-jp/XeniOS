@@ -22,7 +22,10 @@
 #include <string>
 
 #include "third_party/catch/include/catch.hpp"
+#include "xenia/base/cvar.h"
 #include "xenia/config.h"
+
+DECLARE_string(occlusion_query);
 
 namespace xe {
 namespace test {
@@ -74,6 +77,41 @@ TEST_CASE("A game's settings survive an end in the middle of a save",
     REQUIRE(ended_early == (limit < after.size()));
     REQUIRE(read() == (ended_early ? before : after));
   }
+  std::filesystem::remove_all(folder);
+}
+
+TEST_CASE("A settings file with removed settings keeps the others",
+          "[config]") {
+  const auto folder = std::filesystem::temp_directory_path() /
+                      ("xenia-config-test-" + std::to_string(getpid()));
+  std::filesystem::create_directories(folder);
+  std::ofstream(folder / config::config_name)
+      << "[GPU]\nocclusion_query = \"strict\"\n"
+         "[Metal]\nmetal_presenter_force_10bpc = false\n"
+         "metal_presenter_hdr_minimum = 2.0\n";
+  // The first start writes the file anew, the second reads that. In a process
+  // of its own, as the file stays the one that is saved to.
+  const pid_t child = fork();
+  REQUIRE(child >= 0);
+  if (!child) {
+    for (int start = 0; start < 2; ++start) {
+      cvars::occlusion_query.clear();
+      config::SetupConfig(folder);
+      if (cvars::occlusion_query != "strict" ||
+          config::GetConfigLoadProblem()) {
+        _exit(1);
+      }
+    }
+    _exit(0);
+  }
+  int status = 0;
+  REQUIRE(waitpid(child, &status, 0) == child);
+  REQUIRE(WIFEXITED(status));
+  REQUIRE(WEXITSTATUS(status) == 0);
+  std::ifstream file(folder / config::config_name);
+  const std::string saved(std::istreambuf_iterator<char>(file), {});
+  REQUIRE(saved.find("occlusion_query = \"strict\"") != std::string::npos);
+  REQUIRE(saved.find("metal_presenter_force_10bpc") == std::string::npos);
   std::filesystem::remove_all(folder);
 }
 

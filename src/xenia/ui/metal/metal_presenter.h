@@ -202,8 +202,8 @@ class MetalPresenter : public Presenter {
 #endif
 
   // Metal's blit encoder copyFromTexture:toTexture requires identical pixel
-  // formats. The swap surface may be 10-bit or BGRA while the guest output is
-  // RGBA8 for PNG capture, so a shader conversion path is required.
+  // formats. The swap surface may not be RGB10A2 like the guest output, so a
+  // shader conversion path is required.
   bool EnsureCopyTextureConvertPipelines();
   bool EnsureApplyGammaPipelines();
   // What FXAA needs, for a picture of this size.
@@ -218,7 +218,7 @@ class MetalPresenter : public Presenter {
   id shared_event_ = nullptr;   // id<MTLSharedEvent>
 
   // Compute pipeline state used to convert/copy from swap formats to the
-  // RGBA8 guest output texture.
+  // RGB10A2 guest output texture.
   id copy_texture_convert_pipeline_2d_ =
       nullptr;  // id<MTLComputePipelineState>
   id copy_texture_convert_pipeline_2d_array_ =
@@ -234,9 +234,6 @@ class MetalPresenter : public Presenter {
   id fxaa_extreme_pipeline_ = nullptr;  // id<MTLComputePipelineState>
   id fxaa_sampler_ = nullptr;           // id<MTLSamplerState>
   id fxaa_source_texture_ = nullptr;    // id<MTLTexture>
-  id gamma_output_texture_ = nullptr;   // id<MTLTexture>
-  uint32_t gamma_output_width_ = 0;
-  uint32_t gamma_output_height_ = 0;
   id gamma_ramp_buffer_ = nullptr;               // id<MTLBuffer>
   id gamma_ramp_table_texture_ = nullptr;        // id<MTLTexture>
   id gamma_ramp_pwl_texture_ = nullptr;          // id<MTLTexture>

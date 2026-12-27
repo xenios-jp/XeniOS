@@ -41,29 +41,6 @@
 #include "xenia/gpu/texture_util.h"
 #include "xenia/gpu/xenos.h"
 
-DEFINE_bool(metal_transfer_in_draw_pass, true,
-            "Encode render target ownership transfers at the head of the "
-            "guest's own render pass instead of in passes of their own",
-            "Metal");
-DEFINE_bool(metal_defer_resolve_clears, true,
-            "Leave a resolve clear of a whole render target to the next pass "
-            "that binds it, as its clear load action, rather than clearing "
-            "it in a pass of its own",
-            "Metal");
-DEFINE_bool(metal_strip_merge_constant_clears, true,
-            "Clear the bands of a strip-merged render target to a constant "
-            "with its load action rather than transfer the constant into "
-            "each band from a render target that isn't strip-merged",
-            "Metal");
-DEFINE_bool(metal_render_area_draws_only, true,
-            "Limit a draw pass's render area to the rows its first draw "
-            "reaches, not every row its targets hold EDRAM data in, when the "
-            "pass neither clears nor transfers into them at its start",
-            "Metal");
-DEFINE_bool(metal_resolve_store_dontcare, true,
-            "Don't store the attachments of a render pass ended by a resolve "
-            "that clears them whole without reading them",
-            "Metal");
 DEFINE_bool(
     metal_gamma_fetch_blend, true,
     "Store 8_8_8_8_GAMMA render targets as 8-bit piecewise linear gamma, as "
@@ -196,23 +173,15 @@ bool MetalRenderTargetCache::CreateEdramBuffer() {
                               size_t(xenos::kEdramTileHeightSamples) *
                               size_t(scale_x) * size_t(scale_y);
   const size_t edram_buffer_bytes = edram_dwords * sizeof(uint32_t);
-  const bool edram_cpu_visible = false;
-  const MTL::ResourceOptions edram_storage_mode =
-      edram_cpu_visible ? MTL::ResourceStorageModeShared
-                        : MTL::ResourceStorageModePrivate;
-  edram_buffer_ = device_->newBuffer(edram_buffer_bytes, edram_storage_mode);
+  edram_buffer_ =
+      device_->newBuffer(edram_buffer_bytes, MTL::ResourceStorageModePrivate);
   if (!edram_buffer_) {
     XELOGE("MetalRenderTargetCache: Failed to create EDRAM buffer");
     return false;
   }
   edram_buffer_->setLabel(
       NS::String::string("EDRAM Buffer", NS::UTF8StringEncoding));
-  if (edram_cpu_visible) {
-    void* edram_contents = edram_buffer_->contents();
-    if (edram_contents) {
-      std::memset(edram_contents, 0, edram_buffer_bytes);
-    }
-  } else {
+  {
     ScopedAutoreleasePool autorelease_pool;
     MTL::CommandBuffer* cmd = command_processor_.CreateAccountedCommandBuffer(
         MetalCommandProcessor::CommandBufferKind::kRenderTargetOther);
@@ -894,9 +863,7 @@ MTL::RenderPassDescriptor* MetalRenderTargetCache::GetRenderPassDescriptor(
   // The store actions are chosen when the pass ends, in
   // FinalizeRenderPassStoreActions, once it's known whether anything still
   // needs the contents.
-  const MTL::StoreAction draw_pass_store_action =
-      ::cvars::metal_resolve_store_dontcare ? MTL::StoreActionUnknown
-                                            : MTL::StoreActionStore;
+  const MTL::StoreAction draw_pass_store_action = MTL::StoreActionUnknown;
   auto pending_load_dontcare = [this](uint32_t pending_index) {
     return (pending_draw_pass_load_dontcare_mask_ &
             (uint32_t(1) << pending_index)) != 0;
@@ -1324,8 +1291,7 @@ void MetalRenderTargetCache::SetRenderPassArea(
     restricted_render_area_key_ = area_key;
   };
   const uint32_t transfer_rows = GetPendingDrawPassTransferRows();
-  if (!cvars::metal_render_area_draws_only || !min_height ||
-      transfer_rows >= full_height || clear_deferred) {
+  if (!min_height || transfer_rows >= full_height || clear_deferred) {
     grow_owned_area();
     return;
   }
@@ -1413,8 +1379,7 @@ uint32_t MetalRenderTargetCache::GetDrawVertexBottom(
   const RegisterFile& regs = register_file();
   // Clipped draws are bounded by the viewport, and the estimate doesn't
   // follow rows scaled for the draw resolution.
-  if (!cvars::metal_render_area_draws_only ||
-      !regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable ||
+  if (!regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable ||
       regs.Get<reg::VGT_DRAW_INITIATOR>().num_indices >
           kMaxVertexBottomVertices ||
       draw_resolution_scale_x() != 1 || draw_resolution_scale_y() != 1) {

@@ -87,15 +87,10 @@ class ImGuiDebugDialog : public ImGuiGamepadDialog {
   bool present_letterbox_;
   // Resolution Scaling / Resolve
   bool readback_resolve_;
-  bool draw_resolution_scaled_texture_offsets_;
-  bool readback_resolve_half_pixel_offset_;
-  bool resolve_resolution_scale_fill_half_pixel_offset_;
   // Shader / Driver Workarounds
-  bool use_fuzzy_alpha_epsilon_;
   bool precise_interpolation_;
   // EDRAM / Draw Heuristics
   bool execute_unclipped_draw_vs_on_cpu_;
-  bool execute_unclipped_draw_vs_on_cpu_for_psi_render_backend_;
   bool execute_unclipped_draw_vs_on_cpu_with_scissor_;
   bool mrt_edram_used_range_clamp_to_min_;
   bool value_convert_7e3_8888_reuse_;

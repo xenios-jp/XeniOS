@@ -55,27 +55,8 @@
 #define XE_METALFX_AVAILABLE 0
 #endif
 
-DEFINE_bool(metal_presenter_force_10bpc, true,
-            "Force RGB10A2 guest output for presenter (reduces gamma conversion cost).", "Metal");
 DEFINE_bool(metal_presenter_use_metalfx, false,
             "Use MetalFX spatial scaling when upscaling guest output.", "Metal");
-DEFINE_bool(metal_presenter_metalfx_jitter, true,
-            "With patch_metalfx: move the game's camera by a part of a pixel, "
-            "another one in each picture, for detail where nothing moves.",
-            "Metal");
-DEFINE_int32(metal_presenter_metalfx_color_processing, 0,
-             "MetalFX color processing mode: 0=perceptual, 1=linear.", "Metal");
-DEFINE_int32(metal_presenter_metalfx_scale_x, 0,
-             "MetalFX scale factor X (1=1x, 2=2x, etc). 0 = Fit Window.", "Metal");
-DEFINE_int32(metal_presenter_metalfx_scale_y, 0,
-             "MetalFX scale factor Y (1=1x, 2=2x, etc). 0 = Fit Window.", "Metal");
-DEFINE_bool(metal_presenter_use_backing_scale, false,
-            "Use macOS backing scale (Retina) for CAMetalLayer drawable size. "
-            "If false, drawable size equals logical window size (lower GPU cost, "
-            "less sharp).",
-            "Metal");
-DEFINE_bool(metal_presenter_debug_markers, false,
-            "Add Metal debug markers for presenter passes and conversions.", "Metal");
 DEFINE_bool(metal_allow_tearing, true,
             "Disable CAMetalLayer vsync so presents are not gated by the compositor. "
             "Required for framerate_limit to behave as the authoritative pacer on "
@@ -101,13 +82,6 @@ struct MetalPresenter::Enlarger {
     if (!IsMetalFXOn()) {
       return picture;
     }
-    // Allow manual override of MetalFX output size
-    if (cvars::metal_presenter_metalfx_scale_x > 0) {
-      output_width = input_width * cvars::metal_presenter_metalfx_scale_x;
-    }
-    if (cvars::metal_presenter_metalfx_scale_y > 0) {
-      output_height = input_height * cvars::metal_presenter_metalfx_scale_y;
-    }
     // It only enlarges: a frame wider or taller than its place on the screen is
     // left to the bilinear pass.
     if (output_width < input_width || output_height < input_height ||
@@ -115,10 +89,8 @@ struct MetalPresenter::Enlarger {
       return picture;
     }
     if (@available(macOS 13.0, iOS 16.0, *)) {
-      const bool linear = cvars::metal_presenter_metalfx_color_processing == 1;
-      const std::array<uint64_t, 6> made_for = {
-          input_width, input_height, output_width, output_height, uint64_t(picture.pixelFormat),
-          linear};
+      const std::array<uint32_t, 4> made_for = {input_width, input_height, output_width,
+                                                output_height};
       if (made_for != made_for_) {
         Release();
         made_for_ = made_for;
@@ -133,9 +105,7 @@ struct MetalPresenter::Enlarger {
         scaler_descriptor.outputHeight = output_height;
         scaler_descriptor.colorTextureFormat = picture.pixelFormat;
         scaler_descriptor.outputTextureFormat = picture.pixelFormat;
-        scaler_descriptor.colorProcessingMode =
-            linear ? MTLFXSpatialScalerColorProcessingModeLinear
-                   : MTLFXSpatialScalerColorProcessingModePerceptual;
+        scaler_descriptor.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
         id<MTLFXSpatialScaler> scaler =
             [scaler_descriptor newSpatialScalerWithDevice:picture.device];
         scaler_ = scaler;
@@ -177,7 +147,7 @@ struct MetalPresenter::Enlarger {
     output_ = nil;
   }
 
-  std::array<uint64_t, 6> made_for_{};
+  std::array<uint32_t, 4> made_for_{};
   id scaler_ = nil;  // id<MTLFXSpatialScaler>
   id<MTLTexture> output_ = nil;
 };
@@ -251,12 +221,6 @@ void MetalPresenter::Shutdown() {
     [*fxaa_object release];
     *fxaa_object = nullptr;
   }
-  if (gamma_output_texture_) {
-    [gamma_output_texture_ release];
-    gamma_output_texture_ = nullptr;
-  }
-  gamma_output_width_ = 0;
-  gamma_output_height_ = 0;
   if (gamma_ramp_table_texture_) {
     [gamma_ramp_table_texture_ release];
     gamma_ramp_table_texture_ = nullptr;
@@ -406,58 +370,19 @@ bool MetalPresenter::CaptureGuestOutput(RawImage& image_out) {
 
   [readback_buffer release];
 
-  // `stbi_write_png` expects RGBA8. Convert packed 10bpc and BGRA8 to RGBA8
-  // and force alpha to 255 (matches D3D12/Vulkan behavior).
-  uint8_t* pixel_data = image_out.data.data();
-  size_t pixel_count = width * height;
-  MTLPixelFormat pixel_format = guest_output_texture.pixelFormat;
-  bool is_rgb10a2 = pixel_format == MTLPixelFormatRGB10A2Unorm
-#ifdef MTLPixelFormatRGB10A2Unorm_sRGB
-                    || pixel_format == MTLPixelFormatRGB10A2Unorm_sRGB
-#endif
-      ;
-  bool is_bgr10a2 = false;
-#ifdef MTLPixelFormatBGR10A2Unorm
-  if (pixel_format == MTLPixelFormatBGR10A2Unorm) {
-    is_bgr10a2 = true;
-  }
-#endif
-#ifdef MTLPixelFormatBGR10A2Unorm_sRGB
-  if (pixel_format == MTLPixelFormatBGR10A2Unorm_sRGB) {
-    is_bgr10a2 = true;
-  }
-#endif
-  if (is_rgb10a2 || is_bgr10a2) {
-    auto to_8bpc = [](uint32_t value) -> uint8_t {
-      return static_cast<uint8_t>((value * 255u + 511u) / 1023u);
-    };
-    std::vector<uint8_t> rgba8(pixel_count * 4);
-    const uint32_t* packed = reinterpret_cast<const uint32_t*>(pixel_data);
-    for (size_t i = 0; i < pixel_count; ++i) {
-      uint32_t value = packed[i];
-      uint32_t r = value & 0x3FFu;
-      uint32_t g = (value >> 10) & 0x3FFu;
-      uint32_t b = (value >> 20) & 0x3FFu;
-      if (is_bgr10a2) {
-        std::swap(r, b);
-      }
-      size_t out_offset = i * 4;
-      rgba8[out_offset + 0] = to_8bpc(r);
-      rgba8[out_offset + 1] = to_8bpc(g);
-      rgba8[out_offset + 2] = to_8bpc(b);
-      rgba8[out_offset + 3] = 255;
-    }
-    image_out.data.swap(rgba8);
-  } else {
-    bool needs_bgra_to_rgba =
-        pixel_format == MTLPixelFormatBGRA8Unorm || pixel_format == MTLPixelFormatBGRA8Unorm_sRGB;
-    for (size_t i = 0; i < pixel_count; ++i) {
-      uint8_t* pixel = pixel_data + i * 4;
-      if (needs_bgra_to_rgba) {
-        std::swap(pixel[0], pixel[2]);
-      }
-      pixel[3] = 255;
-    }
+  // `stbi_write_png` expects RGBA8. Convert packed 10bpc to RGBA8 and force
+  // alpha to 255 (matches D3D12/Vulkan behavior).
+  auto to_8bpc = [](uint32_t value) -> uint8_t {
+    return static_cast<uint8_t>((value * 255u + 511u) / 1023u);
+  };
+  uint8_t* pixel = image_out.data.data();
+  for (size_t i = 0; i < size_t(width) * height; ++i, pixel += 4) {
+    uint32_t value;
+    std::memcpy(&value, pixel, sizeof(value));
+    pixel[0] = to_8bpc(value & 0x3FFu);
+    pixel[1] = to_8bpc((value >> 10) & 0x3FFu);
+    pixel[2] = to_8bpc((value >> 20) & 0x3FFu);
+    pixel[3] = 255;
   }
 
   XELOGD("Metal CaptureGuestOutput: Successfully read real texture data from "
@@ -663,8 +588,7 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawe
 
 #if !XE_PLATFORM_IOS
   // The game's patch is known only after the window is.
-  surface_scale_ =
-      cvars::metal_presenter_use_backing_scale || IsMetalFXOn() ? surface_backing_scale_ : 1.0f;
+  surface_scale_ = IsMetalFXOn() ? surface_backing_scale_ : 1.0f;
 #endif
   if (surface_width_in_points_ && surface_height_in_points_) {
     CGFloat drawable_width = CGFloat(surface_width_in_points_) * surface_scale_;
@@ -701,9 +625,6 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawe
   }
 
   id<MTLCommandBuffer> command_buffer = [command_queue_ commandBuffer];
-  if (cvars::metal_presenter_debug_markers && command_buffer) {
-    command_buffer.label = @"XeniaPresenter";
-  }
 
   // Draw the guest output to the drawable (bilinear/dither only for now).
   uint32_t guest_output_mailbox_index = UINT32_MAX;
@@ -767,19 +688,10 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawe
     XELOGW("Metal PaintAndPresentImpl failed to create render encoder");
     return PaintResult::kNotPresented;
   }
-  if (cvars::metal_presenter_debug_markers) {
-    render_encoder.label = @"XeniaPresenterRender";
-  }
 
   if (draw_guest_output && paint_texture) {
-    if (cvars::metal_presenter_debug_markers) {
-      [render_encoder pushDebugGroup:@"GuestOutput"];
-    }
     EncodeGuestOutputDraw(render_encoder, draw, paint_texture, drawable_width, drawable_height,
                           uint32_t(drawable_texture.pixelFormat), (id)hdr_gain.get());
-    if (cvars::metal_presenter_debug_markers) {
-      [render_encoder popDebugGroup];
-    }
   }
 
   // The touch controls' glass, made from the picture under it.
@@ -834,18 +746,10 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(bool execute_ui_drawe
 
   // Execute UI drawers if requested
   if (execute_ui_drawers) {
-    if (cvars::metal_presenter_debug_markers) {
-      [render_encoder pushDebugGroup:@"UI"];
-    }
-
     MetalUIDrawContext metal_ui_draw_context(*this, static_cast<uint32_t>(drawable_texture.width),
                                              static_cast<uint32_t>(drawable_texture.height),
                                              command_buffer, render_encoder);
     ExecuteUIDrawersFromUIThread(metal_ui_draw_context);
-
-    if (cvars::metal_presenter_debug_markers) {
-      [render_encoder popDebugGroup];
-    }
   }
 
   [render_encoder endEncoding];
@@ -926,7 +830,7 @@ MetalPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_sur
   }
   surface_backing_scale_ = static_cast<float>(surface_scale);
   // MetalFX has the screen's own pixels to enlarge a game's picture to.
-  if (!cvars::metal_presenter_use_backing_scale && !IsMetalFXOn()) {
+  if (!IsMetalFXOn()) {
     surface_scale = 1.0;
   }
   surface_scale_ = static_cast<float>(surface_scale);
@@ -975,15 +879,12 @@ bool MetalPresenter::RefreshGuestOutputImpl(
   }
 
   id<MTLTexture> guest_output_texture = guest_output_textures_[mailbox_index];
-  MTLPixelFormat guest_output_format =
-      ::cvars::metal_presenter_force_10bpc ? MTLPixelFormatRGB10A2Unorm : MTLPixelFormatRGBA8Unorm;
 
   if (!guest_output_texture || guest_output_texture.width != frontbuffer_width ||
-      guest_output_texture.height != frontbuffer_height ||
-      guest_output_texture.pixelFormat != guest_output_format) {
+      guest_output_texture.height != frontbuffer_height) {
     id<MTLTexture> previous_texture = guest_output_texture;
     MTLTextureDescriptor* descriptor =
-        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:guest_output_format
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGB10A2Unorm
                                                            width:frontbuffer_width
                                                           height:frontbuffer_height
                                                        mipmapped:NO];
@@ -1104,19 +1005,11 @@ struct CopyConstants {
 
 constant uint kCopyFlagSwapRB = 1u;
 constant uint kCopyFlagDecodeSRGB = 2u;
-constant uint kCopyFlagEncodeSRGB = 4u;
 
 float3 SrgbToLinear(float3 c) {
   float3 lo = c / 12.92;
   float3 hi = pow((c + 0.055) / 1.055, float3(2.4));
   return select(hi, lo, c <= 0.04045);
-}
-
-float3 LinearToSrgb(float3 c) {
-  c = clamp(c, 0.0, 1.0);
-  float3 lo = c * 12.92;
-  float3 hi = 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055;
-  return select(hi, lo, c <= 0.0031308);
 }
 
 kernel void xe_copy_texture_convert_2d(
@@ -1133,9 +1026,6 @@ kernel void xe_copy_texture_convert_2d(
   }
   if (c.flags & kCopyFlagDecodeSRGB) {
     v.rgb = SrgbToLinear(v.rgb);
-  }
-  if (c.flags & kCopyFlagEncodeSRGB) {
-    v.rgb = LinearToSrgb(v.rgb);
   }
   dst.write(half4(v), gid);
 }
@@ -1154,9 +1044,6 @@ kernel void xe_copy_texture_convert_2d_array(
   }
   if (c.flags & kCopyFlagDecodeSRGB) {
     v.rgb = SrgbToLinear(v.rgb);
-  }
-  if (c.flags & kCopyFlagEncodeSRGB) {
-    v.rgb = LinearToSrgb(v.rgb);
   }
   dst.write(half4(v), gid);
 }
@@ -1551,9 +1438,6 @@ void MetalPresenter::EncodeTouchGlass(id render_encoder_id, const GuestOutputDra
                        {float(drawable_width), float(drawable_height)},
                        {0.0f, 0.0f}};
   id<MTLRenderCommandEncoder> render_encoder = render_encoder_id;
-  if (cvars::metal_presenter_debug_markers) {
-    [render_encoder pushDebugGroup:@"Glass"];
-  }
   MTLViewport viewport = {0.0, 0.0, double(drawable_width), double(drawable_height), 0.0, 1.0};
   [render_encoder setViewport:viewport];
   MTLScissorRect scissor = {0, 0, drawable_width, drawable_height};
@@ -1568,9 +1452,6 @@ void MetalPresenter::EncodeTouchGlass(id render_encoder_id, const GuestOutputDra
                      vertexStart:0
                      vertexCount:6
                    instanceCount:count];
-  if (cvars::metal_presenter_debug_markers) {
-    [render_encoder popDebugGroup];
-  }
 }
 
 #if !XE_PLATFORM_IOS
@@ -1715,9 +1596,6 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
            "command buffer");
     return false;
   }
-  if (cvars::metal_presenter_debug_markers) {
-    copy_command_buffer.label = @"XeniaGuestOutputCopy";
-  }
 
   auto commit_copy_command_buffer = [&]() {
     uint64_t submission_id =
@@ -1760,9 +1638,7 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
   }
 
   MTLPixelFormat src_format = (MTLPixelFormat)source_texture->pixelFormat();
-  MTLPixelFormat dst_format = dest_metal_texture.pixelFormat;
   static MTLPixelFormat last_src_format = MTLPixelFormatInvalid;
-  static MTLPixelFormat last_dst_format = MTLPixelFormatInvalid;
   static bool last_swap_rb = false;
   static bool last_used_shader = false;
   auto is_srgb_format = [](MTLPixelFormat fmt) -> bool {
@@ -1826,32 +1702,7 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
 #endif
     return false;
   };
-  auto is_rgb10a2_format = [](MTLPixelFormat fmt) -> bool {
-    switch (fmt) {
-      case MTLPixelFormatRGB10A2Unorm:
-        return true;
-      default:
-        break;
-    }
-#ifdef MTLPixelFormatRGB10A2Unorm_sRGB
-    if (fmt == MTLPixelFormatRGB10A2Unorm_sRGB) {
-      return true;
-    }
-#endif
-#ifdef MTLPixelFormatBGR10A2Unorm
-    if (fmt == MTLPixelFormatBGR10A2Unorm) {
-      return true;
-    }
-#endif
-#ifdef MTLPixelFormatBGR10A2Unorm_sRGB
-    if (fmt == MTLPixelFormatBGR10A2Unorm_sRGB) {
-      return true;
-    }
-#endif
-    return false;
-  };
   bool decode_srgb = false;
-  bool encode_srgb = false;
   MTL::Texture* sample_texture = source_texture;
   MTL::Texture* linear_view = nullptr;
   MTL::Texture* swizzle_view = nullptr;
@@ -1918,55 +1769,16 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
     }
   };
 
-  if (is_srgb_format(dst_format) && !is_srgb_format(src_format)) {
-    encode_srgb = true;
-  }
-
   bool apply_gamma =
       EnsureApplyGammaPipelines() && (use_pwl_gamma_ramp ? gamma_ramp_pwl_texture_ != nullptr
                                                          : gamma_ramp_table_texture_ != nullptr);
   if (apply_gamma) {
-    id<MTLTexture> gamma_dest_texture = dest_metal_texture;
-    bool needs_gamma_convert = false;
-    if (!is_rgb10a2_format(dst_format)) {
-      if (!gamma_output_texture_ || gamma_output_width_ != copy_width ||
-          gamma_output_height_ != copy_height) {
-        if (gamma_output_texture_) {
-          [gamma_output_texture_ release];
-          gamma_output_texture_ = nullptr;
-        }
-        MTLTextureDescriptor* gamma_desc =
-            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGB10A2Unorm
-                                                               width:copy_width
-                                                              height:copy_height
-                                                           mipmapped:NO];
-        gamma_desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-        gamma_desc.storageMode = MTLStorageModePrivate;
-        gamma_output_texture_ =
-            [(__bridge id<MTLDevice>)device_ newTextureWithDescriptor:gamma_desc];
-        if (!gamma_output_texture_) {
-          XELOGE("MetalPresenter::CopyTextureToGuestOutput: Failed to create "
-                 "gamma output texture {}x{}",
-                 copy_width, copy_height);
-          release_views();
-          return false;
-        }
-        gamma_output_width_ = copy_width;
-        gamma_output_height_ = copy_height;
-      }
-      gamma_dest_texture = gamma_output_texture_;
-      needs_gamma_convert = true;
-    }
-
     id<MTLComputeCommandEncoder> compute_encoder = [copy_command_buffer computeCommandEncoder];
     if (!compute_encoder) {
       XELOGE("MetalPresenter::CopyTextureToGuestOutput: Failed to create "
              "compute encoder for gamma");
       release_views();
       return false;
-    }
-    if (cvars::metal_presenter_debug_markers) {
-      compute_encoder.label = @"ApplyGamma";
     }
 
     const bool use_fxaa = fxaa != Fxaa::kOff && EnsureFxaa(copy_width, copy_height);
@@ -1997,7 +1809,7 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
     [compute_encoder setTexture:ramp_texture atIndex:0];
     [compute_encoder setTexture:(__bridge id<MTLTexture>)sample_texture atIndex:1];
     [compute_encoder
-        setTexture:(use_fxaa ? (id<MTLTexture>)fxaa_source_texture_ : gamma_dest_texture)
+        setTexture:(use_fxaa ? (id<MTLTexture>)fxaa_source_texture_ : dest_metal_texture)
            atIndex:2];
     [compute_encoder setBytes:&constants length:sizeof(constants) atIndex:0];
 
@@ -2014,7 +1826,7 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
       [compute_encoder setComputePipelineState:(fxaa == Fxaa::kExtreme ? fxaa_extreme_pipeline_
                                                                        : fxaa_pipeline_)];
       [compute_encoder setTexture:fxaa_source_texture_ atIndex:0];
-      [compute_encoder setTexture:gamma_dest_texture atIndex:1];
+      [compute_encoder setTexture:dest_metal_texture atIndex:1];
       [compute_encoder setSamplerState:fxaa_sampler_ atIndex:0];
       [compute_encoder setBytes:&fxaa_constants length:sizeof(fxaa_constants) atIndex:0];
       [compute_encoder dispatchThreads:threads_per_grid
@@ -2022,19 +1834,17 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
     }
     [compute_encoder endEncoding];
 
-    if (last_src_format != src_format || last_dst_format != dst_format || last_swap_rb ||
-        !last_used_shader) {
+    if (last_src_format != src_format || last_swap_rb || !last_used_shader) {
       XELOGD("MetalPresenter::CopyTextureToGuestOutput: present path=gamma "
-             "src={} dst={} pwl={}",
-             int(src_format), int(dst_format), use_pwl_gamma_ramp ? 1 : 0);
+             "src={} pwl={}",
+             int(src_format), use_pwl_gamma_ramp ? 1 : 0);
       last_src_format = src_format;
-      last_dst_format = dst_format;
       last_swap_rb = false;
       last_used_shader = true;
     }
 
     bool swap_rb_after_gamma = force_swap_rb && (swizzle_view == nullptr);
-    if (needs_gamma_convert || swap_rb_after_gamma) {
+    if (swap_rb_after_gamma) {
       if (!EnsureCopyTextureConvertPipelines()) {
         release_views();
         return false;
@@ -2046,15 +1856,8 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
         release_views();
         return false;
       }
-      if (cvars::metal_presenter_debug_markers) {
-        convert_encoder.label = @"GammaConvert";
-      }
-      id<MTLComputePipelineState> pipeline =
-          (gamma_dest_texture.textureType == MTLTextureType2DArray)
-              ? (id<MTLComputePipelineState>)copy_texture_convert_pipeline_2d_array_
-              : (id<MTLComputePipelineState>)copy_texture_convert_pipeline_2d_;
-      [convert_encoder setComputePipelineState:pipeline];
-      [convert_encoder setTexture:gamma_dest_texture atIndex:0];
+      [convert_encoder setComputePipelineState:copy_texture_convert_pipeline_2d_];
+      [convert_encoder setTexture:dest_metal_texture atIndex:0];
       [convert_encoder setTexture:dest_metal_texture atIndex:1];
 
       constexpr uint32_t kCopyFlagSwapRB = 1u;
@@ -2067,7 +1870,7 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
       constants.width = copy_width;
       constants.height = copy_height;
       constants.slice = 0;
-      constants.flags = swap_rb_after_gamma ? kCopyFlagSwapRB : 0u;
+      constants.flags = kCopyFlagSwapRB;
       [convert_encoder setBytes:&constants length:sizeof(constants) atIndex:0];
 
       const MTLSize threads_per_threadgroup = MTLSizeMake(16, 16, 1);
@@ -2085,12 +1888,11 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
   // Metal blit encoder copies require identical pixel formats. If formats
   // differ (for example RGBA8 vs BGRA8), the result is undefined and may
   // manifest as diagonal splits / corrupted colors in captures.
-  bool needs_shader = src_format != dst_format || swap_rb_in_shader || decode_srgb || encode_srgb;
+  bool needs_shader = src_format != MTLPixelFormatRGB10A2Unorm || swap_rb_in_shader || decode_srgb;
   if (needs_shader) {
-    XELOGW("MetalPresenter::CopyTextureToGuestOutput: {} src={} dst={} - using "
+    XELOGW("MetalPresenter::CopyTextureToGuestOutput: {} src={} - using "
            "shader conversion",
-           swap_rb_in_shader ? "forced swap_rb" : "pixel format mismatch", int(src_format),
-           int(dst_format));
+           swap_rb_in_shader ? "forced swap_rb" : "pixel format mismatch", int(src_format));
 
     if (!EnsureCopyTextureConvertPipelines()) {
       release_views();
@@ -2114,9 +1916,6 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
       release_views();
       return false;
     }
-    if (cvars::metal_presenter_debug_markers) {
-      compute_encoder.label = @"CopyConvert";
-    }
 
     id<MTLComputePipelineState> pipeline =
         (src_type == MTL::TextureType::TextureType2DArray)
@@ -2128,7 +1927,6 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
 
     constexpr uint32_t kCopyFlagSwapRB = 1u;
     constexpr uint32_t kCopyFlagDecodeSRGB = 1u << 1;
-    constexpr uint32_t kCopyFlagEncodeSRGB = 1u << 2;
 
     struct CopyConstants {
       uint32_t width;
@@ -2139,20 +1937,16 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
     constants.width = copy_width;
     constants.height = copy_height;
     constants.slice = 0;
-    bool swap_rb = swap_rb_in_shader || (is_bgra_format(src_format) != is_bgra_format(dst_format));
-    if (last_src_format != src_format || last_dst_format != dst_format || last_swap_rb != swap_rb ||
-        !last_used_shader) {
+    bool swap_rb = swap_rb_in_shader || is_bgra_format(src_format);
+    if (last_src_format != src_format || last_swap_rb != swap_rb || !last_used_shader) {
       XELOGD("MetalPresenter::CopyTextureToGuestOutput: present path=shader "
-             "src={} dst={} swap_rb={} srgb_decode={} srgb_encode={}",
-             int(src_format), int(dst_format), swap_rb ? 1 : 0, decode_srgb ? 1 : 0,
-             encode_srgb ? 1 : 0);
+             "src={} swap_rb={} srgb_decode={}",
+             int(src_format), swap_rb ? 1 : 0, decode_srgb ? 1 : 0);
       last_src_format = src_format;
-      last_dst_format = dst_format;
       last_swap_rb = swap_rb;
       last_used_shader = true;
     }
-    constants.flags = (swap_rb ? kCopyFlagSwapRB : 0u) | (decode_srgb ? kCopyFlagDecodeSRGB : 0u) |
-                      (encode_srgb ? kCopyFlagEncodeSRGB : 0u);
+    constants.flags = (swap_rb ? kCopyFlagSwapRB : 0u) | (decode_srgb ? kCopyFlagDecodeSRGB : 0u);
     [compute_encoder setBytes:&constants length:sizeof(constants) atIndex:0];
 
     const MTLSize threads_per_threadgroup = MTLSizeMake(16, 16, 1);
@@ -2167,13 +1961,9 @@ bool MetalPresenter::CopyTextureToGuestOutput(MTL::Texture* source_texture, id d
     return true;
   }
 
-  if (last_src_format != src_format || last_dst_format != dst_format || last_swap_rb ||
-      last_used_shader) {
-    XELOGD("MetalPresenter::CopyTextureToGuestOutput: present path=blit "
-           "src={} dst={}",
-           int(src_format), int(dst_format));
+  if (last_src_format != src_format || last_swap_rb || last_used_shader) {
+    XELOGD("MetalPresenter::CopyTextureToGuestOutput: present path=blit src={}", int(src_format));
     last_src_format = src_format;
-    last_dst_format = dst_format;
     last_swap_rb = false;
     last_used_shader = false;
   }

@@ -421,10 +421,6 @@ static std::vector<IOSConfigSection> BuildGraphicsSections() {
   // Metal is the only renderer on iOS, so the one-option "gpu" picker isn't shown.
   IOSConfigSection backend;
   backend.title = "Image Quality";
-  AddBoolSetting(backend.items, "metal_presenter_force_10bpc", "High-Precision Color",
-                 "Smoother gradients, and the fastest path on Apple GPUs. Turn off only if "
-                 "colors look wrong.",
-                 true);
   // Values are xenos::AnisoFilter levels; 1 (1x) is the same as off, so it isn't offered.
   AddChoiceSetting(backend.items, IOSConfigControlType::kChoiceInt32, "anisotropic_override",
                    "Texture Filtering", "Keeps textures sharp at an angle. Higher uses more GPU.",
@@ -463,15 +459,6 @@ static std::vector<IOSConfigSection> BuildPerformanceSections() {
   scheduler.title = "Priority";
   scheduler.footer = "Higher priority runs games smoother and uses more battery. Changes "
                      "apply after you relaunch XeniOS.";
-  AddBoolSetting(scheduler.items, "ios_gpu_commands_user_interactive_qos",
-                 "Prioritize Graphics", "Gets each frame to the screen sooner.", true);
-  AddBoolSetting(scheduler.items, "ios_guest_threads_user_initiated_qos",
-                 "Prioritize Game", "Gives the game more CPU time.", true);
-  AddStringChoiceSetting(scheduler.items, "ios_audio_worker_qos", "Audio Priority",
-                         "Higher keeps sound from crackling.", "user_interactive",
-                         {{"Normal", "default"},
-                          {"High", "user_initiated"},
-                          {"Highest", "user_interactive"}});
   AddBoolSetting(scheduler.items, "ios_emulator_thread_user_initiated_qos",
                  "Prioritize Loading", "Starts games a little faster.", false);
   PushIfNotEmpty(sections, std::move(scheduler));
@@ -624,10 +611,6 @@ static std::vector<IOSConfigSection> BuildCompatibilitySections() {
 
   IOSConfigSection memory;
   memory.title = "Memory & Boot";
-  AddBoolSetting(memory.items, "mount_cache", "Cache Drive",
-                 "Gives games the cache drive they expect. Turning it off can fix looping "
-                 "cutscenes in Halo 3, ODST and Reach.",
-                 true);
   AddBoolSetting(memory.items, "clear_memory_page_state", "Reset Memory Tracking",
                  "Clears memory tracking every frame. Try only if a game glitches.", false);
   AddBoolSetting(memory.items, "submit_on_primary_buffer_end", "Submit Work Early",
@@ -641,21 +624,6 @@ static std::vector<IOSConfigSection> BuildCompatibilitySections() {
   AddBoolSetting(jit.items, "a64_enable_host_guest_stack_synchronization", "Stack Sync",
                  "Prevents crashes in some games at a small speed cost. Leave on.", true);
   PushIfNotEmpty(sections, std::move(jit));
-
-  IOSConfigSection broker;
-  broker.title = "JIT Helper";
-  broker.footer = "Only matters when a JIT helper like StikDebug stays attached.";
-  // If iOS denies a JIT page protection change, BRK into the attached broker so it prepares
-  // the region, then retry. 0xF00D is the universal command; 0x69 is the legacy one.
-  AddBoolSetting(broker.items, "ios_jit_brk_prepare_fallback", "Ask Helper When Blocked",
-                 "If iOS blocks JIT memory, the helper sets it up and the game carries on.",
-                 true);
-  AddBoolSetting(broker.items, "ios_jit_brk_use_universal_0xf00d", "Current Helper Scripts",
-                 "Turn off only for an old script that predates the universal command.",
-                 true);
-  if (xe_host_needs_jit_helper()) {
-    PushIfNotEmpty(sections, std::move(broker));
-  }
   return sections;
 }
 
@@ -763,10 +731,6 @@ static std::vector<IOSConfigSection> BuildGraphicsCompatSections() {
   AddBoolSetting(compat.items, "gpu_allow_invalid_fetch_constants",
                  "Allow Invalid Fetch Constants",
                  "Allow invalid shader fetch constants to pass through.", true);
-  AddBoolSetting(compat.items, "readback_memexport", "Readback Memexport",
-                 "Allow CPU readback of shader memory export data.", true);
-  AddBoolSetting(compat.items, "readback_memexport_fast", "Fast Readback Memexport",
-                 "Use delayed readback for lower synchronization cost.", true);
 
   PushIfNotEmpty(sections, std::move(compat));
   return sections;
@@ -851,9 +815,6 @@ static std::vector<IOSConfigSection> BuildDebugSettingsSectionsRaw() {
   AddIntegerSetting(common.items, "occlusion_query_fake_upper_threshold",
                     "occlusion_query_fake_upper_threshold",
                     "Upper fake occlusion query threshold.");
-  AddDoubleSetting(common.items, "occlusion_query_sample_count_saturation",
-                   "occlusion_query_sample_count_saturation",
-                   "Compress occlusion query sample counts before guest writeback.");
   PushIfNotEmpty(sections, std::move(common));
 
   IOSConfigSection presentation;
@@ -862,38 +823,11 @@ static std::vector<IOSConfigSection> BuildDebugSettingsSectionsRaw() {
                  "Maintain guest aspect ratio with letterboxing.", true);
   PushIfNotEmpty(sections, std::move(presentation));
 
-  IOSConfigSection scaling;
-  scaling.title = "Resolution Scaling / Resolve";
-  AddBoolSetting(scaling.items, "draw_resolution_scaled_texture_offsets",
-                 "draw_resolution_scaled_texture_offsets",
-                 "Adjust texture offsets when draw resolution scaling is active.", true);
-  AddBoolSetting(scaling.items, "readback_resolve_half_pixel_offset",
-                 "readback_resolve_half_pixel_offset",
-                 "Use centered sampling for scaled readback resolves.", false);
-  AddBoolSetting(scaling.items, "resolve_resolution_scale_fill_half_pixel_offset",
-                 "resolve_resolution_scale_fill_half_pixel_offset",
-                 "Fill half-pixel offset when resolution scale changes.", true);
-  PushIfNotEmpty(sections, std::move(scaling));
-
-  IOSConfigSection shader;
-  shader.title = "Shader / Driver Workarounds";
-  AddBoolSetting(shader.items, "use_fuzzy_alpha_epsilon", "use_fuzzy_alpha_epsilon",
-                 "Use fuzzy alpha epsilon behavior for shader output.", false);
-  AddBoolSetting(shader.items, "vulkan_precise_interpolation",
-                 "vulkan_precise_interpolation",
-                 "Use precise interpolation on Vulkan/MoltenVK backends.", false);
-  AddBoolSetting(shader.items, "dxbc_switch", "dxbc_switch",
-                 "D3D12-only shader translator switch workaround.", true);
-  PushIfNotEmpty(sections, std::move(shader));
-
   IOSConfigSection edram;
   edram.title = "EDRAM / Draw Heuristics";
   AddBoolSetting(edram.items, "execute_unclipped_draw_vs_on_cpu",
                  "execute_unclipped_draw_vs_on_cpu",
                  "Execute unclipped draw vertex shader work on the CPU.", true);
-  AddBoolSetting(edram.items, "execute_unclipped_draw_vs_on_cpu_for_psi_render_backend",
-                 "execute_unclipped_draw_vs_on_cpu_for_psi_render_backend",
-                 "CPU unclipped-draw path for pixel-shader interlock render backends.", true);
   AddBoolSetting(edram.items, "execute_unclipped_draw_vs_on_cpu_with_scissor",
                  "execute_unclipped_draw_vs_on_cpu_with_scissor",
                  "Use CPU unclipped-draw handling with scissor state.", false);
@@ -1305,7 +1239,6 @@ std::vector<IOSConfigSection> BuildIOSConfigSectionsForKind(IOSConfigCatalogKind
       PushWholeSection(sections, all_sections, "GPU Workarounds");
       PushWholeSection(sections, all_sections, "Memory & Boot");
       PushWholeSection(sections, all_sections, "Game Code");
-      PushWholeSection(sections, all_sections, "JIT Helper");
       IOSConfigSection all_config;
       all_config.title = "All Config";
       AddActionSetting(all_config.items, IOSConfigAction::kOpenAllConfigSettings,

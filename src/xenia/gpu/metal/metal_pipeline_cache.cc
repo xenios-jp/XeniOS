@@ -71,11 +71,6 @@ DEFINE_bool(
     "whenever the system shader cache is empty, as it is after an app update "
     "or a restart.",
     "Metal");
-DEFINE_bool(
-    metal_finite_multiply, true,
-    "Skip the Xenos 0 * x = 0 guard on multiplications whose operands are "
-    "proven finite.",
-    "Metal");
 DEFINE_int32(
     metal_pipeline_creation_threads, -1,
     "Number of threads used for shader and render pipeline compilation in the "
@@ -89,13 +84,6 @@ DEFINE_string(
     "user-initiated (ahead of the game's own threads, which run at default) or "
     "utility (behind them). The compile threads start at default, like any "
     "thread created without one.",
-    "Metal");
-DEFINE_bool(
-    metal_finite_multiply_general_fallback, true,
-    "When the pipeline for a draw's finite multiply state isn't built, draw "
-    "with the pair's general variant (guarded products throughout) if that is "
-    "built, and build the exact one in the background. Pipelines stored under "
-    "another finite multiply analysis are rebuilt as the general variant.",
     "Metal");
 
 namespace xe {
@@ -1371,8 +1359,7 @@ bool MetalPipelineCache::UsesPixelFetchStateFunctionConstants(
   const auto& constants = translation->shader().constant_register_map();
   return SpirvShaderTranslator::Modification(translation->modification())
              .pixel.host_render_target_feedback ||
-         (spirv_translator_features_.optimize_finite_multiplication &&
-          GetFiniteMultiplyRequirements(translation->shader())) ||
+         GetFiniteMultiplyRequirements(translation->shader()) ||
          !translation->shader().texture_bindings().empty() ||
          constants.loop_bitmap ||
          std::any_of(std::begin(constants.bool_bitmap),
@@ -1414,8 +1401,7 @@ void MetalPipelineCache::AnalyzeDrawExactness(
     const Shader& shader,
     SpirvShaderTranslator::DrawExactAnalysis& analysis_out) const {
   // The same conditions as in the translator.
-  if (spirv_translator_features_.optimize_finite_multiplication &&
-      spirv_translator_features_.fetch_state_function_constants &&
+  if (spirv_translator_features_.fetch_state_function_constants &&
       shader.type() == xenos::ShaderType::kVertex &&
       cvars::alu_round_toward_zero &&
       !spirv_translator_features_.rounding_mode_rtz_float32 &&
@@ -1485,9 +1471,7 @@ void MetalPipelineCache::UpdateDrawExactness(
 
 uint64_t MetalPipelineCache::GetFiniteMultiplyRequirements(
     const Shader& shader) const {
-  return spirv_translator_features_.optimize_finite_multiplication
-             ? GetFiniteMultiplyInfo(shader).required
-             : 0;
+  return GetFiniteMultiplyInfo(shader).required;
 }
 
 namespace {
@@ -1594,9 +1578,6 @@ void MetalPipelineCache::GetFiniteMultiplyState(
 bool MetalPipelineCache::HasFiniteMultiplyRequirements(
     const Shader::Translation* vertex, const Shader::Translation* pixel,
     const PipelineDescription& description) const {
-  if (!spirv_translator_features_.optimize_finite_multiplication) {
-    return false;
-  }
   return (description.vertex_fetch_states_specialized && vertex &&
           GetFiniteMultiplyInfo(vertex->shader()).required) ||
          (description.fragment_fetch_states_specialized && pixel &&
@@ -1892,7 +1873,7 @@ bool MetalPipelineCache::InitializeShaderTranslation() {
   // every texture size), so the host division gives the shader's bits.
   spirv_features.texture_coord_epsilon_constants = true;
   spirv_features.predecoded_texture_fetch_lod_gradient = true;
-  spirv_features.optimize_finite_multiplication = cvars::metal_finite_multiply;
+  spirv_features.optimize_finite_multiplication = true;
   spirv_features.finite_multiply_one_sided = true;
   spirv_features.finite_multiply_control_flow_join = true;
   spirv_features.fused_float32_fma = true;
@@ -2000,8 +1981,7 @@ void MetalPipelineCache::CreateStoredPipelines(
 const char* MetalPipelineCache::QueueStoredPipeline(
     const PipelineStoredDescription& stored, Shader*& vertex_shader_out) {
   const PipelineDescription& description = stored.description;
-  if (description.finite_multiply_enabled !=
-      spirv_translator_features_.optimize_finite_multiplication) {
+  if (!description.finite_multiply_enabled) {
     return "belonging to another finite-multiply configuration";
   }
   if (uint32_t draw_exact_flags =
@@ -2060,8 +2040,7 @@ const char* MetalPipelineCache::QueueStoredPipeline(
     return "belonging to another specialization configuration";
   }
 
-  if (cvars::metal_finite_multiply_general_fallback &&
-      HasFiniteMultiplyRequirements(vertex_translation, pixel_translation,
+  if (HasFiniteMultiplyRequirements(vertex_translation, pixel_translation,
                                     request.description) &&
       bool(request.description.finite_multiply_one_sided) !=
           spirv_translator_features_.finite_multiply_one_sided) {
@@ -2862,8 +2841,7 @@ uint64_t MetalPipelineCache::PopulatePipelineCompileRequest(
       request.vertex_fetch_states_specialized;
   description.fragment_fetch_states_specialized =
       request.fragment_fetch_states_specialized;
-  description.finite_multiply_enabled =
-      spirv_translator_features_.optimize_finite_multiplication;
+  description.finite_multiply_enabled = true;
   auto get_bool_loop_constants = [&regs](const Shader::Translation* translation,
                                          uint32_t* bool_constants,
                                          uint32_t* loop_constants) {
@@ -2906,20 +2884,17 @@ uint64_t MetalPipelineCache::PopulatePipelineCompileRequest(
           command_processor_.texture_cache_->GetFetchDecodeBits(
               binding.fetch_constant);
     }
-    if (spirv_translator_features_.optimize_finite_multiplication) {
-      GetFiniteMultiplyState(vertex_translation, regs,
-                             description.vertex_finite_multiply_state);
-      // Bit 0 is whether a float constant is not finite, the rest are the
-      // DrawExactAnalysis flags.
-      description.vertex_finite_multiply_state[1] &= 1;
-      if (draw_exact_shader_ == &vertex_translation->shader() &&
-          !Shader::IsHostVertexShaderTypeDomain(
-              SpirvShaderTranslator::Modification(
-                  vertex_translation->modification())
-                  .vertex.host_vertex_shader_type)) {
-        description.vertex_finite_multiply_state[1] |= draw_exact_key_flags_
-                                                       << 1;
-      }
+    GetFiniteMultiplyState(vertex_translation, regs,
+                           description.vertex_finite_multiply_state);
+    // Bit 0 is whether a float constant is not finite, the rest are the
+    // DrawExactAnalysis flags.
+    description.vertex_finite_multiply_state[1] &= 1;
+    if (draw_exact_shader_ == &vertex_translation->shader() &&
+        !Shader::IsHostVertexShaderTypeDomain(
+            SpirvShaderTranslator::Modification(
+                vertex_translation->modification())
+                .vertex.host_vertex_shader_type)) {
+      description.vertex_finite_multiply_state[1] |= draw_exact_key_flags_ << 1;
     }
   }
   if (request.fragment_fetch_states_specialized) {
@@ -2934,10 +2909,8 @@ uint64_t MetalPipelineCache::PopulatePipelineCompileRequest(
           command_processor_.texture_cache_->GetFetchDecodeBits(
               binding.fetch_constant);
     }
-    if (spirv_translator_features_.optimize_finite_multiplication) {
-      GetFiniteMultiplyState(pixel_translation, regs,
-                             description.pixel_finite_multiply_state);
-    }
+    GetFiniteMultiplyState(pixel_translation, regs,
+                           description.pixel_finite_multiply_state);
   }
   if (HasFiniteMultiplyRequirements(vertex_translation, pixel_translation,
                                     description)) {
@@ -3034,22 +3007,20 @@ bool MetalPipelineCache::LastPipelineLookupMatches(
   if (cp.float_constant_writes_ != last.float_constant_writes) {
     // Of the float constants, the pipeline only depends on which of those the
     // shaders use are not finite.
-    if (spirv_translator_features_.optimize_finite_multiplication) {
-      uint32_t vertex_state[2] = {};
-      uint32_t pixel_state[2] = {};
-      if (last.vertex_fetch_states_specialized) {
-        GetFiniteMultiplyState(vertex_translation, regs, vertex_state);
-        vertex_state[1] &= 1;
-      }
-      if (last.fragment_fetch_states_specialized) {
-        GetFiniteMultiplyState(pixel_translation, regs, pixel_state);
-      }
-      if (std::memcmp(vertex_state, last.vertex_finite_multiply_state,
-                      sizeof(vertex_state)) ||
-          std::memcmp(pixel_state, last.pixel_finite_multiply_state,
-                      sizeof(pixel_state))) {
-        return false;
-      }
+    uint32_t vertex_state[2] = {};
+    uint32_t pixel_state[2] = {};
+    if (last.vertex_fetch_states_specialized) {
+      GetFiniteMultiplyState(vertex_translation, regs, vertex_state);
+      vertex_state[1] &= 1;
+    }
+    if (last.fragment_fetch_states_specialized) {
+      GetFiniteMultiplyState(pixel_translation, regs, pixel_state);
+    }
+    if (std::memcmp(vertex_state, last.vertex_finite_multiply_state,
+                    sizeof(vertex_state)) ||
+        std::memcmp(pixel_state, last.pixel_finite_multiply_state,
+                    sizeof(pixel_state))) {
+      return false;
     }
     last.float_constant_writes = cp.float_constant_writes_;
   }
@@ -3205,8 +3176,7 @@ MTL::RenderPipelineState* MetalPipelineCache::GetOrCreatePipelineState(
     request.description.vertex_finite_multiply_state[1] &= 1;
     request.pipeline_key = request.description.GetHash();
   }
-  if (cvars::metal_finite_multiply_general_fallback && pixel_translation &&
-      !FindBuiltPipelineState(request.pipeline_key)) {
+  if (pixel_translation && !FindBuiltPipelineState(request.pipeline_key)) {
     // The pipeline for this draw's finite multiply state isn't built. If the
     // general variant of the same pair is (a set bit only takes a proof away,
     // so it's right for every draw), draw with it and build the exact one

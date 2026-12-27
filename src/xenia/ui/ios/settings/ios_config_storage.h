@@ -33,10 +33,11 @@ extern NSString* const kXeniaLastAutoStikDebugAttemptTimestampPreferenceKey;
 // items whose key is in the set are written, so values the user didn't touch stay as they are.
 bool ApplyIOSConfigSections(const std::vector<IOSConfigSection>& sections,
                             const std::set<std::string>* dirty_keys = nullptr);
-// Puts every user-facing cvar back to its default and saves the config. The path cvars
+// Puts every user-facing cvar back to its default and saves the config. The hidden cvars
 // (IOSConfigIsHiddenKey) and transient cvars are left alone.
 bool ResetAllIOSConfigToDefaults(void);
-// Cvars that must never be listed or edited in the UI (storage locations, log file).
+// Cvars that must never be listed or edited in the UI (storage locations, log file, what does
+// nothing on Metal).
 bool IOSConfigIsHiddenKey(const std::string& key);
 // Checks a numeric field against the range of the cvar's type. Returns false and fills
 // |message| (user-readable) when |value| can't be stored.
