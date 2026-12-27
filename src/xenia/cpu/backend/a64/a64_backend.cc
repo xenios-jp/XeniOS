@@ -234,6 +234,14 @@ class A64HelperEmitter : public A64Emitter {
                               uint32_t first_instruction);
 
  private:
+  // Around host code, which reads and moves the stackpoint depth in the context
+  // and clobbers the registers guest code keeps. Entering clobbers x11 and
+  // installs the AAPCS64 default FPCR, leaving clobbers x11 and x12.
+  void EmitEnterHost();
+  void EmitLeaveHost();
+  // Loads w7 and w13 for guest code, see A64Emitter.
+  void EmitLoadGuestState();
+  void EmitStoreStackpointDepth();
   // Clobbers x11. Installs the AAPCS64 default FPCR for host code.
   void EmitEnterHostFpcr();
   // Clobbers x11/x12. Reads FPCR back first and skips the msr, which is
@@ -244,6 +252,29 @@ class A64HelperEmitter : public A64Emitter {
 A64HelperEmitter::A64HelperEmitter(A64Backend* backend,
                                    XbyakA64Allocator* allocator)
     : A64Emitter(backend, allocator) {}
+
+void A64HelperEmitter::EmitLoadGuestState() {
+  if (xe::memory::allocation_granularity() > 0x1000) {
+    mov(w7, uint64_t(0xE0000000u));
+  }
+  ldr(w13, ptr(x19, static_cast<uint32_t>(offsetof(A64BackendContext,
+                                                   current_stackpoint_depth))));
+}
+
+void A64HelperEmitter::EmitStoreStackpointDepth() {
+  str(w13, ptr(x19, static_cast<uint32_t>(offsetof(A64BackendContext,
+                                                   current_stackpoint_depth))));
+}
+
+void A64HelperEmitter::EmitEnterHost() {
+  EmitStoreStackpointDepth();
+  EmitEnterHostFpcr();
+}
+
+void A64HelperEmitter::EmitLeaveHost() {
+  EmitRestoreFpuFpcr();
+  EmitLoadGuestState();
+}
 
 void A64HelperEmitter::EmitEnterHostFpcr() {
   // Host C code runs with the AAPCS64 default FPCR (round to nearest, no
@@ -327,7 +358,7 @@ HostToGuestThunk A64HelperEmitter::EmitHostToGuestThunk() {
   // Keep the host FPCR for the return, and enter in the guest's scalar mode.
   mrs(x12, 3, 3, 4, 4, 0);  // mrs x12, FPCR
   str(x12, ptr(sp, static_cast<uint32_t>(StackLayout::THUNK_HOST_FPCR)));
-  EmitRestoreFpuFpcr();
+  EmitLeaveHost();
   // x0 still holds target, x2 holds return address.
   // The guest function's prolog stores x0 to GUEST_RET_ADDR on its stack
   // frame. Move the target to a scratch reg and put the guest return
@@ -338,6 +369,7 @@ HostToGuestThunk A64HelperEmitter::EmitHostToGuestThunk() {
 
   // Call the guest function.
   blr(x9);
+  EmitStoreStackpointDepth();
 
   // Host code after the guest returns runs in the host's FPCR, not the guest's.
   Xbyak_aarch64::Label host_fpcr_restored;
@@ -457,7 +489,7 @@ GuestToHostThunk A64HelperEmitter::EmitGuestToHostThunk() {
 
   code_offsets.body = getSize();
 
-  EmitEnterHostFpcr();
+  EmitEnterHost();
 
   // Call host function.
   // AAPCS64: x0=first arg. We set x0=context (from x20).
@@ -470,7 +502,7 @@ GuestToHostThunk A64HelperEmitter::EmitGuestToHostThunk() {
   // resuming the JIT so later guest ops observe the cached PPC mode.
   // x19 (backend context) is callee-saved, so it survives the host call.
   // x0 holds the host return value here and must not be touched.
-  EmitRestoreFpuFpcr();
+  EmitLeaveHost();
 
   code_offsets.epilog = getSize();
 
@@ -540,11 +572,11 @@ GuestToHostThunk A64HelperEmitter::EmitGuestToHostThunkNoVec() {
 
   code_offsets.body = getSize();
 
-  EmitEnterHostFpcr();
+  EmitEnterHost();
   mov(x9, x0);   // x9 = target function (scratch)
   mov(x0, x20);  // x0 = PPCContext*
   blr(x9);
-  EmitRestoreFpuFpcr();
+  EmitLeaveHost();
 
   code_offsets.epilog = getSize();
 
@@ -602,6 +634,8 @@ ResolveFunctionThunk A64HelperEmitter::EmitResolveFunctionThunk() {
 
   code_offsets.body = getSize();
 
+  EmitStoreStackpointDepth();
+
   // Call ResolveFunction(context, target_address).
   mov(x0, x20);  // x0 = PPCContext*
   mov(x1, x16);  // x1 = guest address (32-bit in w16)
@@ -613,7 +647,7 @@ ResolveFunctionThunk A64HelperEmitter::EmitResolveFunctionThunk() {
 
   // The resolved function is entered in the scalar FPU mode, and the host
   // resolve may have changed FPCR.
-  EmitRestoreFpuFpcr();
+  EmitLeaveHost();
 
   code_offsets.epilog = getSize();
 
@@ -671,28 +705,25 @@ void* A64HelperEmitter::EmitGuestAndHostSynchronizeStackHelper() {
   // x10 = stackpoints array pointer
   ldr(x10, ptr(x19, static_cast<uint32_t>(
                         offsetof(A64BackendContext, stackpoints))));
-  // w11 = current_stackpoint_depth
-  ldr(w11, ptr(x19, static_cast<uint32_t>(offsetof(A64BackendContext,
-                                                   current_stackpoint_depth))));
-
-  // w13 = target depth computed by ResolveFunction.
-  ldr(w13, ptr(x19, static_cast<uint32_t>(offsetof(
+  // w11 = target depth computed by ResolveFunction.
+  ldr(w11, ptr(x19, static_cast<uint32_t>(offsetof(
                         A64BackendContext, pending_stackpoint_sync_depth))));
   auto& underflow = NewCachedLabel();
 
   cbz(x10, underflow);
   // A zero target means this helper was called without a pending repair.
-  cbz(w13, underflow);
+  cbz(w11, underflow);
   // The pending target must not be deeper than the current live depth.
-  cmp(w13, w11);
+  cmp(w11, w13);
   b(HI, underflow);
 
-  // x14 = &stackpoints[target_depth - 1]
-  sub(w13, w13, 1);
+  // The entry we restored to has been consumed.
+  mov(w13, w11);
 
-  mov(w14, static_cast<uint32_t>(sizeof(A64BackendStackpoint)));
-  umull(x14, w13, w14);
-  add(x14, x10, x14);
+  // x14 = &stackpoints[target_depth - 1]
+  static_assert(sizeof(A64BackendStackpoint) == 16);
+  sub(w11, w11, 1);
+  add(x14, x10, w11, UXTW, 4);
 
   // Restore host SP from stackpoints[index].host_stack_. A64 stackpoints are
   // recorded after the function frame allocation, so this is already the SP
@@ -701,13 +732,7 @@ void* A64HelperEmitter::EmitGuestAndHostSynchronizeStackHelper() {
                         offsetof(A64BackendStackpoint, host_stack_))));
   mov(sp, x16);
 
-  // Update current_stackpoint_depth = index + 1
-  // (the entry we restored to has been consumed)
-  add(w13, w13, 1);
-  str(w13, ptr(x19, static_cast<uint32_t>(offsetof(A64BackendContext,
-                                                   current_stackpoint_depth))));
-  mov(w15, 0);
-  str(w15, ptr(x19, static_cast<uint32_t>(offsetof(
+  str(wzr, ptr(x19, static_cast<uint32_t>(offsetof(
                         A64BackendContext, pending_stackpoint_sync_depth))));
 
   // Jump back to the caller.
@@ -752,10 +777,8 @@ void* A64HelperEmitter::EmitReturnToHostHelper() {
   code_offsets.prolog_stack_alloc = getSize();
   code_offsets.body = getSize();
 
-  ldr(w9, ptr(x19, static_cast<uint32_t>(offsetof(
-                       A64BackendContext, host_return_stackpoint_depth))));
-  str(w9, ptr(x19, static_cast<uint32_t>(
-                       offsetof(A64BackendContext, current_stackpoint_depth))));
+  ldr(w13, ptr(x19, static_cast<uint32_t>(offsetof(
+                        A64BackendContext, host_return_stackpoint_depth))));
   ldr(x30, ptr(x19, static_cast<uint32_t>(
                         offsetof(A64BackendContext, host_return_address))));
   ldr(x9, ptr(x19, static_cast<uint32_t>(
@@ -799,7 +822,7 @@ void* A64HelperEmitter::EmitReturnToHostHelper() {
 // In: x14 = the target's dynamic call cache entry, of the return site kind;
 // w16 = the target; w17 = the stackpoints the branch still pops, as
 // FindLiveReturn's pending_pops. Out: x9 = where the branch continues, or 0
-// for ResolveCachedReturnSite to decide. Uses x10-x13 and x15.
+// for ResolveCachedReturnSite to decide. Uses x8, x10-x12 and x15.
 void* A64HelperEmitter::EmitDynamicReturnSiteHelper() {
   using namespace Xbyak_aarch64;
   struct {
@@ -825,9 +848,7 @@ void* A64HelperEmitter::EmitDynamicReturnSiteHelper() {
   Label take_function;
 
   // w10 = the live frames, FindLiveReturn's live_frames.
-  ldr(w10, ptr(x19, static_cast<uint32_t>(offsetof(A64BackendContext,
-                                                   current_stackpoint_depth))));
-  subs(w10, w10, w17);
+  subs(w10, w13, w17);
   b(LS, take_function);
   // Index 0 was entered from host code and is no frame to return into.
   cmp(w10, 2);
@@ -835,21 +856,21 @@ void* A64HelperEmitter::EmitDynamicReturnSiteHelper() {
   ldr(x11, ptr(x19, static_cast<uint32_t>(
                         offsetof(A64BackendContext, stackpoints))));
   ldr(w12, ptr(x20, static_cast<uint32_t>(offsetof(ppc::PPCContext, r[1]))));
-  // x13 = the innermost live frame's stackpoint, the first FindLiveReturn
+  // x8 = the innermost live frame's stackpoint, the first FindLiveReturn
   // looks at.
-  sub(w13, w10, 1);
-  add(x13, x11, w13, UXTW, 4);
-  ldr(w15, ptr(x13, guest_return_offset));
+  sub(w8, w10, 1);
+  add(x8, x11, w8, UXTW, 4);
+  ldr(w15, ptr(x8, guest_return_offset));
   cmp(w15, w16);
   b(NE, scan);
   // It returns to the target. With the guest stack where its call left it,
   // nothing was popped and FindLiveReturn stops at this frame, once the host
   // return address is the code the target continues at.
-  ldr(w15, ptr(x13, guest_stack_offset));
+  ldr(w15, ptr(x8, guest_stack_offset));
   cmp(w15, w12);
   b(NE, slow);
-  ldr(x15, ptr(x13, static_cast<uint32_t>(
-                        offsetof(A64BackendStackpoint, host_stack_))));
+  ldr(x15, ptr(x8, static_cast<uint32_t>(
+                       offsetof(A64BackendStackpoint, host_stack_))));
   ldr(x15, ptr(x15, static_cast<uint32_t>(StackLayout::HOST_RET_ADDR)));
   ldr(x9, ptr(x14, static_cast<uint32_t>(offsetof(A64DynamicCallCacheEntry,
                                                   return_host_address))));
@@ -857,20 +878,20 @@ void* A64HelperEmitter::EmitDynamicReturnSiteHelper() {
   b(NE, slow);
   // As FindLiveReturn and its caller leave them: the stack synchronization
   // helper at the target restores the calling frame.
-  sub(w13, w10, 1);
-  str(w13, ptr(x19, static_cast<uint32_t>(offsetof(
-                        A64BackendContext, pending_stackpoint_sync_depth))));
-  mov(w13, 1);
-  str(w13, ptr(x19, static_cast<uint32_t>(
-                        offsetof(A64BackendContext, dynamic_target_in_body))));
+  sub(w8, w10, 1);
+  str(w8, ptr(x19, static_cast<uint32_t>(offsetof(
+                       A64BackendContext, pending_stackpoint_sync_depth))));
+  mov(w8, 1);
+  str(w8, ptr(x19, static_cast<uint32_t>(
+                       offsetof(A64BackendContext, dynamic_target_in_body))));
   ret();
 
   // Any deeper frame that returns to the target takes the full search.
   L(scan);
-  sub(x13, x13, static_cast<uint32_t>(sizeof(A64BackendStackpoint)));
-  cmp(x13, x11);
+  sub(x8, x8, static_cast<uint32_t>(sizeof(A64BackendStackpoint)));
+  cmp(x8, x11);
   b(LS, scan_done);
-  ldr(w15, ptr(x13, guest_return_offset));
+  ldr(w15, ptr(x8, guest_return_offset));
   cmp(w15, w16);
   b(NE, scan);
   L(slow);
@@ -883,13 +904,13 @@ void* A64HelperEmitter::EmitDynamicReturnSiteHelper() {
   L(scan_done);
   cmp(w10, 3);
   b(LO, take_function);
-  sub(w13, w10, 2);
-  add(x13, x11, w13, UXTW, 4);
-  ldr(w15, ptr(x13, static_cast<uint32_t>(sizeof(A64BackendStackpoint)) +
-                        guest_stack_offset));
+  sub(w8, w10, 2);
+  add(x8, x11, w8, UXTW, 4);
+  ldr(w15, ptr(x8, static_cast<uint32_t>(sizeof(A64BackendStackpoint)) +
+                       guest_stack_offset));
   cmp(w12, w15);
   b(LS, take_function);
-  ldr(w15, ptr(x13, guest_stack_offset));
+  ldr(w15, ptr(x8, guest_stack_offset));
   cmp(w12, w15);
   b(HI, slow);
   // 0 while no function was resolved at the target.
@@ -1185,7 +1206,7 @@ void* A64HelperEmitter::EmitFrsqrteHelper() {
 }
 
 // w12 = guest address, x1 = host address, x2 = value
-// w0 = 1 if the store landed. Clobbers x0-x3, x8-x17 and the flags.
+// w0 = 1 if the store landed. Clobbers x0-x3, x8-x12, x14-x17 and the flags.
 void* A64HelperEmitter::EmitReservedStoreHelper(
     bool bit64, ReservedStoreFaultSite& fault_site) {
   using namespace Xbyak_aarch64;
@@ -1220,8 +1241,8 @@ void* A64HelperEmitter::EmitReservedStoreHelper(
   b(NE, fail);
 
   ldr(x11, bctx(offsetof(A64BackendContext, reserve_helper_)));
-  ubfx(w13, w12, A64_RESERVE_GRANULE_SHIFT, A64_RESERVE_ENTRY_BITS);
-  add(x11, x11, x13, LSL, 2);
+  ubfx(w14, w12, A64_RESERVE_GRANULE_SHIFT, A64_RESERVE_ENTRY_BITS);
+  add(x11, x11, x14, LSL, 2);
   // claim the generation (even to odd) so no other store can land until we
   // publish the next even value, odd snapshots always fail
   ldr(w15, bctx(offsetof(A64BackendContext, reserve_generation)));
@@ -1256,8 +1277,8 @@ void* A64HelperEmitter::EmitReservedStoreHelper(
     ldaxr(w14, ptr(x11));
     cmp(w14, w15);
     b(NE, claim_mismatch);
-    stlxr(w13, w17, ptr(x11));
-    cbnz(w13, claim_retry);
+    stlxr(w16, w17, ptr(x11));
+    cbnz(w16, claim_retry);
 
     ldr(x16, bctx(offsetof(A64BackendContext, cached_reserve_value_)));
     L(cas_retry);

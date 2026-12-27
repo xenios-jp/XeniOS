@@ -86,10 +86,11 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
   // Scratch: x0-x18 (caller-saved), v0-v3
   // Available GPRs for register allocator: x22-x28
   static constexpr int GPR_COUNT = 7;
-  // Loop promotion may also keep slots in x4-x6 and x10-x15, caller-saved
-  // registers that no sequence of an opcode a promoted loop can hold uses. A
-  // call on such a loop's rare paths stores and reloads them (CallNativeSafe).
-  static constexpr int PROMOTION_GPR_COUNT = GPR_COUNT + 9;
+  // Loop promotion may also keep slots in x4-x6, x10-x12, x14 and x15,
+  // caller-saved registers that no sequence of an opcode a promoted loop can
+  // hold uses. A call on such a loop's rare paths stores and reloads them
+  // (CallNativeSafe).
+  static constexpr int PROMOTION_GPR_COUNT = GPR_COUNT + 8;
   // Available VEC regs: v4-v15, v16-v31
   static constexpr int VEC_COUNT = 28;
   static constexpr size_t kStashOffset = 32;
@@ -464,12 +465,12 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
     return X0HoldsConstant(reader, call_return_address_);
   }
 
-  // Where the host maps coarser than 4 KB, w7 holds 0xE0000000 for the
-  // physical remap wherever guest code runs: the prolog loads it, and so does
-  // the return from every call that can reach host code, right at the return
-  // address, where a longjmp back into the frame lands too. Nothing else in
-  // the backend uses w7.
-  void ReloadPhysicalRemapBound();
+  // Two registers hold the same thing wherever guest code runs. The thunks load
+  // them on the way in from host code, and nothing else in the backend uses
+  // them:
+  //   w7   0xE0000000 for the physical remap, where the host maps coarser than
+  //        4 KB
+  //   w13  the stackpoint depth, which the thunks store for host code
   // Adds 0x1000 to the guest address in w0 when it is 0xE0000000 or above.
   // Few are, so the addition is a branch away: an access after a select would
   // wait for the comparison. Clobbers NZCV, and w17 in very large functions.

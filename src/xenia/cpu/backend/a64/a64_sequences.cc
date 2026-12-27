@@ -5357,7 +5357,6 @@ struct RECIP_F64 : Sequence<RECIP_F64, I<OPCODE_RECIP, F64Op, F64Op>> {
           e.ldr(e.x9, e.BackendCtxPtr(offsetof(A64BackendContext,
                                                guest_to_host_thunk_address)));
           e.blr(e.x9);
-          e.ReloadPhysicalRemapBound();
           e.fmov(dest, e.x0);
           if (held_mode != FPCRMode::Unknown && held_mode != FPCRMode::Fpu) {
             e.ReloadFpcrMode(held_mode);

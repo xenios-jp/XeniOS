@@ -15,14 +15,14 @@
 //   right after the call's blr fails that check for every return, so dynamic
 //   code that returns through ResolveFunction (XeFu) falls back to
 //   ResolveLongjmp on every return and stalls. Halo 2 under XeFu hung at boot
-//   this way when the w7 reload was emitted between the blr and the return
+//   this way when an instruction was emitted between the blr and the return
 //   site.
-// - Where the host maps coarser than 4 KB, w7 holds the physical remap bound
-//   for the whole function, and a call can reach host code that clobbers it,
-//   so the return site has to reload it before any guest instruction runs.
+// - Guest code keeps the physical remap bound in w7 and the stackpoint depth in
+//   w13, and a call can reach host code that clobbers both, so they have to be
+//   back before the return site runs.
 //
-// Both are checked on the machine code: the instruction before the mapped
-// return site is the blr, and the mapped return site starts with the reload.
+// The first is checked on the machine code, the second by running a call that
+// reaches such host code.
 
 #include "xenia/base/platform.h"
 
@@ -61,8 +61,16 @@ bool IsBlr(uint32_t instruction) {
   return (instruction & 0xFFFFFC1Fu) == 0xD63F0000u;
 }
 
-// MOVZ W7, #0xE000, LSL #16, which is ReloadPhysicalRemapBound().
-constexpr uint32_t kReloadPhysicalRemapBound = 0x52BC0007u;
+uint32_t depth_in_host = 0;
+
+// Leaves values in w7 and w13 that guest code can't run with.
+void ClobberGuestState(ppc::PPCContext* ctx, void* arg0, void* arg1) {
+  auto* backend =
+      static_cast<backend::a64::A64Backend*>(ctx->processor->backend());
+  depth_in_host =
+      backend->BackendContextForGuestContext(ctx)->current_stackpoint_depth;
+  asm volatile("mov w7, #0\n mov w13, #1000" ::: "x7", "x13");
+}
 
 enum class CallKind { kDirect, kIndirect };
 
@@ -78,6 +86,8 @@ void CheckReturnSite(CallKind kind) {
   auto processor = std::make_unique<Processor>(memory.get(), nullptr);
   processor->Setup(std::move(backend));
 
+  auto* clobber_fn = processor->DefineBuiltin(
+      "ClobberGuestState", ClobberGuestState, nullptr, nullptr);
   int gen_invocation = 0;
   Function* callee_fn = nullptr;
   auto module_owner = std::make_unique<TestModule>(
@@ -87,6 +97,7 @@ void CheckReturnSite(CallKind kind) {
       },
       [&](HIRBuilder& b) {
         if (gen_invocation++ == 0) {
+          b.CallExtern(clobber_fn);
           StoreGPR(b, 3, b.LoadConstantUint64(kSentinel));
           b.Return();
           return true;
@@ -103,6 +114,8 @@ void CheckReturnSite(CallKind kind) {
         }
         b.SourceOffset(kReturnSiteAddr);
         StoreGPR(b, 20, live);
+        // Wrong with a bound that the address isn't below.
+        StoreGPR(b, 21, b.Load(LoadGPR(b, 5), INT64_TYPE));
         b.Return();
         return true;
       },
@@ -131,14 +144,6 @@ void CheckReturnSite(CallKind kind) {
        << std::hex << InstructionAt(return_site - 4));
   REQUIRE(IsBlr(InstructionAt(return_site - 4)));
 
-  // The return site, which is also where a longjmp into the frame lands,
-  // restores w7 before any guest code.
-  if (xe::memory::allocation_granularity() > 0x1000) {
-    INFO("first instruction of the return site: 0x"
-         << std::hex << InstructionAt(return_site));
-    REQUIRE(InstructionAt(return_site) == kReloadPhysicalRemapBound);
-  }
-
   uint32_t stack_size = 64 * 1024;
   uint32_t stack_address = memory->SystemHeapAlloc(stack_size);
   {
@@ -148,8 +153,19 @@ void CheckReturnSite(CallKind kind) {
     ctx->lr = 0xBCBCBCBC;
     ctx->r[3] = 0;
     ctx->r[4] = kCanary;
+    ctx->r[5] = stack_address;
     ctx->r[9] = kCalleeAddr;
-    caller_fn->Call(thread_state.get(), uint32_t(ctx->lr));
+    std::memcpy(memory->TranslateVirtual(stack_address), &kCanary,
+                sizeof(kCanary));
+    // Twice, as the first return leaves the depth the second starts from.
+    const uint32_t frames =
+        cvars::a64_enable_host_guest_stack_synchronization ? 2 : 0;
+    for (int i = 0; i < 2; ++i) {
+      ctx->r[21] = 0;
+      caller_fn->Call(thread_state.get(), uint32_t(ctx->lr));
+      REQUIRE(depth_in_host == frames);
+      REQUIRE(ctx->r[21] == kCanary);
+    }
     REQUIRE(ctx->r[3] == kSentinel);
     REQUIRE(ctx->r[20] == kCanary);
   }

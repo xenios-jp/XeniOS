@@ -67,7 +67,7 @@ static constexpr size_t kMaxCodeSize = 1_MiB;
 // only loop promotion uses
 // (x19=backend context, x20=context, x21=membase are reserved)
 const uint32_t A64Emitter::gpr_reg_map_[PROMOTION_GPR_COUNT] = {
-    22, 23, 24, 25, 26, 27, 28, 4, 5, 6, 10, 11, 12, 13, 14, 15,
+    22, 23, 24, 25, 26, 27, 28, 4, 5, 6, 10, 11, 12, 14, 15,
 };
 
 // VEC allocatable registers: v4-v15, v16-v31
@@ -306,7 +306,6 @@ bool A64Emitter::Emit(hir::HIRBuilder* builder, EmitFunctionInfo& func_info) {
 
   // Record stackpoint for longjmp recovery.
   PushStackpoint();
-  ReloadPhysicalRemapBound();
 
   // ========================================================================
   // BODY
@@ -375,10 +374,9 @@ bool A64Emitter::Emit(hir::HIRBuilder* builder, EmitFunctionInfo& func_info) {
         if (opcode_num != hir::OPCODE_SOURCE_OFFSET &&
             opcode_num != hir::OPCODE_COMMENT) {
           synchronize_stack_on_next_instruction_ = false;
-          // The call's return address is here, so the reload starts the
+          // The call's return address is here, so the check starts the
           // return site: FindLiveReturn matches the host return address
           // against the machine code of the return site's guest address.
-          ReloadPhysicalRemapBound();
           EnsureSynchronizedGuestAndHostStack();
         }
       }
@@ -473,7 +471,6 @@ bool A64Emitter::Emit(hir::HIRBuilder* builder, EmitFunctionInfo& func_info) {
   // A call as the last instruction leaves the check unconsumed.
   if (synchronize_stack_on_next_instruction_) {
     synchronize_stack_on_next_instruction_ = false;
-    ReloadPhysicalRemapBound();
     EnsureSynchronizedGuestAndHostStack();
   }
   // FTrace: log the guest return value (r3) on normal return.
@@ -883,8 +880,6 @@ void A64Emitter::Call(const hir::Instr* instr, GuestFunction* function) {
         mov(x0, call_return_address_);
       }
       blr(x9);
-      // The reload is emitted with the stack check after the call's return
-      // site, so the return address is the return site's machine code.
       synchronize_stack_on_next_instruction_ = true;
     } else {
       // Tail call: pass our return address to the callee.
@@ -920,10 +915,8 @@ void A64Emitter::Call(const hir::Instr* instr, GuestFunction* function) {
   } else {
     // No indirection table: resolve at runtime.
     x0_holds_return = false;
-    mov(x0, x20);  // context
     mov(x1, static_cast<uint64_t>(function->address()));
-    mov(x9, reinterpret_cast<uint64_t>(&ResolveFunction));
-    blr(x9);
+    CallNativeSafe(reinterpret_cast<void*>(&ResolveFunction));
     mov(x9, x0);  // resolved address in x9
   }
 
@@ -1164,11 +1157,8 @@ void A64Emitter::CallIndirect(const hir::Instr* instr, int reg_index) {
     }
   } else {
     // No indirection table: resolve at runtime.
-    mov(w16, target_w);
-    mov(x0, x20);  // context
-    mov(x1, x16);  // guest address
-    mov(x9, reinterpret_cast<uint64_t>(&ResolveFunction));
-    blr(x9);
+    mov(w1, target_w);
+    CallNativeSafe(reinterpret_cast<void*>(&ResolveFunction));
     mov(x9, x0);  // resolved address
   }
 
@@ -1236,7 +1226,6 @@ void A64Emitter::CallExtern(const hir::Instr* instr, const Function* function) {
       mov(x2, reinterpret_cast<uint64_t>(builtin_function->arg1()));
       ldr(x9, BackendCtxPtr(thunk_offset));
       blr(x9);
-      ReloadPhysicalRemapBound();
     }
   } else if (function->behavior() == Function::Behavior::kExtern) {
     auto extern_function = static_cast<const GuestFunction*>(function);
@@ -1248,7 +1237,6 @@ void A64Emitter::CallExtern(const hir::Instr* instr, const Function* function) {
                                        ppc::PPCContext, kernel_state))));
       ldr(x9, BackendCtxPtr(thunk_offset));
       blr(x9);
-      ReloadPhysicalRemapBound();
     }
   }
   if (undefined) {
@@ -1330,31 +1318,29 @@ void A64Emitter::EmitDropCallingFrame() {
   // Only a function's entry can take a frame.
   ldr(w10, BackendCtxPtr(offsetof(A64BackendContext, dynamic_target_in_body)));
   cbnz(w10, keep_frame);
-  ldr(w10,
-      BackendCtxPtr(offsetof(A64BackendContext, current_stackpoint_depth)));
   // This frame, its caller, and the frame the caller returns into.
-  cmp(w10, 3);
+  cmp(w13, 3);
   b(LO, keep_frame);
   static_assert(sizeof(A64BackendStackpoint) == 16);
   static_assert(offsetof(A64BackendStackpoint, host_stack_) == 0);
   // x11 = &stackpoints[depth - 3], the frame the caller returns into. The
   // caller's record follows it.
   ldr(x11, BackendCtxPtr(offsetof(A64BackendContext, stackpoints)));
-  sub(w12, w10, 3);
+  sub(w12, w13, 3);
   add(x11, x11, w12, UXTW, 4);
   ldr(x12, ptr(x11, static_cast<uint32_t>(sizeof(A64BackendStackpoint))));
   // The caller called this frame directly, so its stack pointer is just above
   // this frame.
   if (stack_size() <= 4095) {
-    add(x13, sp, static_cast<uint32_t>(stack_size()));
+    add(x10, sp, static_cast<uint32_t>(stack_size()));
   } else {
-    mov(x13, static_cast<uint64_t>(stack_size()));
-    add(x13, sp, x13, UXTX);
+    mov(x10, static_cast<uint64_t>(stack_size()));
+    add(x10, sp, x10, UXTX);
   }
-  cmp(x12, x13);
+  cmp(x12, x10);
   b(NE, keep_frame);
-  ldr(x13, ptr(x11, static_cast<uint32_t>(0)));
-  cmp(x13, x12);
+  ldr(x10, ptr(x11, static_cast<uint32_t>(0)));
+  cmp(x10, x12);
   b(LS, keep_frame);
   // A caller entered from host code returns into host code.
   ldr(w14, ptr(x12, static_cast<uint32_t>(StackLayout::GUEST_RET_ADDR)));
@@ -1364,21 +1350,13 @@ void A64Emitter::EmitDropCallingFrame() {
   // Pass the caller's return addresses over and return where it would.
   ldr(x0, ptr(x12, static_cast<uint32_t>(StackLayout::GUEST_RET_ADDR)));
   ldr(x30, ptr(x12, static_cast<uint32_t>(StackLayout::HOST_RET_ADDR)));
-  mov(sp, x13);
-  sub(w10, w10, 2);
-  str(w10,
-      BackendCtxPtr(offsetof(A64BackendContext, current_stackpoint_depth)));
+  mov(sp, x10);
+  sub(w13, w13, 2);
   br(x9);
   L(keep_frame);
 }
 
 void A64Emitter::CallNative(void* fn) { CallNativeSafe(fn); }
-
-void A64Emitter::ReloadPhysicalRemapBound() {
-  if (xe::memory::allocation_granularity() > 0x1000) {
-    mov(w7, uint64_t(0xE0000000u));
-  }
-}
 
 void A64Emitter::EmitPhysicalRemapW0() {
   cmp(w0, w7);
@@ -1420,7 +1398,6 @@ void A64Emitter::CallNativeSafe(void* fn) {
     MoveCallerSavedSlots(*loop, true);
   }
   blr(x9);
-  ReloadPhysicalRemapBound();
   if (loop) {
     MoveCallerSavedSlots(*loop, false);
   }
@@ -1698,7 +1675,6 @@ void A64Emitter::EmitPreemptCheck(uint32_t guest_address) {
           e.EmitPromotedStores(*loop);
         }
         e.blr(e.x9);
-        e.ReloadPhysicalRemapBound();
         if (loop) {
           e.EmitPromotedLoads(*loop);
         }
@@ -1822,16 +1798,14 @@ void A64Emitter::PushStackpoint() {
       !function_has_stackpoint_) {
     return;
   }
-  // x8 = stackpoints array, w9 = current depth
+  // x8 = stackpoints array, w13 = current depth
   ldr(x8, ptr(x19,
               static_cast<uint32_t>(offsetof(A64BackendContext, stackpoints))));
-  ldr(w9, ptr(x19, static_cast<uint32_t>(
-                       offsetof(A64BackendContext, current_stackpoint_depth))));
 
-  // x8 += w9 * sizeof(A64BackendStackpoint) via scaled extended-register add.
+  // x8 += w13 * sizeof(A64BackendStackpoint) via scaled extended-register add.
   static_assert(sizeof(A64BackendStackpoint) == 16,
                 "stackpoint indexing relies on a 16-byte element size");
-  add(x8, x8, w9, UXTW, 4);
+  add(x8, x8, w13, UXTW, 4);
 
   // Store host SP, guest r1 and guest LR (both 32-bit) with one instruction.
   static_assert(offsetof(A64BackendStackpoint, guest_return_address_) ==
@@ -1846,20 +1820,18 @@ void A64Emitter::PushStackpoint() {
           static_cast<int32_t>(offsetof(A64BackendStackpoint, host_stack_))));
 
   // Increment depth.
-  add(w9, w9, 1);
-  str(w9, ptr(x19, static_cast<uint32_t>(
-                       offsetof(A64BackendContext, current_stackpoint_depth))));
+  add(w13, w13, 1);
 
   // Check for overflow.
   const uint32_t max_stackpoints =
       static_cast<uint32_t>(cvars::a64_max_stackpoints);
   if (max_stackpoints < 0x1000) {
-    cmp(w9, max_stackpoints);
+    cmp(w13, max_stackpoints);
   } else if (!(max_stackpoints & 0xFFF) && max_stackpoints < (1u << 24)) {
-    cmp(w9, max_stackpoints >> 12, 12);
+    cmp(w13, max_stackpoints >> 12, 12);
   } else {
     mov(w10, max_stackpoints);
-    cmp(w9, w10);
+    cmp(w13, w10);
   }
   auto& overflow_label = AddToTail([](A64Emitter& e, Label& lbl) {
     e.CallNativeSafe(
@@ -1873,12 +1845,7 @@ void A64Emitter::PopStackpoint() {
       !function_has_stackpoint_) {
     return;
   }
-  // Decrement current_stackpoint_depth.
-  ldr(w8, ptr(x19, static_cast<uint32_t>(
-                       offsetof(A64BackendContext, current_stackpoint_depth))));
-  sub(w8, w8, 1);
-  str(w8, ptr(x19, static_cast<uint32_t>(
-                       offsetof(A64BackendContext, current_stackpoint_depth))));
+  sub(w13, w13, 1);
 }
 
 void A64Emitter::EnsureSynchronizedGuestAndHostStack() {
@@ -1903,8 +1870,6 @@ void A64Emitter::EnsureSynchronizedGuestAndHostStack() {
     e.ldr(e.x10, e.BackendCtxPtr(offsetof(
                      A64BackendContext,
                      synchronize_guest_and_host_stack_helper_address)));
-    // A longjmp lands here from host code, which clobbered w7.
-    e.ReloadPhysicalRemapBound();
     e.br(e.x10);
   });
   adr(x8, return_from_sync);
