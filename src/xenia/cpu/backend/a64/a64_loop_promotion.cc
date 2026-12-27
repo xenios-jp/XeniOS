@@ -251,9 +251,14 @@ bool IsSlotStore(const Instr* instr, uint32_t offset) {
 // Whether the slot's register stays exact through the block when the values in
 // `colored` live in it. The register must hold the guest value at the block's
 // edges and at every branch, a slot load reads it there, and no colored value
-// may be overwritten while it is still to be read.
-bool ColoringHolds(const Block* block, const BlockOrder& order, uint32_t offset,
+// may be overwritten while it is still to be read. A guest access may fault,
+// and the guest's handlers see all but the vector registers as they were before
+// it.
+bool ColoringHolds(const Block* block, const BlockOrder& order,
+                   const PromotedSlot& slot,
                    const std::unordered_set<const Value*>& colored) {
+  const uint32_t offset = slot.offset;
+  const bool exact_at_faults = slot.type != VEC128_TYPE;
   bool guest_value_in_reg = true;
   const Value* holder = nullptr;  // Colored value the register holds, if any.
   std::vector<const Value*> defined;
@@ -295,6 +300,10 @@ bool ColoringHolds(const Block* block, const BlockOrder& order, uint32_t offset,
       guest_value_in_reg = true;
       continue;
     }
+    if (exact_at_faults && !guest_value_in_reg &&
+        (i->opcode->flags & OPCODE_FLAG_MEMORY)) {
+      return false;
+    }
     if (i->dest && colored.count(i->dest)) {
       if (clobbers_live(ord)) {
         return false;
@@ -322,7 +331,7 @@ void ColorSlotInBlock(const Block* block, const PromotedSlot& slot,
       return;
     }
     colored.insert(v);
-    if (!ColoringHolds(block, order, slot.offset, colored)) {
+    if (!ColoringHolds(block, order, slot, colored)) {
       colored.erase(v);
     }
   };
@@ -417,6 +426,7 @@ void PlanLoop(const std::vector<Block*>& blocks, size_t head, size_t tail,
   PromotedLoop loop;
   loop.head = blocks[head];
   loop.tail = blocks[tail];
+  bool accesses_memory = false;
   for (size_t b = head; b <= tail; ++b) {
     const Block* block = blocks[b];
     const Instr* first_real = block->instr_head;
@@ -434,6 +444,7 @@ void PlanLoop(const std::vector<Block*>& blocks, size_t head, size_t tail,
       if (!IsPromotableOpcode(num)) {
         return;
       }
+      accesses_memory |= (i->opcode->flags & OPCODE_FLAG_MEMORY) != 0;
       const uint32_t signature = i->opcode->signature;
       if (GET_OPCODE_SIG_TYPE_DEST(signature) == OPCODE_SIG_TYPE_V) {
         const Value* dest = i->dest;
@@ -561,6 +572,7 @@ void PlanLoop(const std::vector<Block*>& blocks, size_t head, size_t tail,
   for (size_t s = 0; s < loop.slots.size(); ++s) {
     const SlotInfo& info = slots.at(loop.slots[s].offset);
     may_defer[s] = tail_only_back_edge &&
+                   (info.type == VEC128_TYPE || !accesses_memory) &&
                    std::all_of(info.accesses.begin(), info.accesses.end(),
                                [&](const Access& access) {
                                  return access.store &&

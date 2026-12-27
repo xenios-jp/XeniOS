@@ -23,9 +23,9 @@ namespace backend {
 namespace a64 {
 
 // A guest register that a loop keeps in a host register the allocator left
-// unused in the whole loop. Loaded on entry, written back on every exit and
-// around the preempt safepoint's yield, so memory holds it wherever anything
-// but the loop's own code can look.
+// unused in the whole loop. Loaded on entry, written back on every exit, around
+// the preempt safepoint's yield and by the fault handler, so memory holds it
+// wherever anything but the loop's own code can look.
 struct PromotedSlot {
   uint32_t offset;
   hir::TypeName type;  // INT8_TYPE, INT64_TYPE or VEC128_TYPE.

@@ -124,6 +124,8 @@ bool A64Emitter::Emit(GuestFunction* function, hir::HIRBuilder* builder,
     stack_size_ = StackLayout::GUEST_STACK_SIZE;
     source_map_arena_.Reset();
     tail_code_.clear();
+    held_registers_.clear();
+    active_loop_ = nullptr;
     physical_remap_branches_.clear();
     label_bind_offsets_.clear();
     fpcr_mode_ = FPCRMode::Fpu;
@@ -326,6 +328,7 @@ bool A64Emitter::Emit(hir::HIRBuilder* builder, EmitFunctionInfo& func_info) {
 
   // Walk HIR blocks and emit ARM64 instructions.
   auto block = builder->first_block();
+  size_t loop_begin = 0;
   synchronize_stack_on_next_instruction_ = false;
   while (block) {
     single_range_block_ = std::make_shared<SingleRangeBlock>();
@@ -349,6 +352,7 @@ bool A64Emitter::Emit(hir::HIRBuilder* builder, EmitFunctionInfo& func_info) {
     if (const PromotedLoop* loop = loop_plan_.LoopAt(block)) {
       EmitPromotedLoads(*loop);
       active_loop_ = loop;
+      loop_begin = getSize();
       if (loop->entry_skips) {
         loop_entry_ = &NewCachedLabel();
         b(*loop_entry_);
@@ -443,6 +447,7 @@ bool A64Emitter::Emit(hir::HIRBuilder* builder, EmitFunctionInfo& func_info) {
     }
 
     if (active_loop_ && block == active_loop_->tail) {
+      NoteHeldRegisters(*active_loop_, loop_begin);
       if (BlockFallsThrough(block)) {
         EmitPromotedStores(*active_loop_);
       }
@@ -503,6 +508,8 @@ bool A64Emitter::Emit(hir::HIRBuilder* builder, EmitFunctionInfo& func_info) {
     // ARM64 instructions are always 4-byte aligned, so alignment is mostly
     // a no-op unless we want cache-line alignment for hot paths.
     L(tail_item.label);
+    const size_t tail_begin = getSize();
+    active_loop_ = tail_item.loop;
     // Tail code runs in whatever mode its branch site held, not the mode the
     // last block ended in.
     fpcr_mode_ = UntrackedFpcrMode();
@@ -516,10 +523,14 @@ bool A64Emitter::Emit(hir::HIRBuilder* builder, EmitFunctionInfo& func_info) {
              current_guest_function_, e.what());
       return false;
     }
+    if (active_loop_) {
+      NoteHeldRegisters(*active_loop_, tail_begin);
+    }
     if (!MaybeFlushV128ConstPool()) {
       return false;
     }
   }
+  active_loop_ = nullptr;
   emitting_tail_ = false;
   EmitPhysicalRemapTails();
   code_offsets.tail = getSize();
@@ -1531,6 +1542,7 @@ Label& A64Emitter::AddToTail(TailEmitCallback callback, uint32_t alignment) {
   TailEmitter tail;
   tail.alignment = alignment;
   tail.func = std::move(callback);
+  tail.loop = active_loop_;
   tail_code_.push_back(std::move(tail));
   return tail_code_.back().label;
 }
@@ -1570,6 +1582,22 @@ void A64Emitter::EmitPromotedStores(const PromotedLoop& loop) {
         str(QReg(vec_reg_map_[slot.reg_index]), ptr(x20, slot.offset));
         break;
     }
+  }
+}
+
+void A64Emitter::NoteHeldRegisters(const PromotedLoop& loop, size_t begin) {
+  HeldRegisters held = {uint32_t(begin), uint32_t(getSize())};
+  for (const PromotedSlot& slot : loop.slots) {
+    if (slot.dirty) {
+      const uint32_t* map =
+          slot.type == hir::VEC128_TYPE ? vec_reg_map_ : gpr_reg_map_;
+      held.registers.push_back({uint16_t(slot.offset),
+                                uint8_t(hir::GetTypeSize(slot.type)),
+                                uint8_t(map[slot.reg_index])});
+    }
+  }
+  if (!held.registers.empty()) {
+    held_registers_.push_back(std::move(held));
   }
 }
 

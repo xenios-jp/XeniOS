@@ -20,6 +20,7 @@
 
 #include "xenia/base/arena.h"
 #include "xenia/base/vec128.h"
+#include "xenia/cpu/backend/a64/a64_function.h"
 #include "xenia/cpu/backend/a64/a64_loop_promotion.h"
 #include "xenia/cpu/backend/backend.h"
 #include "xenia/cpu/backend/code_cache_base.h"
@@ -66,6 +67,7 @@ struct TailEmitter {
   Xbyak_aarch64::Label label;
   uint32_t alignment;
   TailEmitCallback func;
+  const PromotedLoop* loop;  // The one it is part of, if any.
 };
 
 class A64Emitter : public Xbyak_aarch64::CodeGenerator {
@@ -143,6 +145,9 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
 
   FunctionDebugInfo* debug_info() const { return debug_info_; }
   size_t stack_size() const { return stack_size_; }
+  std::vector<HeldRegisters> TakeHeldRegisters() {
+    return std::move(held_registers_);
+  }
 
   void MarkSourceOffset(const hir::Instr* i);
 
@@ -571,11 +576,14 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
   // emitted.
   LoopPromotionPlan loop_plan_;
   const PromotedLoop* active_loop_ = nullptr;
+  std::vector<HeldRegisters> held_registers_;
   // Where the active loop's entry lands, past the head's preempt check.
   Xbyak_aarch64::Label* loop_entry_ = nullptr;
   // The register moves a promoted slot's load or store becomes; false for any
   // other instruction.
   bool EmitPromotedAccess(const hir::Instr* instr);
+  // Notes that the code from begin to here holds the loop's registers.
+  void NoteHeldRegisters(const PromotedLoop& loop, size_t begin);
 
   // Byte offsets at which labels were bound (keyed by xbyak label id).
   // Used to emit short-form backward branches when the distance is known

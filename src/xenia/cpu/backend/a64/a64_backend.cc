@@ -2864,6 +2864,12 @@ bool A64Backend::ExceptionCallback(Exception* ex) {
         return true;
       }
     }
+    // For the handlers after this one, the guest's among them.
+    if (auto* function = code_cache_->LookupFunction(ex->pc())) {
+      const HostThreadContext& context = *ex->thread_context();
+      static_cast<A64Function*>(function)->StoreHeldRegisters(
+          context, reinterpret_cast<ppc::PPCContext*>(context.x[20]));
+    }
   }
   if (ex->code() != Exception::Code::kIllegalInstruction) {
     return false;

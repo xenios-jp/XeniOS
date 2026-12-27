@@ -11,7 +11,9 @@
 #define XENIA_CPU_BACKEND_A64_A64_FUNCTION_H_
 
 #include <atomic>
+#include <vector>
 
+#include "xenia/base/host_thread_context.h"
 #include "xenia/cpu/function.h"
 #include "xenia/cpu/thread_state.h"
 
@@ -19,6 +21,18 @@ namespace xe {
 namespace cpu {
 namespace backend {
 namespace a64 {
+
+// Guest registers that a stretch of the code keeps in host registers.
+struct HeldRegisters {
+  struct Register {
+    uint16_t context_offset;
+    uint8_t size;
+    uint8_t host_index;  // x or, with 16 bytes, v.
+  };
+  uint32_t code_begin;
+  uint32_t code_end;
+  std::vector<Register> registers;
+};
 
 class A64Function : public GuestFunction {
  public:
@@ -35,8 +49,13 @@ class A64Function : public GuestFunction {
   // The bytes its frame takes, which the prolog subtracts from sp.
   size_t stack_size() const { return stack_size_; }
 
+  // Brings the guest registers that the code at the host pc holds in host
+  // registers to the context.
+  void StoreHeldRegisters(const HostThreadContext& host_context,
+                          ppc::PPCContext* context) const;
+
   void Setup(uint8_t* machine_code, size_t machine_code_length,
-             size_t stack_size);
+             size_t stack_size, std::vector<HeldRegisters> held_registers);
 
  protected:
   bool CallImpl(ThreadState* thread_state, uint32_t return_address) override;
@@ -45,6 +64,7 @@ class A64Function : public GuestFunction {
   std::atomic<uint8_t*> machine_code_{nullptr};
   std::atomic<size_t> machine_code_length_{0};
   size_t stack_size_ = 0;
+  std::vector<HeldRegisters> held_registers_;  // By code_begin.
 };
 
 }  // namespace a64

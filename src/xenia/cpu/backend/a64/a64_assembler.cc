@@ -90,7 +90,7 @@ bool A64Assembler::Assemble(GuestFunction* function, HIRBuilder* builder,
   function->set_debug_info(std::move(debug_info));
   static_cast<A64Function*>(function)->Setup(
       reinterpret_cast<uint8_t*>(machine_code), code_size,
-      emitter_->stack_size());
+      emitter_->stack_size(), emitter_->TakeHeldRegisters());
 
   // Install into indirection table (supports code cache at any 64-bit VA).
   reinterpret_cast<A64CodeCache*>(backend_->code_cache())

@@ -9,6 +9,8 @@
 
 #include "xenia/cpu/backend/a64/a64_function.h"
 
+#include <cstring>
+
 #include "xenia/cpu/backend/a64/a64_backend.h"
 #include "xenia/cpu/processor.h"
 #include "xenia/cpu/thread_state.h"
@@ -26,10 +28,31 @@ A64Function::~A64Function() {
 }
 
 void A64Function::Setup(uint8_t* machine_code, size_t machine_code_length,
-                        size_t stack_size) {
+                        size_t stack_size,
+                        std::vector<HeldRegisters> held_registers) {
   stack_size_ = stack_size;
+  held_registers_ = std::move(held_registers);
   machine_code_length_.store(machine_code_length, std::memory_order_relaxed);
   machine_code_.store(machine_code, std::memory_order_release);
+}
+
+void A64Function::StoreHeldRegisters(const HostThreadContext& host_context,
+                                     ppc::PPCContext* context) const {
+  const uint64_t offset =
+      host_context.pc - reinterpret_cast<uint64_t>(machine_code());
+  for (const HeldRegisters& held : held_registers_) {
+    if (offset < held.code_begin || offset >= held.code_end) {
+      continue;
+    }
+    for (const HeldRegisters::Register& reg : held.registers) {
+      const void* from =
+          reg.size == sizeof(vec128_t)
+              ? static_cast<const void*>(&host_context.v[reg.host_index])
+              : &host_context.x[reg.host_index];
+      std::memcpy(reinterpret_cast<uint8_t*>(context) + reg.context_offset,
+                  from, reg.size);
+    }
+  }
 }
 
 bool A64Function::CallImpl(ThreadState* thread_state, uint32_t return_address) {
