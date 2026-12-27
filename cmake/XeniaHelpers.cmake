@@ -356,9 +356,35 @@ function(xe_shader_rules_metal target shader_dir)
   target_sources(${target} PRIVATE ${_sources})
 endfunction()
 
+# xe_shader_variant(<name>.<stage> [MSL_ONLY | NO_MSL]
+#                   [DEFINE "<name> <value>"...] SOURCE <file>...)
+#
+# For variants.cmake in a shader directory: a shader that consists only of
+# defines in front of shared sources. Writes it into the build tree as
+# <name>.<stage>.slang for xe_shader_rules_slang, which includes that file.
+function(xe_shader_variant name)
+  cmake_parse_arguments(ARG "MSL_ONLY;NO_MSL" "" "DEFINE;SOURCE" ${ARGN})
+  set(_text "")
+  foreach(_marker MSL_ONLY NO_MSL)
+    if(ARG_${_marker})
+      string(APPEND _text "// XE_${_marker}\n")
+    endif()
+  endforeach()
+  foreach(_define ${ARG_DEFINE})
+    string(APPEND _text "#define ${_define}\n")
+  endforeach()
+  foreach(_source ${ARG_SOURCE})
+    string(APPEND _text "#include \"${shader_dir}/${_source}\"\n")
+  endforeach()
+  set(_file "${_variant_dir}/${name}.slang")
+  file(CONFIGURE OUTPUT "${_file}" CONTENT "${_text}" @ONLY)
+  set(_sources ${_sources} "${_file}" PARENT_SCOPE)
+endfunction()
+
 # xe_shader_rules_slang(target shader_dir TARGET dxil|spirv|msl)
 #
-# Compiles *.slang files via xenia-shader-cc, which drives slangc. slangc is
+# Compiles *.slang files, and those variants.cmake in shader_dir adds, via
+# xenia-shader-cc, which drives slangc. slangc is
 # taken from SLANGC_PATH, or the .slang/ tree populated by
 # `./xenia-build.py slang`. One call per backend; per-backend CMakeLists invokes it with
 # the appropriate TARGET option to populate its bytecode tree:
@@ -398,6 +424,10 @@ function(xe_shader_rules_slang target shader_dir)
   file(RELATIVE_PATH _rel_dir "${PROJECT_SOURCE_DIR}/src" "${shader_dir}")
   set(_generated_root "${PROJECT_BINARY_DIR}/generated")
   set(_bytecode_dir "${_generated_root}/${_rel_dir}/bytecode/${_subdir}")
+  if(EXISTS "${shader_dir}/variants.cmake")
+    set(_variant_dir "${_generated_root}/${_rel_dir}/variants")
+    include("${shader_dir}/variants.cmake")
+  endif()
   set(_valid_stages vs hs ds gs ps cs)
   set(_outputs)
   file(MAKE_DIRECTORY "${_bytecode_dir}")

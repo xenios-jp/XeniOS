@@ -10,12 +10,8 @@
 #ifndef XENIA_UI_SHADERS_XESL_XESLI_
 #define XENIA_UI_SHADERS_XESL_XESLI_
 
-// SHADING_LANGUAGE_GLSL/HLSL/MSL_XE 1 is expected to be defined via compiler
-// arguments.
-
-// Required GLSL extensions:
-// - GL_EXT_control_flow_attributes
-// - GL_EXT_samplerless_texture_functions
+// Slang compiles this to DXIL, SPIR-V and Metal. xenia-shader-cc defines
+// XE_SLANG_SPIRV or XE_SLANG_MSL where a target needs something of its own.
 
 // For functions, it's preferable to take the identifiers here from an existing
 // target language, such as GLSL or HLSL, add the `_xe` suffix, rename them from
@@ -32,18 +28,7 @@
 // will be performed), and / or that is the most visually consistent
 // (`float4_xe` over `vec4_xe` because it's a vector of `float`s).
 
-#if SHADING_LANGUAGE_MSL_XE
-  #include <metal_stdlib>
-  using namespace metal;
-#endif
-
 // Default optional feature flags to 0 so #if never sees an undefined name.
-#ifndef XE_SLANG
-  #define XE_SLANG 0
-#endif
-#ifndef XE_DXIL
-  #define XE_DXIL 0
-#endif
 #ifndef XE_SLANG_SPIRV
   #define XE_SLANG_SPIRV 0
 #endif
@@ -58,22 +43,13 @@
 #define xe_reg_index_xe_(class_letter, index) class_letter##index
 #define xe_reg_index_xe(class_letter, index) xe_reg_index_xe_(class_letter, index)
 
-// When Slang is the compiler reading the HLSL branch, the GLSL set/binding
-// information from the macro args also needs to surface as Slang's vk::
-// attributes — fxc/dxc don't accept those, so we gate on XE_SLANG (passed
-// by xenia-shader-cc's slang modes).
-#if XE_SLANG
-  #define XE_VK_BINDING(glsl_set, glsl_binding) \
-      [[vk::binding(glsl_binding, glsl_set)]]
-  #define XE_VK_PUSH_CONST [[vk::push_constant]]
-#else
-  #define XE_VK_BINDING(glsl_set, glsl_binding)
-  #define XE_VK_PUSH_CONST
-#endif
+// The Vulkan set and binding from the macro arguments, as Slang's attributes.
+#define XE_VK_BINDING(glsl_set, glsl_binding) \
+    [[vk::binding(glsl_binding, glsl_set)]]
+#define XE_VK_PUSH_CONST [[vk::push_constant]]
 
 // Slang defaults writable images to the rgba8 SPIR-V format without this,
-// failing validation against views of other formats. SPIR-V targets only. The
-// fxc, dxc, GLSL and MSL paths ignore it.
+// failing validation against views of other formats. SPIR-V targets only.
 #if XE_SLANG_SPIRV
   #define XE_VK_IMAGE_FORMAT(spirv_format) [[vk::image_format(spirv_format)]]
 #else
@@ -82,20 +58,6 @@
 
 // Vectors.
 
-#if SHADING_LANGUAGE_GLSL_XE
-  #define bool2_xe bvec2
-  #define bool3_xe bvec3
-  #define bool4_xe bvec4
-  #define int2_xe ivec2
-  #define int3_xe ivec3
-  #define int4_xe ivec4
-  #define uint2_xe uvec2
-  #define uint3_xe uvec3
-  #define uint4_xe uvec4
-  #define float2_xe vec2
-  #define float3_xe vec3
-  #define float4_xe vec4
-#else
   #define bool2_xe bool2
   #define bool3_xe bool3
   #define bool4_xe bool4
@@ -108,7 +70,6 @@
   #define float2_xe float2
   #define float3_xe float3
   #define float4_xe float4
-#endif  // SHADING_LANGUAGE_GLSL_XE
 
 bool2_xe bool_x2_xe(bool x) { return bool2_xe(x, x); }
 bool3_xe bool_x3_xe(bool x) { return bool3_xe(x, x, x); }
@@ -214,30 +175,6 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
 //   - in uint3_xe in_local_thread_id_xe
 //   - in uint3_xe in_global_thread_id_xe
 //   - in uint in_local_thread_index_xe
-#if SHADING_LANGUAGE_GLSL_XE
-  #define entry_out_xe(type, name, index, semantic) \
-      layout(location=index) out type name;
-  #define entry_out_target_xe(type, name, index) \
-      layout(location=index) out type name;
-  #define out_xe(name) name
-  #define out_position_xe gl_Position
-  #define entry_in_stage_xe(type, name, index, semantic) \
-      layout(location=index) in type name;
-  #define entry_bindings_end_inputs_begin_compute_xe                         \
-      layout(local_size_x=(LOCAL_SIZE_X_XE), local_size_y=(LOCAL_SIZE_Y_XE), \
-             local_size_z=(LOCAL_SIZE_Z_XE)) in;
-  #define in_xe(name) name
-  #define in_vertex_id_xe (uint(gl_VertexIndex))
-  #define PIXEL_COORD_W_IS_INVERSE_XE 1
-  #define in_pixel_coord_xe gl_FragCoord
-  #define in_group_id_xe gl_WorkGroupID
-  #define in_local_thread_id_xe gl_LocalInvocationID
-  #define in_global_thread_id_xe gl_GlobalInvocationID
-  #define in_local_thread_index_xe gl_LocalInvocationIndex
-  #define entry_inputs_end_code_begin_xe void main() {
-  #define entry_inputs_end_code_begin_compute_xe void main() {
-  #define entry_return_xe return;
-#elif SHADING_LANGUAGE_HLSL_XE
   #define entry_outputs_begin_xe struct entry_outputs_struct_xe {
   #define entry_out_xe(type, name, index, semantic) type name : semantic;
   #define entry_out_target_xe(type, name, index) type name : SV_Target##index;
@@ -274,54 +211,6 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
           entry_outputs_struct_xe entry_outputs_xe;
   #define entry_inputs_end_code_begin_compute_xe ) {
   #define entry_return_xe return entry_outputs_xe;
-#elif SHADING_LANGUAGE_MSL_XE
-  #define entry_outputs_begin_xe struct entry_outputs_struct_xe {
-  #define entry_out_xe(type, name, index, semantic) \
-      type name [[user(semantic)]];
-  #define entry_out_target_xe(type, name, index) type name [[color(index)]];
-  #define out_xe(name) entry_outputs_xe.name
-  #define entry_out_position_xe float4_xe out_position_var_xe [[position]];
-  #define out_position_xe entry_outputs_xe.out_position_var_xe
-  #define entry_outputs_end_stage_inputs_begin_xe \
-      };                                          \
-      struct entry_stage_inputs_struct_xe {
-  #define entry_in_stage_xe(type, name, index, semantic) \
-      type name [[user(semantic)]];
-  #define entry_in_stage_vertex_xe(type, name, index, semantic) \
-      type name [[attribute(index)]];
-  #define entry_stage_inputs_end_bindings_begin_vertex_xe \
-      };                                                  \
-      vertex entry_outputs_struct_xe entry_xe(
-  #define entry_stage_inputs_end_bindings_begin_pixel_xe \
-      };                                                 \
-      fragment entry_outputs_struct_xe entry_xe(
-  #define entry_bindings_begin_compute_xe kernel void entry_xe(
-  #define entry_binding_next_xe ,
-  #define entry_bindings_end_inputs_begin_xe ,
-  #define entry_bindings_end_inputs_begin_compute_xe ,
-  #define entry_input_next_xe ,
-  #define entry_in_stage_inputs_xe \
-      entry_stage_inputs_struct_xe entry_stage_inputs_xe [[stage_in]]
-  #define in_xe(name) entry_stage_inputs_xe.name
-  #define entry_in_vertex_id_xe uint in_vertex_id_xe [[vertex_id]]
-  #define PIXEL_COORD_W_IS_INVERSE_XE 1
-  #define entry_in_pixel_coord_xe float4_xe in_pixel_coord_xe [[position]]
-  #define entry_in_group_id_xe \
-      uint3_xe in_group_id_xe [[threadgroup_position_in_grid]]
-  #define entry_in_local_thread_id_xe \
-      uint3_xe in_local_thread_id_xe [[thread_position_in_threadgroup]]
-  #define entry_in_global_thread_id_xe \
-      uint3_xe in_global_thread_id_xe [[thread_position_in_grid]]
-  #define entry_in_local_thread_index_xe \
-      uint in_local_thread_index_xe [[thread_index_in_threadgroup]]
-  #define entry_inputs_end_code_begin_xe \
-      ) {                                \
-          entry_outputs_struct_xe entry_outputs_xe;
-  #define entry_inputs_end_code_begin_compute_xe ) {
-  #define entry_return_xe return entry_outputs_xe;
-#else
-  #error entry_*_xe not defined for the target language.
-#endif  // SHADING_LANGUAGE_*_XE
 #ifndef entry_outputs_begin_xe
   #define entry_outputs_begin_xe
 #endif
@@ -392,30 +281,16 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
 // NDC_DIRECTION_Y_XE, assuming a positive viewport height, is:
 // *  1.0 if +out_position_xe.y is towards +in_pixel_coord_xe.y,
 // * -1.0 if +out_position_xe.y is towards -in_pixel_coord_xe.y.
-#if SHADING_LANGUAGE_GLSL_XE || XE_SLANG_SPIRV
+#if XE_SLANG_SPIRV
   #define NDC_DIRECTION_Y_XE 1.0f
 #else
   #define NDC_DIRECTION_Y_XE -1.0f
 #endif
 
-#if SHADING_LANGUAGE_GLSL_XE
-  // GLSL requires just const for declaring a constant in the global scope.
-  #define static_const_xe const
-#elif SHADING_LANGUAGE_HLSL_XE
   // HLSL requires static const for declaring a constant in the global scope so
   // it doesn't go to $Globals instead.
   #define static_const_xe static const
-#elif SHADING_LANGUAGE_MSL_XE
-  #define static_const_xe constexpr constant
-#else
-  #error static_const_xe not defined for the target language.
-#endif  // SHADING_LANGUAGE_*_XE
 
-#if SHADING_LANGUAGE_GLSL_XE
-  #define block_offset_member_xe(glsl_offset_bytes, hlsl_packoffset, type, \
-                                 name_element_count)                       \
-      layout(offset=glsl_offset_bytes) type name_element_count;
-#elif SHADING_LANGUAGE_HLSL_XE
   #if XE_SLANG_SPIRV
     // Vulkan shares one push constant block across stages, so honor the
     // explicit byte offset. The HLSL packoffset is for D3D per-stage constant
@@ -428,14 +303,6 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
                                    name_element_count)                       \
         type name_element_count : packoffset(hlsl_packoffset);
   #endif
-#elif SHADING_LANGUAGE_MSL_XE
-  // Explicit offset is not supported by MSL.
-  #define block_offset_member_xe(glsl_offset_bytes, hlsl_packoffset, type, \
-                                 name_element_count)                       \
-      type name_element_count;
-#else
-  #error block_offset_member_xe not defined for the target language.
-#endif  // SHADING_LANGUAGE_*_XE
 
 // Structures of constant and structured buffer bindings must be declared before
 // the entry point declaration.
@@ -465,21 +332,6 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
 // a name for the buffer binding.
 // In GLSL, the offsets in the push constants are global across shader stages.
 // In HLSL, they're local to the specific root constant buffer.
-#if SHADING_LANGUAGE_GLSL_XE
-  #define const_buffer_begin_xe(name, glsl_set, glsl_binding, hlsl_b, \
-                                hlsl_b_space)                         \
-      layout(std140, set = glsl_set, binding = glsl_binding)          \
-      uniform name##_xe_block {
-  #define const_buffer_end_xe(name) \
-      } name;
-  #define constant_xe(const_buffer_name, constant_name) \
-      const_buffer_name.constant_name
-  #define push_const_begin_xe(hlsl_b, hlsl_b_space) \
-      layout(push_constant) uniform push_const_block_xe {
-  #define push_const_end_xe \
-      } push_consts_xe;
-  #define push_const_xe(name) push_consts_xe.name
-#elif SHADING_LANGUAGE_HLSL_XE
   #define const_buffer_begin_xe(name, glsl_set, glsl_binding, hlsl_b, \
                                 hlsl_b_space)                         \
       XE_VK_BINDING(glsl_set, glsl_binding)                           \
@@ -493,26 +345,6 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
   #define push_const_end_xe \
       };
   #define push_const_xe(name) name
-#elif SHADING_LANGUAGE_MSL_XE
-  #define const_buffer_begin_xe(name, glsl_set, glsl_binding, hlsl_b, \
-                                hlsl_b_space)                         \
-      struct name##_xe_struct {
-  #define const_buffer_end_xe(name) \
-      };
-  #define const_buffer_binding_xe(name, msl_buffer) \
-      constant name##_xe_struct& name [[msl_buffer]]
-  #define constant_xe(const_buffer_name, constant_name) \
-      const_buffer_name.constant_name
-  #define push_const_begin_xe(hlsl_b, hlsl_b_space) \
-      struct push_const_struct_xe {
-  #define push_const_end_xe \
-      };
-  #define push_const_binding_xe(msl_buffer) \
-      constant push_const_struct_xe& push_consts_xe [[msl_buffer]]
-  #define push_const_xe(name) push_consts_xe.name
-#else
-  #error Constant buffers not defined for the target language.
-#endif  // SHADING_LANGUAGE_*_XE
 #ifndef const_buffer_binding_xe
   #define const_buffer_binding_xe(name, msl_buffer)
 #endif
@@ -561,47 +393,6 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
 //
 // The `_impl` definitions are for internal use in this file.
 
-#if SHADING_LANGUAGE_GLSL_XE
-  #define byte_buffer_declare_xe_impl(value_type, name, glsl_set,          \
-                                      glsl_binding, hlsl_t, hlsl_t_space,  \
-                                      msl_index)                          \
-      layout(std430, set = glsl_set, binding = glsl_binding)              \
-      readonly buffer name##_xe_block {                                   \
-        value_type data[];                                                \
-      } name;
-  #define byte_buffer_wo_declare_xe_impl(value_type, name, glsl_set,         \
-                                         glsl_binding, hlsl_t, hlsl_t_space, \
-                                         msl_index)                         \
-      layout(std430, set = glsl_set, binding = glsl_binding)                 \
-      writeonly buffer name##_xe_block {                                     \
-        value_type data[];                                                   \
-      } name;
-
-  #define byte_buffer_align4_load4_xe(name, byte_address) \
-      ((name).data[uint(byte_address) >> 2])
-  #define byte_buffer_align4_load8u_xe(name, byte_address) \
-      uint2_xe((name).data[uint(byte_address) >> 2],       \
-               (name).data[(uint(byte_address) >> 2) + 1u])
-  #define byte_buffer_align4_load16u_xe(name, byte_address) \
-      uint4_xe((name).data[uint(byte_address) >> 2],        \
-               (name).data[(uint(byte_address) >> 2) + 1u], \
-               (name).data[(uint(byte_address) >> 2) + 2u], \
-               (name).data[(uint(byte_address) >> 2) + 3u])
-
-  #define byte_buffer_align8_load8_xe(name, byte_address) \
-      ((name).data[uint(byte_address) >> 3])
-
-  #define byte_buffer_align16_load16_xe(name, byte_address) \
-      ((name).data[uint(byte_address) >> 4])
-
-  #define byte_buffer_align4_store4_xe(name, byte_address, value) \
-      ((name).data[uint(byte_address) >> 2] = (value))
-  #define byte_buffer_align8_store8_xe(name, byte_address, value) \
-      ((name).data[uint(byte_address) >> 3] = (value))
-  #define byte_buffer_align16_store16_xe(name, byte_address, value) \
-      ((name).data[uint(byte_address) >> 4] = (value))
-
-#elif SHADING_LANGUAGE_HLSL_XE
   #if XE_SLANG_MSL
     #define byte_buffer_declare_xe_impl(value_type, name, glsl_set,            \
                                         glsl_binding, hlsl_t, hlsl_t_space,    \
@@ -645,42 +436,6 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
       ((name).Store2(uint(byte_address), value))
   #define byte_buffer_align16_store16_xe(name, byte_address, value) \
       ((name).Store4(uint(byte_address), value))
-
-#elif SHADING_LANGUAGE_MSL_XE
-  #define byte_buffer_binding_xe(name, msl_buffer) \
-      const device char* name [[msl_buffer]]
-  #define byte_buffer_wo_binding_xe(name, msl_buffer) \
-      device char* name [[msl_buffer]]
-
-  #define byte_buffer_align4_load4_xe(name, byte_address) \
-      (*reinterpret_cast<const device uint*>(&(name)[(byte_address)]))
-  #define byte_buffer_align4_load8u_xe(name, byte_address)    \
-      uint2_xe(*reinterpret_cast<const device packed_uint2*>( \
-                    &(name)[(byte_address)]))
-  #define byte_buffer_align4_load8a_xe(name, byte_address) \
-      (*reinterpret_cast<const device uint2_xe*>(&(name)[(byte_address)]))
-  #define byte_buffer_align4_load16u_xe(name, byte_address)   \
-      uint4_xe(*reinterpret_cast<const device packed_uint4*>( \
-                    &(name)[(byte_address)]))
-  #define byte_buffer_align4_load16a_xe(name, byte_address) \
-      (*reinterpret_cast<const device uint4_xe*>(&(name)[(byte_address)]))
-
-  #define byte_buffer_align8_load8_xe(name, byte_address) \
-      (*reinterpret_cast<const device uint2_xe*>(&(name)[(byte_address)]))
-
-  #define byte_buffer_align16_load16_xe(name, byte_address) \
-      (*reinterpret_cast<const device uint4_xe*>(&(name)[(byte_address)]))
-
-  #define byte_buffer_align4_store4_xe(name, byte_address, value) \
-      (*reinterpret_cast<device uint*>(&(name)[(byte_address)]) = (value))
-  #define byte_buffer_align8_store8_xe(name, byte_address, value) \
-      (*reinterpret_cast<device uint2_xe*>(&(name)[(byte_address)]) = (value))
-  #define byte_buffer_align16_store16_xe(name, byte_address, value) \
-      (*reinterpret_cast<device uint4_xe*>(&(name)[(byte_address)]) = (value))
-
-#else
-  #error Byte buffers not defined for the target language.
-#endif  // SHADING_LANGUAGE_*_XE
 
 #ifndef byte_buffer_declare_xe_impl
   #define byte_buffer_declare_xe_impl(value_type, name, glsl_set, \
@@ -751,62 +506,6 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
 // - sampler_state_xe a separate sampler.
 // - sampler_xe is a combined texture / sampler where available, internally
 //   separate where not.
-#if SHADING_LANGUAGE_GLSL_XE
-  #define COMBINED_TEXTURE_SAMPLER_XE 1
-  // Types.
-  #define texture_buffer_xe textureBuffer
-  #define texture_buffer_uint_xe utextureBuffer
-  #define texture_2d_xe texture2D
-  #define texture_2d_ms_xe texture2DMS
-  #define sampler_2d_xe sampler2D
-  #define image_2d_xe image2D
-  #define image_format_rgb10_a2_xe rgb10_a2
-  #define image_format_rgba16f_xe rgba16f
-  // Binding declarations.
-  #define texture_xe(texture_type, name, glsl_set, glsl_binding, hlsl_t, \
-                     hlsl_t_space, msl_texture)                          \
-      layout(set = glsl_set, binding = glsl_binding) uniform texture_type name;
-  #define sampler_state_xe(name, glsl_set, glsl_binding, hlsl_s, hlsl_s_space, \
-                           msl_sampler)                                        \
-      layout(set = glsl_set, binding = glsl_binding) uniform sampler name;
-  #define sampler_xe(sampler_type, name, glsl_set, glsl_binding, hlsl_t, \
-                     hlsl_t_space, hlsl_s, hlsl_s_space, msl_texture,    \
-                     msl_sampler)                                        \
-      layout(set = glsl_set, binding = glsl_binding) uniform sampler_type name;
-  #define image_wo_xe(type, format, spirv_format, name, glsl_set, glsl_binding, \
-                      hlsl_u, hlsl_u_space, msl_texture)                        \
-      layout(format, set = glsl_set, binding = glsl_binding) uniform writeonly \
-          type name;
-  // Fetching and storing.
-  #define texel_fetch_buffer_xe(texture_name, position) \
-      texelFetch(texture_name, int(position))
-  #define texel_fetch_2d_xe(texture_name, position, lod) \
-      texelFetch(texture_name, int2_xe(position), int(lod))
-  #define texel_fetch_2d_ms_xe(texture_name, position, sample_index) \
-      texelFetch(texture_name, int2_xe(position), int(sample_index))
-  #define sample_sep_lod_2d_xe(texture_name, sampler_name, position, lod) \
-      textureLod(sampler2D(texture_name, sampler_name), position, lod)
-  #define sample_comb_lod_2d_xe(texture_sampler_name, position, lod) \
-      textureLod(texture_sampler_name, position, lod)
-  #define gather_sep_2d_r_xe(texture_name, sampler_name, position) \
-      textureGather(sampler2D(texture_name, sampler_name), position, 0)
-  #define gather_sep_2d_g_xe(texture_name, sampler_name, position) \
-      textureGather(sampler2D(texture_name, sampler_name), position, 1)
-  #define gather_sep_2d_b_xe(texture_name, sampler_name, position) \
-      textureGather(sampler2D(texture_name, sampler_name), position, 2)
-  #define gather_sep_2d_a_xe(texture_name, sampler_name, position) \
-      textureGather(sampler2D(texture_name, sampler_name), position, 3)
-  #define gather_comb_2d_r_xe(texture_sampler_name, position) \
-      textureGather(texture_sampler_name, position, 0)
-  #define gather_comb_2d_g_xe(texture_sampler_name, position) \
-      textureGather(texture_sampler_name, position, 1)
-  #define gather_comb_2d_b_xe(texture_sampler_name, position) \
-      textureGather(texture_sampler_name, position, 2)
-  #define gather_comb_2d_a_xe(texture_sampler_name, position) \
-      textureGather(texture_sampler_name, position, 3)
-  #define image_store_2d_rgba_xe(name, position, data) \
-      imageStore(name, int2_xe(position), data)
-#elif SHADING_LANGUAGE_HLSL_XE
   // Types.
   #define texture_buffer_xe Buffer<float4_xe>
   #define texture_buffer_uint_xe Buffer<uint4_xe>
@@ -848,51 +547,9 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
       ((texture_name).GatherAlpha(sampler_name, position))
   #define image_store_2d_rgba_xe(name, position, data) \
       ((name)[int2_xe(position)] = (data))
-#elif SHADING_LANGUAGE_MSL_XE
-  // Types.
-  #define texture_buffer_xe texture_buffer<float>
-  #define texture_buffer_uint_xe texture_buffer<uint>
-  #define texture_2d_xe texture2d<float>
-  #define texture_2d_ms_xe texture2d_ms<float>
-  #define image_2d_xe texture2d
-  #define image_format_rgb10_a2_xe float
-  #define image_format_rgba16f_xe float
-  // Binding declarations.
-  #define texture_xe(texture_type, name, glsl_set, glsl_binding, hlsl_t, \
-                     hlsl_t_space, msl_texture)                          \
-      texture_type name [[msl_texture]]
-  #define sampler_state_xe(name, glsl_set, glsl_binding, hlsl_s, hlsl_s_space, \
-                           msl_sampler)                                        \
-      sampler name [[msl_sampler]]
-  #define image_wo_xe(type, format, spirv_format, name, glsl_set, glsl_binding, \
-                      hlsl_u, hlsl_u_space, msl_texture)                        \
-      type<format, access::write> name [[msl_texture]]
-  // Fetching and storing.
-  #define texel_fetch_buffer_xe(texture_name, position) \
-      ((texture_name).read(uint(position)))
-  #define texel_fetch_2d_xe(texture_name, position, lod) \
-      ((texture_name).read(uint2_xe(position), uint(lod)))
-  #define texel_fetch_2d_ms_xe(texture_name, position, sample_index) \
-      ((texture_name).read(uint2_xe(position), uint(sample_index)))
-  #define sample_sep_lod_2d_xe(texture_name, sampler_name, position, lod) \
-      ((texture_name).sample(sampler_name, position, level(lod)))
-  #define gather_sep_2d_r_xe(texture_name, sampler_name, position) \
-      ((texture_name).gather(sampler_name, position, int2_xe(0), component::x))
-  #define gather_sep_2d_g_xe(texture_name, sampler_name, position) \
-      ((texture_name).gather(sampler_name, position, int2_xe(0), component::y))
-  #define gather_sep_2d_b_xe(texture_name, sampler_name, position) \
-      ((texture_name).gather(sampler_name, position, int2_xe(0), component::z))
-  #define gather_sep_2d_a_xe(texture_name, sampler_name, position) \
-      ((texture_name).gather(sampler_name, position, int2_xe(0), component::w))
-  #define image_store_2d_rgba_xe(name, position, data) \
-      ((name).write(data, uint2_xe(position)))
-#else
-  #error Buffers and textures not defined for the target language.
-#endif  // SHADING_LANGUAGE_*_XE
 // If there's no language specialization doing this already, implement combined
 // textures / samplers as separate, with the `_xe_sampler` suffix for samplers.
 // The sampler types become the texture types.
-#if !COMBINED_TEXTURE_SAMPLER_XE
   #ifndef sampler_2d_xe
     #define sampler_2d_xe texture_2d_xe
   #endif
@@ -931,35 +588,11 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
         gather_sep_2d_a_xe(texture_sampler_name,                \
                            texture_sampler_name##_xe_sampler, position)
   #endif
-#endif  // !COMBINED_TEXTURE_SAMPLER_XE
 
 // Passing bindings to functions, and also output and input / output parameters.
 
-#if SHADING_LANGUAGE_MSL_XE
-  #define out_param_xe(type, name) thread type& name
-  #define inout_param_xe(type, name) thread type& name
-#else
   #define out_param_xe(type, name) out type name
   #define inout_param_xe(type, name) inout type name
-#endif  // SHADING_LANGUAGE_MSL_XE
-
-#if SHADING_LANGUAGE_MSL_XE
-  // Prototype parameters.
-  #define param_const_buffer_xe(name) constant name##_xe_struct& name
-  #define param_next_after_const_buffer_xe ,
-  #define param_push_consts_xe constant push_const_struct_xe& push_consts_xe
-  #define param_next_after_push_consts_xe ,
-  #define param_byte_buffer_xe(name) const device char* name
-  #define param_byte_buffer_wo_xe(name) device char* name
-  #define param_next_after_byte_buffer_xe ,
-  // Call arguments.
-  #define pass_const_buffer_xe(name) (name)
-  #define pass_next_after_const_buffer_xe ,
-  #define pass_push_consts_xe push_consts_xe
-  #define pass_next_after_push_consts_xe ,
-  #define pass_byte_buffer_xe(name) (name)
-  #define pass_next_after_byte_buffer_xe ,
-#endif  // SHADING_LANGUAGE_*_XE
 
 // Prototype parameters.
 #ifndef param_const_buffer_xe
@@ -1005,17 +638,10 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
 
 // Attributes.
 
-#if SHADING_LANGUAGE_GLSL_XE
-  #define unroll_xe [[unroll]]
-  #define dont_unroll [[dont_unroll]]
-  #define flatten_xe [[flatten]]
-  #define dont_flatten_xe [[dont_flatten]]
-#elif SHADING_LANGUAGE_HLSL_XE
   #define unroll_xe [unroll]
   #define dont_unroll [loop]
   #define flatten_xe [flatten]
   #define dont_flatten_xe [branch]
-#endif  // SHADING_LANGUAGE_*_XE
 #ifndef unroll_xe
   #define unroll_xe
 #endif
@@ -1031,15 +657,6 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
 
 // Function aliases.
 
-#if SHADING_LANGUAGE_GLSL_XE
-  #define less_than_xe lessThan
-  #define less_than_equal_xe lessThanEqual
-  #define greater_than_xe greaterThan
-  #define greater_than_equal_xe greaterThanEqual
-  #define equal_xe equal
-  #define not_equal_xe notEqual
-  #define not_xe not
-#else
   #define less_than_xe(x, y) ((x) < (y))
   #define less_than_equal_xe(x, y) ((x) <= (y))
   #define greater_than_xe(x, y) ((x) > (y))
@@ -1047,35 +664,12 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
   #define equal_xe(x, y) ((x) == (y))
   #define not_equal_xe(x, y) ((x) != (y))
   #define not_xe(x) (!(x))
-#endif  // SHADING_LANGUAGE_GLSL_XE
 
-#if SHADING_LANGUAGE_GLSL_XE
-  #define select_xe(condition, true_result, false_result) \
-      mix(false_result, true_result, condition)
-#elif SHADING_LANGUAGE_HLSL_XE
-  #if XE_SLANG || XE_DXIL
     // Slang and DXC / SM 6.x deprecate `?:` on vector conditionals and expose
-    // the same operation as the select() intrinsic. fxc on legacy SM 5.1 has
-    // no select(), so the plain-HLSL branch keeps `?:`.
+    // the same operation as the select() intrinsic.
     #define select_xe(condition, true_result, false_result) \
         select((condition), (true_result), (false_result))
-  #else
-    #define select_xe(condition, true_result, false_result) \
-        ((condition) ? (true_result) : (false_result))
-  #endif
-#elif SHADING_LANGUAGE_MSL_XE
-  #define select_xe(condition, true_result, false_result) \
-      select(false_result, true_result, condition)
-#else
-  #error select_xe not defined for the target language.
-#endif  // SHADING_LANGUAGE_*_XE
 
-#if SHADING_LANGUAGE_GLSL_XE
-  #define float_bits_to_int_xe floatBitsToInt
-  #define float_bits_to_uint_xe floatBitsToUint
-  #define int_bits_to_float_xe intBitsToFloat
-  #define uint_bits_to_float_xe uintBitsToFloat
-#elif SHADING_LANGUAGE_HLSL_XE
   // Using functions instead of #define for implicit argument conversion.
   int float_bits_to_int_xe(float value) { return asint(value); }
   int2_xe float_bits_to_int_xe(float2_xe value) { return asint(value); }
@@ -1093,129 +687,10 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
   float2_xe uint_bits_to_float_xe(uint2_xe value) { return asfloat(value); }
   float3_xe uint_bits_to_float_xe(uint3_xe value) { return asfloat(value); }
   float4_xe uint_bits_to_float_xe(uint4_xe value) { return asfloat(value); }
-#elif SHADING_LANGUAGE_MSL_XE
-  // Using functions instead of #define for implicit argument conversion.
-  int float_bits_to_int_xe(float value) {
-    return as_type<int>(value);
-  }
-  int2_xe float_bits_to_int_xe(float2_xe value) {
-    return as_type<int2_xe>(value);
-  }
-  int3_xe float_bits_to_int_xe(float3_xe value) {
-    return as_type<int3_xe>(value);
-  }
-  int4_xe float_bits_to_int_xe(float4_xe value) {
-    return as_type<int4_xe>(value);
-  }
-  uint float_bits_to_uint_xe(float value) {
-    return as_type<uint>(value);
-  }
-  uint2_xe float_bits_to_uint_xe(float2_xe value) {
-    return as_type<uint2_xe>(value);
-  }
-  uint3_xe float_bits_to_uint_xe(float3_xe value) {
-    return as_type<uint3_xe>(value);
-  }
-  uint4_xe float_bits_to_uint_xe(float4_xe value) {
-    return as_type<uint4_xe>(value);
-  }
-  float int_bits_to_float_xe(int value) {
-    return as_type<float>(value);
-  }
-  float2_xe int_bits_to_float_xe(int2_xe value) {
-    return as_type<float2_xe>(value);
-  }
-  float3_xe int_bits_to_float_xe(int3_xe value) {
-    return as_type<float3_xe>(value);
-  }
-  float4_xe int_bits_to_float_xe(int4_xe value) {
-    return as_type<float4_xe>(value);
-  }
-  float uint_bits_to_float_xe(uint value) {
-    return as_type<float>(value);
-  }
-  float2_xe uint_bits_to_float_xe(uint2_xe value) {
-    return as_type<float2_xe>(value);
-  }
-  float3_xe uint_bits_to_float_xe(uint3_xe value) {
-    return as_type<float3_xe>(value);
-  }
-  float4_xe uint_bits_to_float_xe(uint4_xe value) {
-    return as_type<float4_xe>(value);
-  }
-#else
-  #error Float bit casting not defined for the target language.
-#endif  // SHADING_LANGUAGE_*_XE
 
-#if SHADING_LANGUAGE_GLSL_XE
-  float saturate_xe(float value) {
-    return clamp(value, 0.0f, 1.0f);
-  }
-  float2_xe saturate_xe(float2_xe value) {
-    return clamp(value, float_x2_xe(0.0f), float_x2_xe(1.0f));
-  }
-  float3_xe saturate_xe(float3_xe value) {
-    return clamp(value, float_x3_xe(0.0f), float_x3_xe(1.0f));
-  }
-  float4_xe saturate_xe(float4_xe value) {
-    return clamp(value, float_x4_xe(0.0f), float_x4_xe(1.0f));
-  }
-#else
   #define saturate_xe saturate
-#endif  // SHADING_LANGUAGE_GLSL_XE
 
 // Returning a unsigned integer vector. The result is undefined for zero.
-#if SHADING_LANGUAGE_GLSL_XE
-  uint first_one_bit_low_xe(int value) {
-    return uint(findLSB(value));
-  }
-  uint2_xe first_one_bit_low_xe(int2_xe value) {
-    return uint2_xe(findLSB(value));
-  }
-  uint3_xe first_one_bit_low_xe(int3_xe value) {
-    return uint3_xe(findLSB(value));
-  }
-  uint4_xe first_one_bit_low_xe(int4_xe value) {
-    return uint4_xe(findLSB(value));
-  }
-  uint first_one_bit_low_xe(uint value) {
-    return uint(findLSB(value));
-  }
-  uint2_xe first_one_bit_low_xe(uint2_xe value) {
-    return uint2_xe(findLSB(value));
-  }
-  uint3_xe first_one_bit_low_xe(uint3_xe value) {
-    return uint3_xe(findLSB(value));
-  }
-  uint4_xe first_one_bit_low_xe(uint4_xe value) {
-    return uint4_xe(findLSB(value));
-  }
-  // GLSL findMSB finds the highest 0 for a negative value.
-  uint first_one_bit_high_xe(int value) {
-    return uint(findMSB(uint(value)));
-  }
-  uint2_xe first_one_bit_high_xe(int2_xe value) {
-    return uint2_xe(findMSB(uint2_xe(value)));
-  }
-  uint3_xe first_one_bit_high_xe(int3_xe value) {
-    return uint3_xe(findMSB(uint3_xe(value)));
-  }
-  uint4_xe first_one_bit_high_xe(int4_xe value) {
-    return uint4_xe(findMSB(uint4_xe(value)));
-  }
-  uint first_one_bit_high_xe(uint value) {
-    return uint(findMSB(value));
-  }
-  uint2_xe first_one_bit_high_xe(uint2_xe value) {
-    return uint2_xe(findMSB(value));
-  }
-  uint3_xe first_one_bit_high_xe(uint3_xe value) {
-    return uint3_xe(findMSB(value));
-  }
-  uint4_xe first_one_bit_high_xe(uint4_xe value) {
-    return uint4_xe(findMSB(value));
-  }
-#elif SHADING_LANGUAGE_HLSL_XE
   uint first_one_bit_low_xe(int value) {
     return uint(firstbitlow(value));
   }
@@ -1265,80 +740,12 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
   uint4_xe first_one_bit_high_xe(uint4_xe value) {
     return firstbithigh(value);
   }
-#elif SHADING_LANGUAGE_MSL_XE
-  uint first_one_bit_low_xe(int value) {
-    return uint(ctz(value));
-  }
-  uint2_xe first_one_bit_low_xe(int2_xe value) {
-    return uint2_xe(ctz(value));
-  }
-  uint3_xe first_one_bit_low_xe(int3_xe value) {
-    return uint3_xe(ctz(value));
-  }
-  uint4_xe first_one_bit_low_xe(int4_xe value) {
-    return uint4_xe(ctz(value));
-  }
-  uint first_one_bit_low_xe(uint value) {
-    return ctz(value);
-  }
-  uint2_xe first_one_bit_low_xe(uint2_xe value) {
-    return ctz(value);
-  }
-  uint3_xe first_one_bit_low_xe(uint3_xe value) {
-    return ctz(value);
-  }
-  uint4_xe first_one_bit_low_xe(uint4_xe value) {
-    return ctz(value);
-  }
-  uint first_one_bit_high_xe(int value) {
-    return 31u - clz(uint(value));
-  }
-  uint2_xe first_one_bit_high_xe(int2_xe value) {
-    return uint_x2_xe(31u) - clz(uint2_xe(value));
-  }
-  uint3_xe first_one_bit_high_xe(int3_xe value) {
-    return uint_x3_xe(31u) - clz(uint3_xe(value));
-  }
-  uint4_xe first_one_bit_high_xe(int4_xe value) {
-    return uint_x4_xe(31u) - clz(uint4_xe(value));
-  }
-  uint first_one_bit_high_xe(uint value) {
-    return 31u - clz(value);
-  }
-  uint2_xe first_one_bit_high_xe(uint2_xe value) {
-    return uint_x2_xe(31u) - clz(value);
-  }
-  uint3_xe first_one_bit_high_xe(uint3_xe value) {
-    return uint_x3_xe(31u) - clz(value);
-  }
-  uint4_xe first_one_bit_high_xe(uint4_xe value) {
-    return uint_x4_xe(31u) - clz(value);
-  }
-#else
-  #error Bit count operations not defined for the target language.
-#endif  // SHADING_LANGUAGE_*_XE
 
-#if SHADING_LANGUAGE_GLSL_XE
-  #define pack_half_2x16_xe packHalf2x16
-  #define unpack_half_2x16_xe unpackHalf2x16
-#elif SHADING_LANGUAGE_HLSL_XE
   uint pack_half_2x16_xe(float2_xe value) {
     return f32tof16(value.x) | (f32tof16(value.y) << 16u);
   }
   float2_xe unpack_half_2x16_xe(uint value) {
     return f16tof32(uint_x2_xe(value) >> uint2_xe(0u, 16u));
   }
-#elif SHADING_LANGUAGE_MSL_XE
-  uint pack_half_2x16_xe(float2_xe value) {
-    return uint(as_type<ushort>(half(value.x))) |
-           (uint(as_type<ushort>(half(value.y))) << 16u);
-  }
-  float2_xe unpack_half_2x16_xe(uint value) {
-    return float2_xe(as_type<half2>(ushort2(uint_x2_xe(value) >>
-                                            uint2_xe(0u, 16u))));
-  }
-#else
-  #error pack_half_2x16_xe not defined for the target language.
-#endif  // SHADING_LANGUAGE_*_XE
 
 #endif  // XENIA_UI_SHADERS_XESL_XESLI_
