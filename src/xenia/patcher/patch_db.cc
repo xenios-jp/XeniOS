@@ -1591,7 +1591,8 @@ bool ChecksEveryPlace(const PatchInfoEntry& patch) {
     const auto at = EvaluateAddress(symbol, {{base, 0x80000000u}});
     return symbol.empty()
                ? std::pair{std::string(), int64_t(address)}
-               : std::pair{base, at ? int64_t(*at) - 0x80000000ll : INT64_MIN};
+               : std::pair{base,
+                           at ? int64_t(*at) - int64_t(0x80000000) : INT64_MIN};
   };
   // Inside a range an expect_hash checks: same base symbol (or both plain
   // addresses) and the same builds.
