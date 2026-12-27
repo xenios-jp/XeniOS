@@ -560,7 +560,9 @@ static void EmitStoreI32(A64Emitter& e, const hir::Instr* instr,
           [&](const auto& reg) { e.str(reg, adr); });
     });
   };
-  if (cvars::emit_inline_mmio_checks && !IsTracingData()) {
+  if ((cvars::emit_inline_mmio_checks ||
+       (instr->flags & LoadStoreFlags::LOAD_STORE_LIKELY_MMIO)) &&
+      !IsTracingData()) {
     MoveGuestAddressToW(e, e.w17, addr);
     EmitInlineMmioCheck(
         e,

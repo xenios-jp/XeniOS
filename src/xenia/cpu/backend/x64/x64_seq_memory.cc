@@ -1429,7 +1429,10 @@ struct STORE_OFFSET_I32
 
     } else {
       Xbyak::Label normal_access, done;
-      bool inline_mmio = cvars::emit_inline_mmio_checks && !IsTracingData();
+      bool inline_mmio =
+          (cvars::emit_inline_mmio_checks ||
+           (i.instr->flags & LoadStoreFlags::LOAD_STORE_LIKELY_MMIO)) &&
+          !IsTracingData();
       if (inline_mmio) {
         // Compute guest address (src1 + src2) for range check.
         if (i.src1.is_constant) {
@@ -1762,7 +1765,10 @@ struct STORE_I32 : Sequence<STORE_I32, I<OPCODE_STORE, VoidOp, I64Op, I32Op>> {
 
     } else {
       Xbyak::Label normal_access, done;
-      bool inline_mmio = cvars::emit_inline_mmio_checks && !IsTracingData();
+      bool inline_mmio =
+          (cvars::emit_inline_mmio_checks ||
+           (i.instr->flags & LoadStoreFlags::LOAD_STORE_LIKELY_MMIO)) &&
+          !IsTracingData();
       if (inline_mmio) {
         // Compute guest address for range check.
         if (i.src1.is_constant) {

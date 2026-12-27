@@ -42,6 +42,9 @@ enum RoundMode {
 
 enum LoadStoreFlags {
   LOAD_STORE_BYTE_SWAP = 1 << 0,
+  // The address may well be a device's. A backend can test for that instead of
+  // letting the access fault.
+  LOAD_STORE_LIKELY_MMIO = 1 << 1,
 };
 
 // Backend-neutral form of the host FP exception status, as produced by

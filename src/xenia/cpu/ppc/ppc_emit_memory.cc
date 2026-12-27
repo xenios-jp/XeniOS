@@ -685,7 +685,9 @@ int InstrEmit_stwbrx(PPCHIRBuilder& f, const InstrData& i) {
   // EA <- b + (RB)
   // MEM(EA, 4) <- bswap((RS)[32:63])
   Value* ea = CalculateEA_0(f, i.X.RA, i.X.RB);
-  f.Store(ea, f.Truncate(f.LoadGPR(i.X.RT), INT32_TYPE));
+  // Libraries write the registers of devices, which are little endian, with it.
+  f.Store(ea, f.Truncate(f.LoadGPR(i.X.RT), INT32_TYPE),
+          LOAD_STORE_LIKELY_MMIO);
   return 0;
 }
 
