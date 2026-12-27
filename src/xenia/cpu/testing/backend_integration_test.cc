@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 #include "xenia/base/platform.h"
 #include "xenia/cpu/cpu_activity.h"
@@ -891,6 +892,64 @@ TEST_CASE("JIT_UNWIND_INFO_REGISTERED", "[backend]") {
 
   memory.reset();
 }
+
+#if !XE_PLATFORM_WIN32
+// Generated code can be unwound until its processor is gone, and the code of
+// the next one, usually at the same addresses, is not taken for the old.
+TEST_CASE("JIT_UNWIND_INFO_FOLLOWS_THE_PROCESSOR", "[backend]") {
+  constexpr uint32_t kFirst = 0x80000000;
+  constexpr uint32_t kEnd = kFirst + 100 * 4;
+  for (int round = 0; round < 2; ++round) {
+    auto memory = std::make_unique<Memory>();
+    memory->Initialize();
+    auto processor = std::make_unique<Processor>(memory.get(), nullptr);
+    processor->Setup(CreateBackend());
+    auto* capture = processor->DefineBuiltin(
+        "CaptureJITBacktrace", CaptureJITBacktrace, nullptr, nullptr);
+    processor->AddModule(std::make_unique<TestModule>(
+        processor.get(), "Test",
+        [](uint32_t address) { return address >= kFirst && address < kEnd; },
+        [capture](HIRBuilder& b) {
+          b.CallExtern(capture);
+          b.Return();
+          return true;
+        },
+        /*skip_cf_simplification=*/true));
+    processor->backend()->CommitExecutableRange(kFirst, kFirst + 0x10000);
+    constexpr uint32_t kStackSize = 64 * 1024;
+    const uint32_t stack = memory->SystemHeapAlloc(kStackSize);
+    auto thread_state = std::make_unique<ThreadState>(processor.get(), 0x100,
+                                                      stack + kStackSize);
+
+    std::vector<const uint8_t*> code;
+    for (uint32_t address = kFirst; address < kEnd; address += 4) {
+      auto* fn =
+          static_cast<GuestFunction*>(processor->ResolveFunction(address));
+      REQUIRE(fn);
+      code.push_back(fn->machine_code());
+    }
+    for (uint32_t address = kFirst; address < kEnd; address += 4) {
+      jit_backtrace_depth = 0;
+      processor->ResolveFunction(address)->Call(thread_state.get(), 0xBCBCBCBC);
+      REQUIRE(jit_backtrace_depth >= 4);
+    }
+#if XE_PLATFORM_APPLE
+    dwarf_eh_bases bases;
+    for (const uint8_t* pc : code) {
+      REQUIRE(_Unwind_Find_FDE(pc, &bases));
+    }
+#endif
+    thread_state.reset();
+    memory->SystemHeapFree(stack);
+    processor.reset();
+#if XE_PLATFORM_APPLE
+    for (const uint8_t* pc : code) {
+      REQUIRE_FALSE(_Unwind_Find_FDE(pc, &bases));
+    }
+#endif
+  }
+}
+#endif  // !XE_PLATFORM_WIN32
 
 // =============================================================================
 // Guest -> Guest call through the JIT indirection dispatch

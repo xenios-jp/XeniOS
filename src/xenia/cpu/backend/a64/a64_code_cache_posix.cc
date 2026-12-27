@@ -126,8 +126,11 @@ std::unique_ptr<A64CodeCache> A64CodeCache::Create() {
 PosixA64CodeCache::PosixA64CodeCache() = default;
 
 PosixA64CodeCache::~PosixA64CodeCache() {
-  for (auto frame : registered_frames_) {
-    __deregister_frame(frame);
+  // Last first: on Apple's systems each call goes through all frames that are
+  // left, and moves those registered after the one it removes.
+  for (auto it = registered_frames_.rbegin(); it != registered_frames_.rend();
+       ++it) {
+    __deregister_frame(*it);
   }
 }
 
