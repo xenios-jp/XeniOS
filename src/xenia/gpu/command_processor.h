@@ -548,6 +548,9 @@ class CommandProcessor {
     XenosZPDReport speculative_value;
     XenosZPDReport speculative_delta;
     bool speculative = false;
+    // The next report ends the query this one starts. The guest subtracts this
+    // value from that one, and it may already have read it.
+    bool starts_query = false;
     // Fast modes: a draw it counts was skipped or drawn through a placeholder
     // while its shaders compiled, so the measured delta is wrong either way.
     // It retires with the guess written at event time.
@@ -683,6 +686,9 @@ class CommandProcessor {
         memory_->TranslatePhysical<xenos::xe_gpu_depth_sample_counts*>(
             report_address));
   }
+  // Replaces the guess of a fast mode, unless the guest has written there since
+  // to use the report again.
+  void CorrectZPDReport(ZPDReport& report, const XenosZPDReport& value);
   void ResetZPDState() {
     zpd_mode_ = GetZPDMode();
     active_segment_ = {};

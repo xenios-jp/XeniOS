@@ -10,13 +10,16 @@
 #include "xenia/gpu/command_processor.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <fstream>
 #include <mutex>
 
 #include "third_party/fmt/include/fmt/format.h"
 #include "third_party/stb/stb_image_write.h"
+#include "xenia/base/atomic.h"
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/clock.h"
 #include "xenia/base/cvar.h"
@@ -1555,6 +1558,13 @@ void CommandProcessor::QueueZPDReport(uint32_t report_address) {
     report.speculative_value = zpd_speculative_sample_counter_;
     report.speculative = true;
     WriteZPDReport(report_address, report.speculative_value);
+    if (!zpd_reports_.empty()) {
+      // D3D keeps the start of a query right behind its end.
+      ZPDReport& previous = zpd_reports_.back();
+      previous.starts_query =
+          previous.address ==
+          report_address + sizeof(xenos::xe_gpu_depth_sample_counts);
+    }
   }
   zpd_awaited_report_count_ += report.awaited;
   zpd_reports_.push_back(report);
@@ -1822,6 +1832,23 @@ void CommandProcessor::PrepareZPDForWait() {
   PumpPendingRetire();
 }
 
+void CommandProcessor::CorrectZPDReport(ZPDReport& report,
+                                        const XenosZPDReport& value) {
+  // Both lanes of a counter at once, or the guest's own write could be lost.
+  auto lanes = [](const XenosZPDReport& report) {
+    xenos::xe_gpu_depth_sample_counts counts;
+    report.WriteTo(&counts);
+    return std::bit_cast<std::array<uint64_t, 4>>(counts);
+  };
+  const auto guess = lanes(report.speculative_value);
+  const auto counted = lanes(value);
+  auto* guest = memory_->TranslatePhysical<volatile uint64_t*>(report.address);
+  for (size_t i = 0; i < counted.size(); ++i) {
+    xe::atomic_cas(guess[i], counted[i], guest + i);
+  }
+  report.speculative_value = value;
+}
+
 void CommandProcessor::PumpPendingRetire() {
   bool rebase_needed = false;
   while (!zpd_reports_.empty()) {
@@ -1852,7 +1879,12 @@ void CommandProcessor::PumpPendingRetire() {
       front.delta = front.speculative_delta;
       zpd_stats_.inexact_reports++;
     }
-    zpd_sample_counter_ += front.delta;
+    if (front.speculative && front.starts_query) {
+      // Counting on from the value the guest has changes no result.
+      zpd_sample_counter_ = front.speculative_value;
+    } else {
+      zpd_sample_counter_ += front.delta;
+    }
     if (front.speculative && !front.inexact) {
       if (fast_zpd_report_cached_deltas_.size() >= kFastZPDCacheMaxEntries &&
           !fast_zpd_report_cached_deltas_.count(front.address)) {
@@ -1863,7 +1895,7 @@ void CommandProcessor::PumpPendingRetire() {
     if (!front.speculative) {
       WriteZPDReport(front.address, zpd_sample_counter_);
     } else if (front.speculative_value != zpd_sample_counter_) {
-      WriteZPDReport(front.address, zpd_sample_counter_);
+      CorrectZPDReport(front, zpd_sample_counter_);
       zpd_stats_.speculative_corrections++;
       rebase_needed = true;
     }
@@ -1879,10 +1911,14 @@ void CommandProcessor::PumpPendingRetire() {
     XenosZPDReport running = zpd_sample_counter_;
     for (ZPDReport& report : zpd_reports_) {
       assert_true(report.speculative);
+      if (report.starts_query) {
+        // The guesses from here on are based on this one.
+        running = zpd_speculative_sample_counter_;
+        break;
+      }
       running += report.speculative_delta;
       if (report.speculative_value != running) {
-        WriteZPDReport(report.address, running);
-        report.speculative_value = running;
+        CorrectZPDReport(report, running);
       }
     }
     zpd_speculative_sample_counter_ = running;
