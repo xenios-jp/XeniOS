@@ -7,8 +7,8 @@
  ******************************************************************************
  */
 
-#ifndef XENIA_CPU_BACKEND_INTERPRETER_LOOPS_H_
-#define XENIA_CPU_BACKEND_INTERPRETER_LOOPS_H_
+#ifndef XENIA_CPU_PPC_PPC_BLOCK_LOOPS_H_
+#define XENIA_CPU_PPC_PPC_BLOCK_LOOPS_H_
 
 #include <cstdint>
 #include <optional>
@@ -16,7 +16,11 @@
 #include <utility>
 #include <vector>
 
-namespace xe::cpu::backend {
+#include "xenia/cpu/ppc/ppc_context.h"
+
+namespace xe {
+namespace cpu {
+namespace ppc {
 
 // A loop that does nothing but copy consecutive memory or fill it with a
 // register, as in memcpy and memset. All of its rounds but the last ones can
@@ -34,6 +38,7 @@ struct BlockLoop {
     uint32_t offset = 0;
   };
 
+  uint32_t instructions = 0;  // Of a round.
   // What a round writes: [target, target + stride) in the first one.
   uint32_t stride = 0;
   Sum target;
@@ -70,6 +75,13 @@ struct BlockLoop {
 std::optional<BlockLoop> FindBlockLoop(std::span<const uint32_t> before,
                                        std::span<const uint32_t> loop);
 
-}  // namespace xe::cpu::backend
+// Does the first rounds of the loop as one copy if the registers have what it
+// takes for that. The usual code does the others. Returns true if it stopped
+// early for a preemption.
+bool RunBlockLoop(const BlockLoop& loop, PPCContext* context);
 
-#endif  // XENIA_CPU_BACKEND_INTERPRETER_LOOPS_H_
+}  // namespace ppc
+}  // namespace cpu
+}  // namespace xe
+
+#endif  // XENIA_CPU_PPC_PPC_BLOCK_LOOPS_H_

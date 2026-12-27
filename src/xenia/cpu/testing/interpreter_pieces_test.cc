@@ -28,8 +28,8 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/memory.h"
 #include "xenia/cpu/backend/interpreter_backend.h"
-#include "xenia/cpu/backend/interpreter_loops.h"
 #include "xenia/cpu/backend/interpreter_pieces.h"
+#include "xenia/cpu/ppc/ppc_block_loops.h"
 #include "xenia/cpu/raw_module.h"
 
 DECLARE_bool(interp_pieces);
@@ -673,7 +673,7 @@ const std::vector<TestLoop>& TestLoops() {
 
 TEST_CASE("PIECES_RECOGNIZE_LOOPS_THAT_MOVE_MEMORY", "[interp]") {
   for (const TestLoop& test : TestLoops()) {
-    const auto found = backend::FindBlockLoop(test.before, test.loop);
+    const auto found = ppc::FindBlockLoop(test.before, test.loop);
     CAPTURE(&test - TestLoops().data());
     REQUIRE(found.has_value() == (test.bytes != 0));
     CHECK((!found || found->stride == test.bytes));
@@ -1055,7 +1055,7 @@ TEST_CASE("PIECES_LOOK_FOR_PREEMPTION_IN_LOOPS_THAT_MOVE_MEMORY", "[interp]") {
     std::vector<uint32_t> loop = test.round;
     loop.push_back(Bdnz(-int32_t(loop.size() * 4)));
     CAPTURE(pieces, test.name);
-    CHECK(backend::FindBlockLoop({}, loop).has_value());
+    CHECK(ppc::FindBlockLoop({}, loop).has_value());
     std::vector<uint32_t> words = {Mtctr(9)};
     words.insert(words.end(), loop.begin(), loop.end());
     words.push_back(DForm(13, 10, 10, -1));  // addic. r10, r10, -1

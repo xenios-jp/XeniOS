@@ -25,7 +25,6 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/base/memory.h"
-#include "xenia/cpu/backend/interpreter_loops.h"
 #include "xenia/cpu/backend/interpreter_pieces.h"
 #include "xenia/cpu/backend/jit_memory_ios.h"
 #include "xenia/cpu/backend/vrsqrte_table.h"
@@ -38,6 +37,7 @@ DECLARE_bool(ignore_trap_instructions);
 namespace xe::cpu::backend {
 
 using namespace pieces;
+using ppc::BlockLoop;
 
 namespace {
 
@@ -398,214 +398,22 @@ struct LoopEntry {
   uint32_t minus[2];
   uint32_t offset;
   uint32_t least;  // The usual code is faster if it is less than this.
-  uint32_t loop;   // Where the LoopItem is, from the address of EnterLoop.
+  const BlockLoop* loop;
 };
 constexpr uint32_t kLoopEntrySize = 8 + sizeof(LoopEntry);
 
-// A BlockLoop in a stream. After it come the expected values, the additions and
-// the shifts, two words each.
-struct LoopItem {
-  uint32_t stride;
-  uint32_t chunk;  // How many rounds to do before looking for a preemption.
-  BlockLoop::Sum target;
-  BlockLoop::Sum source;
-  BlockLoop::Sum counter;
-  BlockLoop::Sum limit;
-  int32_t step;
-  BlockLoop::Until until;
-  uint32_t bias;  // Makes a signed comparison unsigned.
-  uint32_t fill_size;
-  uint32_t fill_register;
-  uint32_t target_alignment;
-  uint32_t source_alignment;
-  uint32_t kept_rounds;
-  uint32_t expected, added, shifted;  // How many of each.
-};
-constexpr uint32_t kLoopChunk = 0x8000;
 // How many rounds run as usual before the first look at the registers, so that
 // loops of few rounds don't pay for it.
 constexpr uint32_t kUsualRounds = 3;
 // RunLoop takes about as long as this many instructions of the loop.
 constexpr uint32_t kLoopCost = 16;
 
-XE_PIECE_INLINE uint32_t Evaluate(const BlockLoop::Sum& sum,
-                                  const uint8_t* context) {
-  uint32_t value = sum.offset;
-  for (uint32_t reg : sum.registers) {
-    if (reg != BlockLoop::kNone) {
-      value += Load<uint32_t>(context + reg);
-    }
-  }
-  return value;
-}
-
-// How many rounds the loop does after which it goes on.
-XE_PIECE_INLINE uint32_t RoundsBeforeLast(const LoopItem& loop,
-                                          const uint8_t* context) {
-  const uint32_t counter = Evaluate(loop.counter, context) + loop.bias;
-  const uint32_t limit = Evaluate(loop.limit, context) + loop.bias;
-  const bool down = loop.step < 0;
-  const uint32_t step = down ? 0u - uint32_t(loop.step) : uint32_t(loop.step);
-  const uint32_t left = down ? counter - limit : limit - counter;
-  if (loop.until == BlockLoop::Until::kEqualsLimit) {
-    return left % step ? 0 : left / step;
-  }
-  if (down ? counter < limit : limit < counter) {
-    return 0;
-  }
-  if (loop.until == BlockLoop::Until::kAtLimit) {
-    return left / step + (left % step != 0);
-  }
-  return left / step + (left / step != ~0u);
-}
-
-// Where the physical memory is that an address reaches, or the address.
-constexpr uint32_t WithoutAlias(uint32_t address) {
-  return address < 0xA0000000   ? address
-         : address < 0xE0000000 ? address & 0x1FFFFFFF
-                                : (address & 0x1FFFFFFF) + 0x1000;
-}
-// Whether a range is in one piece of host memory and has no registers of
-// devices and no entries of the kernel's page table.
-XE_PIECE_INLINE bool IsPlainRange(uint32_t begin, uint64_t size,
-                                  uint32_t low_end) {
-  constexpr uint32_t kTableEnd =
-      Memory::kKernelPageTableBase + Memory::kKernelPageTableSize;
-  const uint64_t end = begin + size;
-  return end <= (begin < low_end ? low_end : 1ull << 32) &&
-         (end <= Memory::kKernelPageTableBase || begin >= kTableEnd) &&
-         (end <= 0x7F000000 || begin >= 0x80000000) &&
-         (begin >= 0xA0000000 || end <= 0xA0000000) &&
-         ((begin ^ uint32_t(end - 1)) >> 29 == 0 || begin < 0xA0000000);
-}
-
-XE_PIECE_INLINE void CopyRounds(uint8_t* to, const uint8_t* from, size_t size) {
-  for (; size >= 64; size -= 64, to += 64, from += 64) {
-    const uint8x16_t a = vld1q_u8(from), b = vld1q_u8(from + 16),
-                     c = vld1q_u8(from + 32), d = vld1q_u8(from + 48);
-    vst1q_u8(to, a);
-    vst1q_u8(to + 16, b);
-    vst1q_u8(to + 32, c);
-    vst1q_u8(to + 48, d);
-  }
-#pragma clang loop vectorize(disable) unroll(disable)
-  for (; size >= 8; size -= 8, to += 8, from += 8) {
-    StoreGuest(to, LoadGuest<uint64_t>(from));
-  }
-#pragma clang loop vectorize(disable) unroll(disable)
-  for (; size; size--, to++, from++) {
-    StoreGuest(to, LoadGuest<uint8_t>(from));
-  }
-}
-XE_PIECE_INLINE void FillRounds(uint8_t* to, uint8x16_t value, size_t size) {
-  for (; size >= 64; size -= 64, to += 64) {
-    vst1q_u8(to, value);
-    vst1q_u8(to + 16, value);
-    vst1q_u8(to + 32, value);
-    vst1q_u8(to + 48, value);
-  }
-  // The value repeats at least every 16 bytes.
-#pragma clang loop vectorize(disable) unroll(disable)
-  for (; size >= 16; size -= 16, to += 16) {
-    vst1q_u8(to, value);
-  }
-#pragma clang loop vectorize(disable) unroll(disable)
-  for (; size; size--, to++, value = vextq_u8(value, value, 1)) {
-    StoreGuest(to, vgetq_lane_u8(value, 0));
-  }
-}
-// What a fill writes, in the order of memory.
-XE_PIECE_INLINE uint8x16_t FillValue(const LoopItem& loop,
-                                     const uint8_t* context) {
-  if (loop.fill_register == BlockLoop::kNone) {
-    return vdupq_n_u8(0);
-  }
-  const uint8_t* reg = context + loop.fill_register;
-  if (loop.fill_size == 16) {
-    return vrev32q_u8(Load<uint8x16_t>(reg));
-  }
-  const uint64_t value = Load<uint64_t>(reg);
-  switch (loop.fill_size) {
-    case 1:
-      return vdupq_n_u8(uint8_t(value));
-    case 2:
-      return vreinterpretq_u8_u16(vdupq_n_u16(__builtin_bswap16(value)));
-    case 4:
-      return vreinterpretq_u8_u32(vdupq_n_u32(__builtin_bswap32(value)));
-    default:
-      return vreinterpretq_u8_u64(vdupq_n_u64(__builtin_bswap64(value)));
-  }
-}
-
-// Does the first rounds of a loop that only copies or fills memory, if the
-// registers have what it takes for that. The items behind it do the others.
 XE_PIECE_CALL uint32_t RunLoop(XE_PIECE_PARAMETERS) {
-  const uint8_t* item = stream;
-  const uint8_t* words =
-      item + reinterpret_cast<const LoopEntry*>(item + 8)->loop;
-  const LoopItem& loop = *reinterpret_cast<const LoopItem*>(words);
-  words += sizeof(LoopItem);
+  if (ppc::RunBlockLoop(*reinterpret_cast<const LoopEntry*>(stream + 8)->loop,
+                        reinterpret_cast<PPCContext*>(context))) {
+    return AddressOf(stream, streams, 0);
+  }
   stream += kLoopEntrySize;
-  const uint32_t all = RoundsBeforeLast(loop, context);
-  const uint32_t target = Evaluate(loop.target, context);
-  bool possible = all > loop.kept_rounds && !(target & loop.target_alignment);
-  for (uint32_t i = 0; i < loop.expected; i++, words += 8) {
-    possible &= Load<uint64_t>(context + Load<uint32_t>(words)) ==
-                uint64_t(int64_t(Load<int32_t>(words + 4)));
-  }
-  // With the last round.
-  const uint64_t size = (uint64_t(all) + 1) * loop.stride;
-  if (!possible || !IsPlainRange(target, size, low_end)) {
-    [[clang::musttail]] return Load<Piece*>(stream)(XE_PIECE_ARGUMENTS);
-  }
-  uint8_t* to = (target < low_end ? low : high) + target;
-  const uint8_t* from = nullptr;
-  uint8x16_t value = {};
-  if (loop.fill_size) {
-    value = FillValue(loop, context);
-  } else {
-    const uint32_t source = Evaluate(loop.source, context);
-    const uint32_t a = WithoutAlias(source), b = WithoutAlias(target);
-    if (source & loop.source_alignment ||
-        !IsPlainRange(source, size, low_end) ||
-        (a < b ? b - a : a - b) < size) {
-      [[clang::musttail]] return Load<Piece*>(stream)(XE_PIECE_ARGUMENTS);
-    }
-    from = (source < low_end ? low : high) + source;
-  }
-
-  const uint32_t rounds = all - loop.kept_rounds;
-  uint32_t done = 0;
-  bool stops;
-  do {
-    const uint32_t count = std::min(rounds - done, loop.chunk);
-    const size_t bytes = size_t(count) * loop.stride;
-    if (from) {
-      CopyRounds(to, from, bytes);
-      from += bytes;
-    } else {
-      FillRounds(to, value, bytes);
-    }
-    to += bytes;
-    done += count;
-    stops = __atomic_load_n(
-        &reinterpret_cast<PPCContext*>(context)->preempt_requested,
-        __ATOMIC_RELAXED);
-  } while (done != rounds && !stops);
-
-  for (uint32_t i = 0; i < loop.added; i++, words += 8) {
-    uint8_t* reg = context + Load<uint32_t>(words);
-    StoreGuest(reg, Load<uint64_t>(reg) +
-                        uint64_t(int64_t(Load<int32_t>(words + 4)) * done));
-  }
-  for (uint32_t i = 0; i < loop.shifted; i++, words += 8) {
-    uint8_t* reg = context + Load<uint32_t>(words);
-    const uint64_t distance = uint64_t(Load<uint32_t>(words + 4)) * done;
-    StoreGuest(reg, distance < 64 ? Load<uint64_t>(reg) << distance : 0);
-  }
-  if (stops) {
-    return AddressOf(item, streams, 0);
-  }
   [[clang::musttail]] return Load<Piece*>(stream)(XE_PIECE_ARGUMENTS);
 }
 
@@ -928,13 +736,13 @@ void PutImmediate(Writer& out, const Guest& guest) {
   }
 }
 
-// `instructions` is how many a round has.
-void PutLoopEntry(Writer& out, const BlockLoop& loop, uint32_t instructions) {
+// The loop has to stay where it is.
+void PutLoopEntry(Writer& out, const BlockLoop& loop) {
   const bool down = loop.step < 0;
   const uint32_t step = uint32_t(std::abs(loop.step));
   const BlockLoop::Sum& from = down ? loop.counter : loop.limit;
   const BlockLoop::Sum& to = down ? loop.limit : loop.counter;
-  LoopEntry entry = {};
+  LoopEntry entry = {.loop = &loop};
   int plus = 0, minus = 0;
   for (int i = 0; i < 2; i++) {
     if (from.registers[i] != BlockLoop::kNone) {
@@ -946,40 +754,9 @@ void PutLoopEntry(Writer& out, const BlockLoop& loop, uint32_t instructions) {
   }
   // The last round can go past the limit by less than a step.
   entry.offset = from.offset - to.offset + step;
-  entry.least = (loop.kept_rounds + 2 + kLoopCost / instructions) * step;
+  entry.least = (loop.kept_rounds + 2 + kLoopCost / loop.instructions) * step;
   out.Put(kEnterLoop[plus][minus]);
   out.Put(entry);
-}
-
-void PutLoop(Writer& out, const BlockLoop& loop) {
-  LoopItem item = {};
-  item.stride = loop.stride;
-  item.chunk = std::max(kLoopChunk / loop.stride, 1u);
-  item.target = loop.target;
-  item.source = loop.source;
-  item.counter = loop.counter;
-  item.limit = loop.limit;
-  item.step = loop.step;
-  item.until = loop.until;
-  item.bias = loop.is_signed ? 0x80000000 : 0;
-  item.fill_size = loop.fill_size;
-  item.fill_register = loop.fill_register;
-  item.target_alignment = loop.target_alignment;
-  item.source_alignment = loop.source_alignment;
-  item.kept_rounds = loop.kept_rounds;
-  item.expected = uint32_t(loop.expected.size());
-  item.added = uint32_t(loop.added.size());
-  item.shifted = uint32_t(loop.shifted.size());
-  out.Put(item);
-  for (const auto& expected : loop.expected) {
-    out.Put(expected);
-  }
-  for (const auto& added : loop.added) {
-    out.Put(added);
-  }
-  for (const auto& shifted : loop.shifted) {
-    out.Put(shifted);
-  }
 }
 
 }  // namespace
@@ -1675,12 +1452,10 @@ bool InterpreterStreams::Make(PPCContext* context, uint32_t start) {
       }
       const std::span<const uint32_t> all(words);
       const int before = std::min(first, kMaxBeforeLoop);
-      auto loop = FindBlockLoop(all.subspan(first - before, before),
-                                all.subspan(first, last - first + 1));
+      auto loop = ppc::FindBlockLoop(all.subspan(first - before, before),
+                                     all.subspan(first, last - first + 1));
       if (loop) {
-        loops_size += kLoopEntrySize + sizeof(LoopItem) +
-                      8 * (loop->expected.size() + loop->added.size() +
-                           loop->shifted.size()) +
+        loops_size += kLoopEntrySize +
                       (kUsualRounds + 1) * ((last - first + 1) * 64 + 16);
         loops.push_back({first, last, std::move(*loop)});
         first_free = last + 1;
@@ -1893,7 +1668,7 @@ bool InterpreterStreams::Make(PPCContext* context, uint32_t start) {
   auto link = [&](const Branch& branch, uint32_t to) {
     Writer(branch.operand).Put(to - branch.item);
   };
-  for (const Loop& loop : loops) {
+  for (Loop& loop : loops) {
     std::vector<int> round;
     for (int i = loop.last + 1; i != loop.first; i = steps[i].from) {
       round.push_back(i);
@@ -1937,16 +1712,10 @@ bool InterpreterStreams::Make(PPCContext* context, uint32_t start) {
     const uint32_t entry = make_room(kLoopEntrySize);
     link(back, entry);
     addresses_[entry / 8] = code[loop.first].pc;
-    PutLoopEntry(out, loop.loop, uint32_t(loop.last - loop.first + 1));
+    PutLoopEntry(out, loops_.emplace_back(std::move(loop.loop)));
     const uint32_t begin = offset_of(out.to());
     steps[loop.last + 1].known = loop_ends[&loop - loops.data()];
     link(put_round(), begin);
-    Writer(streams_ + entry + 8 + offsetof(LoopEntry, loop))
-        .Put(make_room(sizeof(LoopItem) +
-                       8 * (loop.loop.expected.size() + loop.loop.added.size() +
-                            loop.loop.shifted.size())) -
-             entry);
-    PutLoop(out, loop.loop);
   }
   for (const Continued& at : continued) {
     const uint32_t to = at.at < count ? offsets[at.at] : exit_to(end);

@@ -13,10 +13,12 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <vector>
 
+#include "xenia/cpu/ppc/ppc_block_loops.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 
 namespace xe::cpu::backend {
@@ -81,6 +83,7 @@ class InterpreterStreams {
   std::atomic<bool> full_{false};
   // By the 64 KB of guest memory they begin in.
   std::array<std::vector<Region>, 8192> regions_;
+  std::deque<ppc::BlockLoop> loops_;  // Those in the streams.
 };
 
 }  // namespace xe::cpu::backend

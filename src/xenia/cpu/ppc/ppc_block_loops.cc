@@ -7,20 +7,19 @@
  ******************************************************************************
  */
 
-#include "xenia/cpu/backend/interpreter_loops.h"
+#include "xenia/cpu/ppc/ppc_block_loops.h"
 
 #include <algorithm>
 #include <array>
 #include <bitset>
-#include <cstdlib>
+#include <cstring>
 
-#include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/ppc/ppc_opcode_info.h"
+#include "xenia/memory.h"
 
-namespace xe::cpu::backend {
-
-using ppc::PPCContext;
-using ppc::PPCOpcode;
+namespace xe {
+namespace cpu {
+namespace ppc {
 
 namespace {
 
@@ -116,6 +115,7 @@ class Finder {
         !FindMoved()) {
       return std::nullopt;
     }
+    found_.instructions = uint32_t(loop_.size());
     return std::move(found_);
   }
 
@@ -698,6 +698,71 @@ class Finder {
   BlockLoop found_;
 };
 
+uint32_t Evaluate(const BlockLoop::Sum& sum, const uint8_t* context) {
+  uint32_t value = sum.offset;
+  for (uint32_t reg : sum.registers) {
+    if (reg != BlockLoop::kNone) {
+      value += *reinterpret_cast<const uint32_t*>(context + reg);
+    }
+  }
+  return value;
+}
+
+// How many rounds the loop does after which it goes on.
+uint32_t RoundsBeforeLast(const BlockLoop& loop, const uint8_t* context) {
+  // Makes a signed comparison unsigned.
+  const uint32_t bias = loop.is_signed ? 0x80000000 : 0;
+  const uint32_t counter = Evaluate(loop.counter, context) + bias;
+  const uint32_t limit = Evaluate(loop.limit, context) + bias;
+  const bool down = loop.step < 0;
+  const uint32_t step = down ? 0u - uint32_t(loop.step) : uint32_t(loop.step);
+  const uint32_t left = down ? counter - limit : limit - counter;
+  if (loop.until == BlockLoop::Until::kEqualsLimit) {
+    return left % step ? 0 : left / step;
+  }
+  if (down ? counter < limit : limit < counter) {
+    return 0;
+  }
+  if (loop.until == BlockLoop::Until::kAtLimit) {
+    return left / step + (left % step != 0);
+  }
+  return left / step + (left / step != ~0u);
+}
+
+// Where the physical memory is that an address reaches, or the address.
+constexpr uint32_t WithoutAlias(uint32_t address) {
+  return address < 0xA0000000   ? address
+         : address < 0xE0000000 ? address & 0x1FFFFFFF
+                                : (address & 0x1FFFFFFF) + 0x1000;
+}
+
+// Whether a range is in one piece of host memory and has no registers of
+// devices and no entries of the kernel's page table.
+bool IsPlainRange(uint32_t begin, uint64_t size) {
+  constexpr uint32_t kTableEnd =
+      xe::Memory::kKernelPageTableBase + xe::Memory::kKernelPageTableSize;
+  const uint64_t end = begin + size;
+  return end <= 1ull << 32 &&
+         (end <= xe::Memory::kKernelPageTableBase || begin >= kTableEnd) &&
+         (end <= 0x7F000000 || begin >= 0x80000000) &&
+         (begin >= 0xA0000000 ? (begin ^ uint32_t(end - 1)) >> 29 == 0
+                              : end <= 0xA0000000);
+}
+
+// Copies, or repeats 64 bytes if `advance` is 0. In steps that don't tear the
+// values of the guest, unlike memcpy.
+void Move(uint8_t* to, const uint8_t* from, size_t size, size_t advance) {
+  for (; size >= 64; size -= 64, to += 64, from += advance) {
+    std::memcpy(to, from, 64);
+  }
+  for (; size >= 8; size -= 8, to += 8, from += 8) {
+    std::memcpy(to, from, 8);
+  }
+  for (; size; size--) {
+    *to++ = *from++;
+  }
+}
+
 }  // namespace
 
 std::optional<BlockLoop> FindBlockLoop(std::span<const uint32_t> before,
@@ -705,4 +770,73 @@ std::optional<BlockLoop> FindBlockLoop(std::span<const uint32_t> before,
   return Finder(before, loop).Find();
 }
 
-}  // namespace xe::cpu::backend
+bool RunBlockLoop(const BlockLoop& loop, PPCContext* ppc_context) {
+  auto* context = reinterpret_cast<uint8_t*>(ppc_context);
+  const uint32_t all = RoundsBeforeLast(loop, context);
+  const uint32_t target = Evaluate(loop.target, context);
+  // With the last round.
+  const uint64_t size = (uint64_t(all) + 1) * loop.stride;
+  if (all <= loop.kept_rounds || target & loop.target_alignment ||
+      !IsPlainRange(target, size)) {
+    return false;
+  }
+  for (const auto& [reg, value] : loop.expected) {
+    if (*reinterpret_cast<int64_t*>(context + reg) != value) {
+      return false;
+    }
+  }
+  uint8_t* to = ppc_context->TranslateVirtual<uint8_t*>(target);
+  const uint8_t* from;
+  uint8_t fill[64] = {};
+  if (loop.fill_size) {
+    from = fill;
+    if (loop.fill_register != BlockLoop::kNone) {
+      // Vectors are little endian words.
+      const uint32_t swap = loop.fill_size == 16 ? 3 : loop.fill_size - 1;
+      for (uint32_t i = 0; i < 16; i++) {
+        fill[i] =
+            context[loop.fill_register + ((i & (loop.fill_size - 1)) ^ swap)];
+      }
+      std::memcpy(fill + 16, fill, 16);
+      std::memcpy(fill + 32, fill, 32);
+    }
+  } else {
+    const uint32_t source = Evaluate(loop.source, context);
+    const uint32_t a = WithoutAlias(source), b = WithoutAlias(target);
+    if (source & loop.source_alignment || !IsPlainRange(source, size) ||
+        (a < b ? b - a : a - b) < size) {
+      return false;
+    }
+    from = ppc_context->TranslateVirtual<uint8_t*>(source);
+  }
+
+  // Moves this much before it looks for a preemption.
+  const uint32_t chunk = std::max(0x8000 / loop.stride, 1u);
+  const uint32_t rounds = all - loop.kept_rounds;
+  uint32_t done = 0;
+  bool stops;
+  do {
+    const uint32_t count = std::min(rounds - done, chunk);
+    const size_t bytes = size_t(count) * loop.stride;
+    Move(to, from, bytes, loop.fill_size ? 0 : 64);
+    to += bytes;
+    from += loop.fill_size ? 0 : bytes;
+    done += count;
+    stops = *static_cast<volatile uint8_t*>(&ppc_context->preempt_requested);
+  } while (done != rounds && !stops);
+
+  for (const auto& [reg, step] : loop.added) {
+    *reinterpret_cast<uint64_t*>(context + reg) +=
+        uint64_t(int64_t(step) * done);
+  }
+  for (const auto& [reg, shift] : loop.shifted) {
+    const uint64_t distance = uint64_t(shift) * done;
+    auto& value = *reinterpret_cast<uint64_t*>(context + reg);
+    value = distance < 64 ? value << distance : 0;
+  }
+  return stops;
+}
+
+}  // namespace ppc
+}  // namespace cpu
+}  // namespace xe
