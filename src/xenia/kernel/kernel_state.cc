@@ -968,10 +968,12 @@ X_RESULT KernelState::ApplyTitleUpdate(
   } else {
     std::vector<cpu::TitleUpdateCandidate> candidates;
     bool any_patch = false;
+    bool all_opened = true;
     for (const auto& title_update : title_updates) {
       {
         auto candidate = LoadTitleUpdate(&title_update, title_module);
         any_patch = any_patch || candidate;
+        all_opened = all_opened && content_manager()->IsRootTaken("UPDATE");
         const Fit candidate_fit = fit_of(candidate);
         candidates.push_back(
             {candidate_fit, candidate_fit != Fit::kNone
@@ -983,6 +985,11 @@ X_RESULT KernelState::ApplyTitleUpdate(
     }
     // None of the installed updates patches this module.
     if (!any_patch) {
+      if (!all_opened) {
+        ShowTitleUpdateWarning(
+            emulator_,
+            "An installed title update can't be opened. Playing without it!");
+      }
       return X_STATUS_SUCCESS;
     }
     if (const auto best = cpu::PickTitleUpdate(candidates)) {
@@ -1035,6 +1042,12 @@ const object_ref<UserModule> KernelState::LoadTitleUpdate(
   uint32_t content_license = 0;
   X_RESULT open_status = content_manager()->OpenContent(
       "UPDATE", 0, *title_update, content_license, disc_number);
+  // A module loaded after the executable finds the executable's update open.
+  if (open_status && open_status != X_ERROR_ALREADY_EXISTS) {
+    XELOGW("Title update {} can't be opened: {:08X}",
+           xe::strip_pii(title_update->file_name()), open_status);
+    return nullptr;
+  }
 
   const std::string& mount_path = title_mount_path_;
   if (mount_path.empty()) {

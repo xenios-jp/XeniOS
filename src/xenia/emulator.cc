@@ -1586,17 +1586,20 @@ X_STATUS Emulator::ProcessContentPackageHeader(
     xuid = profile->xuid();
   }
 
+  const std::string file_name =
+      kernel::xam::ContentManager::StoredPackageFileName(
+          xe::path_to_utf8(path.filename()));
   installation_info.data_installation_path_ = fmt::format(
       "{:016X}/{:08X}/{:08X}/{}", xuid,
       header->content_metadata.execution_info.title_id.get(),
       static_cast<uint32_t>(header->content_metadata.content_type.get()),
-      path.filename());
+      file_name);
 
   installation_info.header_installation_path_ = fmt::format(
       "{:016X}/{:08X}/Headers/{:08X}/{}", xuid,
       header->content_metadata.execution_info.title_id.get(),
       static_cast<uint32_t>(header->content_metadata.content_type.get()),
-      path.filename());
+      file_name);
 
   installation_info.name_ =
       xe::to_utf8(header->content_metadata.display_name(XLanguage::kEnglish));

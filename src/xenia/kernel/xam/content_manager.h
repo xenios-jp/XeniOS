@@ -311,6 +311,9 @@ class ContentManager {
                            const std::filesystem::path& cache_path);
   // Whether a package can be opened by |name|, which FATX has to allow.
   static bool IsValidPackageFileName(std::string_view name);
+  // The name a package is installed under: |name|, or one made from it when a
+  // package can't be opened by |name|.
+  static std::string StoredPackageFileName(std::string_view name);
 
   std::vector<XCONTENT_AGGREGATE_DATA> ListContentODD(
       const uint32_t device_id, const uint64_t xuid, const uint32_t title_id,

@@ -30,6 +30,7 @@
 #include "xenia/base/string.h"
 #include "xenia/base/utf8.h"
 #include "xenia/kernel/title_id_utils.h"
+#include "xenia/kernel/xam/content_manager.h"
 #include "xenia/ui/ios/launcher/ios_game_library_store.h"
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
@@ -57,6 +58,11 @@ constexpr std::string_view kLinkedContentRelativePrefix = "relative_path=";
 // Package installs hold it shared; the layout migration needs it exclusively,
 // as it briefly renames a folder over the name an install writes its file to.
 std::shared_mutex g_dlc_install_mutex;
+
+// The name a package is installed under.
+std::string StoredPackageName(const std::filesystem::path& package_path) {
+  return xe::kernel::xam::ContentManager::StoredPackageFileName(package_path.filename().string());
+}
 
 // The marker sits beside the package, named after it.
 std::filesystem::path LinkedContentMarkerPathForPackage(const std::filesystem::path& package_path) {
@@ -294,8 +300,12 @@ void MigrateNestedDlcPackage(const std::filesystem::path& root,
     }
   }
   if (ec || package_name.empty() || child_count != (has_sidecar ? 2u : 1u) ||
-      EndsWith(package_name.string(), ".part") ||
-      xe_content_package_directory_name(package_name) != folder.filename().string()) {
+      EndsWith(package_name.string(), ".part")) {
+    return;
+  }
+  // A title that listed the folder before may have given it the name it can be opened by.
+  const std::string folder_name = xe_content_package_directory_name(package_name);
+  if (folder.filename() != folder_name && folder.filename() != StoredPackageName(folder_name)) {
     return;
   }
   if (has_sidecar &&
@@ -601,7 +611,8 @@ bool xe_copy_content_package_into_root(const IOSSelectedContentPackage& package_
   // The package file goes straight into the content type folder: the content
   // manager mounts a file there as the package and a folder as its extracted
   // contents.
-  const std::filesystem::path destination_file = destination_root / package_info.path.filename();
+  const std::filesystem::path destination_file =
+      destination_root / StoredPackageName(package_info.path);
   // The package file is first so it is renamed into place last, after its
   // ".data" sidecar folder.
   NSMutableArray<NSArray<NSString*>*>* pairs = [NSMutableArray
@@ -714,7 +725,7 @@ void xe_save_title_update_metadata(const std::filesystem::path& package_path) {
   }
   const std::filesystem::path installed_path =
       xe_title_update_content_root(header->content_metadata.execution_info.title_id) /
-      package_path.filename();
+      StoredPackageName(package_path);
   const std::filesystem::path metadata_path =
       TitleUpdateHeaderPath(installed_path, kTitleUpdateMetadataSuffix);
   std::error_code ec;
@@ -746,7 +757,8 @@ bool xe_link_content_package_into_root(const IOSSelectedContentPackage& package_
     *error_message_out = "";
   }
 
-  const std::filesystem::path package_path = destination_root / package_info.path.filename();
+  const std::filesystem::path package_path =
+      destination_root / StoredPackageName(package_info.path);
   const std::filesystem::path marker_path = LinkedContentMarkerPathForPackage(package_path);
   std::error_code ec;
   std::filesystem::remove(marker_path, ec);
@@ -947,13 +959,14 @@ IOSGameContent xe_game_content(uint32_t title_id, uint32_t media_id) {
   std::set<std::string> names;
   for (const auto& entry : result.installed) {
     if (entry.kind == IOSInstalledContentKind::kTitleUpdate) {
-      names.insert(entry.name);
+      names.insert(StoredPackageName(entry.name));
     }
   }
   for (const auto& path : xe::ui::IOSLibraryUpdatePaths(title_id)) {
     @autoreleasepool {
       const auto name = path.filename().string();
-      if (names.contains(name) ||
+      const auto stored_name = StoredPackageName(path);
+      if (names.contains(stored_name) ||
           !xe::ui::StartIOSExternalLibraryAccessForPath(path, nullptr, nullptr)) {
         continue;
       }
@@ -962,7 +975,7 @@ IOSGameContent xe_game_content(uint32_t title_id, uint32_t media_id) {
           !package.MatchesUpdate(title_id, media_id)) {
         continue;
       }
-      names.insert(name);
+      names.insert(stored_name);
       auto& entry = result.available.emplace_back();
       entry.path = path;
       entry.name = name;
@@ -1096,9 +1109,12 @@ void xe_import_saves(const std::filesystem::path& path, uint64_t xuid, IOSSaveIm
     }
   }
   ForEachSave(root, [&](const fs::path& source, uint32_t title) {
-    // Same-name saves: the newer one stays, as with Copy Game Saves To.
-    const fs::path save = xe_get_ios_storage_root() / "content" / fmt::format("{:016X}", xuid) /
-                          fmt::format("{:08X}", title) / "00000001" / source.filename();
+    // Same-name saves: the newer one stays, as with Copy Game Saves To. A folder has the name
+    // the game gave the save, a console package may have any.
+    const fs::path save =
+        xe_get_ios_storage_root() / "content" / fmt::format("{:016X}", xuid) /
+        fmt::format("{:08X}", title) / "00000001" /
+        (fs::is_directory(source, ec) ? source.filename().string() : StoredPackageName(source));
     const fs::path part = save.string() + ".part";
     result->titles.insert(title);
     if (fs::exists(save, ec) && Newest(save) > Newest(source)) {

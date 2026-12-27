@@ -13,9 +13,11 @@
 #include <atomic>
 #include <cctype>
 #include <charconv>
+#include <mutex>
 #include <span>
 
 #include "third_party/fmt/include/fmt/format.h"
+#include "third_party/mbedtls/include/mbedtls/sha1.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
@@ -207,8 +209,23 @@ static X_RESULT CheckFileName(const std::string_view name) {
 }
 
 bool ContentManager::IsValidPackageFileName(std::string_view name) {
-  return name == xe::string_util::trim(std::string(name)) &&
+  return name.size() <= sizeof(XCONTENT_DATA::file_name_raw) &&
+         name == xe::string_util::trim(std::string(name)) &&
          CheckFileName(name) == X_ERROR_SUCCESS;
+}
+
+std::string ContentManager::StoredPackageFileName(std::string_view name) {
+  if (IsValidPackageFileName(name)) {
+    return std::string(name);
+  }
+  uint8_t digest[0x14];
+  mbedtls_sha1(reinterpret_cast<const uint8_t*>(name.data()), name.size(),
+               digest);
+  std::string stored_name;
+  for (const uint8_t byte : digest) {
+    stored_name += fmt::format("{:02X}", byte);
+  }
+  return stored_name;
 }
 
 // The name a package is stored under and the XUID it's stored for.
@@ -388,6 +405,121 @@ static std::filesystem::path PackageHeaderPath(
          package_path.filename().concat(".header");
 }
 
+// Puts |name| into a package's header file where ReadContentHeaderFile takes
+// it from there and not from the package's path.
+static bool RenameInHeaderFile(const std::filesystem::path& header_path,
+                               const std::string_view name) {
+  FILE* file = xe::filesystem::OpenFile(header_path, "r+b");
+  if (!file) {
+    return false;
+  }
+  size_t offset = offsetof(XCONTENT_DATA, file_name_raw);
+  bool has_name = true;
+  const auto header = vfs::XContentContainerDevice::ReadContainerHeader(file);
+  if (header && header->content_header.is_magic_valid()) {
+    // Only a save has its name after the header, others have other data there.
+    offset = sizeof(*header);
+    has_name =
+        header->content_metadata.content_type == XContentType::kSavedGame;
+  }
+  char raw[sizeof(XCONTENT_DATA::file_name_raw)] = {};
+  std::memcpy(raw, name.data(), std::min(name.size(), sizeof(raw)));
+  std::error_code ec;
+  const bool renamed =
+      !has_name ||
+      std::filesystem::file_size(header_path, ec) < offset + sizeof(raw) ||
+      (!fseek(file, long(offset), SEEK_SET) &&
+       fwrite(raw, 1, sizeof(raw), file) == sizeof(raw));
+  return !fclose(file) && renamed;
+}
+
+// Moves the package at |package_path| to |stored_name|, with what belongs to
+// it. Nothing is overwritten.
+static bool MovePackage(const std::filesystem::path& package_path,
+                        const std::string& stored_name) {
+  const std::string name = xe::path_to_utf8(package_path.filename());
+  const auto folder = package_path.parent_path();
+  const auto header_path = PackageHeaderPath(package_path);
+  const auto header_folder = header_path.parent_path();
+  // The package goes last, so that a move that was stopped is finished the next
+  // time. Before it go its header, the header and the link the iOS app keeps
+  // for it and an SVOD package's data.
+  const std::pair<const std::filesystem::path&, const char*> parts[] = {
+      {header_folder, ".header"},
+      {header_folder, ".xenios-metadata"},
+      {folder, ".xenia-ios-link"},
+      {folder, ".data"},
+      {folder, ""}};
+  std::error_code ec;
+  // What can't be looked at may be there.
+  auto exists = [&ec](const std::filesystem::path& path) {
+    return std::filesystem::symlink_status(path, ec).type() !=
+           std::filesystem::file_type::not_found;
+  };
+  bool taken = exists(folder / stored_name);
+  for (const auto& [parent, suffix] : parts) {
+    taken = taken || (exists(parent / (name + suffix)) &&
+                      exists(parent / (stored_name + suffix)));
+  }
+  if (taken) {
+    XELOGW("{} can't be opened by its name, and {} is taken",
+           xe::strip_pii(name), stored_name);
+    return false;
+  }
+  if (exists(header_path) && !RenameInHeaderFile(header_path, stored_name)) {
+    XELOGW("The header file of {} can't be changed", xe::strip_pii(name));
+    return false;
+  }
+  for (const auto& [parent, suffix] : parts) {
+    const auto part = parent / (name + suffix);
+    if (!exists(part)) {
+      continue;
+    }
+    std::filesystem::rename(part, parent / (stored_name + suffix), ec);
+    if (ec) {
+      XELOGW("{} can't be opened by its name, and moving it failed: {}",
+             xe::strip_pii(name), ec.message());
+      return false;
+    }
+  }
+  XELOGI("Moved {}, which can't be opened by its name, to {}",
+         xe::strip_pii(name), stored_name);
+  return true;
+}
+
+// The files in |package_root|. Up to 2.4.7 a package was installed under any
+// name its file had, and one with an invalid name could never be opened. Such a
+// package gets the name it would be installed under now.
+static std::vector<xe::filesystem::FileInfo> ListPackageFiles(
+    const std::filesystem::path& package_root) {
+  auto files = xe::filesystem::ListFiles(package_root);
+  auto is_misnamed = [](const xe::filesystem::FileInfo& file) {
+    const std::string name = xe::path_to_utf8(file.name);
+    // Neither the host's files, a copy that isn't finished, a package's data
+    // nor an add-on the iOS app is moving.
+    return !ContentManager::IsValidPackageFileName(name) &&
+           !name.starts_with('.') && file.name.extension() != ".part" &&
+           file.name.extension() != ".data" &&
+           file.name.extension() != ".xenios-migrate" &&
+           (file.type == xe::filesystem::FileInfo::Type::kDirectory ||
+            vfs::XContentContainerDevice::IsContainerFile(file.path /
+                                                          file.name));
+  };
+  if (std::ranges::none_of(files, is_misnamed)) {
+    return files;
+  }
+  static std::mutex mutex;
+  std::lock_guard<std::mutex> lock(mutex);
+  // Another thread may have moved some since.
+  for (const auto& file : xe::filesystem::ListFiles(package_root)) {
+    if (is_misnamed(file)) {
+      MovePackage(file.path / file.name, ContentManager::StoredPackageFileName(
+                                             xe::path_to_utf8(file.name)));
+    }
+  }
+  return xe::filesystem::ListFiles(package_root);
+}
+
 std::unordered_set<uint32_t> ContentManager::FindPublisherTitleIds(
     const uint64_t xuid, uint32_t base_title_id) const {
   if (base_title_id == kCurrentlyRunningTitleId) {
@@ -437,7 +569,14 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
   // A package on a disc lists only when the hard drive has none by its name.
   auto list_folder = [&](const std::filesystem::path& package_root,
                          const uint32_t title_id, const bool disc) {
-    for (const auto& file_info : xe::filesystem::ListFiles(package_root)) {
+    // The game library starts games by their paths, indie games among them.
+    // Only these types are always opened by name.
+    const bool as_is = disc || package_root == IndieGamesPath() ||
+                       (content_type != XContentType::kSavedGame &&
+                        content_type != XContentType::kMarketplaceContent &&
+                        content_type != XContentType::kInstaller);
+    for (const auto& file_info : as_is ? xe::filesystem::ListFiles(package_root)
+                                       : ListPackageFiles(package_root)) {
       // Console content never starts with a dot: these are the host's files,
       // like the "._NAME" copies macOS leaves on exFAT and network drives.
       if (xe::path_to_utf8(file_info.name).starts_with('.')) {
