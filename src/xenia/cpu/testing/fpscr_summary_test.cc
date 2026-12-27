@@ -299,8 +299,7 @@ size_t StoresLeft(void (*emit)(HIRBuilder& b), bool merge = false,
     }
   }
   compiler::passes::SimplificationPass pass;
-  bool changed = false;
-  pass.Run(&b, changed);
+  pass.Run(&b);
   const size_t count = CountSummaryStores(b);
   b.RemoveCurrent();
   return count;

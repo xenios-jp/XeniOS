@@ -122,18 +122,6 @@ bool SimplificationPass::PropagateGuestFPRProofs(HIRBuilder* builder) {
   if (!block_count) {
     return false;
   }
-  // A branch into a block that is no longer in the function, which code that
-  // never runs (data decoded as instructions) can leave, has no edge to track.
-  for (const Block* b : blocks) {
-    for (const Instr* i = b->instr_head; i; i = i->next) {
-      const Label* target = i->BranchLabel();
-      if (target && (!target->block || target->block->ordinal >= block_count ||
-                     blocks[target->block->ordinal] != target->block)) {
-        return false;
-      }
-    }
-  }
-
   // The FPR loads an earlier run has not proven everything about, with the
   // flags it left. A tag this run adds holds only once the analysis converged.
   std::unordered_map<Value*, uint32_t> loads;
@@ -150,6 +138,18 @@ bool SimplificationPass::PropagateGuestFPRProofs(HIRBuilder* builder) {
   }
   if (loads.empty()) {
     return false;
+  }
+
+  // A branch into a block that is no longer in the function, which code that
+  // never runs (data decoded as instructions) can leave, has no edge to track.
+  for (const Block* b : blocks) {
+    for (const Instr* i = b->instr_head; i; i = i->next) {
+      const Label* target = i->BranchLabel();
+      if (target && (!target->block || target->block->ordinal >= block_count ||
+                     blocks[target->block->ordinal] != target->block)) {
+        return false;
+      }
+    }
   }
 
   // Walks a block from the clean set at its entry, handing the set at each
@@ -286,7 +286,7 @@ bool SimplificationPass::PropagateGuestFPRProofs(HIRBuilder* builder) {
 // where every path to it already left the byte zero: a forward must-analysis
 // over one bit, started unknown at the entry and after anything that can write
 // the context out of sight.
-bool SimplificationPass::RemoveRepeatedFpscrSummaryClears(HIRBuilder* builder) {
+void SimplificationPass::RemoveRepeatedFpscrSummaryClears(HIRBuilder* builder) {
   constexpr uint32_t kSummary =
       static_cast<uint32_t>(offsetof(ppc::PPCContext, fpscr_summary));
   // Block::ordinal is 16 bits.
@@ -294,7 +294,7 @@ bool SimplificationPass::RemoveRepeatedFpscrSummaryClears(HIRBuilder* builder) {
   bool any_clear = false;
   for (Block* b = builder->first_block(); b; b = b->next) {
     if (blocks.size() > UINT16_MAX) {
-      return false;
+      return;
     }
     b->ordinal = static_cast<uint16_t>(blocks.size());
     blocks.push_back(b);
@@ -306,22 +306,21 @@ bool SimplificationPass::RemoveRepeatedFpscrSummaryClears(HIRBuilder* builder) {
       const Label* target = i->BranchLabel();
       if (target && (!target->block || target->block->ordinal >= block_count ||
                      blocks[target->block->ordinal] != target->block)) {
-        return false;
+        return;
       }
       any_clear |= i->GetOpcodeNum() == OPCODE_STORE_CONTEXT &&
                    static_cast<uint32_t>(i->src1.offset) == kSummary;
     }
   }
   if (!any_clear) {
-    return false;
+    return;
   }
 
   // Walks a block from whether the byte is zero at its entry, handing the
   // state at each branch to on_branch. With `remove`, drops the clears the
   // state makes redundant.
-  bool removed = false;
-  const auto transfer = [&removed](Block* block, bool zero, bool remove,
-                                   auto&& on_branch) {
+  const auto transfer = [](Block* block, bool zero, bool remove,
+                           auto&& on_branch) {
     for (Instr* i = block->instr_head; i;) {
       Instr* next = i->next;
       if (const Label* target = i->BranchLabel()) {
@@ -337,7 +336,6 @@ bool SimplificationPass::RemoveRepeatedFpscrSummaryClears(HIRBuilder* builder) {
           const bool clears = stored->IsConstantZero();
           if (clears && zero && remove) {
             i->UnlinkAndNOP();
-            removed = true;
           }
           zero = clears;
         } else if (offset <= kSummary && end > kSummary) {
@@ -407,7 +405,7 @@ bool SimplificationPass::RemoveRepeatedFpscrSummaryClears(HIRBuilder* builder) {
     converged = !changed;
   }
   if (!converged) {
-    return false;
+    return;
   }
   // Every entry state is taken before any clear goes, as the edges describe
   // the function with all of them in place.
@@ -419,14 +417,18 @@ bool SimplificationPass::RemoveRepeatedFpscrSummaryClears(HIRBuilder* builder) {
     transfer(block, entry_zero[block->ordinal] != 0, true,
              [](const Block*, bool) {});
   }
-  return removed;
+}
+
+bool SimplificationPass::Run(HIRBuilder* builder) {
+  // Once is enough, when all constants are known.
+  RemoveRepeatedFpscrSummaryClears(builder);
+  return ConditionalGroupSubpass::Run(builder);
 }
 
 bool SimplificationPass::Run(HIRBuilder* builder, bool& result) {
   result = false;
 
   result |= PropagateGuestFPRProofs(builder);
-  result |= RemoveRepeatedFpscrSummaryClears(builder);
   result |= SimplifyBitArith(builder);
   result |= EliminateConversions(builder);
   result |= SimplifyAssignments(builder);

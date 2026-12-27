@@ -22,6 +22,7 @@ class SimplificationPass : public ConditionalGroupSubpass {
   SimplificationPass();
   ~SimplificationPass() override;
 
+  bool Run(hir::HIRBuilder* builder) override;
   bool Run(hir::HIRBuilder* builder, bool& result) override;
 
  private:
@@ -31,7 +32,7 @@ class SimplificationPass : public ConditionalGroupSubpass {
   bool CheckPackSingle(hir::Instr* i);
 
   bool PropagateGuestFPRProofs(hir::HIRBuilder* builder);
-  bool RemoveRepeatedFpscrSummaryClears(hir::HIRBuilder* builder);
+  void RemoveRepeatedFpscrSummaryClears(hir::HIRBuilder* builder);
 
   bool SimplifyAssignments(hir::HIRBuilder* builder);
   hir::Value* CheckValue(hir::Value* value, bool& result);
