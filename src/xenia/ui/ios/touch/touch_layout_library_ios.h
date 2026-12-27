@@ -52,7 +52,6 @@ std::string DefaultOfficialTouchLayoutLocalID();
 xe::hid::touch::IOSTouchLayoutModel MakeTouchLayoutSeedModelForTable(const toml::table& table);
 xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSTouchLayoutModelForLocalID(
     const std::string& local_id);
-xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSTouchLayoutModel();
 UIImage* RenderTouchLayoutThumbnail(const xe::hid::touch::IOSTouchLayoutModel& layout, CGSize size);
 std::string ReadGlobalTouchLayoutAssignment();
 void WriteGlobalTouchLayoutAssignment(const std::string& local_id);

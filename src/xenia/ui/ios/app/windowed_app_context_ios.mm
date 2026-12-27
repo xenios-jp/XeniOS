@@ -15,6 +15,7 @@
 #import <dispatch/dispatch.h>
 
 #import "xenia/ui/ios/shared/ios_alert_actions.h"
+#import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 namespace xe {
 namespace ui {
@@ -38,10 +39,7 @@ bool IsCancelTitle(NSString* title) {
 // (UIKit allows one); the guest's default stays the preferred action.
 UIAlertController* GuestMessageBox(NSString* title, NSString* text, NSArray<NSString*>* buttons,
                                    uint32_t default_button, void (^picked)(uint32_t)) {
-  UIAlertController* alert =
-      [UIAlertController alertControllerWithTitle:title
-                                          message:text
-                                   preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert = XEAlert(title, text);
   bool has_cancel = false;
   for (NSUInteger i = 0; i < buttons.count; ++i) {
     UIAlertActionStyle style = UIAlertActionStyleDefault;
@@ -71,9 +69,6 @@ bool IOSWindowedAppContext::PromptMessageBoxUI(const std::string& title, const s
                                                const std::vector<std::string>& buttons,
                                                uint32_t default_button,
                                                uint32_t* selected_button_out) const {
-  if (message_box_prompt_callback_) {
-    return message_box_prompt_callback_(title, text, buttons, default_button, selected_button_out);
-  }
   if (!view_controller_) {
     if (selected_button_out) {
       *selected_button_out = default_button;

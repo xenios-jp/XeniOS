@@ -31,269 +31,86 @@ bool UsesLegacyTouchBehaviorHoldDefault(float hold_seconds) {
   return std::abs(hold_seconds - kLegacyTouchBehaviorHoldSeconds) < 0.001f;
 }
 
-const char* IOSTouchControlTypeConfigName(IOSTouchControlType type) {
-  switch (type) {
-    case IOSTouchControlType::kMoveStick:
-      return "move_stick";
-    case IOSTouchControlType::kLookSwipeZone:
-      return "look_zone";
-    case IOSTouchControlType::kActionButton:
-      return "action_button";
-    case IOSTouchControlType::kPauseButton:
-      return "pause_button";
-  }
-  return "action_button";
-}
+// The first name of a value is the one written; the others were written by
+// older versions.
+constexpr IOSTouchName<IOSTouchControlType> kTypeNames[] = {
+    {IOSTouchControlType::kActionButton, "action_button"},
+    {IOSTouchControlType::kMoveStick, "move_stick"},
+    {IOSTouchControlType::kLookSwipeZone, "look_zone"},
+    {IOSTouchControlType::kPauseButton, "pause_button"},
+};
 
-bool ParseIOSTouchControlTypeConfigName(const std::string& value,
-                                        IOSTouchControlType* type_out) {
-  if (!type_out) {
-    return false;
-  }
-  if (value == "move_stick") {
-    *type_out = IOSTouchControlType::kMoveStick;
-    return true;
-  }
-  if (value == "look_zone") {
-    *type_out = IOSTouchControlType::kLookSwipeZone;
-    return true;
-  }
-  if (value == "pause_button") {
-    *type_out = IOSTouchControlType::kPauseButton;
-    return true;
-  }
-  if (value == "action_button") {
-    *type_out = IOSTouchControlType::kActionButton;
-    return true;
-  }
-  return false;
-}
+constexpr IOSTouchName<IOSTouchControlShape> kShapeNames[] = {
+    {IOSTouchControlShape::kCircle, "circle"},
+    {IOSTouchControlShape::kRoundedRect, "rounded_rect"},
+};
 
-const char* IOSTouchControlShapeConfigName(IOSTouchControlShape shape) {
-  switch (shape) {
-    case IOSTouchControlShape::kCircle:
-      return "circle";
-    case IOSTouchControlShape::kRoundedRect:
-      return "rounded_rect";
-  }
-  return "circle";
-}
+constexpr IOSTouchName<IOSTouchInteractionTrigger> kTriggerNames[] = {
+    {IOSTouchInteractionTrigger::kNone, "none"},
+    {IOSTouchInteractionTrigger::kHold, "hold"},
+    {IOSTouchInteractionTrigger::kHoldDrag, "hold_drag"},
+    {IOSTouchInteractionTrigger::kDoubleTap, "double_tap"},
+    {IOSTouchInteractionTrigger::kDoubleTapForward, "double_tap_forward"},
+};
 
-bool ParseIOSTouchControlShapeConfigName(const std::string& value,
-                                         IOSTouchControlShape* shape_out) {
-  if (!shape_out) {
-    return false;
-  }
-  if (value == "circle") {
-    *shape_out = IOSTouchControlShape::kCircle;
-    return true;
-  }
-  if (value == "rounded_rect") {
-    *shape_out = IOSTouchControlShape::kRoundedRect;
-    return true;
-  }
-  return false;
-}
+constexpr IOSTouchName<IOSTouchAnalogOutput> kAnalogOutputNames[] = {
+    {IOSTouchAnalogOutput::kNone, "none"},
+    {IOSTouchAnalogOutput::kLook, "look"},
+    {IOSTouchAnalogOutput::kMove, "move"},
+    {IOSTouchAnalogOutput::kNone, "off"},
+};
 
-const char* IOSTouchActionConfigName(IOSTouchAction action) {
-  switch (action) {
-    case IOSTouchAction::kNone:
-      return "none";
-    case IOSTouchAction::kMove:
-      return "move";
-    case IOSTouchAction::kLook:
-      return "look";
-    case IOSTouchAction::kPauseMenu:
-      return "pause";
-    case IOSTouchAction::kButtonA:
-      return "a";
-    case IOSTouchAction::kButtonB:
-      return "b";
-    case IOSTouchAction::kButtonX:
-      return "x";
-    case IOSTouchAction::kButtonY:
-      return "y";
-    case IOSTouchAction::kLeftBumper:
-      return "lb";
-    case IOSTouchAction::kRightBumper:
-      return "rb";
-    case IOSTouchAction::kLeftTrigger:
-      return "lt";
-    case IOSTouchAction::kRightTrigger:
-      return "rt";
-    case IOSTouchAction::kBack:
-      return "back";
-    case IOSTouchAction::kStart:
-      return "start";
-    case IOSTouchAction::kLeftThumb:
-      return "ls";
-    case IOSTouchAction::kRightThumb:
-      return "rs";
-    case IOSTouchAction::kDpadUp:
-      return "dpad_up";
-    case IOSTouchAction::kDpadDown:
-      return "dpad_down";
-    case IOSTouchAction::kDpadLeft:
-      return "dpad_left";
-    case IOSTouchAction::kDpadRight:
-      return "dpad_right";
-  }
-  return "none";
-}
+constexpr IOSTouchName<IOSTouchTintStyle> kTintStyleNames[] = {
+    {IOSTouchTintStyle::kAuto, "auto"},   {IOSTouchTintStyle::kAmber, "amber"},
+    {IOSTouchTintStyle::kSky, "sky"},     {IOSTouchTintStyle::kMint, "mint"},
+    {IOSTouchTintStyle::kRose, "rose"},   {IOSTouchTintStyle::kLime, "lime"},
+    {IOSTouchTintStyle::kCoral, "coral"}, {IOSTouchTintStyle::kSlate, "slate"},
+};
 
-bool ParseIOSTouchActionConfigName(const std::string& value,
-                                   IOSTouchAction* action_out) {
-  if (!action_out) {
-    return false;
-  }
-  if (value == "move") {
-    *action_out = IOSTouchAction::kMove;
-    return true;
-  }
-  if (value == "look") {
-    *action_out = IOSTouchAction::kLook;
-    return true;
-  }
-  if (value == "pause") {
-    *action_out = IOSTouchAction::kPauseMenu;
-    return true;
-  }
-  if (value == "jump") {
-    *action_out = IOSTouchAction::kButtonA;
-    return true;
-  }
-  if (value == "reload_interact") {
-    *action_out = IOSTouchAction::kButtonX;
-    return true;
-  }
-  if (value == "aim") {
-    *action_out = IOSTouchAction::kLeftTrigger;
-    return true;
-  }
-  if (value == "fire") {
-    *action_out = IOSTouchAction::kRightTrigger;
-    return true;
-  }
-  for (IOSTouchAction action : kIOSTouchEditableActions) {
-    if (value == IOSTouchActionConfigName(action)) {
-      *action_out = action;
+constexpr IOSTouchName<IOSTouchAction> kOldActionNames[] = {
+    {IOSTouchAction::kButtonA, "jump"},
+    {IOSTouchAction::kButtonX, "reload_interact"},
+    {IOSTouchAction::kLeftTrigger, "aim"},
+    {IOSTouchAction::kRightTrigger, "fire"},
+};
+
+// These leave `out` alone, and return false, where `table` has no `key` of the
+// type or no such name.
+template <typename T, size_t N>
+bool ReadName(const toml::table& table, std::string_view key,
+              const IOSTouchName<T> (&names)[N], T* out) {
+  const auto value = table[key].value<std::string>();
+  for (const auto& entry : names) {
+    if (value && *value == entry.name) {
+      *out = entry.value;
       return true;
     }
   }
   return false;
 }
 
-const char* IOSTouchInteractionTriggerConfigName(
-    IOSTouchInteractionTrigger trigger) {
-  switch (trigger) {
-    case IOSTouchInteractionTrigger::kNone:
-      return "none";
-    case IOSTouchInteractionTrigger::kHold:
-      return "hold";
-    case IOSTouchInteractionTrigger::kHoldDrag:
-      return "hold_drag";
-    case IOSTouchInteractionTrigger::kDoubleTap:
-      return "double_tap";
-    case IOSTouchInteractionTrigger::kDoubleTapForward:
-      return "double_tap_forward";
-  }
-  return "none";
-}
-
-bool ParseIOSTouchInteractionTriggerConfigName(
-    const std::string& value, IOSTouchInteractionTrigger* trigger_out) {
-  if (!trigger_out) {
-    return false;
-  }
-  if (value == "none") {
-    *trigger_out = IOSTouchInteractionTrigger::kNone;
-    return true;
-  }
-  if (value == "hold") {
-    *trigger_out = IOSTouchInteractionTrigger::kHold;
-    return true;
-  }
-  if (value == "hold_drag") {
-    *trigger_out = IOSTouchInteractionTrigger::kHoldDrag;
-    return true;
-  }
-  if (value == "double_tap") {
-    *trigger_out = IOSTouchInteractionTrigger::kDoubleTap;
-    return true;
-  }
-  if (value == "double_tap_forward") {
-    *trigger_out = IOSTouchInteractionTrigger::kDoubleTapForward;
-    return true;
-  }
-  return false;
-}
-
-const char* IOSTouchAnalogOutputConfigName(IOSTouchAnalogOutput output) {
-  switch (output) {
-    case IOSTouchAnalogOutput::kNone:
-      return "none";
-    case IOSTouchAnalogOutput::kLook:
-      return "look";
-    case IOSTouchAnalogOutput::kMove:
-      return "move";
-  }
-  return "none";
-}
-
-bool ParseIOSTouchAnalogOutputConfigName(const std::string& value,
-                                         IOSTouchAnalogOutput* output_out) {
-  if (!output_out) {
-    return false;
-  }
-  if (value == "none" || value == "off") {
-    *output_out = IOSTouchAnalogOutput::kNone;
-    return true;
-  }
-  if (value == "look") {
-    *output_out = IOSTouchAnalogOutput::kLook;
-    return true;
-  }
-  if (value == "move") {
-    *output_out = IOSTouchAnalogOutput::kMove;
-    return true;
-  }
-  return false;
-}
-
-const char* IOSTouchTintStyleConfigName(IOSTouchTintStyle tint_style) {
-  switch (tint_style) {
-    case IOSTouchTintStyle::kAuto:
-      return "auto";
-    case IOSTouchTintStyle::kAmber:
-      return "amber";
-    case IOSTouchTintStyle::kSky:
-      return "sky";
-    case IOSTouchTintStyle::kMint:
-      return "mint";
-    case IOSTouchTintStyle::kRose:
-      return "rose";
-    case IOSTouchTintStyle::kLime:
-      return "lime";
-    case IOSTouchTintStyle::kCoral:
-      return "coral";
-    case IOSTouchTintStyle::kSlate:
-      return "slate";
-  }
-  return "auto";
-}
-
-bool ParseIOSTouchTintStyleConfigName(const std::string& value,
-                                      IOSTouchTintStyle* tint_style_out) {
-  if (!tint_style_out) {
-    return false;
-  }
-  for (IOSTouchTintStyle tint_style : kIOSTouchEditableTintStyles) {
-    if (value == IOSTouchTintStyleConfigName(tint_style)) {
-      *tint_style_out = tint_style;
+bool ReadAction(const toml::table& table, IOSTouchAction* out) {
+  const auto value = table["action"].value<std::string>();
+  for (const auto& info : kIOSTouchActions) {
+    if (value && *value == info.config_name) {
+      *out = info.action;
       return true;
     }
   }
-  return false;
+  return ReadName(table, "action", kOldActionNames, out);
+}
+
+void ReadBool(const toml::table& table, std::string_view key, bool* out) {
+  *out = table[key].value<bool>().value_or(*out);
+}
+
+bool ReadFloat(const toml::table& table, std::string_view key, float min_value,
+               float max_value, float* out) {
+  const auto value = table[key].value<double>();
+  if (value) {
+    *out = std::clamp(static_cast<float>(*value), min_value, max_value);
+  }
+  return value.has_value();
 }
 
 void ApplyDerivedTouchControlDefaults(IOSTouchControlDefinition* control) {
@@ -350,49 +167,14 @@ bool ValidateIOSTouchControlDefinitions(
          look_zone_count <= 1 && pause_button_count <= 1;
 }
 
-float ClampNormalizedScalar(float value) {
-  return std::clamp(value, 0.0f, 1.0f);
-}
-
-float ClampPositiveScalar(float value, float min_value, float max_value) {
-  return std::clamp(value, min_value, max_value);
-}
-
-float ClampAnalogScale(float value) { return std::clamp(value, 0.1f, 4.0f); }
-
-float ClampAnalogDeadzone(float value) {
-  return std::clamp(value, 0.0f, 0.95f);
-}
-
-float ClampAnalogActivationRadius(float value) {
-  return std::clamp(value, 0.05f, 1.0f);
-}
-
-float ClampAnalogMaxOutput(float value) {
-  return std::clamp(value, 0.1f, 1.0f);
-}
-
-float ClampAnalogAcceleration(float value) {
-  return std::clamp(value, 0.0f, 2.0f);
-}
-
-float ClampAnalogSmoothing(float value) {
-  return std::clamp(value, 0.0f, 0.95f);
-}
-
-float MaxNormalizedControlSize(IOSTouchControlType control_type) {
-  return control_type == IOSTouchControlType::kLookSwipeZone ? 1.0f
-                                                             : kMaxControlSize;
-}
-
 IOSTouchRect ClampNormalizedRect(const IOSTouchRect& rect,
                                  IOSTouchControlType control_type) {
   IOSTouchRect result = rect;
-  const float max_control_size = MaxNormalizedControlSize(control_type);
-  result.width =
-      ClampPositiveScalar(result.width, kMinControlSize, max_control_size);
-  result.height =
-      ClampPositiveScalar(result.height, kMinControlSize, max_control_size);
+  const float max_control_size =
+      control_type == IOSTouchControlType::kLookSwipeZone ? 1.0f
+                                                          : kMaxControlSize;
+  result.width = std::clamp(result.width, kMinControlSize, max_control_size);
+  result.height = std::clamp(result.height, kMinControlSize, max_control_size);
   result.x = std::clamp(result.x, 0.0f, 1.0f - result.width);
   result.y = std::clamp(result.y, 0.0f, 1.0f - result.height);
   return result;
@@ -461,44 +243,19 @@ void EncodeAnalogTuning(const IOSTouchAnalogTuning& tuning,
 }
 
 void ApplyAnalogTuning(const toml::table& table, IOSTouchAnalogTuning* tuning) {
-  if (!tuning) {
-    return;
-  }
-  if (auto value = table["deadzone"].value<double>()) {
-    tuning->deadzone = ClampAnalogDeadzone(static_cast<float>(*value));
-  }
-  if (auto value = table["activation_radius"].value<double>()) {
-    tuning->activation_radius =
-        ClampAnalogActivationRadius(static_cast<float>(*value));
-  }
-  if (auto value = table["horizontal_scale"].value<double>()) {
-    tuning->horizontal_scale = ClampAnalogScale(static_cast<float>(*value));
-  }
-  if (auto value = table["vertical_scale"].value<double>()) {
-    tuning->vertical_scale = ClampAnalogScale(static_cast<float>(*value));
-  }
-  if (auto value = table["diagonal_scale"].value<double>()) {
-    tuning->diagonal_scale = ClampAnalogScale(static_cast<float>(*value));
-  }
-  if (auto value = table["response_curve"].value<double>()) {
-    tuning->response_curve = ClampAnalogScale(static_cast<float>(*value));
-  }
-  if (auto value = table["acceleration_scale"].value<double>()) {
-    tuning->acceleration_scale =
-        ClampAnalogAcceleration(static_cast<float>(*value));
-  }
-  if (auto value = table["smoothing"].value<double>()) {
-    tuning->smoothing = ClampAnalogSmoothing(static_cast<float>(*value));
-  }
-  if (auto value = table["max_output"].value<double>()) {
-    tuning->max_output = ClampAnalogMaxOutput(static_cast<float>(*value));
-  }
-  if (auto value = table["invert_x"].value<bool>()) {
-    tuning->invert_x = *value;
-  }
-  if (auto value = table["invert_y"].value<bool>()) {
-    tuning->invert_y = *value;
-  }
+  ReadFloat(table, "deadzone", 0.0f, 0.95f, &tuning->deadzone);
+  ReadFloat(table, "activation_radius", 0.05f, 1.0f,
+            &tuning->activation_radius);
+  ReadFloat(table, "horizontal_scale", 0.1f, 4.0f, &tuning->horizontal_scale);
+  ReadFloat(table, "vertical_scale", 0.1f, 4.0f, &tuning->vertical_scale);
+  ReadFloat(table, "diagonal_scale", 0.1f, 4.0f, &tuning->diagonal_scale);
+  ReadFloat(table, "response_curve", 0.1f, 4.0f, &tuning->response_curve);
+  ReadFloat(table, "acceleration_scale", 0.0f, 2.0f,
+            &tuning->acceleration_scale);
+  ReadFloat(table, "smoothing", 0.0f, 0.95f, &tuning->smoothing);
+  ReadFloat(table, "max_output", 0.1f, 1.0f, &tuning->max_output);
+  ReadBool(table, "invert_x", &tuning->invert_x);
+  ReadBool(table, "invert_y", &tuning->invert_y);
 }
 
 void SyncLegacyLookScaleToAnalogTuning(float relative_look_scale,
@@ -506,8 +263,7 @@ void SyncLegacyLookScaleToAnalogTuning(float relative_look_scale,
   if (!tuning) {
     return;
   }
-  const float clamped_scale =
-      ClampPositiveScalar(relative_look_scale, 0.25f, 4.0f);
+  const float clamped_scale = std::clamp(relative_look_scale, 0.25f, 4.0f);
   tuning->horizontal_scale = clamped_scale;
   tuning->vertical_scale = clamped_scale;
 }
@@ -576,13 +332,13 @@ void EncodeInteractionBehavior(const IOSTouchInteractionBehavior& behavior,
     return;
   }
   table->insert_or_assign(
-      "trigger",
-      std::string(IOSTouchInteractionTriggerConfigName(behavior.trigger)));
+      "trigger", std::string(IOSTouchNameOf(kTriggerNames, behavior.trigger)));
   table->insert_or_assign(
-      "action", std::string(IOSTouchActionConfigName(behavior.action)));
+      "action",
+      std::string(GetIOSTouchActionInfo(behavior.action).config_name));
   table->insert_or_assign(
       "analog_output",
-      std::string(IOSTouchAnalogOutputConfigName(behavior.analog_output)));
+      std::string(IOSTouchNameOf(kAnalogOutputNames, behavior.analog_output)));
   toml::table tuning_table;
   EncodeAnalogTuning(behavior.analog_tuning, &tuning_table);
   table->insert_or_assign("analog_tuning", std::move(tuning_table));
@@ -600,48 +356,21 @@ void ApplyInteractionBehavior(const toml::table& table,
     return;
   }
 
-  bool hold_seconds_overridden = false;
-  bool analog_output_overridden = false;
-  bool analog_tuning_overridden = false;
-  if (auto value = table["trigger"].value<std::string>()) {
-    IOSTouchInteractionTrigger trigger = behavior->trigger;
-    if (ParseIOSTouchInteractionTriggerConfigName(*value, &trigger)) {
-      behavior->trigger = trigger;
-    }
-  }
-  if (auto value = table["action"].value<std::string>()) {
-    IOSTouchAction action = behavior->action;
-    if (ParseIOSTouchActionConfigName(*value, &action)) {
-      behavior->action = action;
-    }
-  }
-  if (auto value = table["analog_output"].value<std::string>()) {
-    IOSTouchAnalogOutput output = behavior->analog_output;
-    if (ParseIOSTouchAnalogOutputConfigName(*value, &output)) {
-      behavior->analog_output = output;
-      analog_output_overridden = true;
-    }
-  }
-  if (const toml::table* tuning_table = table["analog_tuning"].as_table()) {
+  ReadName(table, "trigger", kTriggerNames, &behavior->trigger);
+  ReadAction(table, &behavior->action);
+  const bool analog_output_overridden = ReadName(
+      table, "analog_output", kAnalogOutputNames, &behavior->analog_output);
+  const toml::table* tuning_table = table["analog_tuning"].as_table();
+  if (tuning_table) {
     ApplyAnalogTuning(*tuning_table, &behavior->analog_tuning);
-    analog_tuning_overridden = true;
   }
-  if (auto value = table["enables_relative_look"].value<bool>()) {
-    behavior->enables_relative_look = *value;
-  }
-  if (auto value = table["relative_look_scale"].value<double>()) {
-    behavior->relative_look_scale =
-        ClampPositiveScalar(static_cast<float>(*value), 0.1f, 2.0f);
-  }
-  if (auto value = table["hold_seconds"].value<double>()) {
-    behavior->hold_seconds =
-        ClampPositiveScalar(static_cast<float>(*value), 0.05f, 1.0f);
-    hold_seconds_overridden = true;
-  }
-  if (auto value = table["drag_threshold_points"].value<double>()) {
-    behavior->drag_threshold_points =
-        ClampPositiveScalar(static_cast<float>(*value), 2.0f, 96.0f);
-  }
+  ReadBool(table, "enables_relative_look", &behavior->enables_relative_look);
+  ReadFloat(table, "relative_look_scale", 0.1f, 2.0f,
+            &behavior->relative_look_scale);
+  const bool hold_seconds_overridden =
+      ReadFloat(table, "hold_seconds", 0.05f, 1.0f, &behavior->hold_seconds);
+  ReadFloat(table, "drag_threshold_points", 2.0f, 96.0f,
+            &behavior->drag_threshold_points);
   if (!hold_seconds_overridden ||
       UsesLegacyTouchBehaviorHoldDefault(behavior->hold_seconds)) {
     // Older layouts stored trigger-specific defaults directly, so preserve the
@@ -659,7 +388,7 @@ void ApplyInteractionBehavior(const toml::table& table,
     behavior->analog_output = IOSTouchAnalogOutput::kLook;
   }
   FinalizeAnalogBehaviorFromLegacyFields(analog_output_overridden,
-                                         analog_tuning_overridden, behavior);
+                                         tuning_table != nullptr, behavior);
 }
 
 void ApplyStoredControlLabelState(const toml::table& control_table,
@@ -703,118 +432,73 @@ void ApplyStoredControlLabelState(const toml::table& control_table,
   }
 }
 
-IOSTouchControlDefinition DecodeIOSTouchControlDefinition(
-    const toml::table& control_table, size_t control_index) {
-  IOSTouchControlType control_type = IOSTouchControlType::kActionButton;
-  if (auto value = control_table["type"].value<std::string>()) {
-    ParseIOSTouchControlTypeConfigName(*value, &control_type);
+// Applies what `table` says about a control and leaves the rest as it is.
+void ApplyControlTable(const toml::table& table,
+                       IOSTouchControlDefinition* control) {
+  ReadName(table, "shape", kShapeNames, &control->shape);
+  ReadName(table, "tint_style", kTintStyleNames, &control->tint_style);
+  IOSTouchAction action = control->action;
+  if (ReadAction(table, &action) &&
+      IsSupportedIOSTouchPrimaryAction(control->type, action)) {
+    ConfigureIOSTouchControlAction(action, control);
   }
-
-  IOSTouchControlDefinition control =
-      MakeDefaultIOSTouchControlDefinitionImpl(control_type);
-  bool drag_output_overridden = false;
-  bool analog_tuning_overridden = false;
-  if (auto value = control_table["id"].value<std::string>()) {
-    control.identifier = *value;
-  } else {
-    control.identifier =
-        std::string(IOSTouchControlTypeConfigName(control_type)) + "_" +
-        std::to_string(control_index + 1);
-  }
-  if (auto value = control_table["shape"].value<std::string>()) {
-    IOSTouchControlShape shape = control.shape;
-    if (ParseIOSTouchControlShapeConfigName(*value, &shape)) {
-      control.shape = shape;
+  ApplyStoredControlLabelState(table, control);
+  ApplyControlFrame(table, &control->normalized_frame, control->type);
+  ReadBool(table, "has_portrait_frame", &control->has_portrait_frame);
+  if (control->has_portrait_frame) {
+    const toml::table* portrait_frame = table["portrait_frame"].as_table();
+    // Without its frame the override means nothing.
+    control->has_portrait_frame = portrait_frame != nullptr;
+    if (portrait_frame) {
+      // What the frame leaves out is as in landscape, not zero, as in
+      // MutableActiveControlFrameForOrientation.
+      control->portrait_normalized_frame = control->normalized_frame;
+      ApplyControlFrame(*portrait_frame, &control->portrait_normalized_frame,
+                        control->type);
     }
   }
-  if (auto value = control_table["action"].value<std::string>()) {
-    IOSTouchAction action = control.action;
-    if (ParseIOSTouchActionConfigName(*value, &action) &&
-        IsSupportedIOSTouchPrimaryAction(control.type, action)) {
-      ConfigureIOSTouchControlAction(action, &control);
-    }
+  ReadFloat(table, "deadzone", 0.0f, 1.0f, &control->deadzone);
+  ReadFloat(table, "activation_radius", 0.0f, 1.0f,
+            &control->activation_radius);
+  ReadFloat(table, "visual_opacity", 0.0f, 1.0f, &control->visual_opacity);
+  ReadBool(table, "hold_while_captured", &control->hold_while_captured);
+  ReadBool(table, "enables_relative_look", &control->enables_relative_look);
+  const bool drag_output_overridden =
+      ReadName(table, "drag_output", kAnalogOutputNames, &control->drag_output);
+  const toml::table* tuning_table = table["analog_tuning"].as_table();
+  if (tuning_table) {
+    ApplyAnalogTuning(*tuning_table, &control->analog_tuning);
   }
-  ApplyStoredControlLabelState(control_table, &control);
-  ApplyControlFrame(control_table, &control.normalized_frame, control.type);
-  if (auto value = control_table["has_portrait_frame"].value<bool>()) {
-    control.has_portrait_frame = *value;
+  ReadFloat(table, "relative_look_scale", 0.25f, 4.0f,
+            &control->relative_look_scale);
+  ReadFloat(table, "held_look_scale", 0.25f, 4.0f, &control->held_look_scale);
+  ReadFloat(table, "held_move_scale", 0.25f, 4.0f, &control->held_move_scale);
+  ReadBool(table, "move_with_dpad_ring", &control->move_with_dpad_ring);
+  if (const toml::table* behavior = table["secondary_behavior"].as_table()) {
+    ApplyInteractionBehavior(*behavior, &control->secondary_behavior);
   }
-  if (control.has_portrait_frame) {
-    if (const toml::table* portrait_frame_table =
-            control_table["portrait_frame"].as_table()) {
-      // Seed from the landscape frame so any missing axes inherit the
-      // baseline rather than resetting to zero — matches the runtime
-      // lazy-seed behaviour in MutableActiveControlFrameForOrientation.
-      control.portrait_normalized_frame = control.normalized_frame;
-      ApplyControlFrame(*portrait_frame_table,
-                        &control.portrait_normalized_frame, control.type);
-    } else {
-      // `has_portrait_frame == true` without a `portrait_frame` block — the
-      // override is meaningless, so treat it as unset and fall back to the
-      // landscape frame at read time.
-      control.has_portrait_frame = false;
-    }
-  }
-  if (auto value = control_table["deadzone"].value<double>()) {
-    control.deadzone = ClampNormalizedScalar(static_cast<float>(*value));
-  }
-  if (auto value = control_table["activation_radius"].value<double>()) {
-    control.activation_radius =
-        ClampPositiveScalar(static_cast<float>(*value), 0.0f, 1.0f);
-  }
-  if (auto value = control_table["visual_opacity"].value<double>()) {
-    control.visual_opacity = ClampNormalizedScalar(static_cast<float>(*value));
-  }
-  if (auto value = control_table["tint_style"].value<std::string>()) {
-    IOSTouchTintStyle tint_style = control.tint_style;
-    if (ParseIOSTouchTintStyleConfigName(*value, &tint_style)) {
-      control.tint_style = tint_style;
-    }
-  }
-  if (auto value = control_table["hold_while_captured"].value<bool>()) {
-    control.hold_while_captured = *value;
-  }
-  if (auto value = control_table["enables_relative_look"].value<bool>()) {
-    control.enables_relative_look = *value;
-  }
-  if (auto value = control_table["drag_output"].value<std::string>()) {
-    IOSTouchAnalogOutput output = control.drag_output;
-    if (ParseIOSTouchAnalogOutputConfigName(*value, &output)) {
-      control.drag_output = output;
-      drag_output_overridden = true;
-    }
-  }
-  if (const toml::table* tuning_table =
-          control_table["analog_tuning"].as_table()) {
-    ApplyAnalogTuning(*tuning_table, &control.analog_tuning);
-    analog_tuning_overridden = true;
-  }
-  if (auto value = control_table["relative_look_scale"].value<double>()) {
-    control.relative_look_scale =
-        ClampPositiveScalar(static_cast<float>(*value), 0.25f, 4.0f);
-  }
-  if (auto value = control_table["held_look_scale"].value<double>()) {
-    control.held_look_scale =
-        ClampPositiveScalar(static_cast<float>(*value), 0.25f, 4.0f);
-  }
-  if (auto value = control_table["held_move_scale"].value<double>()) {
-    control.held_move_scale =
-        ClampPositiveScalar(static_cast<float>(*value), 0.25f, 4.0f);
-  }
-  if (auto value = control_table["move_with_dpad_ring"].value<bool>()) {
-    control.move_with_dpad_ring = *value;
-  }
-  if (const toml::table* behavior_table =
-          control_table["secondary_behavior"].as_table()) {
-    ApplyInteractionBehavior(*behavior_table, &control.secondary_behavior);
-  }
-  if (auto value = control_table["capture_priority"].value<int64_t>()) {
-    control.capture_priority =
+  if (auto value = table["capture_priority"].value<int64_t>()) {
+    control->capture_priority =
         static_cast<uint8_t>(std::clamp<int64_t>(*value, 0, 255));
   }
   FinalizeAnalogControlFromLegacyFields(drag_output_overridden,
-                                        analog_tuning_overridden, &control);
-  ApplyDerivedTouchControlDefaults(&control);
+                                        tuning_table != nullptr, control);
+  ApplyDerivedTouchControlDefaults(control);
+}
+
+IOSTouchControlDefinition DecodeIOSTouchControlDefinition(
+    const toml::table& control_table, size_t control_index) {
+  IOSTouchControlType control_type = IOSTouchControlType::kActionButton;
+  ReadName(control_table, "type", kTypeNames, &control_type);
+  IOSTouchControlDefinition control =
+      MakeDefaultIOSTouchControlDefinitionImpl(control_type);
+  if (auto value = control_table["id"].value<std::string>()) {
+    control.identifier = *value;
+  } else {
+    control.identifier = std::string(IOSTouchNameOf(kTypeNames, control_type)) +
+                         "_" + std::to_string(control_index + 1);
+  }
+  ApplyControlTable(control_table, &control);
   return control;
 }
 }  // namespace
@@ -835,9 +519,9 @@ toml::table EncodeIOSTouchLayoutModel(const IOSTouchLayoutModel& layout) {
     toml::table control_table;
     control_table.insert_or_assign("id", control.identifier);
     control_table.insert_or_assign(
-        "type", std::string(IOSTouchControlTypeConfigName(control.type)));
+        "type", std::string(IOSTouchNameOf(kTypeNames, control.type)));
     control_table.insert_or_assign(
-        "shape", std::string(IOSTouchControlShapeConfigName(control.shape)));
+        "shape", std::string(IOSTouchNameOf(kShapeNames, control.shape)));
     control_table.insert_or_assign("label",
                                    IOSTouchConfiguredControlLabel(control));
     control_table.insert_or_assign("label_uses_default",
@@ -854,13 +538,14 @@ toml::table EncodeIOSTouchLayoutModel(const IOSTouchLayoutModel& layout) {
                                      std::move(portrait_frame_table));
     }
     control_table.insert_or_assign(
-        "action", std::string(IOSTouchActionConfigName(control.action)));
+        "action",
+        std::string(GetIOSTouchActionInfo(control.action).config_name));
     control_table.insert_or_assign("deadzone", control.deadzone);
     control_table.insert_or_assign("activation_radius",
                                    control.activation_radius);
     control_table.insert_or_assign(
         "tint_style",
-        std::string(IOSTouchTintStyleConfigName(control.tint_style)));
+        std::string(IOSTouchNameOf(kTintStyleNames, control.tint_style)));
     control_table.insert_or_assign("visual_opacity", control.visual_opacity);
     control_table.insert_or_assign("hold_while_captured",
                                    control.hold_while_captured);
@@ -868,7 +553,7 @@ toml::table EncodeIOSTouchLayoutModel(const IOSTouchLayoutModel& layout) {
                                    control.enables_relative_look);
     control_table.insert_or_assign(
         "drag_output",
-        std::string(IOSTouchAnalogOutputConfigName(control.drag_output)));
+        std::string(IOSTouchNameOf(kAnalogOutputNames, control.drag_output)));
     toml::table analog_tuning_table;
     EncodeAnalogTuning(control.analog_tuning, &analog_tuning_table);
     control_table.insert_or_assign("analog_tuning",
@@ -960,104 +645,10 @@ bool ApplyIOSTouchLayoutModel(const toml::table& table,
   // layout half-applied and fail validation, leaving partial damage behind.
   std::vector<IOSTouchControlDefinition> controls = layout->controls;
   for (auto& control : controls) {
-    const toml::table* control_table =
-        (*controls_table)[control.identifier].as_table();
-    if (!control_table) {
-      continue;
+    if (const toml::table* control_table =
+            (*controls_table)[control.identifier].as_table()) {
+      ApplyControlTable(*control_table, &control);
     }
-    bool drag_output_overridden = false;
-    bool analog_tuning_overridden = false;
-    if (auto value = (*control_table)["action"].value<std::string>()) {
-      IOSTouchAction parsed_action = control.action;
-      if (ParseIOSTouchActionConfigName(*value, &parsed_action) &&
-          IsSupportedIOSTouchPrimaryAction(control.type, parsed_action)) {
-        ConfigureIOSTouchControlAction(parsed_action, &control);
-      }
-    }
-    ApplyStoredControlLabelState(*control_table, &control);
-    if (auto value = (*control_table)["shape"].value<std::string>()) {
-      IOSTouchControlShape shape = control.shape;
-      if (ParseIOSTouchControlShapeConfigName(*value, &shape)) {
-        control.shape = shape;
-      }
-    }
-    if (auto value = (*control_table)["tint_style"].value<std::string>()) {
-      IOSTouchTintStyle tint_style = control.tint_style;
-      if (ParseIOSTouchTintStyleConfigName(*value, &tint_style)) {
-        control.tint_style = tint_style;
-      }
-    }
-    ApplyControlFrame(*control_table, &control.normalized_frame, control.type);
-    if (auto value = (*control_table)["has_portrait_frame"].value<bool>()) {
-      control.has_portrait_frame = *value;
-    }
-    if (control.has_portrait_frame) {
-      if (const toml::table* portrait_frame_table =
-              (*control_table)["portrait_frame"].as_table()) {
-        // Seed from the landscape baseline before applying the override so
-        // partial portrait_frame blocks don't silently zero an axis.
-        control.portrait_normalized_frame = control.normalized_frame;
-        ApplyControlFrame(*portrait_frame_table,
-                          &control.portrait_normalized_frame, control.type);
-      } else {
-        control.has_portrait_frame = false;
-      }
-    }
-    if (auto value = (*control_table)["deadzone"].value<double>()) {
-      control.deadzone = ClampNormalizedScalar(static_cast<float>(*value));
-    }
-    if (auto value = (*control_table)["activation_radius"].value<double>()) {
-      control.activation_radius =
-          ClampPositiveScalar(static_cast<float>(*value), 0.0f, 1.0f);
-    }
-    if (auto value = (*control_table)["visual_opacity"].value<double>()) {
-      control.visual_opacity =
-          ClampNormalizedScalar(static_cast<float>(*value));
-    }
-    if (auto value = (*control_table)["hold_while_captured"].value<bool>()) {
-      control.hold_while_captured = *value;
-    }
-    if (auto value = (*control_table)["enables_relative_look"].value<bool>()) {
-      control.enables_relative_look = *value;
-    }
-    if (auto value = (*control_table)["drag_output"].value<std::string>()) {
-      IOSTouchAnalogOutput output = control.drag_output;
-      if (ParseIOSTouchAnalogOutputConfigName(*value, &output)) {
-        control.drag_output = output;
-        drag_output_overridden = true;
-      }
-    }
-    if (const toml::table* tuning_table =
-            (*control_table)["analog_tuning"].as_table()) {
-      ApplyAnalogTuning(*tuning_table, &control.analog_tuning);
-      analog_tuning_overridden = true;
-    }
-    if (auto value = (*control_table)["relative_look_scale"].value<double>()) {
-      control.relative_look_scale =
-          ClampPositiveScalar(static_cast<float>(*value), 0.25f, 4.0f);
-    }
-    if (auto value = (*control_table)["held_look_scale"].value<double>()) {
-      control.held_look_scale =
-          ClampPositiveScalar(static_cast<float>(*value), 0.25f, 4.0f);
-    }
-    if (auto value = (*control_table)["held_move_scale"].value<double>()) {
-      control.held_move_scale =
-          ClampPositiveScalar(static_cast<float>(*value), 0.25f, 4.0f);
-    }
-    if (auto value = (*control_table)["move_with_dpad_ring"].value<bool>()) {
-      control.move_with_dpad_ring = *value;
-    }
-    if (const toml::table* behavior_table =
-            (*control_table)["secondary_behavior"].as_table()) {
-      ApplyInteractionBehavior(*behavior_table, &control.secondary_behavior);
-    }
-    if (auto value = (*control_table)["capture_priority"].value<int64_t>()) {
-      control.capture_priority =
-          static_cast<uint8_t>(std::clamp<int64_t>(*value, 0, 255));
-    }
-    FinalizeAnalogControlFromLegacyFields(drag_output_overridden,
-                                          analog_tuning_overridden, &control);
-    ApplyDerivedTouchControlDefaults(&control);
   }
 
   if (!ValidateIOSTouchControlDefinitions(controls)) {

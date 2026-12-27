@@ -56,14 +56,8 @@ void xe_ios_system_link_use_relay(void);
 // How the network the device is on treats direct connections between players, as System Link's
 // last check on it found.
 enum class XeniaIOSNatType { kUnknown, kOpen, kModerate, kStrict, kBlocked };
-// The current network's, checked when a game last started System Link on it. Unknown until then.
-XeniaIOSNatType xe_ios_system_link_nat(void);
 // Whether it keeps most direct connections out: strict or blocked.
 BOOL xe_ios_nat_blocks_direct(XeniaIOSNatType nat);
-// "Open", "Moderate", "Strict" or "Blocked", or nil while unknown.
-NSString* xe_ios_nat_type_name(XeniaIOSNatType nat);
-// What that means for playing, in a sentence, or nil while unknown.
-NSString* xe_ios_nat_type_explanation(XeniaIOSNatType nat);
 // Whether the lobby named a TURN server the last time a game joined it, so players can be
 // reached through a relay. Off until then.
 BOOL xe_ios_system_link_lobby_has_turn(void);
@@ -123,7 +117,6 @@ NSInteger xe_ios_system_link_online_players(uint32_t title_id);
 // Title ID to how many apps run it, wherever they play (public lobby, private room or alone);
 // nil while the counts aren't known, empty from a lobby that doesn't count it.
 NSDictionary<NSNumber*, NSNumber*>* xe_ios_system_link_online_playing(void);
-NSInteger xe_ios_system_link_online_playing_count(uint32_t title_id);
 // Title ID to how many of its advertised sessions can be joined now (0 when all are full or in a
 // game), for the titles with any; nil from a lobby that doesn't list sessions.
 NSDictionary<NSNumber*, NSNumber*>* xe_ios_system_link_online_sessions(void);
@@ -133,9 +126,6 @@ void xe_ios_system_link_set_playing(uint32_t title_id);
 // How many apps are open with Online features on, in the library or in a game, this one
 // included, or -1 while unknown or the lobby doesn't say.
 NSInteger xe_ios_system_link_online_here(void);
-// How many players are in private rooms, all together, or -1 while unknown or the lobby doesn't
-// say.
-NSInteger xe_ios_system_link_online_private(void);
 // "3 players online" for VoiceOver, or nil when there's nobody.
 NSString* xe_ios_system_link_online_description(uint32_t title_id);
 // Posted on the main thread when the counts change.
@@ -145,8 +135,6 @@ extern NSString* const XeniaIOSSystemLinkOnlineDidChangeNotification;
 void xe_ios_system_link_show_online_label(UIView* row, uint32_t title_id);
 // Whether the lobby answered lately, so the counts are known.
 BOOL xe_ios_system_link_online_connected(void);
-// All the players in public lobbies, 0 while the counts aren't known.
-NSInteger xe_ios_system_link_online_total(void);
 // The library's Online button, "Online" with how many players are online, which
 // calls what xe_ios_system_link_set_online_menu set. Autoreleased.
 UIButton* xe_ios_new_system_link_online_button(void);
@@ -161,10 +149,6 @@ CGRect xe_ios_system_link_online_button_rect(void);
 // green badge, which calls what xe_ios_system_link_set_globe_action set. Autoreleased.
 UIButton* xe_ios_new_system_link_globe_button(void);
 void xe_ios_system_link_set_globe_action(void (^open)(void));
-// The same two as toolbar items, for a Mac's Library window: Friends (person.2) and Public Games
-// (globe), each with its count as the item's badge. Autoreleased.
-UIBarButtonItem* xe_ios_new_system_link_friends_bar_item(void);
-UIBarButtonItem* xe_ios_new_system_link_globe_bar_item(void);
 // The players on XeniOS other than this device, or 0 while signed out of Live or offline.
 NSInteger xe_ios_system_link_players_elsewhere(void);
 // "23", "1.2k", "12k".

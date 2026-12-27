@@ -961,10 +961,10 @@ std::filesystem::path ImportGameIntoIOSLibrary(NSURL* source_url, XeniaIOSFileTr
           errorWithDomain:@"XeniaIOSImport"
                      code:1001
                  userInfo:@{
-                   NSLocalizedDescriptionKey : [NSString
-                       stringWithFormat:NSLocalizedString(@"Failed creating library folder: %s",
-                                                          @"game library store: user-visible text"),
-                                        ec.message().c_str()]
+                   NSLocalizedDescriptionKey :
+                       [NSString stringWithFormat:NSLocalizedString(
+                                                      @"Failed creating library folder: %s", nil),
+                                                  ec.message().c_str()]
                  }];
     }
     return {};
@@ -1022,7 +1022,7 @@ std::filesystem::path ImportGameIntoIOSLibrary(NSURL* source_url, XeniaIOSFileTr
                      NSLocalizedDescriptionKey : NSLocalizedString(
                          @"A game folder's default.xex needs the rest of its folder. Put the game "
                          @"in its own folder, then import or link that folder.",
-                         @"game library store: user-visible text")
+                         nil)
                    }];
       }
       return {};
@@ -1201,8 +1201,7 @@ static NSDictionary* CreateExternalLibraryRecord(NSURL* folder_url, NSError** er
                                    code:2001
                                userInfo:@{
                                  NSLocalizedDescriptionKey :
-                                     NSLocalizedString(@"Selected location is not a folder.",
-                                                       @"game library store: user-visible text")
+                                     NSLocalizedString(@"Selected location is not a folder.", nil)
                                }];
     }
     return nil;
@@ -1216,8 +1215,7 @@ static NSDictionary* CreateExternalLibraryRecord(NSURL* folder_url, NSError** er
                                    code:2002
                                userInfo:@{
                                  NSLocalizedDescriptionKey :
-                                     NSLocalizedString(@"Selected location is not a folder.",
-                                                       @"game library store: user-visible text")
+                                     NSLocalizedString(@"Selected location is not a folder.", nil)
                                }];
     }
     return nil;
@@ -1236,8 +1234,7 @@ static NSDictionary* CreateExternalLibraryRecord(NSURL* folder_url, NSError** er
   }
   NSMutableDictionary* new_record = [NSMutableDictionary dictionaryWithDictionary:@{
     kExternalLibraryPathKey : path,
-    kExternalLibraryNameKey : name
-        ?: NSLocalizedString(@"External Library", @"game library store: user-visible text"),
+    kExternalLibraryNameKey : name ?: NSLocalizedString(@"External Library", nil),
   }];
   NSError* bookmark_error = nil;
   bool has_bookmark = false;
@@ -1436,8 +1433,7 @@ BOOL HideIOSExternalLibraryGameAtPath(const std::filesystem::path& path, NSStrin
                                    code:2005
                                userInfo:@{
                                  NSLocalizedDescriptionKey :
-                                     NSLocalizedString(@"Linked external game was not found.",
-                                                       @"game library store: user-visible text")
+                                     NSLocalizedString(@"Linked external game was not found.", nil)
                                }];
     }
     return NO;
@@ -1466,61 +1462,14 @@ BOOL HideIOSExternalLibraryGameAtPath(const std::filesystem::path& path, NSStrin
   return YES;
 }
 
-BOOL RemoveIOSExternalLibraryLocationForPath(const std::filesystem::path& path,
-                                             NSString** removedName, NSError** error) {
-  if (removedName) {
-    *removedName = nil;
-  }
-
-  const std::filesystem::path normalized_game_path = WeaklyCanonicalOrAbsolute(path);
-  NSMutableArray<NSDictionary*>* records =
-      [[ExternalLibraryLocationRecords() mutableCopy] autorelease];
-  BOOL removed = NO;
-  for (NSInteger i = static_cast<NSInteger>(records.count) - 1; i >= 0; --i) {
-    NSDictionary* record = records[static_cast<NSUInteger>(i)];
-    NSURL* url = nil;
-    BOOL record_matches_path =
-        ExternalLibraryRecordContainsPath(record, normalized_game_path, &url, nullptr);
-    if (!record_matches_path) {
-      continue;
-    }
-
-    if (removedName && !*removedName) {
-      NSString* name = ExternalLibraryRecordName(record, url);
-      *removedName = [[name copy] autorelease];
-    }
-    [records removeObjectAtIndex:static_cast<NSUInteger>(i)];
-    removed = YES;
-  }
-
-  if (!removed) {
-    if (error) {
-      *error = [NSError errorWithDomain:@"XeniaIOSExternalLibrary"
-                                   code:2004
-                               userInfo:@{
-                                 NSLocalizedDescriptionKey :
-                                     NSLocalizedString(@"Linked external folder was not found.",
-                                                       @"game library store: user-visible text")
-                               }];
-    }
-    return NO;
-  }
-
-  SaveExternalLibraryRecords(records);
-  XELOGI("iOS: Removed external library location for {}", xe::strip_pii(path.string()));
-  return YES;
-}
-
 BOOL RemoveIOSExternalLibraryLocationAtRoot(const std::filesystem::path& path,
                                             NSString** removedName, NSError** error) {
   if (removedName) {
     *removedName = nil;
   }
 
-  // Unlike RemoveIOSExternalLibraryLocationForPath, which matches by path
-  // containment (intended for "remove the location providing this game"),
-  // this matches the record root exactly so that unlinking a folder nested
-  // inside another linked folder doesn't also unlink the parent.
+  // Matches the record root exactly, so that unlinking a folder nested inside
+  // another linked folder doesn't also unlink the parent.
   const std::filesystem::path normalized_root = WeaklyCanonicalOrAbsolute(path);
   NSMutableArray<NSDictionary*>* records =
       [[ExternalLibraryLocationRecords() mutableCopy] autorelease];
@@ -1562,9 +1511,8 @@ BOOL RemoveIOSExternalLibraryLocationAtRoot(const std::filesystem::path& path,
       *error = [NSError errorWithDomain:@"XeniaIOSExternalLibrary"
                                    code:2004
                                userInfo:@{
-                                 NSLocalizedDescriptionKey :
-                                     NSLocalizedString(@"Linked external folder was not found.",
-                                                       @"game library store: user-visible text")
+                                 NSLocalizedDescriptionKey : NSLocalizedString(
+                                     @"Linked external folder was not found.", nil)
                                }];
     }
     return NO;
@@ -1647,24 +1595,24 @@ XeniaIOSExternalLibraryAccess* StartIOSExternalLibraryAccessForPath(
                           NSLocalizedString(
                               @"\u201c%@\u201d can\u2019t be reached. Connect the drive or server, "
                               @"or remove the folder with Manage Folders\u2026 under Add Games.",
-                              @"game library store: user-visible text"),
+                              nil),
                           ExternalLibraryRecordName(record, nil)]
                 : NSLocalizedString(
                       @"The network folder isn't connected. Open the Files app, tap the server "
                       @"once, then come back. If that doesn't help, link the folder again.",
-                      @"game library store: user-visible text");
+                      nil);
         *error = [NSError errorWithDomain:@"XeniaIOSExternalLibrary"
                                      code:2006
                                  userInfo:@{NSLocalizedDescriptionKey : message}];
       } else if (error) {
-        *error = resolve_error
-                     ?: [NSError errorWithDomain:@"XeniaIOSExternalLibrary"
-                                            code:2003
-                                        userInfo:@{
-                                          NSLocalizedDescriptionKey : NSLocalizedString(
-                                              @"External library folder is no longer available.",
-                                              @"game library store: user-visible text")
-                                        }];
+        *error =
+            resolve_error
+                ?: [NSError errorWithDomain:@"XeniaIOSExternalLibrary"
+                                       code:2003
+                                   userInfo:@{
+                                     NSLocalizedDescriptionKey : NSLocalizedString(
+                                         @"External library folder is no longer available.", nil)
+                                   }];
       }
       return nil;
     }

@@ -42,6 +42,7 @@ double GetUIViewDrawableAspect(UIView* view, CGRect bounds) {
   }
   return aspect;
 }
+}  // namespace
 
 bool GetUIViewFixedDrawableSize(UIView* view, uint32_t& width_out,
                                 uint32_t& height_out) {
@@ -87,7 +88,6 @@ bool GetUIViewFixedDrawableSize(UIView* view, uint32_t& width_out,
   height_out = std::max<uint32_t>(1, uint32_t(std::llround(height)));
   return true;
 }
-}  // namespace
 
 bool iOSUIViewSurface::GetSizeImpl(uint32_t& width_out, uint32_t& height_out) const {
   // Keep presenter work at a stable 720p-class target (an external display's

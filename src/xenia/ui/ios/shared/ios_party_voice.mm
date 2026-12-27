@@ -223,8 +223,6 @@ void xe_ios_party_voice_set_self_muted(BOOL muted) {
   PostChanged();
 }
 
-BOOL xe_ios_party_voice_active(void) { return S().session != nullptr; }
-
 XeniaPartyVoiceMemberState xe_ios_party_voice_member_state(uint64_t xuid) {
   State& st = S();
   if (!st.session) {

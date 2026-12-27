@@ -44,7 +44,7 @@ NSString* XeniaGameDiscDetail(const xe::ui::IOSDiscoveredGame::Disc& disc) {
     title_ = [title copy];
     discs_ = discs;
     selection_handler_ = [selectionHandler copy];
-    self.title = NSLocalizedString(@"Launch Disc", @"game disc view controller: title");
+    self.title = NSLocalizedString(@"Launch Disc", nil);
   }
   return self;
 }
@@ -81,17 +81,15 @@ NSString* XeniaGameDiscDetail(const xe::ui::IOSDiscoveredGame::Disc& disc) {
 
 - (NSString*)tableView:(UITableView* __unused)tableView
     titleForHeaderInSection:(NSInteger)__unused section {
-  return title_.length ? title_ : NSLocalizedString(@"Game", @"game disc view controller: title");
+  return title_.length ? title_ : NSLocalizedString(@"Game", nil);
 }
 
 - (NSString*)tableView:(UITableView* __unused)tableView
     titleForFooterInSection:(NSInteger)__unused section {
   if (discs_.empty()) {
-    return NSLocalizedString(@"No alternate discs were found for this title.",
-                             @"game disc view controller: user-visible text");
+    return NSLocalizedString(@"No alternate discs were found for this title.", nil);
   }
-  return NSLocalizedString(@"Saves, updates and add-ons are shared by every disc.",
-                           @"game disc view controller: user-visible text");
+  return NSLocalizedString(@"Saves, updates and add-ons are shared by every disc.", nil);
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView
@@ -106,8 +104,7 @@ NSString* XeniaGameDiscDetail(const xe::ui::IOSDiscoveredGame::Disc& disc) {
   }
 
   if (discs_.empty()) {
-    cell.textLabel.text =
-        NSLocalizedString(@"No discs available", @"game disc view controller: label text");
+    cell.textLabel.text = NSLocalizedString(@"No discs available", nil);
     cell.detailTextLabel.text = nil;
     cell.imageView.image = nil;
     cell.textLabel.textColor = [XeniaTheme textMuted];
@@ -129,8 +126,7 @@ NSString* XeniaGameDiscDetail(const xe::ui::IOSDiscoveredGame::Disc& disc) {
   cell.selectionStyle = UITableViewCellSelectionStyleDefault;
   cell.accessibilityLabel = cell.textLabel.text;
   cell.accessibilityValue = cell.detailTextLabel.text;
-  cell.accessibilityHint =
-      NSLocalizedString(@"Launches this disc.", @"game disc view controller: accessibility hint");
+  cell.accessibilityHint = NSLocalizedString(@"Launches this disc.", nil);
   cell.accessibilityTraits = UIAccessibilityTraitButton;
   return cell;
 }

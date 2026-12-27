@@ -26,8 +26,6 @@
           overGame:(BOOL)over_game
             accept:(void (^)(XeniaLiveInvite* invite))accept
            decline:(void (^)(XeniaLiveInvite* invite))decline;
-// Takes down a banner in |host|, if any.
-+ (void)dismissInView:(UIView*)host;
 
 @end
 

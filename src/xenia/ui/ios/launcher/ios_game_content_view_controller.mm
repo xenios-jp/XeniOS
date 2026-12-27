@@ -39,70 +39,48 @@ void XeniaConfirmRemoveInstalledContent(UIViewController* presenter,
   void (^removed_copy)(void) = [[removed copy] autorelease];
   void (^cancelled_copy)(void) = [[cancelled copy] autorelease];
   NSString* display_name = ToNSString(entry.name);
-  NSString* confirm_title =
-      entry.linked ? NSLocalizedString(@"Unlink Content", @"game content view controller: title")
-                   : NSLocalizedString(@"Delete Content", @"game content view controller: title");
+  NSString* confirm_title = entry.linked ? NSLocalizedString(@"Unlink Content", nil)
+                                         : NSLocalizedString(@"Delete Content", nil);
   NSString* confirm_message =
       entry.linked
           ? [NSString
                 stringWithFormat:NSLocalizedString(
                                      @"Unlink \"%@\"? The source files in the external folder "
                                      @"will not be deleted.",
-                                     @"game content view controller: message"),
+                                     nil),
                                  display_name]
-          : [NSString stringWithFormat:NSLocalizedString(
-                                           @"Delete \"%@\"? This cannot be undone.",
-                                           @"game content view controller: user-visible text"),
-                                       display_name];
+          : [NSString
+                stringWithFormat:NSLocalizedString(@"Delete \"%@\"? This cannot be undone.", nil),
+                                 display_name];
   NSString* action_title =
-      entry.linked ? NSLocalizedString(@"Unlink", @"game content view controller: title")
-                   : NSLocalizedString(@"Delete", @"game content view controller: title");
+      entry.linked ? NSLocalizedString(@"Unlink", nil) : NSLocalizedString(@"Delete", nil);
   // Destructive confirmations are action sheets, anchored to the row on iPad.
-  UIAlertController* confirm =
-      [UIAlertController alertControllerWithTitle:confirm_title
-                                          message:confirm_message
-                                   preferredStyle:XEActionSheetStyle()];
+  UIAlertController* confirm = XEActionSheet(confirm_title, confirm_message);
   UIPopoverPresentationController* popover = confirm.popoverPresentationController;
   if (popover) {
     popover.sourceView = source ?: presenter.view;
     popover.sourceRect = (source ?: presenter.view).bounds;
   }
-  [confirm addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(@"Cancel",
-                                                           @"game content view controller: title")
-                                   style:UIAlertActionStyleCancel
-                                 handler:^(__unused UIAlertAction* action) {
-                                   if (cancelled_copy) {
-                                     cancelled_copy();
-                                   }
-                                 }]];
-  [confirm
-      addAction:[UIAlertAction
-                    actionWithTitle:action_title
-                              style:UIAlertActionStyleDestructive
-                            handler:^(__unused UIAlertAction* action) {
-                              std::string remove_error;
-                              if (!xe_remove_installed_content(entry_copy, &remove_error)) {
-                                XEPresentOKAlert(
-                                    presenter,
-                                    NSLocalizedString(
-                                        @"Delete Failed",
-                                        @"game content view controller: user-visible text"),
-                                    [NSString
-                                        stringWithFormat:
-                                            NSLocalizedString(
-                                                @"Failed deleting %1$@: %2$s",
-                                                @"game content view controller: user-visible text"),
-                                            display_name, remove_error.c_str()]);
-                                return;
-                              }
-                              [[NSNotificationCenter defaultCenter]
-                                  postNotificationName:XeniaGameContentDidChangeNotification
-                                                object:nil];
-                              if (removed_copy) {
-                                removed_copy();
-                              }
-                            }]];
+  XEAddCancelButton(confirm, ^{
+    if (cancelled_copy) {
+      cancelled_copy();
+    }
+  });
+  XEAddAlertButton(confirm, action_title, UIAlertActionStyleDestructive, ^{
+    std::string remove_error;
+    if (!xe_remove_installed_content(entry_copy, &remove_error)) {
+      XEPresentOKAlert(
+          presenter, NSLocalizedString(@"Delete Failed", nil),
+          [NSString stringWithFormat:NSLocalizedString(@"Failed deleting %1$@: %2$s", nil),
+                                     display_name, remove_error.c_str()]);
+      return;
+    }
+    [[NSNotificationCenter defaultCenter] postNotificationName:XeniaGameContentDidChangeNotification
+                                                        object:nil];
+    if (removed_copy) {
+      removed_copy();
+    }
+  });
   [presenter presentViewController:confirm animated:YES completion:nil];
 }
 UIImage* XeniaInstalledContentRowImage(const IOSInstalledContentEntry& entry, CGFloat side) {
@@ -324,14 +302,13 @@ struct XeniaContentDetailRow {
   // The scope stays open until the background work below has finished.
   BOOL access_granted = !linked && [url startAccessingSecurityScopedResource];
   XeniaIOSFileTransfer* transfer = [[XeniaIOSFileTransfer alloc] init];
-  XeniaIOSTransferProgressAlert* progress_alert = [[XeniaIOSTransferProgressAlert
-        presentFrom:presenter_
-              title:NSLocalizedString(@"Adding Content", @"game content view controller: title")
-            message:NSLocalizedString(@"Checking the package...",
-                                      @"game content view controller: message")
-      cancelHandler:^{
-        [transfer cancel];
-      }] retain];
+  XeniaIOSTransferProgressAlert* progress_alert =
+      [[XeniaIOSTransferProgressAlert presentFrom:presenter_
+                                            title:NSLocalizedString(@"Adding Content", nil)
+                                          message:NSLocalizedString(@"Checking the package...", nil)
+                                    cancelHandler:^{
+                                      [transfer cancel];
+                                    }] retain];
   const uint32_t title_id = title_id_;
   id<XeniaGameContentHost> host = host_;
   UIViewController* presenter = presenter_;
@@ -339,8 +316,7 @@ struct XeniaContentDetailRow {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     BOOL install_success = NO;
     BOOL cancelled = NO;
-    NSString* result_title =
-        NSLocalizedString(@"Unsupported Content", @"game content view controller: title");
+    NSString* result_title = NSLocalizedString(@"Unsupported Content", nil);
     NSString* result_message = nil;
     @autoreleasepool {
       IOSSelectedContentPackage package_info;
@@ -351,11 +327,10 @@ struct XeniaContentDetailRow {
         result_message = NSLocalizedString(@"This update is no longer available for this copy.",
                                            @"Linked title update changed or disconnected");
       } else if (!xe_read_selected_content_package(selected, &package_info, &validation_error)) {
-        result_title =
-            NSLocalizedString(@"Invalid Package", @"game content view controller: title");
-        result_message = validation_error
-                             ?: NSLocalizedString(@"Could not read the selected content package.",
-                                                  @"game content view controller: message");
+        result_title = NSLocalizedString(@"Invalid Package", nil);
+        result_message =
+            validation_error
+                ?: NSLocalizedString(@"Could not read the selected content package.", nil);
       } else if (linked && !package_info.MatchesUpdate(title_id, mediaID)) {
         result_message = NSLocalizedString(@"This update is no longer available for this copy.",
                                            @"Linked title update changed or disconnected");
@@ -364,12 +339,12 @@ struct XeniaContentDetailRow {
         result_message = NSLocalizedString(@"Select the XNA launcher title update.",
                                            @"Only the shared runtime update belongs here");
       } else if (package_info.title_id != title_id) {
-        result_title = NSLocalizedString(@"Wrong Game", @"game content view controller: title");
+        result_title = NSLocalizedString(@"Wrong Game", nil);
         result_message = [NSString
-            stringWithFormat:NSLocalizedString(
-                                 @"This package is for title %1$08X, but the current game is %2$08X.",
-                                 @"game content view controller: message"),
-                             package_info.title_id, title_id];
+            stringWithFormat:
+                NSLocalizedString(
+                    @"This package is for title %1$08X, but the current game is %2$08X.", nil),
+                package_info.title_id, title_id];
       } else {
         switch (package_info.content_type) {
           case xe::XContentType::kInstaller: {
@@ -383,18 +358,14 @@ struct XeniaContentDetailRow {
             install_success = host && [host installTitleUpdateAtPath:url.path
                                                               status:&status_message
                                                       notTitleUpdate:nullptr];
-            result_title =
-                install_success
-                    ? NSLocalizedString(@"Installed", @"game content view controller: title")
-                    : NSLocalizedString(@"Install Failed", @"game content view controller: title");
+            result_title = install_success ? NSLocalizedString(@"Installed", nil)
+                                           : NSLocalizedString(@"Install Failed", nil);
             result_message =
                 install_success
                     ? (status_message
-                           ?: NSLocalizedString(@"Title update installed successfully.",
-                                                @"game content view controller: message"))
+                           ?: NSLocalizedString(@"Title update installed successfully.", nil))
                     : (status_message
-                           ?: NSLocalizedString(@"Title update installation failed.",
-                                                @"game content view controller: message"));
+                           ?: NSLocalizedString(@"Title update installation failed.", nil));
           } break;
           case xe::XContentType::kMarketplaceContent: {
             std::string error_message;
@@ -406,24 +377,20 @@ struct XeniaContentDetailRow {
                     package_info.path, &matched_external_location, &source_relative_path,
                     &external_access_error);
             if (matched_external_location && !external_access) {
-              result_title =
-                  NSLocalizedString(@"Link Failed", @"game content view controller: title");
+              result_title = NSLocalizedString(@"Link Failed", nil);
               result_message =
                   external_access_error.localizedDescription
                       ?: NSLocalizedString(@"XeniOS could not access the linked external folder.",
-                                           @"game content view controller: message");
+                                           nil);
             } else if (external_access) {
               install_success = xe_link_content_package_into_root(
                   package_info, xe_dlc_content_root(title_id), source_relative_path,
                   &error_message);
-              result_title =
-                  install_success
-                      ? NSLocalizedString(@"Linked", @"game content view controller: title")
-                      : NSLocalizedString(@"Link Failed", @"game content view controller: title");
+              result_title = install_success ? NSLocalizedString(@"Linked", nil)
+                                             : NSLocalizedString(@"Link Failed", nil);
               result_message =
                   install_success
-                      ? NSLocalizedString(@"DLC linked from the external folder.",
-                                          @"game content view controller: message")
+                      ? NSLocalizedString(@"DLC linked from the external folder.", nil)
                       : ToNSString(error_message.empty() ? "DLC linking failed." : error_message);
             } else {
               dispatch_async(dispatch_get_main_queue(), ^{
@@ -438,18 +405,13 @@ struct XeniaContentDetailRow {
                   },
                   &error_message);
               cancelled = !install_success && transfer.cancelled;
-              result_title =
-                  install_success
-                      ? NSLocalizedString(@"Installed", @"game content view controller: title")
-                      : NSLocalizedString(@"Install Failed",
-                                          @"game content view controller: title");
+              result_title = install_success ? NSLocalizedString(@"Installed", nil)
+                                             : NSLocalizedString(@"Install Failed", nil);
               // On success, error_message carries a warning about skipped folder entries.
               if (install_success) {
                 result_message = error_message.empty()
-                                     ? NSLocalizedString(@"DLC installed successfully.",
-                                                         @"game content view controller: message")
-                                     : [NSLocalizedString(@"DLC installed. ",
-                                                          @"game content view controller: message")
+                                     ? NSLocalizedString(@"DLC installed successfully.", nil)
+                                     : [NSLocalizedString(@"DLC installed. ", nil)
                                            stringByAppendingString:ToNSString(error_message)];
               } else {
                 result_message = ToNSString(error_message.empty() ? "DLC installation failed."
@@ -458,11 +420,10 @@ struct XeniaContentDetailRow {
             }
           } break;
           default:
-            result_message =
-                [NSString stringWithFormat:NSLocalizedString(
-                                               @"Content type 0x%08X is not a title update or DLC.",
-                                               @"game content view controller: message"),
-                                           static_cast<uint32_t>(package_info.content_type)];
+            result_message = [NSString
+                stringWithFormat:NSLocalizedString(
+                                     @"Content type 0x%08X is not a title update or DLC.", nil),
+                                 static_cast<uint32_t>(package_info.content_type)];
             break;
         }
       }
@@ -518,7 +479,7 @@ struct XeniaContentDetailRow {
     title_id_ = title_id;
     game_title_ = [title copy];
     host_ = host;
-    self.title = NSLocalizedString(@"Updates & Add-ons", @"game content view controller: title");
+    self.title = NSLocalizedString(@"Updates & Add-ons", nil);
   }
   return self;
 }
@@ -701,13 +662,11 @@ struct XeniaContentDetailRow {
     return nil;
   }
   if (xe_host_is_mac()) {
-    return NSLocalizedString(
-        @"Control-click an item to delete it. Linked DLC stays in its folder.",
-        @"game content view controller: footer (Mac)");
+    return NSLocalizedString(@"Control-click an item to delete it. Linked DLC stays in its folder.",
+                             nil);
   }
-  return NSLocalizedString(
-      @"Swipe left on an item to delete it. Linked DLC stays in its folder.",
-      @"game content view controller: user-visible text");
+  return NSLocalizedString(@"Swipe left on an item to delete it. Linked DLC stays in its folder.",
+                           nil);
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView

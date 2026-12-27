@@ -16,6 +16,7 @@
 #import "xenia/ui/ios/shared/ios_live_account.h"
 #import "xenia/ui/ios/shared/ios_profile_data.h"
 #import "xenia/ui/ios/shared/ios_status_toast.h"
+#import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 namespace {
 
@@ -40,14 +41,9 @@ XeniaIOSStatusToastPresenter* Toasts() {
 }
 
 void ShowAlert(UIViewController* presenter, NSString* title, NSString* message) {
-  UIAlertController* alert =
-      [UIAlertController alertControllerWithTitle:title
-                                          message:message
-                                   preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"OK", @"Profile import: alert button")
-                                 style:UIAlertActionStyleDefault
-                               handler:nil]];
+  UIAlertController* alert = XEAlert(title, message);
+  XEAddAlertButton(alert, NSLocalizedString(@"OK", @"Profile import: alert button"),
+                   UIAlertActionStyleDefault);
   [TopOf(presenter) presentViewController:alert animated:YES completion:nil];
 }
 
@@ -127,20 +123,15 @@ void RunImport(NSURL* url, NSString* gamertag, UIViewController* presenter, void
 
 void Confirm(NSURL* url, UIViewController* presenter, NSString* gamertag, NSString* message,
              void (^finish)(void)) {
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:[NSString stringWithFormat:NSLocalizedString(
-                                                              @"Import “%@”?",
-                                                              @"Profile import: confirm title; %@ "
-                                                              @"is the gamertag"),
-                                                          gamertag]
-                       message:message
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(
-                                                      @"Cancel", @"Profile import: confirm button")
-                                            style:UIAlertActionStyleCancel
-                                          handler:^(UIAlertAction* __unused action) {
-                                            finish();
-                                          }]];
+  UIAlertController* alert =
+      XEAlert([NSString stringWithFormat:NSLocalizedString(@"Import “%@”?",
+                                                           @"Profile import: confirm title; %@ "
+                                                           @"is the gamertag"),
+                                         gamertag],
+              message);
+  XEAddCancelButton(alert, ^{
+    finish();
+  });
   UIAlertAction* import =
       [UIAlertAction actionWithTitle:NSLocalizedString(@"Import", @"Profile import: confirm button")
                                style:UIAlertActionStyleDefault

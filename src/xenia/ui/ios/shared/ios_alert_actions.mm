@@ -11,6 +11,8 @@
 
 #import <objc/runtime.h>
 
+#import "xenia/ui/ios/shared/ios_view_helpers.h"
+
 namespace {
 
 char kActionHandlerKey;
@@ -198,12 +200,9 @@ void XeniaPresentMenuAsAlert(UIMenu* menu, NSString* title, UIViewController* pr
           stringWithFormat:NSLocalizedString(@"%@…", @"A menu's submenu shown as an alert button; "
                                                      @"%@ is the submenu"),
                            submenu.title];
-      [alert addAction:[UIAlertAction actionWithTitle:text
-                                                style:UIAlertActionStyleDefault
-                                              handler:^(UIAlertAction* __unused action) {
-                                                XeniaPresentMenuAsAlert(submenu, submenu.title,
-                                                                        presenter, sender);
-                                              }]];
+      XEAddAlertButton(alert, text, UIAlertActionStyleDefault, ^{
+        XeniaPresentMenuAsAlert(submenu, submenu.title, presenter, sender);
+      });
       continue;
     }
     // A deferred element fills in when a menu opens; there is nothing to show of it here.
@@ -248,11 +247,7 @@ void XeniaPresentMenuAsAlert(UIMenu* menu, NSString* title, UIViewController* pr
     [lines addObject:[details componentsJoinedByString:@"\n"]];
   }
   alert.message = lines.count ? [lines componentsJoinedByString:@"\n\n"] : nil;
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Cancel", @"Closes a menu shown as an "
-                                                                    @"alert")
-                                 style:UIAlertActionStyleCancel
-                               handler:nil]];
+  XEAddCancelButton(alert);
   [presenter presentViewController:alert animated:YES completion:nil];
 }
 

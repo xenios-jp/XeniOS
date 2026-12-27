@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <initializer_list>
 #include <iterator>
 #include <sstream>
 #include <utility>
@@ -20,509 +21,208 @@
 #include "xenia/ui/ios/touch/touch_overlay_geometry_ios.h"
 #include "xenia/ui/ios/touch/touch_overlay_style_ios.h"
 
+using namespace xe::hid::touch;
+
 namespace xe {
 namespace ui {
 namespace {
 
 struct IOSTouchOfficialLayoutPreset {
-  const char* local_id = nullptr;
-  const char* display_name = nullptr;
-  xe::hid::touch::IOSTouchLayoutModel (*factory)() = nullptr;
+  const char* local_id;
+  const char* display_name;
+  void (*add_controls)(IOSTouchLayoutModel* layout);
 };
 
-void SetPortraitFrame(xe::hid::touch::IOSTouchRect frame,
-                      xe::hid::touch::IOSTouchControlDefinition* control) {
-  control->has_portrait_frame = true;
-  control->portrait_normalized_frame = frame;
-}
+// A button of a built-in layout; PlaceOfficialTouchLayout gives every control its frames.
+struct OfficialButton {
+  const char* identifier;
+  IOSTouchAction action;
+  uint8_t capture_priority;
+  IOSTouchTintStyle tint_style;
+  IOSTouchControlShape shape = IOSTouchControlShape::kRoundedRect;
+  bool keep_held_slide_look = false;
+  const char* label = nullptr;
+};
 
-void ClearHeldSlide(xe::hid::touch::IOSTouchControlDefinition* control) {
-  if (!control) {
-    return;
-  }
+void ClearHeldSlide(IOSTouchControlDefinition* control) {
   control->enables_relative_look = false;
-  control->drag_output = xe::hid::touch::IOSTouchAnalogOutput::kNone;
+  control->drag_output = IOSTouchAnalogOutput::kNone;
   control->relative_look_scale = 1.0f;
   control->analog_tuning.horizontal_scale = 1.0f;
   control->analog_tuning.vertical_scale = 1.0f;
 }
 
-xe::hid::touch::IOSTouchInteractionBehavior MakeSecondaryAction(
-    xe::hid::touch::IOSTouchInteractionTrigger trigger,
-    xe::hid::touch::IOSTouchAction action) {
-  xe::hid::touch::IOSTouchInteractionBehavior behavior;
+IOSTouchInteractionBehavior MakeSecondaryAction(IOSTouchInteractionTrigger trigger,
+                                                IOSTouchAction action) {
+  IOSTouchInteractionBehavior behavior;
   behavior.trigger = trigger;
   behavior.action = action;
-  behavior.hold_seconds =
-      xe::hid::touch::DefaultIOSTouchHoldSecondsForInteractionTrigger(trigger);
+  behavior.hold_seconds = DefaultIOSTouchHoldSecondsForInteractionTrigger(trigger);
   return behavior;
 }
 
-xe::hid::touch::IOSTouchLayoutModel MakeOfficialTouchLayout(
-    const char* local_id, const char* display_name) {
-  xe::hid::touch::IOSTouchLayoutModel layout;
-  layout.layout_id = local_id;
-  layout.display_name = display_name;
-  layout.author = "XeniOS";
-  layout.base_template = local_id;
-  layout.controls.reserve(20);
-  return layout;
-}
-
-void AddOfficialTouchControl(
-    xe::hid::touch::IOSTouchLayoutModel* layout,
-    xe::hid::touch::IOSTouchControlDefinition control,
-    const xe::hid::touch::IOSTouchRect& portrait_frame) {
-  if (!layout) {
-    return;
-  }
-  SetPortraitFrame(portrait_frame, &control);
+void AddMoveStick(IOSTouchLayoutModel* layout, bool move_with_dpad_ring,
+                  IOSTouchInteractionBehavior secondary_behavior = {}) {
+  IOSTouchControlDefinition control =
+      CreateDefaultIOSTouchControlDefinition(IOSTouchControlType::kMoveStick);
+  control.visual_opacity = 0.78f;
+  control.move_with_dpad_ring = move_with_dpad_ring;
+  control.secondary_behavior = secondary_behavior;
   layout->controls.push_back(std::move(control));
 }
 
-xe::hid::touch::IOSTouchControlDefinition MakeOfficialTouchMoveStick(
-    const xe::hid::touch::IOSTouchRect& frame,
-    bool move_with_dpad_ring = false, uint8_t capture_priority = 220,
-    const char* label = nullptr) {
-  xe::hid::touch::IOSTouchControlDefinition control =
-      xe::hid::touch::CreateDefaultIOSTouchControlDefinition(
-          xe::hid::touch::IOSTouchControlType::kMoveStick);
-  control.normalized_frame = frame;
-  control.activation_radius = 0.33f;
-  control.analog_tuning.activation_radius = control.activation_radius;
-  control.visual_opacity = 0.78f;
-  control.move_with_dpad_ring = move_with_dpad_ring;
-  control.secondary_behavior = xe::hid::touch::IOSTouchInteractionBehavior{};
-  control.capture_priority = capture_priority;
-  if (label) {
-    xe::hid::touch::SetIOSTouchControlCustomLabel(label, &control);
-  }
-  return control;
-}
-
-xe::hid::touch::IOSTouchControlDefinition MakeOfficialTouchLookBackdrop(
-    uint8_t capture_priority = 8) {
-  xe::hid::touch::IOSTouchControlDefinition control =
-      xe::hid::touch::CreateDefaultIOSTouchControlDefinition(
-          xe::hid::touch::IOSTouchControlType::kLookSwipeZone);
+void AddLookBackdrop(IOSTouchLayoutModel* layout) {
+  IOSTouchControlDefinition control =
+      CreateDefaultIOSTouchControlDefinition(IOSTouchControlType::kLookSwipeZone);
   control.identifier = "look_background";
-  control.normalized_frame = xe::hid::touch::IOSTouchRect{0.0f, 0.0f, 1.0f,
-                                                          1.0f};
-  control.visual_opacity = 0.0f;
-  control.capture_priority = capture_priority;
-  control.drag_output = xe::hid::touch::IOSTouchAnalogOutput::kLook;
-  xe::hid::touch::SetIOSTouchControlCustomLabel("Look Background", &control);
-  return control;
+  control.has_portrait_frame = true;
+  control.portrait_normalized_frame = control.normalized_frame;
+  layout->controls.push_back(std::move(control));
 }
 
-xe::hid::touch::IOSTouchControlDefinition MakeOfficialTouchPauseButton(
-    const xe::hid::touch::IOSTouchRect& frame, uint8_t capture_priority = 255) {
-  xe::hid::touch::IOSTouchControlDefinition control =
-      xe::hid::touch::CreateDefaultIOSTouchControlDefinition(
-          xe::hid::touch::IOSTouchControlType::kPauseButton);
-  control.normalized_frame = frame;
-  control.visual_opacity = 0.92f;
-  control.capture_priority = capture_priority;
-  return control;
-}
-
-xe::hid::touch::IOSTouchControlDefinition MakeOfficialTouchActionButton(
-    const char* identifier, xe::hid::touch::IOSTouchAction action,
-    const xe::hid::touch::IOSTouchRect& frame, uint8_t capture_priority,
-    xe::hid::touch::IOSTouchTintStyle tint_style =
-        xe::hid::touch::IOSTouchTintStyle::kAuto,
-    xe::hid::touch::IOSTouchControlShape shape =
-        xe::hid::touch::IOSTouchControlShape::kCircle,
-    bool keep_held_slide_look = false, const char* label = nullptr) {
-  xe::hid::touch::IOSTouchControlDefinition control;
-  control.identifier = identifier;
-  control.type = xe::hid::touch::IOSTouchControlType::kActionButton;
-  control.shape = shape;
-  control.normalized_frame = frame;
-  control.activation_radius = 0.5f;
-  control.analog_tuning.activation_radius = control.activation_radius;
-  control.visual_opacity = 0.92f;
-  control.capture_priority = capture_priority;
-  control.tint_style = tint_style;
-  xe::hid::touch::ConfigureIOSTouchControlAction(action, &control);
-  if (!keep_held_slide_look) {
-    ClearHeldSlide(&control);
+void AddButtons(IOSTouchLayoutModel* layout, std::initializer_list<OfficialButton> buttons) {
+  for (const OfficialButton& button : buttons) {
+    IOSTouchControlDefinition control;
+    control.identifier = button.identifier;
+    control.type = IOSTouchControlType::kActionButton;
+    control.shape = button.shape;
+    control.activation_radius = 0.5f;
+    control.analog_tuning.activation_radius = control.activation_radius;
+    control.visual_opacity = 0.92f;
+    control.capture_priority = button.capture_priority;
+    control.tint_style = button.tint_style;
+    ConfigureIOSTouchControlAction(button.action, &control);
+    if (!button.keep_held_slide_look) {
+      ClearHeldSlide(&control);
+    }
+    if (button.label) {
+      SetIOSTouchControlCustomLabel(button.label, &control);
+    }
+    layout->controls.push_back(std::move(control));
   }
-  if (label) {
-    xe::hid::touch::SetIOSTouchControlCustomLabel(label, &control);
-  }
-  return control;
 }
 
-// Upright, the game picture sits at the top of the screen (the top 46% on the squarest
-// screens), so every upright frame is in the lower half: Pause, Back, Start and the bumpers
-// share one row at the halfway line, above the main controls. `beside_dpad` keeps that row
-// to the right of a D-pad.
-void AddTopSystemButtons(xe::hid::touch::IOSTouchLayoutModel* layout, bool beside_dpad = false) {
-  using namespace xe::hid::touch;
-  AddOfficialTouchControl(
-      layout, MakeOfficialTouchPauseButton(IOSTouchRect{0.040f, 0.045f, 0.120f, 0.112f}),
-      beside_dpad ? IOSTouchRect{0.385f, 0.500f, 0.100f, 0.058f}
-                  : IOSTouchRect{0.055f, 0.500f, 0.180f, 0.058f});
-  AddOfficialTouchControl(
-      layout,
-      MakeOfficialTouchActionButton("back_button", IOSTouchAction::kBack,
-                                    IOSTouchRect{0.390f, 0.045f, 0.080f, 0.112f}, 250,
-                                    IOSTouchTintStyle::kSlate, IOSTouchControlShape::kRoundedRect),
-      beside_dpad ? IOSTouchRect{0.490f, 0.503f, 0.095f, 0.052f}
-                  : IOSTouchRect{0.300f, 0.503f, 0.100f, 0.052f});
-  AddOfficialTouchControl(
-      layout,
-      MakeOfficialTouchActionButton("start_button", IOSTouchAction::kStart,
-                                    IOSTouchRect{0.495f, 0.045f, 0.085f, 0.112f}, 250,
-                                    IOSTouchTintStyle::kSlate, IOSTouchControlShape::kRoundedRect),
-      beside_dpad ? IOSTouchRect{0.590f, 0.503f, 0.100f, 0.052f}
-                  : IOSTouchRect{0.410f, 0.503f, 0.105f, 0.052f});
+void AddPauseButton(IOSTouchLayoutModel* layout) {
+  layout->controls.push_back(
+      CreateDefaultIOSTouchControlDefinition(IOSTouchControlType::kPauseButton));
 }
 
-void AddShoulderPair(xe::hid::touch::IOSTouchLayoutModel* layout, float y = 0.055f,
-                     bool beside_dpad = false) {
-  using namespace xe::hid::touch;
-  AddOfficialTouchControl(
-      layout,
-      MakeOfficialTouchActionButton("left_bumper_button", IOSTouchAction::kLeftBumper,
-                                    IOSTouchRect{0.660f, y, 0.085f, 0.112f}, 242,
-                                    IOSTouchTintStyle::kSky, IOSTouchControlShape::kRoundedRect),
-      beside_dpad ? IOSTouchRect{0.695f, 0.500f, 0.095f, 0.058f}
-                  : IOSTouchRect{0.605f, 0.500f, 0.110f, 0.058f});
-  AddOfficialTouchControl(
-      layout,
-      MakeOfficialTouchActionButton("right_bumper_button", IOSTouchAction::kRightBumper,
-                                    IOSTouchRect{0.765f, y, 0.085f, 0.112f}, 243,
-                                    IOSTouchTintStyle::kSky, IOSTouchControlShape::kRoundedRect),
-      beside_dpad ? IOSTouchRect{0.800f, 0.500f, 0.100f, 0.058f}
-                  : IOSTouchRect{0.785f, 0.500f, 0.110f, 0.058f});
+void AddSystemButtons(IOSTouchLayoutModel* layout) {
+  AddPauseButton(layout);
+  AddButtons(layout, {{"back_button", IOSTouchAction::kBack, 250, IOSTouchTintStyle::kSlate},
+                      {"start_button", IOSTouchAction::kStart, 250, IOSTouchTintStyle::kSlate}});
 }
 
-// Upright, the diamond's top (Y) is at `upright_top`; it is lower where the triggers share
-// the row under the bumpers, so RT stays clear of Y.
-void AddFaceDiamond(xe::hid::touch::IOSTouchLayoutModel* layout, float center_x, float center_y,
-                    float width, float height, uint8_t base_priority = 236,
-                    float upright_top = 0.580f) {
-  using namespace xe::hid::touch;
-  const float t = upright_top;
-  AddOfficialTouchControl(
-      layout,
-      MakeOfficialTouchActionButton("swap_button", IOSTouchAction::kButtonY,
-                                    IOSTouchRect{center_x, center_y - height, width, height},
-                                    base_priority, IOSTouchTintStyle::kAmber),
-      IOSTouchRect{0.720f, t, 0.125f, 0.075f});
-  AddOfficialTouchControl(
-      layout,
-      MakeOfficialTouchActionButton("reload_button", IOSTouchAction::kButtonX,
-                                    IOSTouchRect{center_x - width * 0.95f, center_y, width, height},
-                                    base_priority + 1, IOSTouchTintStyle::kSky),
-      IOSTouchRect{0.610f, t + 0.085f, 0.125f, 0.075f});
-  AddOfficialTouchControl(
-      layout,
-      MakeOfficialTouchActionButton("melee_button", IOSTouchAction::kButtonB,
-                                    IOSTouchRect{center_x + width * 0.95f, center_y, width, height},
-                                    base_priority + 2, IOSTouchTintStyle::kRose),
-      IOSTouchRect{0.830f, t + 0.085f, 0.125f, 0.075f});
-  AddOfficialTouchControl(
-      layout,
-      MakeOfficialTouchActionButton("jump_button", IOSTouchAction::kButtonA,
-                                    IOSTouchRect{center_x, center_y + height, width, height},
-                                    base_priority + 3, IOSTouchTintStyle::kMint),
-      IOSTouchRect{0.720f, t + 0.170f, 0.125f, 0.075f});
+void AddShoulderPair(IOSTouchLayoutModel* layout) {
+  AddButtons(layout,
+             {{"left_bumper_button", IOSTouchAction::kLeftBumper, 242, IOSTouchTintStyle::kSky},
+              {"right_bumper_button", IOSTouchAction::kRightBumper, 243, IOSTouchTintStyle::kSky}});
 }
 
-void AddDpadCross(xe::hid::touch::IOSTouchLayoutModel* layout, float x,
-                  float y) {
-  using namespace xe::hid::touch;
-  constexpr float kDpadWidth = 0.062f;
-  constexpr float kDpadHeight = 0.112f;
-  AddOfficialTouchControl(
-      layout,
-      MakeOfficialTouchActionButton("dpad_up_button", IOSTouchAction::kDpadUp,
-                                    IOSTouchRect{x + kDpadWidth, y,
-                                                 kDpadWidth, kDpadHeight},
-                                    232, IOSTouchTintStyle::kSlate,
-                                    IOSTouchControlShape::kRoundedRect, false,
-                                    "Up"),
-      IOSTouchRect{0.145f, 0.460f, 0.110f, 0.058f});
-  AddOfficialTouchControl(
-      layout,
-      MakeOfficialTouchActionButton("dpad_left_button",
-                                    IOSTouchAction::kDpadLeft,
-                                    IOSTouchRect{x, y + kDpadHeight,
-                                                 kDpadWidth, kDpadHeight},
-                                    232, IOSTouchTintStyle::kSlate,
-                                    IOSTouchControlShape::kRoundedRect, false,
-                                    "Left"),
-      IOSTouchRect{0.035f, 0.525f, 0.110f, 0.058f});
-  AddOfficialTouchControl(
-      layout,
-      MakeOfficialTouchActionButton("dpad_right_button",
-                                    IOSTouchAction::kDpadRight,
-                                    IOSTouchRect{x + kDpadWidth * 2.0f,
-                                                 y + kDpadHeight, kDpadWidth,
-                                                 kDpadHeight},
-                                    232, IOSTouchTintStyle::kSlate,
-                                    IOSTouchControlShape::kRoundedRect, false,
-                                    "Right"),
-      IOSTouchRect{0.255f, 0.525f, 0.110f, 0.058f});
-  AddOfficialTouchControl(
-      layout,
-      MakeOfficialTouchActionButton("dpad_down_button",
-                                    IOSTouchAction::kDpadDown,
-                                    IOSTouchRect{x + kDpadWidth,
-                                                 y + kDpadHeight * 2.0f,
-                                                 kDpadWidth, kDpadHeight},
-                                    232, IOSTouchTintStyle::kSlate,
-                                    IOSTouchControlShape::kRoundedRect, false,
-                                    "Down"),
-      IOSTouchRect{0.145f, 0.590f, 0.110f, 0.058f});
+void AddTriggers(IOSTouchLayoutModel* layout, uint8_t aim_priority, uint8_t fire_priority,
+                 bool keep_held_slide_look) {
+  constexpr auto kShape = IOSTouchControlShape::kRoundedRect;
+  AddButtons(layout, {{"aim_button", IOSTouchAction::kLeftTrigger, aim_priority,
+                       IOSTouchTintStyle::kMint, kShape, keep_held_slide_look},
+                      {"fire_button", IOSTouchAction::kRightTrigger, fire_priority,
+                       IOSTouchTintStyle::kCoral, kShape, keep_held_slide_look}});
 }
 
-xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSFPSCompactLayoutModel() {
-  using namespace xe::hid::touch;
-  IOSTouchLayoutModel layout =
-      MakeOfficialTouchLayout(kOfficialTouchLayoutFPSCompactLocalID,
-                              "FPS Compact");
+void AddFaceDiamond(IOSTouchLayoutModel* layout, uint8_t priority = 236) {
+  constexpr auto kShape = IOSTouchControlShape::kCircle;
+  AddButtons(layout, {{"swap_button", IOSTouchAction::kButtonY, priority, IOSTouchTintStyle::kAmber,
+                       kShape},
+                      {"reload_button", IOSTouchAction::kButtonX, uint8_t(priority + 1),
+                       IOSTouchTintStyle::kSky, kShape},
+                      {"melee_button", IOSTouchAction::kButtonB, uint8_t(priority + 2),
+                       IOSTouchTintStyle::kRose, kShape},
+                      {"jump_button", IOSTouchAction::kButtonA, uint8_t(priority + 3),
+                       IOSTouchTintStyle::kMint, kShape}});
+}
 
-  IOSTouchControlDefinition move = MakeOfficialTouchMoveStick(
-      IOSTouchRect{0.040f, 0.535f, 0.225f, 0.395f}, true);
-  move.secondary_behavior =
-      MakeSecondaryAction(IOSTouchInteractionTrigger::kDoubleTapForward,
-                          IOSTouchAction::kLeftThumb);
-  AddOfficialTouchControl(&layout, std::move(move),
-                          IOSTouchRect{0.045f, 0.665f, 0.330f, 0.245f});
-  AddOfficialTouchControl(&layout, MakeOfficialTouchLookBackdrop(),
-                          IOSTouchRect{0.0f, 0.0f, 1.0f, 1.0f});
-  AddTopSystemButtons(&layout);
-  AddShoulderPair(&layout);
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton("aim_button", IOSTouchAction::kLeftTrigger,
-                                    IOSTouchRect{0.095f, 0.405f, 0.120f,
-                                                 0.110f},
-                                    240, IOSTouchTintStyle::kMint,
-                                    IOSTouchControlShape::kRoundedRect, true),
-      IOSTouchRect{0.080f, 0.575f, 0.170f, 0.070f});
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton("fire_button",
-                                    IOSTouchAction::kRightTrigger,
-                                    IOSTouchRect{0.860f, 0.405f, 0.120f,
-                                                 0.110f},
-                                    244, IOSTouchTintStyle::kCoral,
-                                    IOSTouchControlShape::kRoundedRect, true),
-      IOSTouchRect{0.770f, 0.575f, 0.170f, 0.070f});
-  AddFaceDiamond(&layout, 0.760f, 0.585f, 0.065f, 0.115f, 236, 0.660f);
-  for (auto& control : layout.controls) {
+void AddDpadCross(IOSTouchLayoutModel* layout) {
+  constexpr auto kTint = IOSTouchTintStyle::kSlate;
+  constexpr auto kShape = IOSTouchControlShape::kRoundedRect;
+  AddButtons(layout,
+             {{"dpad_up_button", IOSTouchAction::kDpadUp, 232, kTint, kShape, false, "Up"},
+              {"dpad_left_button", IOSTouchAction::kDpadLeft, 232, kTint, kShape, false, "Left"},
+              {"dpad_right_button", IOSTouchAction::kDpadRight, 232, kTint, kShape, false, "Right"},
+              {"dpad_down_button", IOSTouchAction::kDpadDown, 232, kTint, kShape, false, "Down"}});
+}
+
+void AddFPSCompactControls(IOSTouchLayoutModel* layout) {
+  AddMoveStick(layout, true,
+               MakeSecondaryAction(IOSTouchInteractionTrigger::kDoubleTapForward,
+                                   IOSTouchAction::kLeftThumb));
+  AddLookBackdrop(layout);
+  AddSystemButtons(layout);
+  AddShoulderPair(layout);
+  AddTriggers(layout, 240, 244, true);
+  AddFaceDiamond(layout);
+  for (auto& control : layout->controls) {
     if (control.identifier == "melee_button") {
       control.secondary_behavior =
-          MakeSecondaryAction(IOSTouchInteractionTrigger::kHold,
-                              IOSTouchAction::kRightThumb);
-      break;
+          MakeSecondaryAction(IOSTouchInteractionTrigger::kHold, IOSTouchAction::kRightThumb);
     }
   }
-  return layout;
 }
 
-xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSFPSFullLayoutModel() {
-  using namespace xe::hid::touch;
-  IOSTouchLayoutModel layout =
-      MakeOfficialTouchLayout(kOfficialTouchLayoutFPSFullLocalID, "FPS Full");
-
-  IOSTouchControlDefinition move = MakeOfficialTouchMoveStick(
-      IOSTouchRect{0.045f, 0.545f, 0.200f, 0.350f});
-  move.secondary_behavior =
-      MakeSecondaryAction(IOSTouchInteractionTrigger::kDoubleTapForward,
-                          IOSTouchAction::kLeftThumb);
-  AddOfficialTouchControl(&layout, std::move(move),
-                          IOSTouchRect{0.060f, 0.675f, 0.285f, 0.200f});
-  AddOfficialTouchControl(&layout, MakeOfficialTouchLookBackdrop(),
-                          IOSTouchRect{0.0f, 0.0f, 1.0f, 1.0f});
-  AddTopSystemButtons(&layout, true);
-  AddDpadCross(&layout, 0.255f, 0.470f);
-  AddShoulderPair(&layout, 0.175f, true);
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton("left_thumb_button",
-                                    IOSTouchAction::kLeftThumb,
-                                    IOSTouchRect{0.235f, 0.760f, 0.075f,
-                                                 0.112f},
-                                    235, IOSTouchTintStyle::kSlate,
-                                    IOSTouchControlShape::kRoundedRect),
-      IOSTouchRect{0.060f, 0.890f, 0.120f, 0.060f});
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton("right_thumb_button",
-                                    IOSTouchAction::kRightThumb,
-                                    IOSTouchRect{0.635f, 0.560f, 0.075f,
-                                                 0.112f},
-                                    235, IOSTouchTintStyle::kSlate,
-                                    IOSTouchControlShape::kRoundedRect),
-      IOSTouchRect{0.470f, 0.760f, 0.120f, 0.060f});
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton(
-          "aim_button", IOSTouchAction::kLeftTrigger, IOSTouchRect{0.095f, 0.405f, 0.120f, 0.110f},
-          240, IOSTouchTintStyle::kMint, IOSTouchControlShape::kRoundedRect, true),
-      IOSTouchRect{0.385f, 0.575f, 0.170f, 0.070f});
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton("fire_button",
-                                    IOSTouchAction::kRightTrigger,
-                                    IOSTouchRect{0.860f, 0.405f, 0.120f,
-                                                 0.110f},
-                                    244, IOSTouchTintStyle::kCoral,
-                                    IOSTouchControlShape::kRoundedRect, true),
-      IOSTouchRect{0.770f, 0.575f, 0.170f, 0.070f});
-  AddFaceDiamond(&layout, 0.780f, 0.560f, 0.065f, 0.115f, 236, 0.660f);
-  return layout;
+void AddFPSFullControls(IOSTouchLayoutModel* layout) {
+  AddMoveStick(layout, false,
+               MakeSecondaryAction(IOSTouchInteractionTrigger::kDoubleTapForward,
+                                   IOSTouchAction::kLeftThumb));
+  AddLookBackdrop(layout);
+  AddSystemButtons(layout);
+  AddDpadCross(layout);
+  AddShoulderPair(layout);
+  AddButtons(layout,
+             {{"left_thumb_button", IOSTouchAction::kLeftThumb, 235, IOSTouchTintStyle::kSlate},
+              {"right_thumb_button", IOSTouchAction::kRightThumb, 235, IOSTouchTintStyle::kSlate}});
+  AddTriggers(layout, 240, 244, true);
+  AddFaceDiamond(layout);
 }
 
-xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSActionAdventureLayoutModel() {
-  using namespace xe::hid::touch;
-  IOSTouchLayoutModel layout = MakeOfficialTouchLayout(
-      kOfficialTouchLayoutActionAdventureLocalID, "Action / Adventure");
-
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchMoveStick(IOSTouchRect{0.060f, 0.585f, 0.195f,
-                                              0.305f},
-                                 true),
-      IOSTouchRect{0.060f, 0.690f, 0.290f, 0.195f});
-  AddOfficialTouchControl(&layout, MakeOfficialTouchLookBackdrop(),
-                          IOSTouchRect{0.0f, 0.0f, 1.0f, 1.0f});
-  AddTopSystemButtons(&layout);
-  AddShoulderPair(&layout, 0.185f);
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton("aim_button", IOSTouchAction::kLeftTrigger,
-                                    IOSTouchRect{0.575f, 0.675f, 0.095f,
-                                                 0.120f},
-                                    238, IOSTouchTintStyle::kMint,
-                                    IOSTouchControlShape::kRoundedRect),
-      IOSTouchRect{0.535f, 0.770f, 0.135f, 0.078f});
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton("fire_button",
-                                    IOSTouchAction::kRightTrigger,
-                                    IOSTouchRect{0.920f, 0.675f, 0.075f,
-                                                 0.120f},
-                                    239, IOSTouchTintStyle::kCoral,
-                                    IOSTouchControlShape::kRoundedRect),
-      IOSTouchRect{0.850f, 0.770f, 0.135f, 0.078f});
-  AddFaceDiamond(&layout, 0.760f, 0.570f, 0.082f, 0.135f);
-  return layout;
+void AddActionAdventureControls(IOSTouchLayoutModel* layout) {
+  AddMoveStick(layout, true);
+  AddLookBackdrop(layout);
+  AddSystemButtons(layout);
+  AddShoulderPair(layout);
+  AddTriggers(layout, 238, 239, false);
+  AddFaceDiamond(layout);
 }
 
-xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSArcadeDpadLayoutModel() {
-  using namespace xe::hid::touch;
-  IOSTouchLayoutModel layout = MakeOfficialTouchLayout(
-      kOfficialTouchLayoutArcadeDpadLocalID, "Arcade / D-Pad");
-
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchMoveStick(IOSTouchRect{0.075f, 0.560f, 0.220f,
-                                              0.320f},
-                                 true),
-      IOSTouchRect{0.075f, 0.675f, 0.310f, 0.210f});
-  AddTopSystemButtons(&layout);
-  AddShoulderPair(&layout, 0.155f);
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton("aim_button", IOSTouchAction::kLeftTrigger,
-                                    IOSTouchRect{0.585f, 0.740f, 0.090f,
-                                                 0.112f},
-                                    236, IOSTouchTintStyle::kMint,
-                                    IOSTouchControlShape::kRoundedRect),
-      IOSTouchRect{0.535f, 0.785f, 0.135f, 0.075f});
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton("fire_button",
-                                    IOSTouchAction::kRightTrigger,
-                                    IOSTouchRect{0.895f, 0.740f, 0.090f,
-                                                 0.112f},
-                                    237, IOSTouchTintStyle::kCoral,
-                                    IOSTouchControlShape::kRoundedRect),
-      IOSTouchRect{0.850f, 0.785f, 0.135f, 0.075f});
-  AddFaceDiamond(&layout, 0.760f, 0.560f, 0.085f, 0.135f);
-  return layout;
+void AddArcadeDpadControls(IOSTouchLayoutModel* layout) {
+  AddMoveStick(layout, true);
+  AddSystemButtons(layout);
+  AddShoulderPair(layout);
+  AddTriggers(layout, 236, 237, false);
+  AddFaceDiamond(layout);
 }
 
-xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSDrivingLayoutModel() {
-  using namespace xe::hid::touch;
-  IOSTouchLayoutModel layout =
-      MakeOfficialTouchLayout(kOfficialTouchLayoutDrivingLocalID, "Driving");
-
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchMoveStick(IOSTouchRect{0.065f, 0.560f, 0.195f,
-                                              0.315f},
-                                 false, 220, "Steer"),
-      IOSTouchRect{0.065f, 0.680f, 0.285f, 0.200f});
-  AddTopSystemButtons(&layout);
-  AddShoulderPair(&layout, 0.140f);
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton("brake_button", IOSTouchAction::kLeftTrigger,
-                                    IOSTouchRect{0.580f, 0.620f, 0.170f, 0.180f}, 240,
-                                    IOSTouchTintStyle::kMint, IOSTouchControlShape::kRoundedRect),
-      IOSTouchRect{0.530f, 0.845f, 0.190f, 0.095f});
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton("throttle_button", IOSTouchAction::kRightTrigger,
-                                    IOSTouchRect{0.790f, 0.620f, 0.170f, 0.180f}, 244,
-                                    IOSTouchTintStyle::kCoral, IOSTouchControlShape::kRoundedRect),
-      IOSTouchRect{0.770f, 0.845f, 0.190f, 0.095f});
-  AddFaceDiamond(&layout, 0.760f, 0.390f, 0.064f, 0.112f, 232);
-  return layout;
+void AddDrivingControls(IOSTouchLayoutModel* layout) {
+  AddMoveStick(layout, false);
+  SetIOSTouchControlCustomLabel("Steer", &layout->controls.back());
+  AddSystemButtons(layout);
+  AddShoulderPair(layout);
+  AddButtons(layout,
+             {{"brake_button", IOSTouchAction::kLeftTrigger, 240, IOSTouchTintStyle::kMint},
+              {"throttle_button", IOSTouchAction::kRightTrigger, 244, IOSTouchTintStyle::kCoral}});
+  AddFaceDiamond(layout, 232);
 }
 
-xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSMinimalStarterLayoutModel() {
-  using namespace xe::hid::touch;
-  IOSTouchLayoutModel layout = MakeOfficialTouchLayout(
-      kOfficialTouchLayoutMinimalStarterLocalID, "Minimal Starter");
-
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchMoveStick(IOSTouchRect{0.070f, 0.600f, 0.190f,
-                                              0.300f},
-                                 true),
-      IOSTouchRect{0.070f, 0.690f, 0.285f, 0.195f});
-  AddOfficialTouchControl(&layout, MakeOfficialTouchLookBackdrop(),
-                          IOSTouchRect{0.0f, 0.0f, 1.0f, 1.0f});
-  AddOfficialTouchControl(
-      &layout, MakeOfficialTouchPauseButton(IOSTouchRect{0.040f, 0.050f, 0.110f, 0.112f}),
-      IOSTouchRect{0.055f, 0.500f, 0.180f, 0.058f});
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton("aim_button", IOSTouchAction::kLeftTrigger,
-                                    IOSTouchRect{0.610f, 0.710f, 0.110f,
-                                                 0.130f},
-                                    240, IOSTouchTintStyle::kMint,
-                                    IOSTouchControlShape::kRoundedRect, true),
-      IOSTouchRect{0.535f, 0.770f, 0.145f, 0.080f});
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton("reload_button", IOSTouchAction::kButtonX,
-                                    IOSTouchRect{0.710f, 0.560f, 0.070f,
-                                                 0.120f},
-                                    236, IOSTouchTintStyle::kSky),
-      IOSTouchRect{0.640f, 0.675f, 0.125f, 0.075f});
-  AddOfficialTouchControl(
-      &layout,
-      MakeOfficialTouchActionButton("jump_button", IOSTouchAction::kButtonA,
-                                    IOSTouchRect{0.780f, 0.705f, 0.070f, 0.120f}, 238,
-                                    IOSTouchTintStyle::kMint),
-      IOSTouchRect{0.700f, 0.760f, 0.125f, 0.075f});
-  AddOfficialTouchControl(&layout,
-                          MakeOfficialTouchActionButton(
-                              "fire_button", IOSTouchAction::kRightTrigger,
-                              IOSTouchRect{0.875f, 0.700f, 0.110f, 0.135f}, 244,
-                              IOSTouchTintStyle::kCoral, IOSTouchControlShape::kRoundedRect, true),
-                          IOSTouchRect{0.850f, 0.770f, 0.145f, 0.080f});
-  return layout;
+void AddMinimalStarterControls(IOSTouchLayoutModel* layout) {
+  constexpr auto kRounded = IOSTouchControlShape::kRoundedRect;
+  constexpr auto kCircle = IOSTouchControlShape::kCircle;
+  AddMoveStick(layout, true);
+  AddLookBackdrop(layout);
+  AddPauseButton(layout);
+  AddButtons(
+      layout,
+      {{"aim_button", IOSTouchAction::kLeftTrigger, 240, IOSTouchTintStyle::kMint, kRounded, true},
+       {"reload_button", IOSTouchAction::kButtonX, 236, IOSTouchTintStyle::kSky, kCircle},
+       {"jump_button", IOSTouchAction::kButtonA, 238, IOSTouchTintStyle::kMint, kCircle},
+       {"fire_button", IOSTouchAction::kRightTrigger, 244, IOSTouchTintStyle::kCoral, kRounded,
+        true}});
 }
 
 // Where the built-in layouts put their controls, the PlayStation app's way: each control's centre
@@ -689,7 +389,7 @@ AnchoredPlaces OfficialPlaces(const std::string& id, bool portrait) {
   return places;
 }
 
-void PlaceOfficialTouchLayout(xe::hid::touch::IOSTouchLayoutModel* layout) {
+void PlaceOfficialTouchLayout(IOSTouchLayoutModel* layout) {
   const std::string id = layout->base_template;
   for (bool portrait : {false, true}) {
     for (const AnchoredPlace& place : OfficialPlaces(id, portrait)) {
@@ -697,7 +397,7 @@ void PlaceOfficialTouchLayout(xe::hid::touch::IOSTouchLayoutModel* layout) {
         if (control.identifier != place.identifier) {
           continue;
         }
-        const xe::hid::touch::IOSTouchRect frame = TouchAnchoredReferenceFrame(
+        const IOSTouchRect frame = TouchAnchoredReferenceFrame(
             portrait, place.anchor_x, place.anchor_y, place.x, place.y, place.width, place.height);
         if (portrait) {
           control.portrait_normalized_frame = frame;
@@ -714,18 +414,12 @@ void PlaceOfficialTouchLayout(xe::hid::touch::IOSTouchLayoutModel* layout) {
 }
 
 const IOSTouchOfficialLayoutPreset kOfficialTouchLayoutPresets[] = {
-    {kOfficialTouchLayoutFPSCompactLocalID, "FPS Compact",
-     &MakeOfficialIOSFPSCompactLayoutModel},
-    {kOfficialTouchLayoutFPSFullLocalID, "FPS Full",
-     &MakeOfficialIOSFPSFullLayoutModel},
-    {kOfficialTouchLayoutActionAdventureLocalID, "Action / Adventure",
-     &MakeOfficialIOSActionAdventureLayoutModel},
-    {kOfficialTouchLayoutArcadeDpadLocalID, "Arcade / D-Pad",
-     &MakeOfficialIOSArcadeDpadLayoutModel},
-    {kOfficialTouchLayoutDrivingLocalID, "Driving",
-     &MakeOfficialIOSDrivingLayoutModel},
-    {kOfficialTouchLayoutMinimalStarterLocalID, "Minimal Starter",
-     &MakeOfficialIOSMinimalStarterLayoutModel},
+    {kOfficialTouchLayoutFPSCompactLocalID, "FPS Compact", &AddFPSCompactControls},
+    {kOfficialTouchLayoutFPSFullLocalID, "FPS Full", &AddFPSFullControls},
+    {kOfficialTouchLayoutActionAdventureLocalID, "Action / Adventure", &AddActionAdventureControls},
+    {kOfficialTouchLayoutArcadeDpadLocalID, "Arcade / D-Pad", &AddArcadeDpadControls},
+    {kOfficialTouchLayoutDrivingLocalID, "Driving", &AddDrivingControls},
+    {kOfficialTouchLayoutMinimalStarterLocalID, "Minimal Starter", &AddMinimalStarterControls},
 };
 
 NSString* const kXeniaTouchLayoutGlobalDefaultLocalIDKey =
@@ -833,28 +527,27 @@ std::string DefaultOfficialTouchLayoutLocalID() {
              : kOfficialTouchLayoutFPSCompactLocalID;
 }
 
-xe::hid::touch::IOSTouchLayoutModel MakeTouchLayoutSeedModelForTable(
-    const toml::table& table) {
+IOSTouchLayoutModel MakeTouchLayoutSeedModelForTable(const toml::table& table) {
   return MakeOfficialIOSTouchLayoutModelForLocalID(
       TouchLayoutBaseTemplateForTable(table));
 }
 
-xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSTouchLayoutModelForLocalID(
-    const std::string& local_id) {
+IOSTouchLayoutModel MakeOfficialIOSTouchLayoutModelForLocalID(const std::string& local_id) {
   const auto* preset = FindOfficialTouchLayoutPreset(local_id);
-  xe::hid::touch::IOSTouchLayoutModel layout =
-      preset ? preset->factory() : MakeOfficialIOSFPSCompactLayoutModel();
+  if (!preset) {
+    preset = &kOfficialTouchLayoutPresets[0];
+  }
+  IOSTouchLayoutModel layout;
+  layout.layout_id = preset->local_id;
+  layout.display_name = preset->display_name;
+  layout.author = "XeniOS";
+  layout.base_template = preset->local_id;
+  preset->add_controls(&layout);
   PlaceOfficialTouchLayout(&layout);
   return layout;
 }
 
-xe::hid::touch::IOSTouchLayoutModel MakeOfficialIOSTouchLayoutModel() {
-  return MakeOfficialIOSTouchLayoutModelForLocalID(
-      DefaultOfficialTouchLayoutLocalID());
-}
-
-UIImage* RenderTouchLayoutThumbnail(
-    const xe::hid::touch::IOSTouchLayoutModel& layout, CGSize size) {
+UIImage* RenderTouchLayoutThumbnail(const IOSTouchLayoutModel& layout, CGSize size) {
   if (size.width <= 0.0 || size.height <= 0.0) {
     return nil;
   }
@@ -871,8 +564,8 @@ UIImage* RenderTouchLayoutThumbnail(
         cg, [UIColor colorWithWhite:0.10 alpha:0.95].CGColor);
     CGContextFillRect(cg, CGRectMake(0, 0, size.width, size.height));
 
-    auto draw_control = ^(const xe::hid::touch::IOSTouchControlDefinition& control,
-                          CGFloat fill_alpha, CGFloat stroke_alpha) {
+    auto draw_control = ^(const IOSTouchControlDefinition& control, CGFloat fill_alpha,
+                          CGFloat stroke_alpha) {
       const CGRect frame = CGRectMake(
           control.normalized_frame.x * size.width,
           control.normalized_frame.y * size.height,
@@ -885,10 +578,9 @@ UIImage* RenderTouchLayoutThumbnail(
       CGContextSetStrokeColorWithColor(
           cg, [tint colorWithAlphaComponent:stroke_alpha].CGColor);
       CGContextSetLineWidth(cg, 0.5);
-      const CGFloat corner =
-          control.shape == xe::hid::touch::IOSTouchControlShape::kCircle
-              ? MIN(frame.size.width, frame.size.height) * 0.5
-              : MIN(MIN(frame.size.width, frame.size.height) * 0.30, 4.0);
+      const CGFloat corner = control.shape == IOSTouchControlShape::kCircle
+                                 ? MIN(frame.size.width, frame.size.height) * 0.5
+                                 : MIN(MIN(frame.size.width, frame.size.height) * 0.30, 4.0);
       UIBezierPath* path =
           [UIBezierPath bezierPathWithRoundedRect:frame cornerRadius:corner];
       [path fill];
@@ -896,15 +588,13 @@ UIImage* RenderTouchLayoutThumbnail(
     };
 
     for (const auto& control : layout.controls) {
-      if (control.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone &&
-          control.visual_opacity <= 0.01f) {
+      if (control.type == IOSTouchControlType::kLookSwipeZone && control.visual_opacity <= 0.01f) {
         draw_control(control, 0.08, 0.20);
       }
     }
 
     for (const auto& control : layout.controls) {
-      if (control.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone &&
-          control.visual_opacity <= 0.01f) {
+      if (control.type == IOSTouchControlType::kLookSwipeZone && control.visual_opacity <= 0.01f) {
         continue;
       }
       const CGFloat opacity =
@@ -1000,13 +690,11 @@ void SetFavoriteTouchLayoutLocalID(const std::string& local_id, bool favorite) {
                                             forKey:kXeniaTouchLayoutFavoriteLocalIDsKey];
 }
 
-bool TouchLayoutContentMatches(
-    const xe::hid::touch::IOSTouchLayoutModel& a,
-    const xe::hid::touch::IOSTouchLayoutModel& b) {
+bool TouchLayoutContentMatches(const IOSTouchLayoutModel& a, const IOSTouchLayoutModel& b) {
   std::ostringstream stream_a;
   std::ostringstream stream_b;
-  stream_a << xe::hid::touch::EncodeIOSTouchLayoutModel(a);
-  stream_b << xe::hid::touch::EncodeIOSTouchLayoutModel(b);
+  stream_a << EncodeIOSTouchLayoutModel(a);
+  stream_b << EncodeIOSTouchLayoutModel(b);
   return stream_a.str() == stream_b.str();
 }
 

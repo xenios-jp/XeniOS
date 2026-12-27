@@ -221,9 +221,6 @@ static const NSInteger XeniaLiveAccountErrorResultUnknown = 2;
 - (void)requestApprovalForGamertag:(NSString*)gamertag
                         completion:(void (^)(XeniaLiveApprovalRequest* _Nullable request,
                                              XeniaLiveApprovalStatus status))completion;
-// New device: QR join. The request's qrPayload is what to encode; waiting works the same.
-- (void)requestQRLinkWithCompletion:(void (^)(XeniaLiveApprovalRequest* _Nullable request,
-                                              XeniaLiveApprovalStatus status))completion;
 // New device: completes once with the outcome (approved, denied, timed out, cancelled).
 - (void)waitForApproval:(XeniaLiveApprovalRequest*)request
              completion:(void (^)(XeniaLiveApprovalStatus status))completion;
@@ -238,11 +235,6 @@ static const NSInteger XeniaLiveAccountErrorResultUnknown = 2;
                  chosen:(NSString*)chosen
              completion:(void (^)(XeniaLiveApprovalStatus status))completion;
 - (void)denyIncoming:(XeniaLiveIncomingApproval*)approval;
-// Signed-in device: scanned a QR code. Returns the approval to show for it (the signed-in
-// device then approves it like any other), or why not.
-- (void)beginApprovalFromQRPayload:(NSString*)payload
-                        completion:(void (^)(XeniaLiveIncomingApproval* _Nullable approval,
-                                             XeniaLiveLinkStatus status))completion;
 
 // ---- Saves between profiles on this device ----------------------------------------------
 

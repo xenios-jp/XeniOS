@@ -18,11 +18,6 @@ namespace apple {
 
 // Snapshot source: the xenios-website repo's `src/app/globals.css`.
 // Keep this module as the canonical token definition for Apple-native UI.
-enum class ThemeVariant : uint8_t {
-  kDark = 0,
-  kLight = 1,
-};
-
 struct ColorRGBA8 {
   uint8_t r;
   uint8_t g;
@@ -167,7 +162,6 @@ struct ThemeTokens {
   ThemeGlassTokens glass;
 };
 
-const ThemeTokens& GetThemeTokens(ThemeVariant variant);
 const ThemeTokens& GetDarkThemeTokens();
 const ThemeTokens& GetLightThemeTokens();
 

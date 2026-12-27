@@ -455,8 +455,6 @@ void xe_load_game_art_thumbnail(uint32_t title_id, CGFloat max_pixels,
   });
 }
 
-void xe_purge_game_art_cache(void) { [xe_art_thumbnail_cache() removeAllObjects]; }
-
 void xe_prune_game_art_cache(NSSet<NSNumber*>* keep_title_ids) {
   NSSet* keep = [keep_title_ids copy];
   dispatch_async(xe_art_decode_queue(), ^{

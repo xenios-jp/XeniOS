@@ -84,23 +84,6 @@ UIColor* XeniaPatchKindColor(XeniaPatchKind kind) {
   }
 }
 
-XeniaPatchVersionMatch XeniaPatchMatchVersion(const xe::ui::IOSPatchEntrySummary& patch,
-                                              uint64_t module_hash, const std::string& build) {
-  if (patch.apply_status == "needs_update") {
-    return XeniaPatchVersionMatch::kOtherVersion;
-  }
-  if (patch.builds.empty()) {
-    return XeniaPatchVersionMatch::kApplies;
-  }
-  if (!module_hash) {
-    return XeniaPatchVersionMatch::kVersionUnknown;
-  }
-  return !build.empty() &&
-                 std::find(patch.builds.begin(), patch.builds.end(), build) != patch.builds.end()
-             ? XeniaPatchVersionMatch::kApplies
-             : XeniaPatchVersionMatch::kOtherVersion;
-}
-
 uint64_t XeniaPatchFilesVersion(const std::vector<xe::ui::IOSPatchFileSummary>& files,
                                 std::string* build_out) {
   for (const auto& file : files) {

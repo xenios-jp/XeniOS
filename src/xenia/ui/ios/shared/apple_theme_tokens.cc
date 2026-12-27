@@ -167,10 +167,6 @@ constexpr ThemeTouchTintTokens kTouchTints = {
 
 }  // namespace
 
-const ThemeTokens& GetThemeTokens(ThemeVariant variant) {
-  return variant == ThemeVariant::kLight ? kThemeLight : kThemeDark;
-}
-
 const ThemeTokens& GetDarkThemeTokens() { return kThemeDark; }
 
 const ThemeTokens& GetLightThemeTokens() { return kThemeLight; }

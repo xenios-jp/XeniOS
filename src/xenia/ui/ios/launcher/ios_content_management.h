@@ -103,9 +103,6 @@ std::string xe_content_package_directory_name(const std::filesystem::path& packa
 bool xe_read_selected_content_package(const std::filesystem::path& path,
                                       IOSSelectedContentPackage* package_out,
                                       NSString** error_message_out);
-bool xe_copy_directory_recursive(const std::filesystem::path& source,
-                                 const std::filesystem::path& destination,
-                                 std::string* error_message_out);
 // Blocking: call from a background queue with the source's security scope
 // open. Copies through ".part" files (see ios_file_transfer.h) so a failed or
 // cancelled copy leaves nothing behind, and keeps the package folder out of

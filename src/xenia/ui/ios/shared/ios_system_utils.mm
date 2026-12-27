@@ -125,39 +125,6 @@ BOOL xe_can_mmap_exec_page(void) {
   return YES;
 }
 
-int xe_ios_product_major_version(void) {
-#if TARGET_OS_TV
-  return -1;
-#else
-  size_t version_size = 0;
-  if (sysctlbyname("kern.osproductversion", nullptr, &version_size, nullptr, 0) == 0 &&
-      version_size > 0) {
-    std::string version(version_size, '\0');
-    if (sysctlbyname("kern.osproductversion", version.data(), &version_size, nullptr, 0) == 0 &&
-        version_size > 0) {
-      if (!version.empty() && version.back() == '\0') {
-        version.pop_back();
-      }
-      int parsed_major = 0;
-      size_t index = 0;
-      while (index < version.size() && version[index] >= '0' && version[index] <= '9') {
-        parsed_major = parsed_major * 10 + (version[index] - '0');
-        ++index;
-      }
-      if (parsed_major > 0) {
-        return parsed_major;
-      }
-    }
-  }
-  return -1;
-#endif
-}
-
-BOOL xe_ios_requires_debugger_broker(void) {
-  const int major = xe_ios_product_major_version();
-  return major >= 26;
-}
-
 NSString* xe_jit_waiting_status_message(void) {
 #if XE_ARCH_ARM64
   if (!xe_host_is_mac()) {
@@ -165,12 +132,6 @@ NSString* xe_jit_waiting_status_message(void) {
   }
 #endif
   return NSLocalizedString(@"Games need it to start.", @"Guidance when JIT is not active");
-}
-
-NSString* xe_jit_not_detected_guidance_message(void) {
-  return NSLocalizedString(@"For better performance, open StikDebug to turn on JIT, then start "
-                           @"the game.",
-                           @"Guidance when JIT is not active before launching a game");
 }
 
 // A plain RX mmap probe can succeed on iOS 18.5 while guest JIT execution is
@@ -183,11 +144,6 @@ BOOL xe_check_jit_available(void) {
     return xe::memory::IsWritableExecutableMemorySupported();
   }
   return xe_is_cs_debugged() && xe_can_mmap_exec_page();
-}
-
-uint32_t xe_ios_code_sign_flags(void) {
-  int flags = 0;
-  return !csops(getpid(), CS_OPS_STATUS, &flags, sizeof(flags)) ? static_cast<uint32_t>(flags) : 0u;
 }
 
 BOOL xe_has_increased_memory_limit_entitlement(void) {

@@ -798,12 +798,8 @@ typedef NS_ENUM(NSInteger, XeniaGpuLabSection) {
 - (void)openTrace:(NSString*)path {
   if (self.gameRunning) {
     UIAlertController* alert =
-        [UIAlertController alertControllerWithTitle:@"Stop the Game First"
-                                            message:@"A frame replays once no game is running."
-                                     preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK"
-                                              style:UIAlertActionStyleCancel
-                                            handler:nil]];
+        XEAlert(@"Stop the Game First", @"A frame replays once no game is running.");
+    XEAddAlertButton(alert, @"OK", UIAlertActionStyleCancel);
     [self presentViewController:alert animated:YES completion:nil];
     return;
   }
@@ -825,116 +821,78 @@ typedef NS_ENUM(NSInteger, XeniaGpuLabSection) {
 
 - (void)confirmDelete:(NSString*)path {
   UIAlertController* alert =
-      [UIAlertController alertControllerWithTitle:@"Delete Frame?"
-                                          message:@"This permanently deletes the captured frame."
-                                   preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
-  [alert addAction:[UIAlertAction actionWithTitle:@"Delete"
-                                            style:UIAlertActionStyleDestructive
-                                          handler:^(__unused UIAlertAction* action) {
-                                            xe::app::DeleteFrameFile(path);
-                                            [self refreshTraces];
-                                          }]];
+      XEAlert(@"Delete Frame?", @"This permanently deletes the captured frame.");
+  XEAddCancelButton(alert);
+  XEAddAlertButton(alert, @"Delete", UIAlertActionStyleDestructive, ^{
+    xe::app::DeleteFrameFile(path);
+    [self refreshTraces];
+  });
   [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)confirmDeleteAll {
   UIAlertController* alert =
-      [UIAlertController alertControllerWithTitle:@"Delete All Frames?"
-                                          message:@"This permanently deletes all captured frames."
-                                   preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
-  [alert addAction:[UIAlertAction actionWithTitle:@"Delete All"
-                                            style:UIAlertActionStyleDestructive
-                                          handler:^(__unused UIAlertAction* action) {
-                                            for (NSString* path in _traces) {
-                                              xe::app::DeleteFrameFile(path);
-                                            }
-                                            NSString* metadata_path = [NSString
-                                                stringWithUTF8String:(xe::app::GpuLabFolder() /
-                                                                      "capture_metadata.json")
-                                                                         .c_str()];
-                                            [[NSFileManager defaultManager]
-                                                removeItemAtPath:metadata_path
-                                                           error:nil];
-                                            [self refreshTraces];
-                                          }]];
+      XEAlert(@"Delete All Frames?", @"This permanently deletes all captured frames.");
+  XEAddCancelButton(alert);
+  XEAddAlertButton(alert, @"Delete All", UIAlertActionStyleDestructive, ^{
+    for (NSString* path in _traces) {
+      xe::app::DeleteFrameFile(path);
+    }
+    NSString* metadata_path =
+        [NSString stringWithUTF8String:(xe::app::GpuLabFolder() / "capture_metadata.json").c_str()];
+    [[NSFileManager defaultManager] removeItemAtPath:metadata_path error:nil];
+    [self refreshTraces];
+  });
   [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)renameTrace:(NSString*)path {
-  UIAlertController* alert =
-      [UIAlertController alertControllerWithTitle:@"Rename Frame"
-                                          message:nil
-                                   preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert = XEAlert(@"Rename Frame", nil);
   [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
     field.text = xe::app::EnsureFrameMetadata(path)[@"title"]
                      ?: path.lastPathComponent.stringByDeletingPathExtension;
     field.clearButtonMode = UITextFieldViewModeWhileEditing;
   }];
-  [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
-  [alert
-      addAction:[UIAlertAction
-                    actionWithTitle:@"Rename"
-                              style:UIAlertActionStyleDefault
-                            handler:^(__unused UIAlertAction* action) {
-                              NSString* base = [alert.textFields.firstObject.text
-                                  stringByTrimmingCharactersInSet:
-                                      NSCharacterSet.whitespaceAndNewlineCharacterSet];
-                              if (!base.length || [base containsString:@"/"] ||
-                                  [base containsString:@"\\"] || [base containsString:@":"]) {
-                                return;
-                              }
-                              NSString* destination = [[path.stringByDeletingLastPathComponent
-                                  stringByAppendingPathComponent:base]
-                                  stringByAppendingPathExtension:@"xtr"];
-                              if (![[NSFileManager defaultManager] fileExistsAtPath:destination]) {
-                                NSMutableDictionary* metadata =
-                                    [[xe::app::EnsureFrameMetadata(path) mutableCopy] autorelease];
-                                metadata[@"title"] = base;
-                                if ([[NSFileManager defaultManager] moveItemAtPath:path
-                                                                            toPath:destination
-                                                                             error:nil]) {
-                                  xe::app::WriteFrameMetadata(destination, metadata);
-                                  [[NSFileManager defaultManager]
-                                      removeItemAtPath:xe::app::FrameMetadataPath(path)
-                                                 error:nil];
-                                  [self refreshTraces];
-                                }
-                              }
-                            }]];
+  XEAddCancelButton(alert);
+  XEAddAlertButton(alert, @"Rename", UIAlertActionStyleDefault, ^{
+    NSString* base = [alert.textFields.firstObject.text
+        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!base.length || [base containsString:@"/"] || [base containsString:@"\\"] ||
+        [base containsString:@":"]) {
+      return;
+    }
+    NSString* destination = [[path.stringByDeletingLastPathComponent
+        stringByAppendingPathComponent:base] stringByAppendingPathExtension:@"xtr"];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:destination]) {
+      NSMutableDictionary* metadata =
+          [[xe::app::EnsureFrameMetadata(path) mutableCopy] autorelease];
+      metadata[@"title"] = base;
+      if ([[NSFileManager defaultManager] moveItemAtPath:path toPath:destination error:nil]) {
+        xe::app::WriteFrameMetadata(destination, metadata);
+        [[NSFileManager defaultManager] removeItemAtPath:xe::app::FrameMetadataPath(path)
+                                                   error:nil];
+        [self refreshTraces];
+      }
+    }
+  });
   [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)confirmShare:(NSString*)path source:(UIView*)source {
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:@"Only for your own devices"
-                       message:@"This frame contains the game's graphics code and data, which "
-                               @"belong to the game's publisher. Send it only to your own devices. "
-                               @"Don't share it with others or post it online."
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
-  [alert
-      addAction:[UIAlertAction
-                    actionWithTitle:@"Send to My Device"
-                              style:UIAlertActionStyleDefault
-                            handler:^(__unused UIAlertAction* action) {
-                              UIActivityViewController* share = [[[UIActivityViewController alloc]
-                                  initWithActivityItems:@[ [NSURL fileURLWithPath:path] ]
-                                  applicationActivities:nil] autorelease];
-                              share.popoverPresentationController.sourceView = source ?: self.view;
-                              share.popoverPresentationController.sourceRect =
-                                  source ? source.bounds : self.view.bounds;
-                              [self presentViewController:share animated:YES completion:nil];
-                            }]];
+  UIAlertController* alert =
+      XEAlert(@"Only for your own devices",
+              @"This frame contains the game's graphics code and data, which "
+              @"belong to the game's publisher. Send it only to your own devices. "
+              @"Don't share it with others or post it online.");
+  XEAddCancelButton(alert);
+  XEAddAlertButton(alert, @"Send to My Device", UIAlertActionStyleDefault, ^{
+    UIActivityViewController* share =
+        [[[UIActivityViewController alloc] initWithActivityItems:@[ [NSURL fileURLWithPath:path] ]
+                                           applicationActivities:nil] autorelease];
+    share.popoverPresentationController.sourceView = source ?: self.view;
+    share.popoverPresentationController.sourceRect = source ? source.bounds : self.view.bounds;
+    [self presentViewController:share animated:YES completion:nil];
+  });
   [self presentViewController:alert animated:YES completion:nil];
 }
 

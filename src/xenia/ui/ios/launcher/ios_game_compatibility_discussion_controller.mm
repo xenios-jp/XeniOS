@@ -295,18 +295,4 @@ constexpr NSTimeInterval kXeniaDiscussionCacheFreshSeconds = 300.0;
   return YES;
 }
 
-- (void)toggleShowAll {
-  show_all_ = !show_all_;
-  [self notifyDidUpdate];
-}
-
-- (void)toggleReportExpandedAtIndex:(NSInteger)report_index {
-  NSNumber* boxed_index = [NSNumber numberWithInteger:report_index];
-  if ([expanded_report_indexes_ containsObject:boxed_index]) {
-    [expanded_report_indexes_ removeObject:boxed_index];
-  } else {
-    [expanded_report_indexes_ addObject:boxed_index];
-  }
-}
-
 @end

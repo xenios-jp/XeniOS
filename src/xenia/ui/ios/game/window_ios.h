@@ -43,9 +43,6 @@ class iOSWindow : public Window {
   UIView* view() const { return view_; }
   UIViewController* view_controller() const { return view_controller_; }
 
-  // Called from the app delegate when the view becomes available.
-  void SetNativeView(UIView* view, UIViewController* view_controller);
-
   // Called from display link or other paint trigger.
   void TriggerPaint();
 

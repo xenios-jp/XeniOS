@@ -32,24 +32,6 @@ static BOOL xe_compat_date_is_newer(NSString* candidate, NSString* baseline) {
   return [candidate compare:baseline options:NSCaseInsensitiveSearch] == NSOrderedDescending;
 }
 
-static NSDictionary* xe_compat_newest_report(NSArray<NSDictionary*>* reports) {
-  NSDictionary* newest = nil;
-  NSString* newest_date = @"";
-  NSInteger newest_rank = -1;
-  for (NSDictionary* report in reports) {
-    NSString* date = xe_string_from_object(report[@"date"]) ?: @"";
-    NSString* status = xe_string_from_object(report[@"status"]) ?: @"";
-    NSInteger rank = xe_compat_status_rank(status);
-    if (!newest || xe_compat_date_is_newer(date, newest_date) ||
-        ([date isEqualToString:newest_date] && rank > newest_rank)) {
-      newest = report;
-      newest_date = date;
-      newest_rank = rank;
-    }
-  }
-  return newest;
-}
-
 // Strict "newest by date" with no rank tiebreak — mirrors the worker's
 // latestReportForReports (data/compatibility.json's summaries.* are produced
 // by this rule).

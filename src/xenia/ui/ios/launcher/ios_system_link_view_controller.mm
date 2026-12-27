@@ -59,7 +59,7 @@ void xe_ios_confirm_turn_on_system_link(UIViewController* presenter, NSString* r
                         @"compatibility data, cover art, compatibility discussions and reports, "
                         @"and System Link over the internet, where players can see your IP "
                         @"address and a profile ID.",
-                        @"system link view controller: alert message");
+                        nil);
   // Only a yes to Share Diagnostics sends those; this never turns it on.
   if (xe_ios_diagnostics_available()) {
     message = [message
@@ -68,42 +68,27 @@ void xe_ios_confirm_turn_on_system_link(UIViewController* presenter, NSString* r
                                     ? NSLocalizedString(@"You turned on Share Diagnostics, so "
                                                         @"crash reports and performance "
                                                         @"statistics are sent too.",
-                                                        @"system link view controller: alert "
-                                                        @"message")
+                                                        nil)
                                     : NSLocalizedString(@"Crash reports and performance "
                                                         @"statistics are not sent: that is "
                                                         @"Share Diagnostics, which stays off.",
-                                                        @"system link view controller: alert "
-                                                        @"message")];
+                                                        nil)];
   }
   message = [message
       stringByAppendingFormat:@"\n\n%@", NSLocalizedString(@"You can change this in Settings > "
-                                                            @"Privacy.",
-                                                            @"system link view controller: alert "
-                                                            @"message")];
+                                                           @"Privacy.",
+                                                           nil)];
   if (reason.length) {
     message = [NSString stringWithFormat:@"%@\n\n%@", reason, message];
   }
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:reason.length
-                                   ? NSLocalizedString(@"Turn On System Link?",
-                                                       @"system link view controller: alert title")
-                                   : NSLocalizedString(@"Turn On Online Features?",
-                                                       @"system link view controller: alert title")
-                       message:message
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Cancel",
-                                                         @"system link view controller: button")
-                                 style:UIAlertActionStyleCancel
-                               handler:nil]];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Turn On",
-                                                         @"system link view controller: button")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(__unused UIAlertAction* action) {
-                                 turn_on();
-                               }]];
+  UIAlertController* alert =
+      XEAlert(reason.length ? NSLocalizedString(@"Turn On System Link?", nil)
+                            : NSLocalizedString(@"Turn On Online Features?", nil),
+              message);
+  XEAddCancelButton(alert);
+  XEAddAlertButton(alert, NSLocalizedString(@"Turn On", nil), UIAlertActionStyleDefault, ^{
+    turn_on();
+  });
   [presenter presentViewController:alert animated:YES completion:nil];
 }
 
@@ -177,7 +162,7 @@ std::vector<std::pair<uint32_t, NSInteger>> SortedOnline() {
   if (self) {
     game_title_ = [gameTitle copy];
     title_id_ = titleID;
-    self.title = NSLocalizedString(@"System Link", @"system link view controller: title");
+    self.title = NSLocalizedString(@"System Link", nil);
   }
   return self;
 }
@@ -198,12 +183,11 @@ std::vector<std::pair<uint32_t, NSInteger>> SortedOnline() {
   self.tableView.backgroundColor = [UIColor systemBackgroundColor];
   XESetSheetClose(self, self, @selector(doneTapped:));
   if (play_handler_) {
-    XESetSheetActions(self, @[ [[[UIBarButtonItem alloc]
-                                initWithTitle:NSLocalizedString(@"Play",
-                                                                @"system link view controller: button")
-                                        style:UIBarButtonItemStyleProminent
-                                       target:self
-                                       action:@selector(playTapped:)] autorelease] ]);
+    XESetSheetActions(
+        self, @[ [[[UIBarButtonItem alloc] initWithTitle:NSLocalizedString(@"Play", nil)
+                                                   style:UIBarButtonItemStyleProminent
+                                                  target:self
+                                                  action:@selector(playTapped:)] autorelease] ]);
   }
   [[NSNotificationCenter defaultCenter] addObserver:self
                                            selector:@selector(onlineChanged:)
@@ -283,13 +267,12 @@ std::vector<std::pair<uint32_t, NSInteger>> SortedOnline() {
 - (NSString*)tableView:(UITableView* __unused)tableView titleForHeaderInSection:(NSInteger)section {
   switch (sections_[size_t(section)].front()) {
     case Row::kLobby:
-      return NSLocalizedString(@"Room", @"system link view controller: section header");
+      return NSLocalizedString(@"Room", nil);
     case Row::kCreate:
-      return NSLocalizedString(@"Private Room", @"system link view controller: section header");
+      return NSLocalizedString(@"Private Room", nil);
     case Row::kOnline:
     case Row::kNobodyOnline:
-      return NSLocalizedString(@"Playing Online Now",
-                               @"system link view controller: section header");
+      return NSLocalizedString(@"Playing Online Now", nil);
     default:
       return nil;
   }
@@ -300,7 +283,7 @@ std::vector<std::pair<uint32_t, NSInteger>> SortedOnline() {
     case Row::kTurnOnOnline:
       return NSLocalizedString(@"System Link plays over the internet, so it needs Online "
                                @"features.",
-                               @"system link view controller: footer");
+                               nil);
     case Row::kLobby:
       if (!xe_ios_system_link_uses_relay()) {
         return [NSString
@@ -316,7 +299,7 @@ std::vector<std::pair<uint32_t, NSInteger>> SortedOnline() {
             @"each other automatically and connect directly where their networks allow, "
             @"otherwise through a relay. The in-game menu shows how the room is connected. "
             @"Players in your room can see your IP address and a profile ID.",
-            @"system link view controller: footer");
+            nil);
       }
       return NSLocalizedString(
           @"Play with others running XeniOS on iPhone, iPad or Mac. Players in a room find "
@@ -327,12 +310,12 @@ std::vector<std::pair<uint32_t, NSInteger>> SortedOnline() {
     case Row::kCreate:
       return NSLocalizedString(@"Share the code with the players you want. Everyone needs this "
                                @"game, and players on another version of it may not see you.",
-                               @"system link view controller: footer");
+                               nil);
     case Row::kOnline:
     case Row::kNobodyOnline:
       return NSLocalizedString(@"Players in each game's public lobby, updated every minute. "
                                @"Private rooms aren't counted.",
-                               @"system link view controller: footer");
+                               nil);
     default:
       return nil;
   }
@@ -404,8 +387,7 @@ std::vector<std::pair<uint32_t, NSInteger>> SortedOnline() {
       break;
     }
     case Row::kNobodyOnline:
-      title = NSLocalizedString(@"Nobody is playing online right now.",
-                                @"system link view controller: row");
+      title = NSLocalizedString(@"Nobody is playing online right now.", nil);
       symbol = @"person.2.slash";
       button = NO;
       break;
@@ -496,12 +478,9 @@ NSString* xe_ios_system_link_lobby_players_text(uint32_t title_id) {
 void xe_ios_present_system_link_join_alert(UIViewController* presenter, uint32_t title_id,
                                            void (^joined)(void)) {
   void (^joined_copy)(void) = [[joined copy] autorelease];
-  __block UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Join a Private Room",
-                                                 @"system link view controller: alert title")
-                       message:NSLocalizedString(@"Enter the 6-character code you were sent.",
-                                                 @"system link view controller: alert message")
-                preferredStyle:UIAlertControllerStyleAlert];
+  __block UIAlertController* alert =
+      XEAlert(NSLocalizedString(@"Join a Private Room", nil),
+              NSLocalizedString(@"Enter the 6-character code you were sent.", nil));
   [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
     field.placeholder = @"ABC123";
     field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
@@ -509,24 +488,17 @@ void xe_ios_present_system_link_join_alert(UIViewController* presenter, uint32_t
     field.spellCheckingType = UITextSpellCheckingTypeNo;
     field.font = xe_scaled_monospaced_font(UIFontTextStyleBody, 17.0, UIFontWeightRegular);
   }];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Cancel",
-                                                         @"system link view controller: button")
-                                 style:UIAlertActionStyleCancel
-                               handler:nil]];
+  XEAddCancelButton(alert);
   UIAlertAction* join = [UIAlertAction
-      actionWithTitle:NSLocalizedString(@"Join", @"system link view controller: button")
+      actionWithTitle:NSLocalizedString(@"Join", nil)
                 style:UIAlertActionStyleDefault
               handler:^(__unused UIAlertAction* action) {
                 NSString* code =
                     xe_ios_normalize_system_link_room_code(alert.textFields.firstObject.text);
                 if (!code) {
                   XEPresentOKAlert(
-                      presenter,
-                      NSLocalizedString(@"Not a Room Code",
-                                        @"system link view controller: alert title"),
-                      NSLocalizedString(@"Room codes have 6 letters and digits.",
-                                        @"system link view controller: alert message"));
+                      presenter, NSLocalizedString(@"Not a Room Code", nil),
+                      NSLocalizedString(@"Room codes have 6 letters and digits.", nil));
                   return;
                 }
                 xe_ios_set_system_link_room(title_id, code);
@@ -575,81 +547,6 @@ void xe_ios_present_system_link_sheet(UIViewController* presenter, NSString* gam
   [controller release];
 }
 
-namespace {
-
-// Rows of the Online sheet: a game in the library, one that isn't, and the private-room actions.
-enum class OnlineRow { kMine, kOther, kCreate, kJoin, kNatType };
-
-// Library icons in the Online sheet, in points.
-constexpr CGFloat kOnlineIconSize = 36.0;
-// Box covers in the Online sheet's game rows, in points.
-constexpr CGFloat kOnlineCoverWidth = 32.0;
-constexpr CGFloat kOnlineCoverHeight = kOnlineCoverWidth * 300.0 / 219.0;
-
-// "● 3 playing", the dot in the online green.
-// The Online sheet's games: each title someone plays (`playing`) or has players in its public
-// lobby, by the larger count, busiest first.
-std::vector<std::pair<uint32_t, NSInteger>> SortedPlaying() {
-  NSMutableDictionary<NSNumber*, NSNumber*>* merged = [NSMutableDictionary dictionary];
-  NSDictionary<NSNumber*, NSNumber*>* lobbies = xe_ios_system_link_online_titles();
-  NSDictionary<NSNumber*, NSNumber*>* playing = xe_ios_system_link_online_playing();
-  for (NSDictionary<NSNumber*, NSNumber*>* counts in @[ lobbies ?: @{}, playing ?: @{} ]) {
-    for (NSNumber* title_id in counts) {
-      merged[title_id] = @(std::max(merged[title_id].integerValue, counts[title_id].integerValue));
-    }
-  }
-  std::vector<std::pair<uint32_t, NSInteger>> online;
-  for (NSNumber* title_id in merged) {
-    online.emplace_back(title_id.unsignedIntValue, merged[title_id].integerValue);
-  }
-  std::sort(online.begin(), online.end(), [](const auto& a, const auto& b) {
-    return a.second != b.second ? a.second > b.second : a.first < b.first;
-  });
-  return online;
-}
-
-NSAttributedString* PlayingText(NSInteger players) {
-  NSString* text =
-      players == 1
-          ? NSLocalizedString(@"1 playing", @"online view controller: players in a game's lobby")
-          : [NSString localizedStringWithFormat:NSLocalizedString(
-                                                    @"%ld playing",
-                                                    @"online view controller: players in a "
-                                                    @"game's lobby; %ld is how many"),
-                                                long(players)];
-  NSMutableAttributedString* out = [[[NSMutableAttributedString alloc]
-      initWithString:@"● "
-          attributes:@{NSForegroundColorAttributeName : [XeniaTheme accent]}] autorelease];
-  [out appendAttributedString:[[[NSAttributedString alloc]
-                                  initWithString:text
-                                      attributes:@{
-                                        NSForegroundColorAttributeName : [XeniaTheme textSecondary]
-                                      }] autorelease]];
-  return out;
-}
-
-// "● 4 playing", and "· 3 in a public room" when that many are in its public lobby.
-NSAttributedString* PlayingText(NSInteger players, NSInteger in_lobby) {
-  NSMutableAttributedString* out = [[[NSMutableAttributedString alloc]
-      initWithAttributedString:PlayingText(players)] autorelease];
-  if (in_lobby > 0) {
-    NSString* lobby = [NSString
-        localizedStringWithFormat:NSLocalizedString(@" · %ld in a public room",
-                                                    @"online view controller: after \"4 "
-                                                    @"playing\", players in the game's public "
-                                                    @"System Link lobby; %ld is how many"),
-                                  long(in_lobby)];
-    [out appendAttributedString:[[[NSAttributedString alloc]
-                                    initWithString:lobby
-                                        attributes:@{
-                                          NSForegroundColorAttributeName : [XeniaTheme textSecondary]
-                                        }] autorelease]];
-  }
-  return out;
-}
-
-}  // namespace
-
 NSString* xe_ios_game_name_for_title(uint32_t title_id) {
   static NSDictionary<NSString*, NSString*>* names = nil;
   if (!names) {
@@ -696,7 +593,7 @@ constexpr size_t kMaxStatusOtherGames = 10;
 - (instancetype)init {
   self = [super initWithStyle:UITableViewStyleInsetGrouped];
   if (self) {
-    self.title = NSLocalizedString(@"System Link", @"system link view controller: title");
+    self.title = NSLocalizedString(@"System Link", nil);
   }
   return self;
 }
@@ -826,7 +723,7 @@ constexpr size_t kMaxStatusOtherGames = 10;
 - (NSString*)tableView:(UITableView* __unused)tableView titleForHeaderInSection:(NSInteger)section {
   switch (sections_[size_t(section)].front()) {
     case StatusRow::kRoom:
-      return NSLocalizedString(@"Room", @"system link view controller: section header");
+      return NSLocalizedString(@"Room", nil);
     case StatusRow::kWaiting:
     case StatusRow::kDirect:
     case StatusRow::kRelayed:
@@ -837,8 +734,7 @@ constexpr size_t kMaxStatusOtherGames = 10;
     case StatusRow::kThisGame:
     case StatusRow::kOtherGame:
     case StatusRow::kNobodyOnline:
-      return NSLocalizedString(@"Playing Online Now",
-                               @"system link view controller: section header");
+      return NSLocalizedString(@"Playing Online Now", nil);
     default:
       return nil;
   }
@@ -886,7 +782,7 @@ constexpr size_t kMaxStatusOtherGames = 10;
       }
       return NSLocalizedString(@"Players in each game's public lobby, updated every minute. "
                                @"Private rooms aren't counted.",
-                               @"system link view controller: footer");
+                               nil);
     }
     default:
       return nil;
@@ -1047,8 +943,7 @@ constexpr size_t kMaxStatusOtherGames = 10;
       break;
     }
     case StatusRow::kNobodyOnline:
-      title = NSLocalizedString(@"Nobody is playing online right now.",
-                                @"system link view controller: row");
+      title = NSLocalizedString(@"Nobody is playing online right now.", nil);
       symbol = @"person.2.slash";
       tint = nil;
       break;
@@ -1088,53 +983,12 @@ constexpr size_t kMaxStatusOtherGames = 10;
       break;
     case StatusRow::kJoinRoom:
       if (title_id) {
-        [self presentJoinAlertForTitleID:title_id];
+        xe_ios_present_system_link_join_alert(self, title_id, nil);
       }
       break;
     default:
       break;
   }
-}
-
-- (void)presentJoinAlertForTitleID:(uint32_t)title_id {
-  __block UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Join a Private Room",
-                                                 @"system link view controller: alert title")
-                       message:NSLocalizedString(@"Enter the 6-character code you were sent.",
-                                                 @"system link view controller: alert message")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
-    field.placeholder = @"ABC123";
-    field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
-    field.autocorrectionType = UITextAutocorrectionTypeNo;
-    field.spellCheckingType = UITextSpellCheckingTypeNo;
-    field.font = xe_scaled_monospaced_font(UIFontTextStyleBody, 17.0, UIFontWeightRegular);
-  }];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Cancel",
-                                                         @"system link view controller: button")
-                                 style:UIAlertActionStyleCancel
-                               handler:nil]];
-  UIAlertAction* join = [UIAlertAction
-      actionWithTitle:NSLocalizedString(@"Join", @"system link view controller: button")
-                style:UIAlertActionStyleDefault
-              handler:^(__unused UIAlertAction* action) {
-                NSString* code =
-                    xe_ios_normalize_system_link_room_code(alert.textFields.firstObject.text);
-                if (!code) {
-                  XEPresentOKAlert(
-                      self,
-                      NSLocalizedString(@"Not a Room Code",
-                                        @"system link view controller: alert title"),
-                      NSLocalizedString(@"Room codes have 6 letters and digits.",
-                                        @"system link view controller: alert message"));
-                  return;
-                }
-                xe_ios_set_system_link_room(title_id, code);
-              }];
-  [alert addAction:join];
-  alert.preferredAction = join;
-  [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)shareRoom:(NSString*)code from:(UIView*)source {

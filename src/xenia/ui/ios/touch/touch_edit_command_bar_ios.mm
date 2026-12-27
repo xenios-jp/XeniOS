@@ -13,6 +13,7 @@
 
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
+#import "xenia/ui/ios/touch/touch_layout_ui_coordinator_ios.h"
 
 namespace {
 
@@ -45,7 +46,9 @@ UIButton* MakeIconButton(NSString* symbol_name, id target, SEL selector) {
     [button setImage:image forState:UIControlStateNormal];
   }
   button.accessibilityTraits = UIAccessibilityTraitButton;
-  [button addTarget:target action:selector forControlEvents:UIControlEventTouchUpInside];
+  if (target) {
+    [button addTarget:target action:selector forControlEvents:UIControlEventTouchUpInside];
+  }
   return button;
 }
 
@@ -59,7 +62,6 @@ UIView* MakePill() {
 }  // namespace
 
 @implementation XeniaTouchEditCommandBar {
-  id<XeniaTouchEditCommandBarDelegate> delegate_;  // assign (unowned)
   UIButton* name_button_;
   UIView* history_pill_;
   UIButton* undo_button_;
@@ -68,12 +70,9 @@ UIView* MakePill() {
   UIButton* grid_button_;
   UIButton* add_button_;
   UIButton* done_button_;
-  BOOL grid_active_;
   BOOL can_undo_;
   BOOL can_redo_;
 }
-
-@synthesize delegate = delegate_;
 
 + (CGFloat)preferredHeight {
   return kBarHeight;
@@ -101,14 +100,15 @@ UIView* MakePill() {
   return history_w + (show_history ? kGap : 0.0f) + command_w + kGap + kDoneWidth;
 }
 
-- (instancetype)initWithFrame:(CGRect)frame {
-  self = [super initWithFrame:frame];
+- (instancetype)initWithActions:(id<XeniaTouchEditActions>)actions
+              layoutCoordinator:(XeniaIOSTouchLayoutUICoordinator*)coordinator {
+  self = [super initWithFrame:CGRectZero];
   if (!self) {
     return nil;
   }
   self.backgroundColor = [UIColor clearColor];
 
-  name_button_ = MakeIconButton(kLayoutsSymbol, self, @selector(nameTapped:));
+  name_button_ = MakeIconButton(kLayoutsSymbol, coordinator, @selector(presentLibrary));
   name_button_.accessibilityLabel = NSLocalizedString(
       @"Layout menu", @"VoiceOver label of the layout name button in the touch edit bar");
   [self setLayoutName:NSLocalizedString(@"Layout",
@@ -116,11 +116,11 @@ UIView* MakePill() {
 
   history_pill_ = MakePill();
   [self addSubview:history_pill_];
-  undo_button_ = MakeIconButton(kUndoSymbol, self, @selector(undoTapped:));
+  undo_button_ = MakeIconButton(kUndoSymbol, actions, @selector(undoEditLayoutChange));
   undo_button_.accessibilityLabel =
       NSLocalizedString(@"Undo", @"VoiceOver label of the undo button");
   [history_pill_ addSubview:undo_button_];
-  redo_button_ = MakeIconButton(kRedoSymbol, self, @selector(redoTapped:));
+  redo_button_ = MakeIconButton(kRedoSymbol, actions, @selector(redoEditLayoutChange));
   redo_button_.accessibilityLabel =
       NSLocalizedString(@"Redo", @"VoiceOver label of the redo button");
   [history_pill_ addSubview:redo_button_];
@@ -128,11 +128,12 @@ UIView* MakePill() {
   command_pill_ = MakePill();
   [self addSubview:command_pill_];
   [command_pill_ addSubview:name_button_];
-  grid_button_ = MakeIconButton(kGridSymbol, self, @selector(gridTapped:));
+  grid_button_ = MakeIconButton(kGridSymbol, actions, @selector(toggleEditGrid));
   grid_button_.accessibilityLabel =
       NSLocalizedString(@"Grid snap", @"VoiceOver label of the grid snap button");
   [command_pill_ addSubview:grid_button_];
-  add_button_ = MakeIconButton(kAddSymbol, self, @selector(addTapped:));
+  add_button_ = MakeIconButton(kAddSymbol, nil, nil);
+  add_button_.showsMenuAsPrimaryAction = YES;
   add_button_.accessibilityLabel =
       NSLocalizedString(@"Add control", @"VoiceOver label of the add control button");
   [command_pill_ addSubview:add_button_];
@@ -146,15 +147,14 @@ UIView* MakePill() {
   [done_button_ setTitle:NSLocalizedString(@"Done", @"Button that leaves touch control editing")
                 forState:UIControlStateNormal];
   done_button_.accessibilityTraits = UIAccessibilityTraitButton;
-  [done_button_ addTarget:self
-                   action:@selector(doneTapped:)
+  [done_button_ addTarget:actions
+                   action:@selector(finishEditing)
          forControlEvents:UIControlEventTouchUpInside];
   [self addSubview:done_button_];
 
-  grid_active_ = NO;
   can_undo_ = NO;
   can_redo_ = NO;
-  [self applyIcon:grid_button_ active:grid_active_];
+  [self setGridActive:NO];
 
   return self;
 }
@@ -169,16 +169,6 @@ UIView* MakePill() {
   [command_pill_ release];
   [done_button_ release];
   [super dealloc];
-}
-
-- (void)applyIcon:(UIButton*)button active:(BOOL)active {
-  if (active) {
-    button.backgroundColor = [[XeniaTheme accent] colorWithAlphaComponent:0.95f];
-    button.tintColor = [UIColor blackColor];
-  } else {
-    button.backgroundColor = [UIColor clearColor];
-    button.tintColor = PrimaryTint();
-  }
 }
 
 #pragma mark - Layout
@@ -252,13 +242,13 @@ UIView* MakePill() {
 }
 
 - (void)setGridActive:(BOOL)active {
-  grid_active_ = active;
-  [self applyIcon:grid_button_ active:active];
+  grid_button_.backgroundColor =
+      active ? [[XeniaTheme accent] colorWithAlphaComponent:0.95f] : [UIColor clearColor];
+  grid_button_.tintColor = active ? [UIColor blackColor] : PrimaryTint();
 }
 
 - (void)setAddMenu:(UIMenu*)menu {
   add_button_.menu = menu;
-  add_button_.showsMenuAsPrimaryAction = menu != nil;
 }
 
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
@@ -278,32 +268,6 @@ UIView* MakePill() {
     }
   }
   return nil;
-}
-
-#pragma mark - Actions
-
-- (void)nameTapped:(UIButton*)__unused sender {
-  [delegate_ touchEditCommandBarDidRequestLayouts:self];
-}
-
-- (void)undoTapped:(UIButton*)__unused sender {
-  [delegate_ touchEditCommandBarDidRequestUndo:self];
-}
-
-- (void)redoTapped:(UIButton*)__unused sender {
-  [delegate_ touchEditCommandBarDidRequestRedo:self];
-}
-
-- (void)gridTapped:(UIButton*)__unused sender {
-  [delegate_ touchEditCommandBarDidToggleGrid:self];
-}
-
-- (void)addTapped:(UIButton*)__unused sender {
-  [delegate_ touchEditCommandBarDidRequestAdd:self];
-}
-
-- (void)doneTapped:(UIButton*)__unused sender {
-  [delegate_ touchEditCommandBarDidRequestDone:self];
 }
 
 @end

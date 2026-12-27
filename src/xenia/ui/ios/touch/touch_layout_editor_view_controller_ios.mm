@@ -17,6 +17,7 @@
 #import "xenia/hid/touch/touch_layout_ios.h"
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_view_helpers.h"
 #import "xenia/ui/ios/touch/touch_controls_overlay_ios.h"
 
 @implementation XeniaIOSTouchLayoutEditorViewController {
@@ -62,7 +63,8 @@
   // The layout saves on close, so ✕ is the only way out.
   XESetSheetClose(self, self, @selector(doneTapped:));
 
-  overlay_ = [[XeniaTouchControlsOverlayView alloc] initWithRuntimeModel:runtime_model_.get()];
+  overlay_ = [[XeniaTouchControlsOverlayView alloc] initWithRuntimeModel:runtime_model_.get()
+                                                       layoutCoordinator:coordinator_];
   overlay_.translatesAutoresizingMaskIntoConstraints = NO;
   overlay_.backgroundColor = [UIColor clearColor];
   [self.view addSubview:overlay_];
@@ -76,48 +78,6 @@
   __block XeniaIOSTouchLayoutEditorViewController* block_self = self;
   overlay_.doneEditingHandler = ^{
     [block_self doneTapped:nil];
-  };
-  overlay_.layoutLibraryHandler = ^{
-    [block_self->coordinator_ presentLibrary];
-  };
-  overlay_.layoutLibraryLoadHandler = ^(NSString* localID) {
-    [block_self->coordinator_ applyLayoutWithLocalID:localID];
-  };
-  overlay_.layoutLibrarySaveCopyHandler = ^{
-    [block_self->coordinator_ saveCurrentLayoutCopy];
-  };
-  overlay_.layoutLibraryRenameHandler = ^{
-    [block_self->coordinator_ presentRenameSheet];
-  };
-  overlay_.layoutLibraryDeleteHandler = ^{
-    [block_self->coordinator_ presentDeleteSheet];
-  };
-  overlay_.layoutLibraryImportHandler = ^{
-    [block_self->coordinator_ importFromFile];
-  };
-  overlay_.layoutLibraryExportHandler = ^{
-    [block_self->coordinator_ exportCurrentLayout];
-  };
-  overlay_.layoutLibraryResetHandler = ^{
-    [block_self->coordinator_ resetToOfficialPreset];
-  };
-  overlay_.layoutLibraryRenameLayoutHandler = ^(NSString* localID) {
-    [block_self->coordinator_ renameLayoutWithLocalID:localID];
-  };
-  overlay_.layoutLibraryDeleteLayoutHandler = ^(NSString* localID) {
-    [block_self->coordinator_ deleteLayoutWithLocalID:localID];
-  };
-  overlay_.layoutLibraryExportLayoutHandler = ^(NSString* localID) {
-    [block_self->coordinator_ exportLayoutWithLocalID:localID];
-  };
-  overlay_.layoutLibrarySetTitleDefaultHandler = ^(NSString* localID) {
-    [block_self->coordinator_ setLayoutDefaultForCurrentTitleWithLocalID:localID];
-  };
-  overlay_.layoutLibrarySetGlobalDefaultHandler = ^(NSString* localID) {
-    [block_self->coordinator_ setLayoutDefaultForAllGamesWithLocalID:localID];
-  };
-  overlay_.layoutLibraryFavoriteHandler = ^(NSString* localID, BOOL favorite) {
-    [block_self->coordinator_ setLayoutFavoriteWithLocalID:localID favorite:favorite];
   };
 
   [coordinator_ applyLayoutModelForTitleID:title_id_];
@@ -279,35 +239,29 @@
                                                 defaultText:(NSString*)defaultText
                                                  completion:(void (^)(BOOL cancelled,
                                                                       NSString* text))completion {
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:title.length
-                                   ? title
-                                   : NSLocalizedString(@"Input Required",
-                                                       @"Fallback alert title for a text prompt")
-                       message:description
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert =
+      XEAlert(title.length
+                  ? title
+                  : NSLocalizedString(@"Input Required", @"Fallback alert title for a text prompt"),
+              description);
   [alert addTextFieldWithConfigurationHandler:^(UITextField* text_field) {
     text_field.text = defaultText ?: @"";
     text_field.autocapitalizationType = UITextAutocapitalizationTypeNone;
     text_field.autocorrectionType = UITextAutocorrectionTypeNo;
     text_field.clearButtonMode = UITextFieldViewModeWhileEditing;
   }];
-  [alert
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:^(__unused UIAlertAction* action) {
-                                         if (completion) {
-                                           completion(YES, @"");
-                                         }
-                                       }]];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Alert button: confirm")
-                                            style:UIAlertActionStyleDefault
-                                          handler:^(__unused UIAlertAction* action) {
-                                            UITextField* text_field = alert.textFields.firstObject;
-                                            if (completion) {
-                                              completion(NO, text_field.text ?: @"");
-                                            }
-                                          }]];
+  XEAddCancelButton(alert, ^{
+    if (completion) {
+      completion(YES, @"");
+    }
+  });
+  XEAddAlertButton(alert, NSLocalizedString(@"OK", @"Alert button: confirm"),
+                   UIAlertActionStyleDefault, ^{
+                     UITextField* text_field = alert.textFields.firstObject;
+                     if (completion) {
+                       completion(NO, text_field.text ?: @"");
+                     }
+                   });
   [[self touchLayoutCoordinatorTopPresenter] presentViewController:alert animated:YES completion:nil];
 }
 

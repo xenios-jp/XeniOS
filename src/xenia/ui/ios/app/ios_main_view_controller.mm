@@ -60,9 +60,9 @@
 #import "xenia/ui/ios/app/ios_frame_rate_counter.h"
 #import "xenia/ui/ios/app/ios_in_game_menu_overlay.h"
 #import "xenia/ui/ios/app/ios_landscape_navigation_controller.h"
+#import "xenia/ui/ios/app/ios_main_window.h"
 #import "xenia/ui/ios/app/ios_online_panel.h"
 #import "xenia/ui/ios/app/ios_picture.h"
-#import "xenia/ui/ios/app/ios_main_window.h"
 #import "xenia/ui/ios/app/ios_window_layout.h"
 #import "xenia/ui/ios/app/ios_window_position_overlay.h"
 #import "xenia/ui/ios/app/windowed_app_context_ios.h"
@@ -81,8 +81,6 @@
 #import "xenia/ui/ios/launcher/ios_external_folders_view_controller.h"
 #import "xenia/ui/ios/launcher/ios_external_url.h"
 #import "xenia/ui/ios/launcher/ios_game_actions_view_controller.h"
-#import "xenia/ui/ios/launcher/ios_library_inspector_view.h"
-#import "xenia/ui/ios/launcher/ios_patch_kinds.h"
 #import "xenia/ui/ios/launcher/ios_game_art.h"
 #import "xenia/ui/ios/launcher/ios_game_compatibility_view_controller.h"
 #import "xenia/ui/ios/launcher/ios_game_content_view_controller.h"
@@ -94,13 +92,15 @@
 #import "xenia/ui/ios/launcher/ios_game_tile_cell.h"
 #import "xenia/ui/ios/launcher/ios_jit_sheet_view_controller.h"
 #import "xenia/ui/ios/launcher/ios_launcher_overlay_view.h"
+#import "xenia/ui/ios/launcher/ios_library_inspector_view.h"
+#import "xenia/ui/ios/launcher/ios_patch_kinds.h"
 #import "xenia/ui/ios/launcher/ios_storage.h"
 #import "xenia/ui/ios/launcher/ios_system_link_view_controller.h"
 #include "xenia/ui/ios/launcher/ios_xefu.h"
 #import "xenia/ui/ios/launcher/ios_zar_conversion_coordinator.h"
 #import "xenia/ui/ios/settings/ios_choice_list_view_controller.h"
-#import "xenia/ui/ios/settings/ios_config_builder.h"
-#import "xenia/ui/ios/settings/ios_config_models.h"
+#import "xenia/ui/ios/settings/ios_config_catalog.h"
+#import "xenia/ui/ios/settings/ios_config_storage.h"
 #import "xenia/ui/ios/settings/ios_config_view_controller.h"
 #import "xenia/ui/ios/settings/ios_gpu_lab.h"
 #import "xenia/ui/ios/settings/ios_live_account_view_controllers.h"
@@ -110,10 +110,10 @@
 #import "xenia/ui/ios/settings/ios_settings_hub_view_controller.h"
 #import "xenia/ui/ios/settings/ios_system_software_view_controller.h"
 #import "xenia/ui/ios/shared/ios_alert_actions.h"
+#include "xenia/ui/ios/shared/ios_cpu_mode.h"
 #import "xenia/ui/ios/shared/ios_crash_reporting.h"
 #import "xenia/ui/ios/shared/ios_diagnostics.h"
 #import "xenia/ui/ios/shared/ios_glass_card.h"
-#include "xenia/ui/ios/shared/ios_cpu_mode.h"
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_live_account.h"
 #import "xenia/ui/ios/shared/ios_live_invite_banner.h"
@@ -354,6 +354,9 @@ NSString* const kZarSuggestionDismissedBytesKey = @"XeniaZarSuggestionDismissedB
 
 static bool XeJITUsable();
 
+static NSString* XeniaGameTitle(const IOSDiscoveredGame& game) {
+  return ToNSString(game.title.empty() ? game.path.stem().string() : game.title);
+}
 
 static bool XeCanInterpret() {
 #if XE_ARCH_ARM64
@@ -601,7 +604,8 @@ static bool XeCanInterpret() {
   // A screen without touch has no use for touch controls.
   if (xe_host_has_touch_screen()) {
     XeniaTouchControlsOverlayView* touch_overlay =
-        [[XeniaTouchControlsOverlayView alloc] initWithRuntimeModel:touch_runtime_model_.get()];
+        [[XeniaTouchControlsOverlayView alloc] initWithRuntimeModel:touch_runtime_model_.get()
+                                                  layoutCoordinator:self.touchLayoutCoordinator];
     touch_overlay.frame = self.view.bounds;
     touch_overlay.autoresizingMask =
         UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -614,50 +618,6 @@ static bool XeCanInterpret() {
     self.touchControlsOverlay.doneEditingHandler = ^{
       [block_self finishTouchLayoutEditMode];
     };
-    self.touchControlsOverlay.layoutLibraryHandler = ^{
-      [block_self presentTouchLayoutLibrarySheet];
-    };
-    self.touchControlsOverlay.layoutLibraryLoadHandler = ^(NSString* local_id) {
-      [block_self.touchLayoutCoordinator applyLayoutWithLocalID:local_id];
-    };
-    self.touchControlsOverlay.layoutLibrarySaveCopyHandler = ^{
-      [block_self saveCurrentTouchLayoutCopy];
-    };
-    self.touchControlsOverlay.layoutLibraryRenameHandler = ^{
-      [block_self presentRenameTouchLayoutSheet];
-    };
-    self.touchControlsOverlay.layoutLibraryDeleteHandler = ^{
-      [block_self presentDeleteTouchLayoutSheet];
-    };
-    self.touchControlsOverlay.layoutLibraryImportHandler = ^{
-      [block_self importTouchLayoutFromFile];
-    };
-    self.touchControlsOverlay.layoutLibraryExportHandler = ^{
-      [block_self exportCurrentTouchLayout];
-    };
-    self.touchControlsOverlay.layoutLibraryResetHandler = ^{
-      [block_self resetToOfficialTouchLayoutPreset];
-    };
-    self.touchControlsOverlay.layoutLibraryRenameLayoutHandler = ^(NSString* local_id) {
-      [block_self.touchLayoutCoordinator renameLayoutWithLocalID:local_id];
-    };
-    self.touchControlsOverlay.layoutLibraryDeleteLayoutHandler = ^(NSString* local_id) {
-      [block_self.touchLayoutCoordinator deleteLayoutWithLocalID:local_id];
-    };
-    self.touchControlsOverlay.layoutLibraryExportLayoutHandler = ^(NSString* local_id) {
-      [block_self.touchLayoutCoordinator exportLayoutWithLocalID:local_id];
-    };
-    self.touchControlsOverlay.layoutLibrarySetTitleDefaultHandler = ^(NSString* local_id) {
-      [block_self.touchLayoutCoordinator setLayoutDefaultForCurrentTitleWithLocalID:local_id];
-    };
-    self.touchControlsOverlay.layoutLibrarySetGlobalDefaultHandler = ^(NSString* local_id) {
-      [block_self.touchLayoutCoordinator setLayoutDefaultForAllGamesWithLocalID:local_id];
-    };
-    self.touchControlsOverlay.layoutLibraryFavoriteHandler =
-        ^(NSString* local_id, BOOL favorite) {
-          [block_self.touchLayoutCoordinator setLayoutFavoriteWithLocalID:local_id
-                                                                 favorite:favorite];
-        };
     [self.view addSubview:self.touchControlsOverlay];
     [touch_overlay release];
   }
@@ -855,8 +815,7 @@ static bool XeCanInterpret() {
 
 // |path| is the dashboard of an installed system software version.
 - (void)launchDashboardAtPath:(const std::filesystem::path&)path {
-  [self launchGameAtPath:path
-             displayName:NSLocalizedString(@"Xbox 360 Dashboard", @"main view controller: title")];
+  [self launchGameAtPath:path displayName:NSLocalizedString(@"Xbox 360 Dashboard", nil)];
 }
 
 // The dashboard of the system software games use.
@@ -887,7 +846,7 @@ static bool XeCanInterpret() {
       [[[XeniaDashboardSetupViewController alloc] initWithStartHandler:^{
         [unsafe_self launchDashboard];
       }] autorelease];
-  [self presentLauncherSheetWithRoot:setup];
+  [self presentPage:setup size:CGSizeMake(620.0, 760.0)];
 }
 
 // The System Software page from Settings, on its own: the Dashboard tile's
@@ -906,16 +865,16 @@ static bool XeCanInterpret() {
       initWithGameRunning:self.gameRunning] autorelease];
   page.showsDoneButton = YES;
   page.showsOriginalXboxGames = scrolls;
-  [self presentLauncherSheetWithRoot:page];
+  [self presentPage:page size:CGSizeMake(620.0, 760.0)];
 }
 
-- (void)presentLauncherSheetWithRoot:(UIViewController*)root {
+- (UINavigationController*)presentPage:(UIViewController*)root size:(CGSize)size {
   XeniaLandscapeNavigationController* sheet =
       [[[XeniaLandscapeNavigationController alloc] initWithRootViewController:root] autorelease];
   // A page on the wash (rule 2): full screen on iPhone, the page size on iPad. Not a sheet.
-  XEConfigureDestinationPresentation(sheet, self.view, CGSizeMake(620.0, 760.0), NO);
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:sheet animated:YES completion:nil];
+  XEConfigureDestinationPresentation(sheet, self.view, size, NO);
+  [self.topPresenter presentViewController:sheet animated:YES completion:nil];
+  return sheet;
 }
 
 // A title the emulator starts itself, like a game the dashboard launches, gets
@@ -940,7 +899,7 @@ static bool XeCanInterpret() {
     [launched_accesses_ release];
     launched_accesses_ = nil;
     launched_path_.clear();
-    [self applyTouchLayoutModelForTitleID:active_game_title_id_];
+    [self.touchLayoutCoordinator applyLayoutModelForTitleID:active_game_title_id_];
     return;
   }
   // Started by the dashboard. The emulator starts once this returns, so the
@@ -958,7 +917,7 @@ static bool XeCanInterpret() {
                                      accesses:accesses
                                  errorMessage:nil];
   [self retainExternalGameAccessesForLaunch:accesses replaceExisting:YES];
-  [self applyTouchLayoutModelForTitleID:active_game_title_id_];
+  [self.touchLayoutCoordinator applyLayoutModelForTitleID:active_game_title_id_];
 }
 
 - (void)handleBuiltInJITPairingFileChanged:(NSNotification* __unused)note {
@@ -990,7 +949,7 @@ static bool XeCanInterpret() {
       library_left_since_scan_) {
     [self refreshImportedGamesAsync];
   }
-  [self presentPendingTouchLayoutInstallIfReady];
+  [self.touchLayoutCoordinator presentPendingInstallIfReady];
 }
 
 // A scan doesn't go on while the library isn't on screen: on a network folder it would hold the
@@ -1085,7 +1044,7 @@ static bool XeCanInterpret() {
   [self startHomeDashboardIfNeeded];
   [self startCompatFetchIfNeeded];
   [self startUpdateCheckIfNeeded];
-  [self presentPendingTouchLayoutInstallIfReady];
+  [self.touchLayoutCoordinator presentPendingInstallIfReady];
   [self.zarConversionCoordinator checkPendingConversionOnLaunch];
   xe_ios_offer_previous_session_report_if_needed(self);
   [self runLiveAccountTasks];
@@ -1164,27 +1123,19 @@ static bool XeCanInterpret() {
     return YES;
   }
   XELOGI("iOS: built-in JIT waits for Wi-Fi or Airplane Mode (cellular only)");
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Turn On Wi-Fi or Airplane Mode",
-                                                 @"Alert title: JIT can't turn on over cellular")
-                       message:NSLocalizedString(
-                                   @"JIT can't turn on over cellular data. Connect to Wi-Fi or "
-                                   @"turn on Airplane Mode, and XeniOS turns JIT on right away.\n\n"
-                                   @"Once JIT is on, you can turn cellular data back on.",
-                                   @"Alert message: switch off cellular so built-in JIT can attach")
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert =
+      XEAlert(NSLocalizedString(@"Turn On Wi-Fi or Airplane Mode",
+                                @"Alert title: JIT can't turn on over cellular"),
+              NSLocalizedString(@"JIT can't turn on over cellular data. Connect to Wi-Fi or "
+                                @"turn on Airplane Mode, and XeniOS turns JIT on right away.\n\n"
+                                @"Once JIT is on, you can turn cellular data back on.",
+                                @"Alert message: switch off cellular so built-in JIT can attach"));
   __unsafe_unretained XeniaViewController* unsafe_self = self;
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Button")
-                                            style:UIAlertActionStyleCancel
-                                          handler:^(__unused UIAlertAction* action) {
-                                            [unsafe_self cancelWaitingOffCellular];
-                                          }]];
+  XEAddCancelButton(alert, ^{
+    [unsafe_self cancelWaitingOffCellular];
+  });
   off_cellular_alert_ = [alert retain];
-  UIViewController* presenter = self;
-  while (presenter.presentedViewController && !presenter.presentedViewController.isBeingDismissed) {
-    presenter = presenter.presentedViewController;
-  }
-  [presenter presentViewController:alert animated:YES completion:nil];
+  [XeniaTopPresenter(self) presentViewController:alert animated:YES completion:nil];
   return YES;
 }
 
@@ -1225,11 +1176,9 @@ static bool XeCanInterpret() {
     [message appendString:NSLocalizedString(@" A copy of the broken file was kept.",
                                             @"Config recovery alert: broken file kept")];
   }
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Your settings file couldn't be read",
-                                                 @"Config recovery alert title")
-                       message:message
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert = XEAlert(
+      NSLocalizedString(@"Your settings file couldn't be read", @"Config recovery alert title"),
+      message);
   // Words wrap whole (no hyphenation), and Dynamic Type stops at the size where the title, the
   // text and both buttons still fit an iPhone without scrolling.
   // The fonts below are set by hand, so apply the same cap to them.
@@ -1279,26 +1228,21 @@ static bool XeCanInterpret() {
     [unsafe_self runAppearanceTasks];
   };
   if (problem->backup_available) {
-    [alert addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(@"Restore Backup",
-                                                           @"Config recovery button: use the backup")
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(UIAlertAction* __unused action) {
-                                   if (!config::RestoreConfigBackup()) {
-                                     config::ResetConfigToDefaults();
-                                   }
-                                   done();
-                                 }]];
+    XEAddAlertButton(
+        alert, NSLocalizedString(@"Restore Backup", @"Config recovery button: use the backup"),
+        UIAlertActionStyleDefault, ^{
+          if (!config::RestoreConfigBackup()) {
+            config::ResetConfigToDefaults();
+          }
+          done();
+        });
   }
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Reset to Defaults",
-                                                         @"Config recovery button: use the defaults")
-                                 style:problem->backup_available ? UIAlertActionStyleDestructive
-                                                                 : UIAlertActionStyleDefault
-                               handler:^(UIAlertAction* __unused action) {
-                                 config::ResetConfigToDefaults();
-                                 done();
-                               }]];
+  XEAddAlertButton(
+      alert, NSLocalizedString(@"Reset to Defaults", @"Config recovery button: use the defaults"),
+      problem->backup_available ? UIAlertActionStyleDestructive : UIAlertActionStyleDefault, ^{
+        config::ResetConfigToDefaults();
+        done();
+      });
   alert.preferredAction = alert.actions.firstObject;
   [self presentViewController:alert
                      animated:YES
@@ -1373,7 +1317,7 @@ static bool XeCanInterpret() {
     return YES;
   }
   online_features_notice_presented_ = YES;
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
+  UIViewController* presenter = self.topPresenter;
   if (!first_launch) {
     [presenter presentViewController:xe_ios_diagnostics_make_question_controller(^{
                  online_features_notice_presented_ = NO;
@@ -1383,17 +1327,14 @@ static bool XeCanInterpret() {
                           completion:nil];
     return YES;
   }
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Online Features",
-                                                 @"Alert title: first-run online features notice")
-                       message:NSLocalizedString(
-                                   @"XeniOS checks for updates, downloads compatibility "
-                                   @"information and cover art, and links System Link games "
-                                   @"with other players over the internet, who can see your IP "
-                                   @"address and a profile ID. Compatibility reports you submit "
-                                   @"are public.\n\nYou can change this in Settings > Privacy.",
-                                   @"Alert message: first-run online features notice")
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert = XEAlert(
+      NSLocalizedString(@"Online Features", @"Alert title: first-run online features notice"),
+      NSLocalizedString(@"XeniOS checks for updates, downloads compatibility "
+                        @"information and cover art, and links System Link games "
+                        @"with other players over the internet, who can see your IP "
+                        @"address and a profile ID. Compatibility reports you submit "
+                        @"are public.\n\nYou can change this in Settings > Privacy.",
+                        @"Alert message: first-run online features notice"));
   void (^answer)(BOOL) = ^(BOOL online) {
     xe_ios_set_online_features_enabled(online);
     xe_ios_set_online_features_notice_answered();
@@ -1404,13 +1345,10 @@ static bool XeCanInterpret() {
       [self runAppearanceTasks];
     }
   };
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Turn Off",
-                                                         @"Alert button: disables online features")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(__unused UIAlertAction* action) {
-                                 answer(NO);
-                               }]];
+  XEAddAlertButton(alert, NSLocalizedString(@"Turn Off", @"Alert button: disables online features"),
+                   UIAlertActionStyleDefault, ^{
+                     answer(NO);
+                   });
   UIAlertAction* keep_on = [UIAlertAction
       actionWithTitle:NSLocalizedString(@"Continue", @"Alert button: keeps online features on")
                 style:UIAlertActionStyleDefault
@@ -1456,7 +1394,7 @@ static bool XeCanInterpret() {
       info.latestVersionText.length
           ? info.latestVersionText
           : NSLocalizedString(@"a new version", @"Fallback version text in the update notice");
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
+  UIViewController* presenter = self.topPresenter;
   // Avoid stacking on a launch-time alert (JIT/entitlement prompts); fall back
   // to a toast and let Settings › About carry the actionable link.
   if ([presenter isKindOfClass:[UIAlertController class]]) {
@@ -1470,39 +1408,29 @@ static bool XeCanInterpret() {
     return;
   }
 
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Update Available",
-                                                 @"Alert title: update available")
-                       message:[NSString
-                                   stringWithFormat:
-                                       NSLocalizedString(
-                                           @"XeniOS %1$@ is available. You're on %2$@.",
-                                           @"Alert message: update available; %1$@ is the new "
-                                           @"version, %2$@ the current one"),
-                                       latest,
-                                       info.currentVersionText
-                                           ?: NSLocalizedString(@"this build",
-                                                                @"Fallback for the current version "
-                                                                @"text in the update notice")]
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert = XEAlert(
+      NSLocalizedString(@"Update Available", @"Alert title: update available"),
+      [NSString
+          stringWithFormat:NSLocalizedString(@"XeniOS %1$@ is available. You're on %2$@.",
+                                             @"Alert message: update available; %1$@ is the new "
+                                             @"version, %2$@ the current one"),
+                           latest,
+                           info.currentVersionText
+                               ?: NSLocalizedString(@"this build",
+                                                    @"Fallback for the current version "
+                                                    @"text in the update notice")]);
   NSURL* download_target = [NSURL URLWithString:info.downloadURLString ?: @""];
   if (!xe_ios_is_trusted_release_url(download_target)) {
     download_target = [NSURL URLWithString:@"https://xenios.jp/downloads"];
   }
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Download",
-                                                         @"Alert button: opens the download page")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(__unused UIAlertAction* action) {
-                                 [[UIApplication sharedApplication] openURL:download_target
-                                                                    options:@{}
-                                                          completionHandler:nil];
-                               }]];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(
-                                           @"Later", @"Alert button: dismisses the update notice")
-                                 style:UIAlertActionStyleCancel
-                               handler:nil]];
+  XEAddAlertButton(alert, NSLocalizedString(@"Download", @"Alert button: opens the download page"),
+                   UIAlertActionStyleDefault, ^{
+                     [[UIApplication sharedApplication] openURL:download_target
+                                                        options:@{}
+                                              completionHandler:nil];
+                   });
+  XEAddAlertButton(alert, NSLocalizedString(@"Later", @"Alert button: dismisses the update notice"),
+                   UIAlertActionStyleCancel);
   [presenter presentViewController:alert animated:YES completion:nil];
 }
 
@@ -1590,218 +1518,29 @@ static bool XeCanInterpret() {
   [self.controllerNavigationCoordinator refreshLauncherFocus];
 }
 
-#pragma mark - Controller navigation host
-
-- (BOOL)controllerNavigationLauncherVisible {
-  return self.launcherOverlayView && !self.launcherOverlayView.hidden;
-}
-
-- (BOOL)controllerNavigationLauncherActionsEnabled {
-  return self.launcherOverlayView.actionsEnabled;
-}
-
-- (NSInteger)controllerNavigationGameCount {
-  return [self.launcherOverlayView libraryItemCount];
-}
-
-- (NSInteger)controllerNavigationLauncherColumnCount {
-  return [self.launcherOverlayView columnCount];
-}
-
-- (NSInteger)controllerNavigationLauncherPageStep {
-  return [self.launcherOverlayView pageStep];
-}
-
-- (BOOL)controllerNavigationGameRunning {
-  return self.gameRunning;
-}
-
-- (BOOL)controllerNavigationInGameMenuVisible {
-  return self.inGameMenuOverlay && !self.inGameMenuOverlay.hidden;
-}
-
-- (NSArray<NSDictionary*>*)controllerNavigationInGameMenuFocusItems {
-  return [self.inGameMenuOverlay focusItems];
-}
-
-- (BOOL)controllerNavigationDisplayPageVisible {
-  return self.inGameMenuOverlay && self.inGameMenuOverlay.controllerPageActive;
-}
-
-- (void)controllerNavigationDisplayPageInput:(XeniaIOSDisplayPageInput)input {
-  [self.inGameMenuOverlay handleControllerPageInput:input];
-}
-
-- (BOOL)controllerNavigationInGameMenuActionEnabled:(XeniaIOSInGameMenuAction)action {
-  return [self.inGameMenuOverlay isActionEnabled:action];
-}
-
-- (UIViewController*)controllerNavigationPresentedController {
-  // The top of the stack: an alert or sheet over a sheet takes the controller, not the one under
-  // it. One on its way out is skipped.
-  UIViewController* top = nil;
-  for (UIViewController* presented = self.presentedViewController; presented;
-       presented = presented.presentedViewController) {
-    if (presented.isBeingDismissed) {
-      break;
-    }
-    top = presented;
-  }
-  return top;
-}
-
-- (UIViewController*)controllerNavigationGameDetailController {
+- (XeniaIOSGameActionsViewController*)gameDetailController {
   return self.launcherOverlayView.showsGameDetail ? in_place_actions_controller_ : nil;
 }
 
-- (UIViewController*)controllerNavigationLibraryInspectorController {
+- (UIViewController*)libraryInspectorController {
   XeniaIOSLauncherOverlayView* library = self.launcherOverlayView;
   return library.inspectorShown && !library.hidden ? mac_inspector_controller_ : nil;
 }
 
-- (void)controllerNavigationSwitchInspectorTab:(NSInteger)delta {
-  XeniaIOSLauncherOverlayView* library = self.launcherOverlayView;
-  if (!library.inspectorShown) {
-    return;
-  }
-  const NSInteger count = XeniaLibraryInspectorTabCount;
-  [library selectInspectorTab:((library.inspectorTab + delta) % count + count) % count];
-}
-
-- (void)controllerNavigationCloseGameDetail {
-  [self.launcherOverlayView hideGameDetailAnimated:YES];
-}
-
-- (void)controllerNavigationPlayGameDetail {
-  XeniaIOSGameActionsViewController* page = in_place_actions_controller_;
-  if (page.actionHandler) {
-    page.actionHandler(XeniaIOSGameActionPlay);
-  }
-}
-
-- (BOOL)controllerNavigationHasConnectedController {
-  return [self hasConnectedGameplayController];
-}
-
-- (BOOL)controllerNavigationWindowInFront {
-  return self.view.window.windowScene.activationState == UISceneActivationStateForegroundActive;
-}
-
-- (BOOL)controllerNavigationReadEmulatorControllerState:(xe::hid::X_INPUT_STATE*)outState {
-  if (!self.appContext || !outState) {
-    return NO;
-  }
-  for (uint32_t user_index = 0; user_index < xe::XUserMaxUserCount; ++user_index) {
-    if (self.appContext->GetControllerState(user_index, outState)) {
-      return YES;
-    }
-  }
-  return NO;
-}
-
-- (void)controllerNavigationApplyFocusedGameIndex:(NSInteger)index scroll:(BOOL)scroll {
-  [self.launcherOverlayView setFocusedGameIndex:index scroll:scroll];
-}
-
-- (void)controllerNavigationApplyLauncherFocusEnabled:(BOOL)enabled
-                                          focusTarget:(XeniaIOSLauncherFocusTarget)target {
-  [self.launcherOverlayView setControllerNavigationEnabled:enabled focusTarget:target];
-}
-
-- (BOOL)controllerNavigationLauncherShowsHero {
-  return self.launcherOverlayView.controllerShowsHero;
-}
-
-- (BOOL)controllerNavigationLauncherShowsSearch {
-  return self.launcherOverlayView.controllerShowsSearch;
-}
-
-- (BOOL)controllerNavigationLauncherSideLayout {
-  return self.launcherOverlayView.controllerSideLayout;
-}
-
-- (BOOL)controllerNavigationLauncherSearchEditing {
-  return self.launcherOverlayView.controllerSearchEditing;
-}
-
-- (void)controllerNavigationEndLauncherSearch {
-  [self.launcherOverlayView endControllerSearch];
-}
-
-- (NSUInteger)controllerNavigationGameDetailButtonCount {
-  return self.launcherOverlayView.controllerDetailButtonCount;
-}
-
-- (void)controllerNavigationApplyGameDetailButtonFocus:(NSUInteger)index {
-  [self.launcherOverlayView setControllerDetailButtonFocus:index];
-}
-
-- (void)controllerNavigationActivateGameDetailButton:(NSUInteger)index {
-  UIAlertController* sheet = [self.launcherOverlayView activateControllerDetailButton:index];
-  if (sheet && !self.presentedViewController) {
-    [self presentViewController:sheet animated:YES completion:nil];
-  }
-}
-
-- (void)controllerNavigationActivateLauncherTarget:(XeniaIOSLauncherFocusTarget)target {
-  UIAlertController* sheet = [self.launcherOverlayView activateControllerFocusTarget:target];
-  if (sheet && !self.presentedViewController) {
-    [self presentViewController:sheet animated:YES completion:nil];
-  }
-}
-
-- (void)controllerNavigationApplyInGameMenuFocusEnabled:(BOOL)enabled
-                                          focusedAction:(XeniaIOSInGameMenuAction)focusedAction {
-  [self.inGameMenuOverlay setControllerNavigationEnabled:enabled focusedAction:focusedAction];
-}
-
-- (void)controllerNavigationOpenSettings {
-  [self openSettingsTapped:nil];
-}
-
-- (void)controllerNavigationOpenProfile {
-  [self openProfileTapped:nil];
-}
-
-- (void)controllerNavigationImportGame {
-  [self openGameTapped:nil];
-}
-
-- (void)controllerNavigationManageGameAtIndex:(NSInteger)index {
+- (void)manageLibraryItem:(NSInteger)index {
   if ([self.launcherOverlayView isDashboardItem:index]) {
     [self openSystemSoftware];
     return;
   }
-  index = [self.launcherOverlayView gameIndexForItem:index];
-  if (index < 0 || index >= static_cast<NSInteger>(discovered_games_.size())) {
-    return;
-  }
-  [self presentGameActionsSheetForIndex:static_cast<size_t>(index)];
+  [self presentGameActionsSheetForIndex:[self.launcherOverlayView gameIndexForItem:index]];
 }
 
-- (void)controllerNavigationLaunchGameAtIndex:(NSInteger)index {
+- (void)launchLibraryItem:(NSInteger)index {
   if ([self.launcherOverlayView isDashboardItem:index]) {
     [self openDashboardAtPath:[self.launcherOverlayView dashboardPathForItem:index]];
     return;
   }
-  index = [self.launcherOverlayView gameIndexForItem:index];
-  if (index < 0 || index >= static_cast<NSInteger>(discovered_games_.size())) {
-    return;
-  }
-  const IOSDiscoveredGame& game = discovered_games_[static_cast<size_t>(index)];
-  [self launchGameAtPath:game.path displayName:ToNSString(game.title)];
-}
-
-- (void)controllerNavigationShowInGameMenu {
-  [self showInGameMenuOverlayAnimated:YES];
-}
-
-- (void)controllerNavigationHideInGameMenu {
-  [self hideInGameMenuOverlay];
-}
-
-- (void)controllerNavigationPerformInGameMenuAction:(XeniaIOSInGameMenuAction)action {
-  [self.inGameMenuOverlay performControllerAction:action];
+  [self launchGameAtIndex:[self.launcherOverlayView gameIndexForItem:index]];
 }
 
 // ---------------------------------------------------------------------------
@@ -1982,17 +1721,14 @@ static bool XeJITUsable() {
   }
 
   presenting_stikdebug_automation_prompt_ = YES;
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:
-          NSLocalizedString(@"Always Auto-Enable JIT?",
-                            @"Alert title: offers to enable JIT through StikDebug automatically")
-                       message:NSLocalizedString(
-                                   @"StikDebug turned JIT on. XeniOS can open it for you each "
-                                   @"time it starts without JIT. You can change this in Settings, "
-                                   @"under Startup.",
-                                   @"Alert message: offers to enable JIT through StikDebug "
-                                   @"automatically")
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert = XEAlert(
+      NSLocalizedString(@"Always Auto-Enable JIT?",
+                        @"Alert title: offers to enable JIT through StikDebug automatically"),
+      NSLocalizedString(@"StikDebug turned JIT on. XeniOS can open it for you each "
+                        @"time it starts without JIT. You can change this in Settings, "
+                        @"under Startup.",
+                        @"Alert message: offers to enable JIT through StikDebug "
+                        @"automatically"));
 
   void (^finish)(void) = ^{
     self->presenting_stikdebug_automation_prompt_ = NO;
@@ -2001,29 +1737,20 @@ static bool XeJITUsable() {
     }
   };
 
-  [alert addAction:
-             [UIAlertAction
-                 actionWithTitle:NSLocalizedString(@"Always Enable",
-                                                   @"Alert button: turn on automatic StikDebug JIT")
-                           style:UIAlertActionStyleDefault
-                         handler:^(__unused UIAlertAction* action) {
-                           SetUserDefaultBool(kXeniaAutoOpenStikDebugOnLaunchPreferenceKey, true);
-                           [self
-                               showStatusToast:NSLocalizedString(
-                                                   @"Auto-enable JIT is on.",
-                                                   @"Toast: automatic StikDebug JIT was turned on")
-                                         style:XeniaIOSStatusToastStyleSuccess];
-                           finish();
-                         }]];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Not Now",
-                                                         @"Alert button: dismiss without enabling")
-                                 style:UIAlertActionStyleCancel
-                               handler:^(__unused UIAlertAction* action) {
-                                 SetUserDefaultBool(
-                                     kXeniaStikDebugAutomationPromptAnsweredPreferenceKey, true);
-                                 finish();
-                               }]];
+  XEAddAlertButton(
+      alert, NSLocalizedString(@"Always Enable", @"Alert button: turn on automatic StikDebug JIT"),
+      UIAlertActionStyleDefault, ^{
+        SetUserDefaultBool(kXeniaAutoOpenStikDebugOnLaunchPreferenceKey, true);
+        [self showStatusToast:NSLocalizedString(@"Auto-enable JIT is on.",
+                                                @"Toast: automatic StikDebug JIT was turned on")
+                        style:XeniaIOSStatusToastStyleSuccess];
+        finish();
+      });
+  XEAddAlertButton(alert, NSLocalizedString(@"Not Now", @"Alert button: dismiss without enabling"),
+                   UIAlertActionStyleCancel, ^{
+                     SetUserDefaultBool(kXeniaStikDebugAutomationPromptAnsweredPreferenceKey, true);
+                     finish();
+                   });
   [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -2037,131 +1764,82 @@ static bool XeJITUsable() {
   [launcher_overlay release];
   [self.view addSubview:self.launcherOverlayView];
 
-  __unsafe_unretained XeniaViewController* unsafe_self = self;
-  self.launcherOverlayView.settingsHandler = ^{
-    [unsafe_self openSettingsTapped:nil];
-  };
-  self.launcherOverlayView.profileHandler = ^{
-    [unsafe_self openProfileTapped:nil];
-  };
-  self.launcherOverlayView.importHandler = ^{
-    // A Mac's empty library offers Add Games…, the one way games are added there.
-    if (xe_host_is_mac()) {
-      [unsafe_self.documentImportCoordinator presentExternalLibraryFolderPicker];
-      return;
-    }
-    [unsafe_self presentLibraryAddSheetFromView:unsafe_self.launcherOverlayView];
-  };
-  self.launcherOverlayView.dashboardHandler = ^(NSString* dashboardPath) {
-    [unsafe_self openDashboardAtPath:dashboardPath];
-  };
-  self.launcherOverlayView.dashboardSystemSoftwareHandler = ^{
-    [unsafe_self openSystemSoftware];
-  };
+  self.launcherOverlayView.host = self;
   [self refreshDashboardTiles];
   [self.launcherOverlayView setJITTurnsOnInApp:[XeniaIOSBuiltInJIT isReadyToUse]];
-  self.launcherOverlayView.openStikDebugHandler = ^{
-    NSURL* stikdebug_url =
-        xe_stikdebug_enable_jit_url_for_bundle_identifier(NSBundle.mainBundle.bundleIdentifier);
-    if ([XeniaIOSBuiltInJIT isReadyToUse]) {
-      [unsafe_self requestBuiltInJITForPendingLaunchPath:nullptr];
-    } else if ([XeniaIOSBuiltInJIT isAvailable] &&
-               ([XeniaIOSBuiltInJIT canPairInApp] ||
-                !(stikdebug_url && [UIApplication.sharedApplication canOpenURL:stikdebug_url]))) {
-      // Built-in JIT not set up yet, and either XeniOS can pair by itself or StikDebug isn't
-      // here: the sheet has the one-time steps, and StikDebug one tap away.
-      [unsafe_self presentJITRequiredAlertForLaunchPath:std::filesystem::path() displayName:nil];
-    } else {
-      [unsafe_self requestStikDebugJITHandoffForPendingLaunchPath:nullptr
-                                                requirePreference:NO
-                                     promptForAutomationOnSuccess:YES];
-    }
-  };
-  self.launcherOverlayView.headerOverArtChangedHandler = ^{
-    [unsafe_self setNeedsStatusBarAppearanceUpdate];
-  };
   self.launcherOverlayView.addMenu = [self libraryAddMenu];
-  self.launcherOverlayView.zarSuggestionHandler = ^{
-    [unsafe_self.zarConversionCoordinator
-        presentBulkConversionOptionsForGames:unsafe_self->discovered_games_];
-  };
-  self.launcherOverlayView.zarSuggestionDismissHandler = ^{
-    [[NSUserDefaults standardUserDefaults]
-        setObject:@(unsafe_self->zar_suggestion_bytes_)
-           forKey:kZarSuggestionDismissedBytesKey];
-  };
-  self.launcherOverlayView.gameLaunchedHandler = ^(NSUInteger gameIndex) {
-    if (gameIndex >= unsafe_self->discovered_games_.size()) {
-      return;
-    }
-    const IOSDiscoveredGame& game = unsafe_self->discovered_games_[gameIndex];
-    [unsafe_self launchGameAtPath:game.path displayName:ToNSString(game.title)];
-  };
-  self.launcherOverlayView.gameActionsHandler = ^(NSUInteger gameIndex) {
-    if (gameIndex < unsafe_self->discovered_games_.size()) {
-      [unsafe_self presentGameActionsSheetForIndex:gameIndex];
-    }
-  };
-  self.launcherOverlayView.gameMenuProvider = ^UIMenu*(NSUInteger gameIndex) {
-    return [unsafe_self libraryTileMenuForIndex:gameIndex];
-  };
-  if (xe_host_is_mac()) {
-    // The Mac Library's game panel: its page, its ⋯ menu, and the patch chips on the covers.
-    self.launcherOverlayView.inspectorContentHandler =
-        ^(NSUInteger gameIndex, NSInteger tab, UIView* container) {
-          [unsafe_self showLibraryInspectorPageForIndex:gameIndex tab:tab inView:container];
-        };
-    self.launcherOverlayView.inspectorMenuProvider = ^UIMenu*(NSUInteger gameIndex) {
-      return [unsafe_self libraryInspectorMenuForIndex:gameIndex];
-    };
-    // Made when it opens: finding where each disc really is reads the disk.
-    self.launcherOverlayView.inspectorDiscMenuProvider = ^UIMenu*(NSUInteger gameIndex) {
-      return [UIMenu menuWithChildren:@[ [UIDeferredMenuElement
-                                          elementWithUncachedProvider:^(
-                                              void (^completion)(NSArray<UIMenuElement*>*)) {
-                                            completion([unsafe_self
-                                                playDiscActionsForIndex:gameIndex]);
-                                          }] ]];
-    };
-  }
-  // The patch chips on the covers, on every device. Called off the main thread: reads only the
-  // app context's patch files, which take locks, and lists the game's installed title updates.
-  self.launcherOverlayView.patchChipsLoader = ^XeniaPatchChips*(uint32_t titleId) {
-    xe::ui::IOSWindowedAppContext* app_context = unsafe_self.appContext;
-    // Nil, not "no chips", while the app is still starting: the Library asks again.
-    if (!app_context || !titleId || !app_context->CanListPatchFiles()) {
-      return nil;
-    }
-    BOOL title_update = NO;
-    for (const IOSInstalledContentEntry& entry : xe_list_installed_content(titleId)) {
-      title_update |= entry.kind == IOSInstalledContentKind::kTitleUpdate;
-    }
-    const std::string copy = [unsafe_self copyPathForTitleId:titleId];
-    XeniaPatchChips* chips =
-        [XeniaPatchChips chipsForFiles:app_context->ListPatchFiles(titleId, copy)
-                  titleUpdateInstalled:title_update];
-    chips.copyDamaged = app_context->CopyPatchFailure(copy) == "executable_damaged";
-    return chips;
-  };
-  self.launcherOverlayView.tilePickedHandler = ^(NSInteger item) {
-    [unsafe_self.controllerNavigationCoordinator focusLibraryGameAtIndex:item];
-  };
-  self.launcherOverlayView.compatibilityHandler = ^(NSUInteger gameIndex) {
-    [unsafe_self presentCompatibilitySheetForIndex:gameIndex];
-  };
-  self.launcherOverlayView.gameSettingsHandler = ^(NSUInteger gameIndex) {
-    [unsafe_self presentGameSettingsSheetForIndex:gameIndex];
-  };
-  self.launcherOverlayView.touchLayoutHandler = ^(NSUInteger gameIndex) {
-    [unsafe_self presentGameTouchLayoutSheetForIndex:gameIndex];
-  };
-  // Patches, Updates & Add-ons, discs, Convert to ZAR and the launch URL live on the game
-  // page.
+}
 
-  // Allocated but off-screen — existing code can set .text without crashing.
-  UILabel* signed_in_profile_label = [[UILabel alloc] init];
-  self.signedInProfileLabel = signed_in_profile_label;
-  [signed_in_profile_label release];
+- (void)addGamesTapped {
+  // A Mac's empty library offers Add Games…, the one way games are added there.
+  if (xe_host_is_mac()) {
+    [self.documentImportCoordinator presentExternalLibraryFolderPicker];
+    return;
+  }
+  [self presentLibraryAddSheetFromView:self.launcherOverlayView];
+}
+
+- (void)turnOnJITTapped {
+  NSURL* stikdebug_url =
+      xe_stikdebug_enable_jit_url_for_bundle_identifier(NSBundle.mainBundle.bundleIdentifier);
+  if ([XeniaIOSBuiltInJIT isReadyToUse]) {
+    [self requestBuiltInJITForPendingLaunchPath:nullptr];
+  } else if ([XeniaIOSBuiltInJIT isAvailable] &&
+             ([XeniaIOSBuiltInJIT canPairInApp] ||
+              !(stikdebug_url && [UIApplication.sharedApplication canOpenURL:stikdebug_url]))) {
+    // Built-in JIT not set up yet, and either XeniOS can pair by itself or StikDebug isn't
+    // here: the sheet has the one-time steps, and StikDebug one tap away.
+    [self presentJITRequiredAlertForLaunchPath:std::filesystem::path() displayName:nil];
+  } else {
+    [self requestStikDebugJITHandoffForPendingLaunchPath:nullptr
+                                       requirePreference:NO
+                            promptForAutomationOnSuccess:YES];
+  }
+}
+
+- (void)convertSuggestedGames {
+  [self.zarConversionCoordinator presentBulkConversionOptionsForGames:discovered_games_];
+}
+
+- (void)dismissZarSuggestion {
+  [[NSUserDefaults standardUserDefaults] setObject:@(zar_suggestion_bytes_)
+                                            forKey:kZarSuggestionDismissedBytesKey];
+}
+
+- (void)launchGameAtIndex:(NSUInteger)index {
+  if (index < discovered_games_.size()) {
+    const IOSDiscoveredGame& game = discovered_games_[index];
+    [self launchGameAtPath:game.path displayName:ToNSString(game.title)];
+  }
+}
+
+- (UIMenu*)libraryInspectorDiscMenuForIndex:(NSUInteger)index {
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  // Made when it opens: finding where each disc really is reads the disk.
+  return [UIMenu menuWithChildren:@[ [UIDeferredMenuElement elementWithUncachedProvider:^(void (
+                                      ^completion)(NSArray<UIMenuElement*>*)) {
+                   completion([unsafe_self playDiscActionsForIndex:index]);
+                 }] ]];
+}
+
+// Called off the main thread: reads only the app context's patch files, which take locks, and
+// lists the game's installed title updates.
+- (XeniaPatchChips*)patchChipsForTitleId:(uint32_t)title_id {
+  xe::ui::IOSWindowedAppContext* app_context = self.appContext;
+  // Nil, not "no chips", while the app is still starting: the Library asks again.
+  if (!app_context || !app_context->CanListPatchFiles()) {
+    return nil;
+  }
+  BOOL title_update = NO;
+  for (const IOSInstalledContentEntry& entry : xe_list_installed_content(title_id)) {
+    title_update |= entry.kind == IOSInstalledContentKind::kTitleUpdate;
+  }
+  const std::string copy = [self copyPathForTitleId:title_id];
+  XeniaPatchChips* chips =
+      [XeniaPatchChips chipsForFiles:app_context->ListPatchFiles(title_id, copy)
+                titleUpdateInstalled:title_update];
+  chips.copyDamaged = app_context->CopyPatchFailure(copy) == "executable_damaged";
+  return chips;
 }
 
 #pragma mark - Mac pointer
@@ -2259,8 +1937,7 @@ static bool XeJITUsable() {
                                        image:[UIImage systemImageNamed:@"play.fill"]
                                   identifier:XeniaLibraryTileMenuPlayIdentifier
                                      handler:^(__kindof UIAction* __unused action) {
-                                       unsafe_self.launcherOverlayView.gameLaunchedHandler(
-                                           game_index);
+                                       [unsafe_self launchGameAtIndex:game_index];
                                      }]];
   // A Mac: Play Disc 1, Play Disc 2… for a game on more than one disc.
   if (xe_host_is_mac()) {
@@ -2315,8 +1992,7 @@ static bool XeJITUsable() {
       [NSMutableDictionary dictionaryWithCapacity:discovered_games_.size()];
   for (const IOSDiscoveredGame& game : discovered_games_) {
     XeniaIOSLauncherGameSnapshot* snapshot = [[XeniaIOSLauncherGameSnapshot alloc] init];
-    snapshot.title =
-        game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
+    snapshot.title = XeniaGameTitle(game);
     snapshot.titleId = game.title_id;
     snapshot.lastPlayed = XeniaIOSLastPlayedDate(game.title_id);
     snapshot.hasCompatInfo = game.has_compat_info;
@@ -2461,62 +2137,15 @@ static bool XeJITUsable() {
 }
 
 - (void)setupInGameMenuOverlay {
-  XeniaIOSInGameMenuOverlay* overlay =
-      [[XeniaIOSInGameMenuOverlay alloc] initWithFrame:self.view.bounds];
-  self.inGameMenuOverlay = overlay;
-  [overlay release];
+  self.inGameMenuOverlay = [[[XeniaIOSInGameMenuOverlay alloc] initWithHost:self] autorelease];
   [self.view addSubview:self.inGameMenuOverlay];
-
-  __unsafe_unretained XeniaViewController* unsafe_self = self;
-  self.inGameMenuOverlay.resumeHandler = ^{
-    [unsafe_self resumeGameTapped:nil];
-  };
-  self.inGameMenuOverlay.editControlsHandler = ^{
-    [unsafe_self inGameEditControlsTapped:nil];
-  };
-  self.inGameMenuOverlay.achievementsHandler = ^{
-    [unsafe_self inGameAchievementsTapped:nil];
-  };
-  self.inGameMenuOverlay.settingsHandler = ^{
-    [unsafe_self inGameSettingsTapped:nil];
-  };
-  self.inGameMenuOverlay.liveLogHandler = ^{
-    [unsafe_self inGameLiveLogTapped:nil];
-  };
-  self.inGameMenuOverlay.exitHandler = ^{
-    [unsafe_self exitGameTapped:nil];
-  };
-  self.inGameMenuOverlay.exitToDashboardHandler = ^{
-    [unsafe_self exitGameToDashboard];
-  };
-  self.inGameMenuOverlay.graphicsHandler = ^{
-    [unsafe_self presentQuickSettings];
-  };
-  // The Display page's rows are built as it opens, and again at each change.
-  self.inGameMenuOverlay.displayHandler = ^{
-    [unsafe_self refreshInGameDisplayMenu];
-  };
-  self.inGameMenuOverlay.pictureHandler = ^{
-    [unsafe_self refreshInGameDisplayMenu];
-  };
-  self.inGameMenuOverlay.pauseEmulatorHandler = ^{
-    [unsafe_self setEmulationPausedByUser:!unsafe_self.inGameMenuOverlay.emulatorPaused];
-  };
   self.inGameMenuOverlay.friendsAttentionCount = [XeniaLiveSocial shared].attentionCount;
-  self.inGameMenuOverlay.onlineAcceptInviteHandler = ^(XeniaLiveInvite* invite) {
-    [unsafe_self hideInGameMenuOverlay];
-    [unsafe_self acceptLiveInvite:invite];
-  };
-  self.inGameMenuOverlay.onlineJoinFriendHandler = ^(XeniaLiveFriend* peer) {
-    [unsafe_self hideInGameMenuOverlay];
-    [unsafe_self joinLiveFriend:peer];
-  };
   [self refreshInGameDisplayMenu];
 }
 
 - (void)refreshInGameDisplayMenu {
   XeniaIOSInGameMenuOverlay* menu = self.inGameMenuOverlay;
-  menu.displayRows = menu.picturePageVisible ? [self buildPictureRows] : [self buildDisplayRows];
+  [menu setDisplayRows:menu.picturePageVisible ? [self buildPictureRows] : [self buildDisplayRows]];
   const XeniaIOSPicture picture = self.appContext ? self.appContext->GetPicture() : XeniaIOSPicture();
   const BOOL shown = [self hasPictureSetting:picture];
   [menu setPictureTitle:shown ? XeniaIOSPictureRowTitle(picture, [self pictureFill:picture] > 0,
@@ -2957,7 +2586,7 @@ static bool XeJITUsable() {
   }
 
   if (touch_layout_edit_mode_active_) {
-    [self saveTouchLayoutModelForTitleID:active_game_title_id_];
+    [self.touchLayoutCoordinator saveCurrentLayoutForTitleID:active_game_title_id_];
     [self setTouchLayoutEditModeActive:NO animated:NO];
   }
 
@@ -2969,8 +2598,7 @@ static bool XeJITUsable() {
       break;
     }
     if (active_game_title_id_ && game.title_id == active_game_title_id_) {
-      game_title =
-          game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
+      game_title = XeniaGameTitle(game);
       break;
     }
   }
@@ -3007,21 +2635,21 @@ static bool XeJITUsable() {
   }
 }
 
-- (void)resumeGameTapped:(UIButton*)sender {
-  [self hideInGameMenuOverlay];
+- (void)inGamePauseTapped {
+  [self setEmulationPausedByUser:!self.inGameMenuOverlay.emulatorPaused];
 }
 
-- (void)inGameEditControlsTapped:(UIButton*)sender {
+- (void)inGameEditControlsTapped {
   [self hideInGameMenuOverlay];
   [self setTouchLayoutEditModeActive:YES animated:YES];
 }
 
-- (void)inGameAchievementsTapped:(UIButton*)sender {
+- (void)inGameAchievementsTapped {
   [self hideInGameMenuOverlay];
   [self presentAchievementsForUserIndex:0 titleID:active_game_title_id_ completion:nil];
 }
 
-- (void)inGameSettingsTapped:(UIButton*)sender {
+- (void)inGameSettingsTapped {
   [self hideInGameMenuOverlay];
   [self openSettingsTapped:nil];
 }
@@ -3039,16 +2667,15 @@ static bool XeJITUsable() {
       [[XeniaLandscapeNavigationController alloc] initWithRootViewController:rootController];
   XEConfigureTaskSheet(nav, self.view, preferredSize, preventInteractiveDismissal);
   nav.presentationController.delegate = self;
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:nav
-                          animated:YES
-                        completion:^{
-                          gameplay_modal_presentation_pending_ = NO;
-                          [self updateTouchControlsOverlayVisibilityAnimated:YES];
-                          if (completion) {
-                            completion();
-                          }
-                        }];
+  [self.topPresenter presentViewController:nav
+                                  animated:YES
+                                completion:^{
+                                  gameplay_modal_presentation_pending_ = NO;
+                                  [self updateTouchControlsOverlayVisibilityAnimated:YES];
+                                  if (completion) {
+                                    completion();
+                                  }
+                                }];
   return [nav autorelease];
 }
 
@@ -3058,8 +2685,7 @@ static bool XeJITUsable() {
   NSString* quick_game_title = nil;
   for (const IOSDiscoveredGame& game : discovered_games_) {
     if (game.title_id == active_game_title_id_ && active_game_title_id_ != 0) {
-      quick_game_title =
-          game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
+      quick_game_title = XeniaGameTitle(game);
       break;
     }
   }
@@ -3074,7 +2700,7 @@ static bool XeJITUsable() {
   [quickVC release];
 }
 
-- (void)inGameLiveLogTapped:(UIButton*)sender {
+- (void)inGameLiveLogTapped {
   [self hideInGameMenuOverlay];
   XeniaLogViewController* log_vc = [[XeniaLogViewController alloc] init];
   // Log lines are long: a Mac window has the room to keep them on one line.
@@ -3157,8 +2783,6 @@ static bool XeJITUsable() {
   if (!self.appContext) {
     self.launcherOverlayView.actionsEnabled = NO;
     self.launcherOverlayView.alpha = 0.5;
-    self.signedInProfileLabel.text = NSLocalizedString(
-        @"Profile system unavailable", @"Launcher label: profile services unavailable");
     return;
   }
 
@@ -3176,103 +2800,6 @@ static bool XeJITUsable() {
 
   [self.launcherOverlayView
       setProfileGamertag:signed_in_profile ? ToNSString(signed_in_profile->gamertag) : nil];
-  if (signed_in_profile) {
-    self.signedInProfileLabel.text = [NSString
-        stringWithFormat:NSLocalizedString(@"Signed in: %@",
-                                           @"Launcher label; %@ is the signed-in gamertag"),
-                         ToNSString(signed_in_profile->gamertag)];
-  } else if (profiles.empty()) {
-    self.signedInProfileLabel.text =
-        NSLocalizedString(@"No local profile yet", @"Launcher label: no profile exists");
-  } else {
-    self.signedInProfileLabel.text = NSLocalizedString(
-        @"No profile signed in", @"Launcher label: a profile exists but none is signed in");
-  }
-}
-
-- (void)presentProfileCreateAlert {
-  // Under MRC, `__weak` is unavailable; rely on block strong captures.
-  // Use `__block` for the alert to avoid a retain-cycle: alert -> action -> handler -> alert.
-  __block UIAlertController* create_alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Create Profile",
-                                                 @"Alert title: create a profile")
-                       message:NSLocalizedString(@"Enter a gamertag (1-15 characters).",
-                                                 @"Alert message: gamertag rules")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [create_alert addTextFieldWithConfigurationHandler:^(UITextField* text_field) {
-    text_field.placeholder =
-        NSLocalizedString(@"Gamertag", @"Placeholder of the gamertag text field");
-    text_field.autocapitalizationType = UITextAutocapitalizationTypeWords;
-    text_field.autocorrectionType = UITextAutocorrectionTypeNo;
-    text_field.clearButtonMode = UITextFieldViewModeWhileEditing;
-  }];
-  [create_alert
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:nil]];
-  [create_alert
-      addAction:
-          [UIAlertAction
-              actionWithTitle:NSLocalizedString(@"Create", @"Alert button: create the profile")
-                        style:UIAlertActionStyleDefault
-                      handler:^(__unused UIAlertAction* action) {
-                        if (!self.appContext) {
-                          return;
-                        }
-                        UITextField* text_field = create_alert.textFields.firstObject;
-                        NSString* raw_text = text_field.text ?: @"";
-                        NSString* trimmed = [raw_text
-                            stringByTrimmingCharactersInSet:[NSCharacterSet
-                                                                whitespaceAndNewlineCharacterSet]];
-                        if (trimmed.length == 0 || !self.appContext) {
-                          return;
-                        }
-                        auto* app_context = self.appContext;
-                        if (!app_context) {
-                          return;
-                        }
-                        NSString* gamertag = [[trimmed copy] autorelease];
-                        create_alert = nil;
-                        uint64_t xuid =
-                            app_context->CreateProfile(std::string([gamertag UTF8String]));
-                        if (!xuid) {
-                          UIAlertController* failure = [UIAlertController
-                              alertControllerWithTitle:NSLocalizedString(
-                                                           @"Profile Not Created",
-                                                           @"Alert title: profile creation failed")
-                                               message:
-                                                   NSLocalizedString(
-                                                       @"Profile could not be created. Please try "
-                                                       @"again.",
-                                                       @"Alert message: profile creation failed")
-                                        preferredStyle:UIAlertControllerStyleAlert];
-                          [failure
-                              addAction:[UIAlertAction
-                                            actionWithTitle:NSLocalizedString(
-                                                                @"OK", @"Alert button: dismiss")
-                                                      style:UIAlertActionStyleCancel
-                                                    handler:nil]];
-                          [self presentViewController:failure animated:YES completion:nil];
-                          return;
-                        }
-                        BOOL signed_in = app_context->SignInProfile(xuid);
-                        if (!signed_in) {
-                          [self showStatusToast:NSLocalizedString(
-                                                    @"Failed to sign in with the new profile.",
-                                                    @"Toast: signing in to the new profile failed")
-                                          style:XeniaIOSStatusToastStyleError];
-                          return;
-                        }
-                        [self refreshSignedInProfileUI];
-                        [self
-                            showStatusToast:[NSString
-                                                stringWithFormat:NSLocalizedString(
-                                                                     @"Signed in as %@.",
-                                                                     @"Toast; %@ is the gamertag"),
-                                                                 gamertag]
-                                      style:XeniaIOSStatusToastStyleSuccess];
-                      }]];
-  [self presentViewController:create_alert animated:YES completion:nil];
 }
 
 - (void)presentSettingsDestinationWithInitialSection:(XeniaSettingsInitialSection)initial_section
@@ -3335,21 +2862,19 @@ static bool XeJITUsable() {
   }
 
   // A Mac's Settings is a fixed 780 x 520 sheet on the Library window.
-  XEConfigureDestinationControllerPresentation(
-      destination, self.view,
-      xe_host_is_mac()  ? CGSizeMake(780.0, 520.0)
-      : use_workspace ? CGSizeMake(920.0, 760.0)
-                      : CGSizeMake(620.0, 760.0),
-      prevent_interactive_dismissal);
+  XEConfigureDestinationPresentation(destination, self.view,
+                                     xe_host_is_mac() ? CGSizeMake(780.0, 520.0)
+                                     : use_workspace  ? CGSizeMake(920.0, 760.0)
+                                                      : CGSizeMake(620.0, 760.0),
+                                     prevent_interactive_dismissal);
   destination.presentationController.delegate = self;
 
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:destination
-                          animated:YES
-                        completion:^{
-                          gameplay_modal_presentation_pending_ = NO;
-                          [self updateTouchControlsOverlayVisibilityAnimated:YES];
-                        }];
+  [self.topPresenter presentViewController:destination
+                                  animated:YES
+                                completion:^{
+                                  gameplay_modal_presentation_pending_ = NO;
+                                  [self updateTouchControlsOverlayVisibilityAnimated:YES];
+                                }];
   [destination release];
 }
 
@@ -3390,13 +2915,12 @@ static bool XeJITUsable() {
   }
   navigation_controller.presentationController.delegate = self;
 
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:navigation_controller
-                          animated:YES
-                        completion:^{
-                          gameplay_modal_presentation_pending_ = NO;
-                          [unsafe_self updateTouchControlsOverlayVisibilityAnimated:YES];
-                        }];
+  [self.topPresenter presentViewController:navigation_controller
+                                  animated:YES
+                                completion:^{
+                                  gameplay_modal_presentation_pending_ = NO;
+                                  [unsafe_self updateTouchControlsOverlayVisibilityAnimated:YES];
+                                }];
   [navigation_controller release];
   [profile release];
 }
@@ -3431,25 +2955,24 @@ static bool XeJITUsable() {
     case XeniaSettingsHubActionEditTouchControls: {
       if (!self.gameRunning) {
         XEPresentOKAlert(
-            [self topPresentedControllerForModalPresentation] ?: self,
-            NSLocalizedString(@"Game Required", @"Alert title: no game running"),
+            self.topPresenter, NSLocalizedString(@"Game Required", @"Alert title: no game running"),
             NSLocalizedString(@"Launch a game before editing the running touch layout.",
                               @"Alert message: touch layout editing needs a running game"));
         return;
       }
       __block XeniaViewController* unsafe_self = self;
       [self dismissPresentedDestinationForSettingsAction:^{
-        [unsafe_self inGameEditControlsTapped:nil];
+        [unsafe_self inGameEditControlsTapped];
       }];
     } break;
     case XeniaSettingsHubActionImportTouchLayout:
-      [self importTouchLayoutFromFile];
+      [self.touchLayoutCoordinator importFromFile];
       break;
     case XeniaSettingsHubActionExportTouchLayout:
-      [self exportCurrentTouchLayout];
+      [self.touchLayoutCoordinator exportCurrentLayout];
       break;
     case XeniaSettingsHubActionResetTouchLayout:
-      [self resetToOfficialTouchLayoutPreset];
+      [self.touchLayoutCoordinator resetToOfficialPreset];
       break;
     case XeniaSettingsHubActionImportGame:
       // Straight to Files: External Folders is the next row on the same page. A Mac adds games
@@ -3475,7 +2998,7 @@ static bool XeJITUsable() {
       [self confirmClearAllShaderCaches];
       break;
     case XeniaSettingsHubActionExportAllSaves: {
-      UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
+      UIViewController* presenter = self.topPresenter;
       xe_present_saves_export(presenter, 0, @"XeniOS", presenter.view);
     } break;
     case XeniaSettingsHubActionNone:
@@ -3487,64 +3010,43 @@ static bool XeJITUsable() {
 - (void)confirmClearCurrentGameShaderCache {
   if (!active_game_title_id_) {
     XEPresentOKAlert(
-        [self topPresentedControllerForModalPresentation] ?: self,
-        NSLocalizedString(@"No Running Game", @"Alert title: no game running"),
+        self.topPresenter, NSLocalizedString(@"No Running Game", @"Alert title: no game running"),
         NSLocalizedString(@"Launch a game before clearing the current game's shader cache.",
                           @"Alert message: clearing the shader cache needs a running game"));
     return;
   }
 
-  UIAlertController* confirm = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(
-                                   @"Clear Shader Cache?",
-                                   @"Alert title: confirm clearing the current game's shader cache")
-                       message:
-                           NSLocalizedString(
-                               @"Delete persistent shaders for the running title. Relaunch the "
-                               @"game before testing.",
-                               @"Alert message: confirm clearing the current game's shader cache")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [confirm
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:nil]];
+  UIAlertController* confirm = XEAlert(
+      NSLocalizedString(@"Clear Shader Cache?",
+                        @"Alert title: confirm clearing the current game's shader cache"),
+      NSLocalizedString(@"Delete persistent shaders for the running title. Relaunch the "
+                        @"game before testing.",
+                        @"Alert message: confirm clearing the current game's shader cache"));
+  XEAddCancelButton(confirm);
   __unsafe_unretained XeniaViewController* unsafe_self = self;
-  [confirm addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(
-                                             @"Clear",
-                                             @"Alert button: confirm clearing the shader cache")
-                                   style:UIAlertActionStyleDestructive
-                                 handler:^(__unused UIAlertAction* action) {
-                                   [unsafe_self clearCurrentGameShaderCache];
-                                 }]];
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:confirm animated:YES completion:nil];
+  XEAddAlertButton(confirm,
+                   NSLocalizedString(@"Clear", @"Alert button: confirm clearing the shader cache"),
+                   UIAlertActionStyleDestructive, ^{
+                     [unsafe_self clearCurrentGameShaderCache];
+                   });
+  [self.topPresenter presentViewController:confirm animated:YES completion:nil];
 }
 
 - (void)confirmClearAllShaderCaches {
-  UIAlertController* confirm = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Clear All Shader Caches?",
-                                                 @"Alert title: confirm clearing all shader caches")
-                       message:NSLocalizedString(
-                                   @"Delete persistent shader storage for every title. Games, "
-                                   @"saves, content, and settings are not removed.",
-                                   @"Alert message: confirm clearing all shader caches")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [confirm
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:nil]];
+  UIAlertController* confirm =
+      XEAlert(NSLocalizedString(@"Clear All Shader Caches?",
+                                @"Alert title: confirm clearing all shader caches"),
+              NSLocalizedString(@"Delete persistent shader storage for every title. Games, "
+                                @"saves, content, and settings are not removed.",
+                                @"Alert message: confirm clearing all shader caches"));
+  XEAddCancelButton(confirm);
   __unsafe_unretained XeniaViewController* unsafe_self = self;
-  [confirm addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(
-                                             @"Clear All",
-                                             @"Alert button: confirm clearing all shader caches")
-                                   style:UIAlertActionStyleDestructive
-                                 handler:^(__unused UIAlertAction* action) {
-                                   [unsafe_self clearAllShaderCaches];
-                                 }]];
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:confirm animated:YES completion:nil];
+  XEAddAlertButton(
+      confirm, NSLocalizedString(@"Clear All", @"Alert button: confirm clearing all shader caches"),
+      UIAlertActionStyleDestructive, ^{
+        [unsafe_self clearAllShaderCaches];
+      });
+  [self.topPresenter presentViewController:confirm animated:YES completion:nil];
 }
 
 - (void)presentShaderCacheResultWithTitle:(NSString*)title
@@ -3568,7 +3070,7 @@ static bool XeJITUsable() {
                                                      @"Result message; %s is an error description"),
                                    error.message().c_str()];
   }
-  XEPresentOKAlert([self topPresentedControllerForModalPresentation] ?: self, title, message);
+  XEPresentOKAlert(self.topPresenter, title, message);
   [self showStatusToast:message
                   style:(success ? XeniaIOSStatusToastStyleInfo : XeniaIOSStatusToastStyleError)];
 }
@@ -3635,12 +3137,10 @@ static bool XeJITUsable() {
     }
 
     // Under MRC, use `__block` to avoid a retain-cycle: alert -> action -> handler -> alert.
-    __block UIAlertController* create_alert = [UIAlertController
-        alertControllerWithTitle:NSLocalizedString(@"Create Profile",
-                                                   @"Alert title: create a profile")
-                         message:NSLocalizedString(@"Enter a gamertag (1-15 characters).",
-                                                   @"Alert message: gamertag rules")
-                  preferredStyle:UIAlertControllerStyleAlert];
+    __block UIAlertController* create_alert =
+        XEAlert(NSLocalizedString(@"Create Profile", @"Alert title: create a profile"),
+                NSLocalizedString(@"Enter a gamertag (1-15 characters).",
+                                  @"Alert message: gamertag rules"));
     [create_alert addTextFieldWithConfigurationHandler:^(UITextField* text_field) {
       text_field.placeholder =
           NSLocalizedString(@"Gamertag", @"Placeholder of the gamertag text field");
@@ -3648,62 +3148,50 @@ static bool XeJITUsable() {
       text_field.autocorrectionType = UITextAutocorrectionTypeNo;
       text_field.clearButtonMode = UITextFieldViewModeWhileEditing;
     }];
-    [create_alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(
-                                                               @"Cancel", @"Alert button: cancel")
-                                                     style:UIAlertActionStyleCancel
-                                                   handler:^(__unused UIAlertAction* action) {
-                                                     finish(NO);
-                                                   }]];
-    [create_alert
-        addAction:
-            [UIAlertAction
-                actionWithTitle:NSLocalizedString(@"Create", @"Alert button: create the profile")
-                          style:UIAlertActionStyleDefault
-                        handler:^(__unused UIAlertAction* action) {
-                          UITextField* text_field = create_alert.textFields.firstObject;
-                          NSString* raw_text = text_field.text ?: @"";
-                          NSString* trimmed =
-                              [raw_text stringByTrimmingCharactersInSet:
-                                            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                          if (trimmed.length == 0 || !self.appContext) {
-                            finish(NO);
-                            return;
-                          }
-                          auto* app_context = self.appContext;
-                          if (!app_context) {
-                            finish(NO);
-                            return;
-                          }
-                          NSString* gamertag = [[trimmed copy] autorelease];
-                          create_alert = nil;
-                          uint64_t xuid =
-                              app_context->CreateProfile(std::string([gamertag UTF8String]));
-                          if (!xuid) {
-                            [self showStatusToast:
-                                      NSLocalizedString(
-                                          @"Profile could not be created. Please try again.",
-                                          @"Toast: profile creation failed")
-                                            style:XeniaIOSStatusToastStyleError];
-                            finish(NO);
-                            return;
-                          }
-                          BOOL signed_in = app_context->SignInProfile(xuid, user_index);
-                          if (signed_in) {
-                            [self showStatusToast:
-                                      [NSString stringWithFormat:NSLocalizedString(
-                                                                     @"Signed in as %@.",
-                                                                     @"Toast; %@ is the gamertag"),
-                                                                 gamertag]
-                                            style:XeniaIOSStatusToastStyleSuccess];
-                          } else {
-                            [self
-                                showStatusToast:NSLocalizedString(
-                                                    @"Failed to sign in with the new profile.",
+    XEAddCancelButton(create_alert, ^{
+      finish(NO);
+    });
+    XEAddAlertButton(
+        create_alert, NSLocalizedString(@"Create", @"Alert button: create the profile"),
+        UIAlertActionStyleDefault, ^{
+          UITextField* text_field = create_alert.textFields.firstObject;
+          NSString* raw_text = text_field.text ?: @"";
+          NSString* trimmed = [raw_text
+              stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+          if (trimmed.length == 0 || !self.appContext) {
+            finish(NO);
+            return;
+          }
+          auto* app_context = self.appContext;
+          if (!app_context) {
+            finish(NO);
+            return;
+          }
+          NSString* gamertag = [[trimmed copy] autorelease];
+          create_alert = nil;
+          uint64_t xuid = app_context->CreateProfile(std::string([gamertag UTF8String]));
+          if (!xuid) {
+            [self showStatusToast:NSLocalizedString(
+                                      @"Profile could not be created. Please try again.",
+                                      @"Toast: profile creation failed")
+                            style:XeniaIOSStatusToastStyleError];
+            finish(NO);
+            return;
+          }
+          BOOL signed_in = app_context->SignInProfile(xuid, user_index);
+          if (signed_in) {
+            [self showStatusToast:[NSString stringWithFormat:NSLocalizedString(
+                                                                 @"Signed in as %@.",
+                                                                 @"Toast; %@ is the gamertag"),
+                                                             gamertag]
+                            style:XeniaIOSStatusToastStyleSuccess];
+          } else {
+            [self showStatusToast:NSLocalizedString(@"Failed to sign in with the new profile.",
                                                     @"Toast: signing in to the new profile failed")
-                                          style:XeniaIOSStatusToastStyleError];
-                          }
-                          finish(signed_in);
-                        }]];
+                            style:XeniaIOSStatusToastStyleError];
+          }
+          finish(signed_in);
+        });
 
     XeniaPresentGuestPrompt(self, create_alert, ^{
       finish(NO);
@@ -3723,19 +3211,14 @@ static bool XeJITUsable() {
                                                          @"Profile picker message; %u is the "
                                                          @"number of users needed (2 or more)"),
                                        users_needed];
-  UIAlertController* sheet = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Select Profile",
-                                                 @"Action sheet title: choose a profile")
-                       message:message
-                preferredStyle:XEActionSheetStyle()];
+  UIAlertController* sheet = XEActionSheet(
+      NSLocalizedString(@"Select Profile", @"Action sheet title: choose a profile"), message);
 
-  [sheet addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Create Profile",
-                                                         @"Action sheet button: create a profile")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(__unused UIAlertAction* action) {
-                                 present_create_alert();
-                               }]];
+  XEAddAlertButton(sheet,
+                   NSLocalizedString(@"Create Profile", @"Action sheet button: create a profile"),
+                   UIAlertActionStyleDefault, ^{
+                     present_create_alert();
+                   });
 
   for (const auto& profile : profiles) {
     NSString* gamertag = ToNSString(profile.gamertag);
@@ -3747,24 +3230,19 @@ static bool XeJITUsable() {
                                      title];
     }
     uint64_t xuid = profile.xuid;
-    [sheet addAction:[UIAlertAction actionWithTitle:title
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(__unused UIAlertAction* action) {
-                                              if (!self.appContext) {
-                                                finish(NO);
-                                                return;
-                                              }
-                                              BOOL signed_in = self.appContext->SignInProfile(xuid, user_index);
-                                              finish(signed_in);
-                                            }]];
+    XEAddAlertButton(sheet, title, UIAlertActionStyleDefault, ^{
+      if (!self.appContext) {
+        finish(NO);
+        return;
+      }
+      BOOL signed_in = self.appContext->SignInProfile(xuid, user_index);
+      finish(signed_in);
+    });
   }
 
-  [sheet addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Cancel", @"Action sheet button: cancel")
-                                 style:UIAlertActionStyleCancel
-                               handler:^(__unused UIAlertAction* action) {
-                                 finish(NO);
-                               }]];
+  XEAddCancelButton(sheet, ^{
+    finish(NO);
+  });
 
   UIPopoverPresentationController* popover = sheet.popoverPresentationController;
   if (popover) {
@@ -3844,13 +3322,11 @@ static bool XeJITUsable() {
                                  defaultText:(NSString*)default_text
                                    maxLength:(NSUInteger)max_length
                                   completion:(void (^)(BOOL cancelled, NSString* text))completion {
-  __block UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:title.length ? title
-                                            : NSLocalizedString(
-                                                  @"Input Required",
-                                                  @"Fallback alert title for a guest text prompt")
-                       message:description
-                preferredStyle:UIAlertControllerStyleAlert];
+  __block UIAlertController* alert = XEAlert(
+      title.length
+          ? title
+          : NSLocalizedString(@"Input Required", @"Fallback alert title for a guest text prompt"),
+      description);
   [alert addTextFieldWithConfigurationHandler:^(UITextField* text_field) {
     text_field.text = default_text ?: @"";
     text_field.autocapitalizationType = UITextAutocapitalizationTypeNone;
@@ -3861,14 +3337,11 @@ static bool XeJITUsable() {
     }
   }];
 
-  [alert
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:^(__unused UIAlertAction* action) {
-                                         if (completion) {
-                                           completion(YES, @"");
-                                         }
-                                       }]];
+  XEAddCancelButton(alert, ^{
+    if (completion) {
+      completion(YES, @"");
+    }
+  });
   UIAlertAction* ok_action =
       [UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Alert button: confirm")
                                style:UIAlertActionStyleDefault
@@ -3934,14 +3407,6 @@ static bool XeJITUsable() {
   if (previous_enabled != enabled) {
     XELOGI("iOS signing: runtime increased-memory-limit entitlement {}", enabled);
   }
-}
-
-- (std::filesystem::path)importedGamesDirectory {
-  return IOSImportedGamesDirectory();
-}
-
-- (std::filesystem::path)importGameIntoLibrary:(NSURL*)source_url error:(NSError**)error {
-  return ImportGameIntoIOSLibrary(source_url, error);
 }
 
 - (void)refreshImportedGamesAsync {
@@ -4244,13 +3709,11 @@ static bool XeJITUsable() {
 - (void)offerInterpreterForLaunchPath:(const std::filesystem::path&)path
                           displayName:(NSString*)displayName {
   const std::filesystem::path launch_path = path;
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Play Without JIT?", @"Interpreter choice title")
-                       message:NSLocalizedString(
-                                   @"Games run more slowly with the interpreter, and some may not "
-                                   @"work. You can turn on JIT later from the library.",
-                                   @"Interpreter performance and compatibility warning")
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert =
+      XEAlert(NSLocalizedString(@"Play Without JIT?", @"Interpreter choice title"),
+              NSLocalizedString(@"Games run more slowly with the interpreter, and some may not "
+                                @"work. You can turn on JIT later from the library.",
+                                @"Interpreter performance and compatibility warning"));
   UIAlertAction* play = [UIAlertAction
       actionWithTitle:NSLocalizedString(@"Play with Interpreter", @"Start without JIT")
                 style:UIAlertActionStyleDefault
@@ -4259,18 +3722,13 @@ static bool XeJITUsable() {
               }];
   [alert addAction:play];
   alert.preferredAction = play;
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Set Up JIT", @"Open the JIT setup sheet")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(__unused UIAlertAction* action) {
-                                 [self presentJITRequiredAlertForLaunchPath:launch_path
-                                                                displayName:displayName];
-                               }]];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Cancel launch")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:alert animated:YES completion:nil];
+  XEAddAlertButton(alert, NSLocalizedString(@"Set Up JIT", @"Open the JIT setup sheet"),
+                   UIAlertActionStyleDefault, ^{
+                     [self presentJITRequiredAlertForLaunchPath:launch_path
+                                                    displayName:displayName];
+                   });
+  XEAddCancelButton(alert);
+  [self.topPresenter presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)presentJITRequiredAlertForLaunchPath:(const std::filesystem::path&)gamePath
@@ -4306,14 +3764,13 @@ static bool XeJITUsable() {
             [unsafe_self
                 requestBuiltInJITForPendingLaunchPath:launch_path.empty() ? nullptr : &launch_path];
           }];
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:sheet
-                          animated:YES
-                        completion:^{
-                          if (startPairing) {
-                            [sheet beginPairingIfNeeded];
-                          }
-                        }];
+  [self.topPresenter presentViewController:sheet
+                                  animated:YES
+                                completion:^{
+                                  if (startPairing) {
+                                    [sheet beginPairingIfNeeded];
+                                  }
+                                }];
   [sheet release];
 }
 
@@ -4325,45 +3782,34 @@ static bool XeJITUsable() {
     SetUserDefaultBool(kXeniaPendingStikDebugAutomationPromptPreferenceKey, true);
   }
   NSString* launch_path_string = gamePath.empty() ? nil : ToNSString(gamePath.string());
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(
-                                   @"JIT Was Turned Off",
-                                   @"Alert title: the JIT tool detached before the game started")
-                       message:built_in
-                                   ? NSLocalizedString(
-                                         @"JIT was turned off before the game started. Check "
-                                         @"that LocalDevVPN is connected, then start the game "
-                                         @"again.",
-                                         @"Alert message: built-in JIT detached before the game "
-                                         @"started")
-                                   : NSLocalizedString(
-                                         @"JIT was turned off before the game started. Open "
-                                         @"StikDebug, enable JIT for XeniOS again, and keep it "
-                                         @"connected until the game is running. If it happens "
-                                         @"again, update StikDebug or turn on Always Run Scripts "
-                                         @"in its settings.",
-                                         @"Alert message: the JIT tool detached before the game "
-                                         @"started")
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert =
+      XEAlert(NSLocalizedString(@"JIT Was Turned Off",
+                                @"Alert title: the JIT tool detached before the game started"),
+              built_in ? NSLocalizedString(@"JIT was turned off before the game started. Check "
+                                           @"that LocalDevVPN is connected, then start the game "
+                                           @"again.",
+                                           @"Alert message: built-in JIT detached before the game "
+                                           @"started")
+                       : NSLocalizedString(@"JIT was turned off before the game started. Open "
+                                           @"StikDebug, enable JIT for XeniOS again, and keep it "
+                                           @"connected until the game is running. If it happens "
+                                           @"again, update StikDebug or turn on Always Run Scripts "
+                                           @"in its settings.",
+                                           @"Alert message: the JIT tool detached before the game "
+                                           @"started"));
   __unsafe_unretained XeniaViewController* unsafe_self = self;
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Set Up JIT",
-                                                         @"Alert button: opens the JIT setup sheet")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(__unused UIAlertAction* action) {
-                                 std::filesystem::path launch_path;
-                                 if (launch_path_string.length > 0) {
-                                   launch_path =
-                                       std::filesystem::path(launch_path_string.UTF8String);
-                                 }
-                                 [unsafe_self presentJITRequiredAlertForLaunchPath:launch_path
-                                                                       displayName:displayName];
-                               }]];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Alert button: dismiss")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:alert animated:YES completion:nil];
+  XEAddAlertButton(
+      alert, NSLocalizedString(@"Set Up JIT", @"Alert button: opens the JIT setup sheet"),
+      UIAlertActionStyleDefault, ^{
+        std::filesystem::path launch_path;
+        if (launch_path_string.length > 0) {
+          launch_path = std::filesystem::path(launch_path_string.UTF8String);
+        }
+        [unsafe_self presentJITRequiredAlertForLaunchPath:launch_path displayName:displayName];
+      });
+  XEAddAlertButton(alert, NSLocalizedString(@"OK", @"Alert button: dismiss"),
+                   UIAlertActionStyleCancel);
+  [self.topPresenter presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)presentMemoryEntitlementWarningForLaunchPath:(const std::filesystem::path&)gamePath
@@ -4378,29 +3824,23 @@ static bool XeJITUsable() {
                          message, displayName];
   }
 
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(
-                                   @"Memory Entitlement Missing",
-                                   @"Alert title: the increased memory entitlement is missing")
-                       message:message
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(
-                                                      @"Launch Anyway",
-                                                      @"Alert button: launch despite the warning")
-                                            style:UIAlertActionStyleDefault
-                                          handler:^(__unused UIAlertAction* action) {
-                                            std::filesystem::path launch_path;
-                                            if (launch_path_string.length > 0) {
-                                              launch_path = std::filesystem::path(
-                                                  launch_path_string.UTF8String);
-                                            }
-                                            [self launchGameAtPath:launch_path
-                                                                 displayName:displayName
-                                                skipMemoryEntitlementWarning:YES];
-                                          }]];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Alert button: dismiss")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
+  UIAlertController* alert =
+      XEAlert(NSLocalizedString(@"Memory Entitlement Missing",
+                                @"Alert title: the increased memory entitlement is missing"),
+              message);
+  XEAddAlertButton(alert,
+                   NSLocalizedString(@"Launch Anyway", @"Alert button: launch despite the warning"),
+                   UIAlertActionStyleDefault, ^{
+                     std::filesystem::path launch_path;
+                     if (launch_path_string.length > 0) {
+                       launch_path = std::filesystem::path(launch_path_string.UTF8String);
+                     }
+                     [self launchGameAtPath:launch_path
+                                          displayName:displayName
+                         skipMemoryEntitlementWarning:YES];
+                   });
+  XEAddAlertButton(alert, NSLocalizedString(@"OK", @"Alert button: dismiss"),
+                   UIAlertActionStyleCancel);
   [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -4725,59 +4165,44 @@ static bool XeJITUsable() {
     [self launchGameAtPath:launch_path displayName:display_name];
     return;
   }
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Couldn't Turn On JIT",
-                                                 @"Alert title: built-in JIT failed")
-                       message:[NSString
-                                   stringWithFormat:NSLocalizedString(
-                                                        @"%@\n\nCheck that LocalDevVPN is "
-                                                        @"connected, then try again.",
-                                                        @"Alert message: built-in JIT failed; %@ "
-                                                        @"is the reason"),
-                                                    error.localizedDescription ?: @""]
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert = XEAlert(
+      NSLocalizedString(@"Couldn't Turn On JIT", @"Alert title: built-in JIT failed"),
+      [NSString stringWithFormat:NSLocalizedString(@"%@\n\nCheck that LocalDevVPN is "
+                                                   @"connected, then try again.",
+                                                   @"Alert message: built-in JIT failed; %@ "
+                                                   @"is the reason"),
+                                 error.localizedDescription ?: @""]);
   __unsafe_unretained XeniaViewController* unsafe_self = self;
   if (XeCanInterpret() && !launch_path.empty()) {
     alert.message = [alert.message stringByAppendingFormat:@"\n\n%@",
         NSLocalizedString(@"You can also play with the slower interpreter.",
                           @"Fallback after JIT setup fails")];
-    [alert addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(@"Play with Interpreter", @"Start without JIT")
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(__unused UIAlertAction* action) {
-                                   [self playWithoutJITAtPath:launch_path displayName:display_name];
-                                 }]];
+    XEAddAlertButton(alert, NSLocalizedString(@"Play with Interpreter", @"Start without JIT"),
+                     UIAlertActionStyleDefault, ^{
+                       [self playWithoutJITAtPath:launch_path displayName:display_name];
+                     });
   }
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Try Again",
-                                                         @"Alert button: retry built-in JIT")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(__unused UIAlertAction* action) {
-                                 std::filesystem::path path;
-                                 if (launch_path_string.length > 0) {
-                                   path = std::filesystem::path(launch_path_string.UTF8String);
-                                 }
-                                 [unsafe_self requestBuiltInJITForPendingLaunchPath:path.empty()
-                                                                                        ? nullptr
-                                                                                        : &path];
-                               }]];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Set Up JIT",
-                                                         @"Alert button: opens the JIT setup sheet")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(__unused UIAlertAction* action) {
-                                 std::filesystem::path path;
-                                 if (launch_path_string.length > 0) {
-                                   path = std::filesystem::path(launch_path_string.UTF8String);
-                                 }
-                                 [unsafe_self presentJITRequiredAlertForLaunchPath:path
-                                                                       displayName:display_name];
-                               }]];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Alert button: dismiss")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:alert animated:YES completion:nil];
+  XEAddAlertButton(alert, NSLocalizedString(@"Try Again", @"Alert button: retry built-in JIT"),
+                   UIAlertActionStyleDefault, ^{
+                     std::filesystem::path path;
+                     if (launch_path_string.length > 0) {
+                       path = std::filesystem::path(launch_path_string.UTF8String);
+                     }
+                     [unsafe_self
+                         requestBuiltInJITForPendingLaunchPath:path.empty() ? nullptr : &path];
+                   });
+  XEAddAlertButton(
+      alert, NSLocalizedString(@"Set Up JIT", @"Alert button: opens the JIT setup sheet"),
+      UIAlertActionStyleDefault, ^{
+        std::filesystem::path path;
+        if (launch_path_string.length > 0) {
+          path = std::filesystem::path(launch_path_string.UTF8String);
+        }
+        [unsafe_self presentJITRequiredAlertForLaunchPath:path displayName:display_name];
+      });
+  XEAddAlertButton(alert, NSLocalizedString(@"OK", @"Alert button: dismiss"),
+                   UIAlertActionStyleCancel);
+  [self.topPresenter presentViewController:alert animated:YES completion:nil];
 }
 
 - (BOOL)requestAutomaticStikDebugJITHandoffForPendingLaunchPath:
@@ -4860,32 +4285,22 @@ static bool XeJITUsable() {
 
   // Any app can send this URL: the library's titles and icons leave only after the
   // user agrees.
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(
-                                   @"Share Game Library?",
-                                   @"Alert title: another app asks for the game library")
-                       message:[NSString
-                                   stringWithFormat:
-                                       NSLocalizedString(
-                                           @"The app \"%@\" is asking for the titles and icons of "
-                                           @"your game library.",
-                                           @"Alert message; %@ is the name of the requesting app"),
-                                       callback_scheme]
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:^(__unused UIAlertAction* action) {
-                                         [self clearURLConfirmation];
-                                       }]];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Share",
-                                                         @"Alert button: share the game library")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(__unused UIAlertAction* action) {
-                                 [self clearURLConfirmation];
-                                 [self sendGameInfoToCallbackScheme:callback_scheme requestURL:url];
-                               }]];
+  UIAlertController* alert = XEAlert(
+      NSLocalizedString(@"Share Game Library?",
+                        @"Alert title: another app asks for the game library"),
+      [NSString stringWithFormat:NSLocalizedString(
+                                     @"The app \"%@\" is asking for the titles and icons of "
+                                     @"your game library.",
+                                     @"Alert message; %@ is the name of the requesting app"),
+                                 callback_scheme]);
+  XEAddCancelButton(alert, ^{
+    [self clearURLConfirmation];
+  });
+  XEAddAlertButton(alert, NSLocalizedString(@"Share", @"Alert button: share the game library"),
+                   UIAlertActionStyleDefault, ^{
+                     [self clearURLConfirmation];
+                     [self sendGameInfoToCallbackScheme:callback_scheme requestURL:url];
+                   });
   [self presentURLConfirmation:alert];
   return YES;
 }
@@ -4902,8 +4317,7 @@ static bool XeJITUsable() {
     }
 
     NSString* title_id = ToNSString(FormatTitleID(game.title_id));
-    NSString* title_name =
-        game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
+    NSString* title_name = XeniaGameTitle(game);
     NSString* icon_base64 = @"";
     if (!game.icon_data.empty()) {
       NSData* icon_data = [NSData dataWithBytes:game.icon_data.data() length:game.icon_data.size()];
@@ -5035,10 +4449,10 @@ static bool XeJITUsable() {
 
   // Touch-layout file URLs and xenios://touchlayout?... drops share the
   // launch URL surface, so handle them before the game-launch branches.
-  if ([self handleExternalTouchLayoutFileURL:url]) {
+  if ([self.touchLayoutCoordinator handleExternalFileURL:url]) {
     return YES;
   }
-  if ([self handleExternalTouchLayoutSchemeURL:url]) {
+  if ([self.touchLayoutCoordinator handleExternalSchemeURL:url]) {
     return YES;
   }
 
@@ -5276,8 +4690,7 @@ static bool XeJITUsable() {
       [[[XeniaLandscapeNavigationController alloc] initWithRootViewController:page] autorelease];
   XEPrepareGlassCard(navigation);
   navigation.presentationController.delegate = self;
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:navigation animated:YES completion:nil];
+  [self.topPresenter presentViewController:navigation animated:YES completion:nil];
 }
 
 // The library's Online button: the same Online panel as the in-game menu, as a glass card over
@@ -5308,8 +4721,7 @@ static bool XeJITUsable() {
     XEConfigureDestinationPresentation(sheet_navigation, nil,
                                        CGSizeMake(kXEMacSheetWidthRegular, 400.0), NO);
     sheet_navigation.presentationController.delegate = self;
-    UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-    [presenter presentViewController:sheet_navigation animated:YES completion:nil];
+    [self.topPresenter presentViewController:sheet_navigation animated:YES completion:nil];
     return;
   }
   // Over the library, which stays visible and dimmed: the panel floats as a glass card.
@@ -5317,12 +4729,11 @@ static bool XeJITUsable() {
   sheet_navigation.modalPresentationStyle = UIModalPresentationOverFullScreen;
   sheet_navigation.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
   sheet_navigation.presentationController.delegate = self;
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
   // The card grows out of the button itself, so there is no cross-fade under it.
-  [presenter presentViewController:sheet_navigation
-                          animated:CGRectIsEmpty(sheet.sourceRect) ||
-                                   UIAccessibilityIsReduceMotionEnabled()
-                        completion:nil];
+  [self.topPresenter presentViewController:sheet_navigation
+                                  animated:CGRectIsEmpty(sheet.sourceRect) ||
+                                           UIAccessibilityIsReduceMotionEnabled()
+                                completion:nil];
 }
 
 // Accept from the banner or Friends: in the running game when it's the invite's, else start the
@@ -5390,15 +4801,15 @@ static bool XeJITUsable() {
                                       path:&launch_path
                                displayName:&display_name]) {
     XELOGW("iOS: Live invite for title {:08X}, which isn't in the library", title_id);
-    XEPresentOKAlert([self topPresentedControllerForModalPresentation] ?: self,
-                     NSLocalizedString(@"Game Not in Library",
-                                       @"Alert title: an invite's game isn't in the library"),
-                     [NSString stringWithFormat:NSLocalizedString(
-                                                    @"%@ invited you to a game that isn't in "
-                                                    @"your library. Add the game, then accept "
-                                                    @"from Friends within 10 minutes.",
-                                                    @"Alert message; %@ is the gamertag"),
-                                                inviter]);
+    XEPresentOKAlert(
+        self.topPresenter,
+        NSLocalizedString(@"Game Not in Library",
+                          @"Alert title: an invite's game isn't in the library"),
+        [NSString stringWithFormat:NSLocalizedString(@"%@ invited you to a game that isn't in "
+                                                     @"your library. Add the game, then accept "
+                                                     @"from Friends within 10 minutes.",
+                                                     @"Alert message; %@ is the gamertag"),
+                                   inviter]);
     return;
   }
   if (!display_name.length) {
@@ -5420,35 +4831,25 @@ static bool XeJITUsable() {
   if (!running_name.length) {
     running_name = NSLocalizedString(@"the running game", @"Alert text: the game that runs now");
   }
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:[NSString stringWithFormat:NSLocalizedString(
-                                                              @"Quit %@ and Join?",
-                                                              @"Alert title: an invite or Join "
-                                                              @"for another game; %@ is the "
-                                                              @"running game"),
-                                                          running_name]
-                       message:[NSString stringWithFormat:
-                                             NSLocalizedString(
-                                                 @"%1$@ is playing %2$@. Unsaved progress in "
-                                                 @"%3$@ will be lost.",
-                                                 @"Alert message; %1$@ is the gamertag, %2$@ "
-                                                 @"the invite's game, %3$@ the running game"),
-                                             inviter, display_name, running_name]
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                 style:UIAlertActionStyleCancel
-                               handler:nil]];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Quit and Join",
-                                                         @"Alert button: stop the running game "
-                                                         @"and join a friend's")
-                                 style:UIAlertActionStyleDestructive
-                               handler:^(UIAlertAction* __unused action) {
-                                 launch();
-                               }]];
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:alert animated:YES completion:nil];
+  UIAlertController* alert = XEAlert(
+      [NSString stringWithFormat:NSLocalizedString(@"Quit %@ and Join?",
+                                                   @"Alert title: an invite or Join "
+                                                   @"for another game; %@ is the "
+                                                   @"running game"),
+                                 running_name],
+      [NSString stringWithFormat:NSLocalizedString(@"%1$@ is playing %2$@. Unsaved progress in "
+                                                   @"%3$@ will be lost.",
+                                                   @"Alert message; %1$@ is the gamertag, %2$@ "
+                                                   @"the invite's game, %3$@ the running game"),
+                                 inviter, display_name, running_name]);
+  XEAddCancelButton(alert);
+  XEAddAlertButton(alert,
+                   NSLocalizedString(@"Quit and Join", @"Alert button: stop the running game "
+                                                       @"and join a friend's"),
+                   UIAlertActionStyleDestructive, ^{
+                     launch();
+                   });
+  [self.topPresenter presentViewController:alert animated:YES completion:nil];
 }
 
 // A launch that isn't for the invite accepted last drops it, so another game doesn't read it.
@@ -5489,8 +4890,7 @@ static bool XeJITUsable() {
     if (pending_url_confirmation_ != alert) {
       return;
     }
-    UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-    [presenter presentViewController:alert animated:YES completion:nil];
+    [self.topPresenter presentViewController:alert animated:YES completion:nil];
   };
   if (older.presentingViewController && !older.isBeingDismissed) {
     [older.presentingViewController dismissViewControllerAnimated:NO completion:present];
@@ -5528,7 +4928,7 @@ static bool XeJITUsable() {
   if (xe_ios_profile_import_handle_url(url, self)) {
     return YES;
   }
-  if ([self handleExternalTouchLayoutFileURL:url]) {
+  if ([self.touchLayoutCoordinator handleExternalFileURL:url]) {
     return YES;
   }
   const BOOL in_place =
@@ -5749,7 +5149,7 @@ static bool XeJITUsable() {
       self.gameStopInProgress = NO;
       active_game_title_id_ = launch_title_id;
       xe_ios_system_link_set_playing(active_game_title_id_);
-      [self applyTouchLayoutModelForTitleID:active_game_title_id_];
+      [self.touchLayoutCoordinator applyLayoutModelForTitleID:active_game_title_id_];
       xe_request_landscape_orientation(self);
       [UIView animateWithDuration:0.3
           animations:^{
@@ -5779,7 +5179,7 @@ static bool XeJITUsable() {
                                          note:XeniaLaunchNoteForGamePath(launch_path, use_interpreter)];
   active_game_title_id_ = launch_title_id;
   xe_ios_system_link_set_playing(active_game_title_id_);
-  [self applyTouchLayoutModelForTitleID:active_game_title_id_];
+  [self.touchLayoutCoordinator applyLayoutModelForTitleID:active_game_title_id_];
 
   xe_request_landscape_orientation(self);
   [UIView animateWithDuration:0.3
@@ -5890,8 +5290,7 @@ static bool XeJITUsable() {
   }
 
   const IOSDiscoveredGame& game = discovered_games_[game_index];
-  NSString* game_title =
-      game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
+  NSString* game_title = XeniaGameTitle(game);
   XeniaIOSGameActionsViewController* actions_controller = [[XeniaIOSGameActionsViewController alloc]
           initWithGameTitle:game_title
                     titleID:game.title_id
@@ -5959,8 +5358,7 @@ static bool XeJITUsable() {
       [self dropMacInspectorPage:&mac_inspector_controller_];
       return;
     }
-    NSString* game_title =
-        game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
+    NSString* game_title = XeniaGameTitle(game);
     XeniaConfigViewController* config_controller =
         [[XeniaConfigViewController alloc] initWithCatalogKind:IOSConfigCatalogKind::kPerGame
                                                          style:UITableViewStyleInsetGrouped
@@ -6282,14 +5680,26 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
   }
 }
 
-// Deletes one disc file of a game that has several. The Storage screen has
-// asked; the game's other discs, updates, add-ons and saves stay.
-- (void)onStorageDeleteDiscRequest:(NSNotification*)notification {
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
+- (BOOL)canDeleteGamesFrom:(UIViewController*)presenter {
   if (self.gameRunning) {
     XEPresentOKAlert(presenter,
                      NSLocalizedString(@"Couldn’t Delete Game", @"Delete game: alert title"),
                      NSLocalizedString(@"Close the game first.", @"Delete game: alert message"));
+  }
+  return !self.gameRunning;
+}
+
+- (UIAlertController*)presentDeletingAlertFrom:(UIViewController*)presenter {
+  UIAlertController* busy = XEAlert(NSLocalizedString(@"Deleting…", @"Delete game: progress"), nil);
+  [presenter presentViewController:busy animated:YES completion:nil];
+  return busy;
+}
+
+// Deletes one disc file of a game that has several. The Storage screen has
+// asked; the game's other discs, updates, add-ons and saves stay.
+- (void)onStorageDeleteDiscRequest:(NSNotification*)notification {
+  UIViewController* presenter = self.topPresenter;
+  if (![self canDeleteGamesFrom:presenter]) {
     return;
   }
   NSString* failure_title =
@@ -6320,12 +5730,7 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
   }
   const std::filesystem::path disc_path = found->path;
   const bool is_external = found->is_external;
-  UIAlertController* busy =
-      [UIAlertController alertControllerWithTitle:NSLocalizedString(@"Deleting…",
-                                                                    @"Delete game: progress")
-                                          message:nil
-                                   preferredStyle:UIAlertControllerStyleAlert];
-  [presenter presentViewController:busy animated:YES completion:nil];
+  UIAlertController* busy = [self presentDeletingAlertFrom:presenter];
   __unsafe_unretained XeniaViewController* unsafe_self = self;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     std::string error;
@@ -6351,19 +5756,15 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
 - (void)confirmDeleteGameAtIndex:(size_t)game_index {
   const BOOL from_storage = delete_from_storage_;
   delete_from_storage_ = NO;
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  if (self.gameRunning) {
-    XEPresentOKAlert(presenter,
-                     NSLocalizedString(@"Couldn’t Delete Game", @"Delete game: alert title"),
-                     NSLocalizedString(@"Close the game first.", @"Delete game: alert message"));
+  UIViewController* presenter = self.topPresenter;
+  if (![self canDeleteGamesFrom:presenter]) {
     return;
   }
   const IOSDiscoveredGame game = discovered_games_[game_index];
   const BOOL imported = XeniaGameHasImportedDisc(game);
   const BOOL has_content = game.title_id != 0 && game.has_installed_content;
   const BOOL has_saves = game.title_id != 0 && xe_title_has_saves(game.title_id);
-  NSString* game_title =
-      game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
+  NSString* game_title = XeniaGameTitle(game);
   NSString* title =
       imported
           ? [NSString stringWithFormat:NSLocalizedString(@"Delete %@?",
@@ -6396,53 +5797,42 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
                                       @"otherwise. Achievements stay on their profile.",
                                       @"Delete game: message")];
   }
-  UIAlertController* confirm =
-      [UIAlertController alertControllerWithTitle:title
-                                          message:message
-                                   preferredStyle:XEActionSheetStyle()];
+  UIAlertController* confirm = XEActionSheet(title, message);
   // Reached from a menu, so there is no row to point at on iPad.
   confirm.popoverPresentationController.sourceView = presenter.view;
   confirm.popoverPresentationController.sourceRect =
       CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMidY(presenter.view.bounds), 0, 0);
   confirm.popoverPresentationController.permittedArrowDirections = 0;
   __unsafe_unretained XeniaViewController* unsafe_self = self;
-  void (^add_choice)(NSString*, BOOL, BOOL, BOOL) =
+  void (^add)(NSString*, BOOL, BOOL, BOOL) =
       ^(NSString* action_title, BOOL content, BOOL saves, BOOL linked_files) {
-        [confirm addAction:[UIAlertAction actionWithTitle:action_title
-                                                    style:UIAlertActionStyleDestructive
-                                                  handler:^(UIAlertAction* __unused action) {
-                                                    [unsafe_self deleteGame:game
-                                                                withContent:content
-                                                                      saves:saves
-                                                          deleteLinkedFiles:linked_files
-                                                                       from:presenter
-                                                              keepPresenter:from_storage];
-                                                  }]];
+        XEAddAlertButton(confirm, action_title, UIAlertActionStyleDestructive, ^{
+          [unsafe_self deleteGame:game
+                      withContent:content
+                            saves:saves
+                deleteLinkedFiles:linked_files
+                             from:presenter
+                    keepPresenter:from_storage];
+        });
       };
-  void (^add)(NSString*, BOOL, BOOL) = ^(NSString* action_title, BOOL content, BOOL saves) {
-    add_choice(action_title, content, saves, NO);
-  };
-  NSString* game_only = imported ? NSLocalizedString(@"Delete Game", @"Delete game: button")
-                                 : NSLocalizedString(@"Remove from Library", @"Delete game: button");
-  add(game_only, NO, NO);
+  add(imported ? NSLocalizedString(@"Delete Game", @"Delete game: button")
+               : NSLocalizedString(@"Remove from Library", @"Delete game: button"),
+      NO, NO, NO);
   if (!imported) {
-    add_choice(files_to_trash
-                   ? NSLocalizedString(@"Move Files to Trash", @"Delete game: button")
-                   : NSLocalizedString(@"Delete Files from Folder", @"Delete game: button"),
-               NO, NO, YES);
+    add(files_to_trash ? NSLocalizedString(@"Move Files to Trash", @"Delete game: button")
+                       : NSLocalizedString(@"Delete Files from Folder", @"Delete game: button"),
+        NO, NO, YES);
   }
   if (has_content) {
-    add(NSLocalizedString(@"Also Delete Updates & Add-ons", @"Delete game: button"), YES, NO);
+    add(NSLocalizedString(@"Also Delete Updates & Add-ons", @"Delete game: button"), YES, NO, NO);
   }
   if (has_saves) {
-    add(has_content ? NSLocalizedString(@"Also Delete Updates, Add-ons & Saves", @"Delete game: button")
-                    : NSLocalizedString(@"Also Delete Saves", @"Delete game: button"),
-        has_content, YES);
+    add(has_content
+            ? NSLocalizedString(@"Also Delete Updates, Add-ons & Saves", @"Delete game: button")
+            : NSLocalizedString(@"Also Delete Saves", @"Delete game: button"),
+        has_content, YES, NO);
   }
-  [confirm addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel",
-                                                                      @"Delete game: button")
-                                              style:UIAlertActionStyleCancel
-                                            handler:nil]];
+  XEAddCancelButton(confirm);
   [presenter presentViewController:confirm animated:YES completion:nil];
 }
 
@@ -6458,12 +5848,7 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
                                        [&game](const IOSDiscoveredGame& other) {
                                          return other.title_id == game.title_id;
                                        }) <= 1;
-  UIAlertController* busy =
-      [UIAlertController alertControllerWithTitle:NSLocalizedString(@"Deleting…",
-                                                                    @"Delete game: progress")
-                                          message:nil
-                                   preferredStyle:UIAlertControllerStyleAlert];
-  [presenter presentViewController:busy animated:YES completion:nil];
+  UIAlertController* busy = [self presentDeletingAlertFrom:presenter];
   const IOSDiscoveredGame game_copy = game;
   __unsafe_unretained XeniaViewController* unsafe_self = self;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -6491,11 +5876,8 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
 // library games as Delete Game does, and the data of games that aren't in the
 // library. One busy alert, one list of what failed, one scan.
 - (void)onStorageDeleteEntriesRequest:(NSNotification*)notification {
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  if (self.gameRunning) {
-    XEPresentOKAlert(presenter,
-                     NSLocalizedString(@"Couldn’t Delete Game", @"Delete game: alert title"),
-                     NSLocalizedString(@"Close the game first.", @"Delete game: alert message"));
+  UIViewController* presenter = self.topPresenter;
+  if (![self canDeleteGamesFrom:presenter]) {
     return;
   }
   NSDictionary* request = notification.userInfo;
@@ -6560,12 +5942,7 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
   const BOOL rescan =
       std::any_of(removals->begin(), removals->end(),
                   [](const StorageRemoval& removal) { return removal.in_library; });
-  UIAlertController* busy =
-      [UIAlertController alertControllerWithTitle:NSLocalizedString(@"Deleting…",
-                                                                    @"Delete game: progress")
-                                          message:nil
-                                   preferredStyle:UIAlertControllerStyleAlert];
-  [presenter presentViewController:busy animated:YES completion:nil];
+  UIAlertController* busy = [self presentDeletingAlertFrom:presenter];
   __unsafe_unretained XeniaViewController* unsafe_self = self;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     // "Name: why", one line for each entry that couldn't be removed.
@@ -6646,23 +6023,26 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
 }
 
 - (void)launchDisc:(NSUInteger)disc_index ofGameIndex:(size_t)game_index {
-  if (game_index >= discovered_games_.size() ||
-      disc_index >= discovered_games_[game_index].discs.size()) {
-    return;
+  if (game_index < discovered_games_.size() &&
+      disc_index < discovered_games_[game_index].discs.size()) {
+    const IOSDiscoveredGame& game = discovered_games_[game_index];
+    const auto& disc = game.discs[disc_index];
+    [self launchDiscAtPath:disc.path label:ToNSString(disc.label) ofGame:XeniaGameTitle(game)];
   }
-  const IOSDiscoveredGame& game = discovered_games_[game_index];
-  const auto& disc = game.discs[disc_index];
-  NSString* game_title =
-      game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
-  NSString* label = ToNSString(disc.label);
-  NSString* display_name =
-      label.length
-          ? [NSString stringWithFormat:NSLocalizedString(@"%1$@ (%2$@)",
-                                                         @"Disc picker title; %1$@ is the game "
-                                                         @"title, %2$@ the disc label"),
-                                       game_title, label]
-          : game_title;
-  [self launchGameAtPath:disc.path displayName:display_name];
+}
+
+- (void)launchDiscAtPath:(const std::filesystem::path&)path
+                   label:(NSString*)label
+                  ofGame:(NSString*)game_title {
+  [self
+      launchGameAtPath:path
+           displayName:label.length
+                           ? [NSString stringWithFormat:NSLocalizedString(
+                                                            @"%1$@ (%2$@)",
+                                                            @"Disc picker title; %1$@ is the game "
+                                                            @"title, %2$@ the disc label"),
+                                                        game_title, label]
+                           : game_title];
 }
 
 - (void)showGameActionsInPlace:(XeniaIOSGameActionsViewController*)actions_controller
@@ -6683,9 +6063,6 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
   };
   in_place_actions_controller_ = [actions_controller retain];
   [self addChildViewController:actions_controller];
-  library.gameDetailClosedHandler = ^{
-    [unsafe_self releaseInPlaceGameActions];
-  };
   [library showGameDetailForGameIndex:game_index
                              rowsView:actions_controller.view
                              moreMenu:[actions_controller moreMenu]];
@@ -6751,8 +6128,7 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
       const IOSDiscoveredGame& game = discovered_games_[game_index];
       const std::filesystem::path game_path = game.path;
       NSString* display_name = ToNSString(game.title);
-      xe_ios_present_system_link_sheet([self topPresentedControllerForModalPresentation],
-                                       display_name, game.title_id, ^{
+      xe_ios_present_system_link_sheet(self.topPresenter, display_name, game.title_id, ^{
         // The game page may still be open under the sheet.
         if (self.presentedViewController) {
           [self dismissViewControllerAnimated:YES
@@ -6776,8 +6152,7 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
       continue;
     }
 
-    NSString* title =
-        game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
+    NSString* title = XeniaGameTitle(game);
     NSMutableArray<NSString*>* details = [NSMutableArray array];
     [details
         addObject:[NSString
@@ -6811,12 +6186,12 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
     return;
   }
 
-  XeniaIOSGamePickerViewController* picker = [[XeniaIOSGamePickerViewController alloc]
+  XeniaIOSGamePickerViewController* picker = [[[XeniaIOSGamePickerViewController alloc]
       initWithTitle:NSLocalizedString(@"Game Touch Layout",
                                       @"Title of the per-game touch layout picker")
              prompt:NSLocalizedString(@"Choose a title to edit before launch.",
                                       @"Prompt of the per-game touch layout picker")
-              items:items];
+              items:items] autorelease];
   __unsafe_unretained XeniaViewController* unsafe_self = self;
   picker.selectionHandler = ^(NSUInteger gameIndex) {
     [unsafe_self dismissViewControllerAnimated:YES
@@ -6824,210 +6199,139 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
                                       [unsafe_self presentGameTouchLayoutSheetForIndex:gameIndex];
                                     }];
   };
+  [self presentPage:picker size:CGSizeMake(560.0, 700.0)];
+}
 
-  XeniaLandscapeNavigationController* navigation_controller =
-      [[XeniaLandscapeNavigationController alloc] initWithRootViewController:picker];
-  XEConfigureDestinationPresentation(navigation_controller, self.view, CGSizeMake(560.0, 700.0),
-                                     NO);
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:navigation_controller animated:YES completion:nil];
-  [navigation_controller release];
-  [picker release];
+// The game at |game_index| if it has a title ID, else nil after saying |why| it is needed.
+- (const IOSDiscoveredGame*)gameWithTitleIDAtIndex:(size_t)game_index otherwise:(NSString*)why {
+  if (game_index >= discovered_games_.size()) {
+    return nullptr;
+  }
+  if (!discovered_games_[game_index].title_id) {
+    XEPresentOKAlert(
+        self, NSLocalizedString(@"Unavailable", @"Alert title: item cannot be configured"), why);
+    return nullptr;
+  }
+  return &discovered_games_[game_index];
 }
 
 // A screen about one game. Over the phone's in-place game page it is pushed inside the page,
 // on the game's own art; anywhere else (the iPad's game sheet, the in-game menu) it is a page of
-// its own.
-- (void)presentGameScreen:(UINavigationController*)navigation_controller
-            preferredSize:(CGSize)preferred_size {
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  if (presenter == self && !self.gameRunning && self.launcherOverlayView.showsGameDetail) {
-    __unsafe_unretained XeniaViewController* unsafe_self = self;
-    XEPreparePagePush(navigation_controller,
-                      [self.launcherOverlayView gameDetailForegroundViews], ^{
-                        [unsafe_self.launcherOverlayView hideGameDetailAnimated:YES];
-                      });
-  } else {
-    XEConfigureDestinationPresentation(navigation_controller, self.view, preferred_size, NO);
+// its own, whose navigation it returns.
+- (UINavigationController*)presentGamePage:(UIViewController*)page size:(CGSize)size {
+  if (self.topPresenter != self || self.gameRunning || !self.launcherOverlayView.showsGameDetail) {
+    return [self presentPage:page size:size];
   }
-  [presenter presentViewController:navigation_controller animated:YES completion:nil];
+  XeniaLandscapeNavigationController* navigation =
+      [[[XeniaLandscapeNavigationController alloc] initWithRootViewController:page] autorelease];
+  __unsafe_unretained XeniaViewController* unsafe_self = self;
+  XEPreparePagePush(navigation, [self.launcherOverlayView gameDetailForegroundViews], ^{
+    [unsafe_self.launcherOverlayView hideGameDetailAnimated:YES];
+  });
+  [self presentViewController:navigation animated:YES completion:nil];
+  return nil;
 }
 
 - (void)presentGameSettingsSheetForIndex:(size_t)game_index {
-  if (game_index >= discovered_games_.size()) {
+  const IOSDiscoveredGame* game = [self
+      gameWithTitleIDAtIndex:game_index
+                   otherwise:NSLocalizedString(@"This item does not expose a title ID, so game "
+                                               @"settings cannot be saved.",
+                                               @"Alert message: game settings need a title ID")];
+  if (!game) {
     return;
   }
-
-  const IOSDiscoveredGame& game = discovered_games_[game_index];
-  if (!game.title_id) {
-    XEPresentOKAlert(self,
-                     NSLocalizedString(@"Unavailable", @"Alert title: item cannot be configured"),
-                     NSLocalizedString(
-                         @"This item does not expose a title ID, so game settings cannot be saved.",
-                         @"Alert message: game settings need a title ID"));
-    return;
-  }
-
-  NSString* game_title =
-      game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
-  XeniaConfigViewController* config_controller =
-      [[XeniaConfigViewController alloc] initWithCatalogKind:IOSConfigCatalogKind::kPerGame
-                                                       style:UITableViewStyleInsetGrouped
-                                                 gameTitleID:game.title_id
-                                                   gameTitle:game_title];
-  config_controller.appContext = self.appContext;
-  config_controller.gameRunning = self.gameRunning;
-  config_controller.originalXbox = game.original_xbox;
-  XeniaLandscapeNavigationController* navigation_controller =
-      [[XeniaLandscapeNavigationController alloc] initWithRootViewController:config_controller];
-  [self presentGameScreen:navigation_controller preferredSize:CGSizeMake(640.0, 760.0)];
-  [navigation_controller release];
-  [config_controller release];
+  XeniaConfigViewController* page =
+      [[[XeniaConfigViewController alloc] initWithCatalogKind:IOSConfigCatalogKind::kPerGame
+                                                        style:UITableViewStyleInsetGrouped
+                                                  gameTitleID:game->title_id
+                                                    gameTitle:XeniaGameTitle(*game)] autorelease];
+  page.appContext = self.appContext;
+  page.gameRunning = self.gameRunning;
+  page.originalXbox = game->original_xbox;
+  [self presentGamePage:page size:CGSizeMake(640.0, 760.0)];
 }
 
 - (void)confirmResetGameSettingsForIndex:(size_t)game_index {
-  if (game_index >= discovered_games_.size()) {
+  const IOSDiscoveredGame* game = [self
+      gameWithTitleIDAtIndex:game_index
+                   otherwise:NSLocalizedString(@"This item does not expose a title ID, so game "
+                                               @"settings cannot be reset.",
+                                               @"Alert message: game settings need a title ID")];
+  if (!game) {
     return;
   }
-
-  const IOSDiscoveredGame& game = discovered_games_[game_index];
-  if (!game.title_id) {
-    XEPresentOKAlert(self,
-                     NSLocalizedString(@"Unavailable", @"Alert title: item cannot be configured"),
-                     NSLocalizedString(
-                         @"This item does not expose a title ID, so game settings cannot be reset.",
-                         @"Alert message: game settings need a title ID"));
-    return;
-  }
-
-  NSString* game_title =
-      game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
-  UIAlertController* confirm = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Reset Game Settings?",
-                                                 @"Alert title: confirm resetting game settings")
-                       message:[NSString
-                                   stringWithFormat:NSLocalizedString(
-                                                        @"Delete saved overrides for %@ and return "
-                                                        @"this title to defaults.",
-                                                        @"Alert message; %@ is the game title"),
-                                                    game_title]
-                preferredStyle:UIAlertControllerStyleAlert];
-  [confirm
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:nil]];
-
-  const uint32_t title_id = game.title_id;
+  UIAlertController* confirm = XEAlert(
+      NSLocalizedString(@"Reset Game Settings?", @"Alert title: confirm resetting game settings"),
+      [NSString stringWithFormat:NSLocalizedString(@"Delete saved overrides for %@ and return "
+                                                   @"this title to defaults.",
+                                                   @"Alert message; %@ is the game title"),
+                                 XeniaGameTitle(*game)]);
+  XEAddCancelButton(confirm);
+  const uint32_t title_id = game->title_id;
   __unsafe_unretained XeniaViewController* unsafe_self = self;
-  [confirm
-      addAction:
-          [UIAlertAction
-              actionWithTitle:NSLocalizedString(@"Reset",
-                                                @"Alert button: confirm resetting game settings")
-                        style:UIAlertActionStyleDestructive
-                      handler:^(__unused UIAlertAction* action) {
-                        const bool deleted = xe::ui::DeleteIOSGameConfig(title_id);
-                        NSString* title =
-                            deleted ? NSLocalizedString(
-                                          @"Game Settings Reset",
-                                          @"Alert title: result of resetting game settings")
-                                    : NSLocalizedString(
-                                          @"Game Settings Not Reset",
-                                          @"Alert title: result of resetting game settings");
-                        NSString* message =
-                            deleted
-                                ? NSLocalizedString(
-                                      @"Deleted title-specific overrides. Relaunch before testing.",
-                                      @"Alert message: game settings were reset")
-                                : NSLocalizedString(
-                                      @"Failed to delete title-specific overrides. Check "
-                                      @"xenia.log.",
-                                      @"Alert message: game settings could not be reset");
-                        UIViewController* top_presenter =
-                            [unsafe_self topPresentedControllerForModalPresentation];
-                        UIViewController* presenter = top_presenter ?: unsafe_self;
-                        XEPresentOKAlert(presenter, title, message);
-                        [unsafe_self showStatusToast:message
-                                               style:(deleted ? XeniaIOSStatusToastStyleSuccess
-                                                              : XeniaIOSStatusToastStyleError)];
-                      }]];
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:confirm animated:YES completion:nil];
+  XEAddAlertButton(
+      confirm, NSLocalizedString(@"Reset", @"Alert button: confirm resetting game settings"),
+      UIAlertActionStyleDestructive, ^{
+        const bool deleted = xe::ui::DeleteIOSGameConfig(title_id);
+        NSString* message =
+            deleted
+                ? NSLocalizedString(@"Deleted title-specific overrides. Relaunch before testing.",
+                                    @"Alert message: game settings were reset")
+                : NSLocalizedString(@"Failed to delete title-specific overrides. Check xenia.log.",
+                                    @"Alert message: game settings could not be reset");
+        XEPresentOKAlert(unsafe_self.topPresenter,
+                         deleted
+                             ? NSLocalizedString(@"Game Settings Reset",
+                                                 @"Alert title: result of resetting game settings")
+                             : NSLocalizedString(@"Game Settings Not Reset",
+                                                 @"Alert title: result of resetting game settings"),
+                         message);
+        [unsafe_self showStatusToast:message
+                               style:deleted ? XeniaIOSStatusToastStyleSuccess
+                                             : XeniaIOSStatusToastStyleError];
+      });
+  [self.topPresenter presentViewController:confirm animated:YES completion:nil];
 }
 
 - (void)presentGameTouchLayoutSheetForIndex:(size_t)game_index {
-  if (game_index >= discovered_games_.size()) {
-    return;
+  const IOSDiscoveredGame* game = [self
+      gameWithTitleIDAtIndex:game_index
+                   otherwise:NSLocalizedString(@"This item does not expose a title ID, so a "
+                                               @"title-specific touch layout cannot be saved.",
+                                               @"Alert message: touch layout needs a title ID")];
+  if (game) {
+    [self presentTouchLayoutEditorForTitleID:game->title_id title:XeniaGameTitle(*game) library:NO];
   }
-
-  const IOSDiscoveredGame& game = discovered_games_[game_index];
-  if (!game.title_id) {
-    XEPresentOKAlert(self,
-                     NSLocalizedString(@"Unavailable", @"Alert title: item cannot be configured"),
-                     NSLocalizedString(@"This item does not expose a title ID, so a title-specific "
-                                       @"touch layout cannot be saved.",
-                                       @"Alert message: touch layout needs a title ID"));
-    return;
-  }
-
-  NSString* game_title =
-      game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
-  XeniaIOSTouchLayoutEditorViewController* editor_controller =
-      [[XeniaIOSTouchLayoutEditorViewController alloc] initWithTitleID:game.title_id
-                                                                 title:game_title];
-  XeniaLandscapeNavigationController* navigation_controller =
-      [[XeniaLandscapeNavigationController alloc] initWithRootViewController:editor_controller];
-  navigation_controller.landscapeOnly = YES;
-  navigation_controller.modalPresentationStyle = UIModalPresentationFullScreen;
-  navigation_controller.navigationBarHidden = YES;
-  [[self topPresentedControllerForModalPresentation] presentViewController:navigation_controller animated:YES completion:nil];
-  [navigation_controller release];
-  [editor_controller release];
 }
 
 - (void)presentCompatibilitySheetForIndex:(size_t)game_index {
-  if (game_index >= discovered_games_.size()) {
+  const IOSDiscoveredGame* game =
+      [self gameWithTitleIDAtIndex:game_index
+                         otherwise:NSLocalizedString(
+                                       @"This item does not expose a title ID, so "
+                                       @"compatibility details cannot be loaded.",
+                                       @"Alert message: compatibility details need a title ID")];
+  if (!game) {
     return;
   }
-
-  const IOSDiscoveredGame& game = discovered_games_[game_index];
-  if (!game.title_id) {
-    XEPresentOKAlert(
-        self, NSLocalizedString(@"Unavailable", @"Alert title: item cannot be configured"),
-        NSLocalizedString(
-            @"This item does not expose a title ID, so compatibility details cannot be loaded.",
-            @"Alert message: compatibility details need a title ID"));
-    return;
-  }
-
-  NSDictionary* compat_data = [compat_data_ objectForKey:XEFormatTitleIDHexUpper(game.title_id)];
-  NSString* game_title =
-      game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
-  XeniaGameCompatibilityViewController* compatibility_controller =
-      [[XeniaGameCompatibilityViewController alloc] initWithTitleID:game.title_id
-                                                              title:game_title
-                                                         compatData:compat_data];
-  XeniaLandscapeNavigationController* navigation_controller =
-      [[XeniaLandscapeNavigationController alloc]
-          initWithRootViewController:compatibility_controller];
-  navigation_controller.view.backgroundColor = [XeniaTheme bgPrimary];
-  [self presentGameScreen:navigation_controller preferredSize:CGSizeMake(620.0, 720.0)];
-  [navigation_controller release];
-  [compatibility_controller release];
+  NSDictionary* compat_data = [compat_data_ objectForKey:XEFormatTitleIDHexUpper(game->title_id)];
+  XeniaGameCompatibilityViewController* page =
+      [[[XeniaGameCompatibilityViewController alloc] initWithTitleID:game->title_id
+                                                               title:XeniaGameTitle(*game)
+                                                          compatData:compat_data] autorelease];
+  [self presentGamePage:page size:CGSizeMake(620.0, 720.0)].view.backgroundColor =
+      [XeniaTheme bgPrimary];
 }
 
 - (void)presentManageContentSheetForIndex:(size_t)game_index {
-  if (game_index >= discovered_games_.size()) {
-    return;
-  }
-
-  const IOSDiscoveredGame& game = discovered_games_[game_index];
-  if (!game.title_id) {
-    XEPresentOKAlert(
-        self, NSLocalizedString(@"Unavailable", @"Alert title: item cannot be configured"),
-        NSLocalizedString(
-            @"This item does not expose a title ID, so installed content cannot be managed.",
-            @"Alert message: installed content needs a title ID"));
+  const IOSDiscoveredGame* game =
+      [self gameWithTitleIDAtIndex:game_index
+                         otherwise:NSLocalizedString(
+                                       @"This item does not expose a title ID, so "
+                                       @"installed content cannot be managed.",
+                                       @"Alert message: installed content needs a title ID")];
+  if (!game) {
     return;
   }
 
@@ -7037,16 +6341,12 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
     self.appContext->PrepareProfileServices();
   }
 
-  XeniaGameContentViewController* content_controller = [[XeniaGameContentViewController alloc]
-      initWithTitleID:game.content_title_id()
-                title:(game.title.empty() ? ToNSString(game.path.stem().string())
-                                          : ToNSString(game.title))host:self];
-  XeniaLandscapeNavigationController* navigation_controller =
-      [[XeniaLandscapeNavigationController alloc] initWithRootViewController:content_controller];
-  content_controller.mediaID = game.media_id;
-  [self presentGameScreen:navigation_controller preferredSize:CGSizeMake(600.0, 680.0)];
-  [navigation_controller release];
-  [content_controller release];
+  XeniaGameContentViewController* page =
+      [[[XeniaGameContentViewController alloc] initWithTitleID:game->content_title_id()
+                                                         title:XeniaGameTitle(*game)
+                                                          host:self] autorelease];
+  page.mediaID = game->media_id;
+  [self presentGamePage:page size:CGSizeMake(600.0, 680.0)];
 }
 
 - (void)presentDiscSelectionSheetForIndex:(size_t)game_index {
@@ -7060,46 +6360,28 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
     return;
   }
 
-  NSString* game_title =
-      game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
+  NSString* game_title = XeniaGameTitle(game);
   __unsafe_unretained XeniaViewController* unsafe_self = self;
-  XeniaGameDiscViewController* disc_controller = [[XeniaGameDiscViewController alloc]
-         initWithTitle:game_title
-                 discs:game.discs
-      selectionHandler:^(NSString* path, NSString* label) {
-        if (!path.length) {
-          return;
-        }
-        NSString* display_name =
-            label.length
-                ? [NSString
-                      stringWithFormat:
-                          NSLocalizedString(
-                              @"%1$@ (%2$@)",
-                              @"Disc picker title; %1$@ is the game title, %2$@ the disc label"),
-                          game_title, label]
-                : game_title;
-        [unsafe_self launchGameAtPath:std::filesystem::path([path UTF8String])
-                          displayName:display_name];
-      }];
-  XeniaLandscapeNavigationController* navigation_controller =
-      [[XeniaLandscapeNavigationController alloc] initWithRootViewController:disc_controller];
-  [self presentGameScreen:navigation_controller preferredSize:CGSizeMake(520.0, 560.0)];
-  [navigation_controller release];
-  [disc_controller release];
+  [self presentGamePage:[[[XeniaGameDiscViewController alloc]
+                               initWithTitle:game_title
+                                       discs:game.discs
+                            selectionHandler:^(NSString* path, NSString* label) {
+                              if (path.length) {
+                                [unsafe_self launchDiscAtPath:path.UTF8String
+                                                        label:label
+                                                       ofGame:game_title];
+                              }
+                            }] autorelease]
+                   size:CGSizeMake(520.0, 560.0)];
 }
 
 - (void)presentPatchesSheetForIndex:(size_t)game_index {
-  if (game_index >= discovered_games_.size()) {
-    return;
-  }
-
-  const IOSDiscoveredGame& game = discovered_games_[game_index];
-  if (!game.title_id) {
-    XEPresentOKAlert(
-        self, NSLocalizedString(@"Unavailable", @"Alert title: item cannot be configured"),
-        NSLocalizedString(@"This item does not expose a title ID, so patches cannot be loaded.",
-                          @"Alert message: patches need a title ID"));
+  const IOSDiscoveredGame* game = [self
+      gameWithTitleIDAtIndex:game_index
+                   otherwise:NSLocalizedString(@"This item does not expose a title ID, so patches "
+                                               @"cannot be loaded.",
+                                               @"Alert message: patches need a title ID")];
+  if (!game) {
     return;
   }
   if (!self.appContext) {
@@ -7109,19 +6391,12 @@ static UIScrollView* XeniaFirstScrollView(UIView* view) {
                           @"Alert title and message: patches unavailable"));
     return;
   }
-
-  NSString* game_title =
-      game.title.empty() ? ToNSString(game.path.stem().string()) : ToNSString(game.title);
-  XeniaGamePatchesViewController* patches_controller =
-      [[XeniaGamePatchesViewController alloc] initWithTitleID:game.title_id
-                                                        title:game_title
-                                                   appContext:self.appContext];
-  patches_controller.copyPath = game.path.string();
-  XeniaLandscapeNavigationController* navigation_controller =
-      [[XeniaLandscapeNavigationController alloc] initWithRootViewController:patches_controller];
-  [self presentGameScreen:navigation_controller preferredSize:CGSizeMake(600.0, 680.0)];
-  [navigation_controller release];
-  [patches_controller release];
+  XeniaGamePatchesViewController* page =
+      [[[XeniaGamePatchesViewController alloc] initWithTitleID:game->title_id
+                                                         title:XeniaGameTitle(*game)
+                                                    appContext:self.appContext] autorelease];
+  page.copyPath = game->path.string();
+  [self presentGamePage:page size:CGSizeMake(600.0, 680.0)];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -7524,11 +6799,9 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 }
 
 - (void)frameTraceCaptured:(NSURL* __unused)trace {
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:@"Frame Captured"
-                       message:@"It's in the GPU Lab: replay it there once the "
-                               @"game has stopped, or share it from its menu."
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert =
+      XEAlert(@"Frame Captured", @"It's in the GPU Lab: replay it there once the "
+                                 @"game has stopped, or share it from its menu.");
   __unsafe_unretained XeniaViewController* unsafe_self = self;
   UIAlertAction* open = [UIAlertAction actionWithTitle:@"Open in GPU Lab"
                                                  style:UIAlertActionStyleDefault
@@ -7537,9 +6810,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
                                                                   XeniaSettingsInitialSectionGpuLab];
                                                }];
   [alert addAction:open];
-  [alert addAction:[UIAlertAction actionWithTitle:@"OK"
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
+  XEAddAlertButton(alert, @"OK", UIAlertActionStyleCancel);
   alert.preferredAction = open;
   [self presentViewController:alert animated:YES completion:nil];
 }
@@ -7591,13 +6862,6 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
                                  unsafe_self.windowPositionOverlay = nil;
                                  [unsafe_self updateTouchControlsOverlayVisibilityAnimated:YES];
                                }];
-}
-
-- (void)exitWindowPositionMode {
-  if (!self.windowPositionOverlay) {
-    return;
-  }
-  [self.windowPositionOverlay endAnimated:NO];
 }
 
 - (void)openGameTapped:(UIButton*)sender {
@@ -7688,57 +6952,41 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 
 - (void)presentLibraryAddSheetFromView:(UIView*)sourceView {
   XELOGI("iOS library action: presenting Add to Library sheet games={}", discovered_games_.size());
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Add to Library",
-                                                 @"Action sheet title: add games to the library")
-                       message:nil
-                preferredStyle:XEActionSheetStyle()];
+  UIViewController* presenter = self.topPresenter;
+  UIAlertController* alert = XEActionSheet(
+      NSLocalizedString(@"Add to Library", @"Action sheet title: add games to the library"), nil);
 
   __unsafe_unretained XeniaViewController* unsafe_self = self;
   // A Mac plays games where they are.
   if (!xe_host_is_mac()) {
-    [alert addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(
-                                             @"Import Copy",
-                                             @"Action sheet button: copies a game into the app")
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(__unused UIAlertAction* action) {
-                                   XELOGI("iOS library action: Import Copy selected");
-                                   [unsafe_self.documentImportCoordinator presentGameImportPicker];
-                                 }]];
+    XEAddAlertButton(
+        alert,
+        NSLocalizedString(@"Import Copy", @"Action sheet button: copies a game into the app"),
+        UIAlertActionStyleDefault, ^{
+          XELOGI("iOS library action: Import Copy selected");
+          [unsafe_self.documentImportCoordinator presentGameImportPicker];
+        });
   }
-  [alert
-      addAction:[UIAlertAction actionWithTitle:xe_host_is_mac()
-                                                   ? NSLocalizedString(
-                                                         @"Add Games…",
-                                                         @"Action sheet button: adds games and "
-                                                         @"folders of games (Mac)")
-                                                   : NSLocalizedString(
-                                                         @"Link Folder",
-                                                         @"Action sheet button: links a folder in "
-                                                         @"place")
-                                         style:UIAlertActionStyleDefault
-                                       handler:^(__unused UIAlertAction* action) {
-                                         XELOGI("iOS library action: Link External Folder "
-                                                "selected");
-                                         [unsafe_self.documentImportCoordinator
-                                                 presentExternalLibraryFolderPicker];
-                                       }]];
-  [alert
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(
-                                                   @"Manage Folders",
-                                                   @"Action sheet button: manages linked folders")
-                                         style:UIAlertActionStyleDefault
-                                       handler:^(__unused UIAlertAction* action) {
-                                         XELOGI("iOS library action: Manage External Folders "
-                                                "selected");
-                                         [unsafe_self presentExternalFoldersSheet];
-                                       }]];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Cancel", @"Action sheet button: cancel")
-                                 style:UIAlertActionStyleCancel
-                               handler:nil]];
+  XEAddAlertButton(
+      alert,
+      xe_host_is_mac()
+          ? NSLocalizedString(@"Add Games…", @"Action sheet button: adds games and "
+                                             @"folders of games (Mac)")
+          : NSLocalizedString(@"Link Folder", @"Action sheet button: links a folder in "
+                                              @"place"),
+      UIAlertActionStyleDefault, ^{
+        XELOGI("iOS library action: Link External Folder "
+               "selected");
+        [unsafe_self.documentImportCoordinator presentExternalLibraryFolderPicker];
+      });
+  XEAddAlertButton(
+      alert, NSLocalizedString(@"Manage Folders", @"Action sheet button: manages linked folders"),
+      UIAlertActionStyleDefault, ^{
+        XELOGI("iOS library action: Manage External Folders "
+               "selected");
+        [unsafe_self presentExternalFoldersSheet];
+      });
+  XEAddCancelButton(alert);
 
   UIPopoverPresentationController* popover = alert.popoverPresentationController;
   if (popover) {
@@ -7751,16 +6999,8 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 }
 
 - (void)presentExternalFoldersSheet {
-  XeniaIOSExternalFoldersViewController* folders_controller =
-      [[XeniaIOSExternalFoldersViewController alloc] init];
-  XeniaLandscapeNavigationController* navigation_controller =
-      [[XeniaLandscapeNavigationController alloc] initWithRootViewController:folders_controller];
-  XEConfigureDestinationPresentation(navigation_controller, self.view, CGSizeMake(600.0, 680.0),
-                                     NO);
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:navigation_controller animated:YES completion:nil];
-  [navigation_controller release];
-  [folders_controller release];
+  [self presentPage:[[[XeniaIOSExternalFoldersViewController alloc] init] autorelease]
+               size:CGSizeMake(600.0, 680.0)];
 }
 
 - (BOOL)appendLinkedContentAccessesForTitleID:(uint32_t)title_id
@@ -7833,12 +7073,6 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   return YES;
 }
 
-- (void)retainExternalGameAccessForLaunch:(XeniaIOSExternalLibraryAccess*)access
-                          replaceExisting:(BOOL)replaceExisting {
-  NSArray<XeniaIOSExternalLibraryAccess*>* accesses = access ? @[ access ] : @[];
-  [self retainExternalGameAccessesForLaunch:accesses replaceExisting:replaceExisting];
-}
-
 - (void)retainExternalGameAccessesForLaunch:(NSArray<XeniaIOSExternalLibraryAccess*>*)accesses
                             replaceExisting:(BOOL)replaceExisting {
   if (!active_external_game_accesses_) {
@@ -7873,124 +7107,15 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   [self updateTouchControlsOverlayVisibilityAnimated:YES];
 }
 
-#pragma mark - Document import coordinator host
-
-- (UIViewController*)documentImportCoordinatorPresenter {
-  return [self topPresentedControllerForModalPresentation] ?: self;
-}
-
-- (BOOL)documentImportCoordinatorGameStopInProgress {
-  return self.gameStopInProgress;
-}
-
-- (BOOL)documentImportCoordinatorGameRunning {
-  return self.gameRunning;
-}
-
-- (BOOL)documentImportCoordinatorCanLaunchGame {
+- (BOOL)canLaunchGame {
   return XeCanInterpret() || self.jitAcquired;
 }
 
-- (void)documentImportCoordinatorSetStatusText:(NSString*)text {
-  if (text.length > 0) {
-    [self showStatusToastForMessage:text];
-  }
-}
-
-- (std::filesystem::path)documentImportCoordinatorImportGameAtURL:(NSURL*)sourceURL
-                                                            error:(NSError**)error {
-  return [self importGameIntoLibrary:sourceURL error:error];
-}
-
-- (void)documentImportCoordinatorRefreshImportedGames {
-  [self refreshImportedGamesAsync];
-}
-
-- (void)documentImportCoordinatorRefreshImportedGamesWithCompletion:(void (^)(void))completion {
-  [self refreshImportedGamesAsyncWithCompletion:completion];
-}
-
-- (void)documentImportCoordinatorRefreshImportedGamesWithScannedGamesCompletion:
-    (void (^)(const std::vector<IOSDiscoveredGame>& games))completion {
-  [self refreshImportedGamesAsyncWithScannedGamesCompletion:completion];
-}
-
-- (void)documentImportCoordinatorPromptForZarConversionAfterAddingPath:
-            (const std::filesystem::path&)path
-                                                          scannedGames:
-                                                              (const std::vector<
-                                                                  IOSDiscoveredGame>&)games
-                                                       externalLibrary:(BOOL)externalLibrary
-                                                            completion:
-                                                                (void (^)(BOOL conversionChosen))
-                                                                    completion {
-  [self.zarConversionCoordinator presentPostImportConversionPromptForGames:games
-                                                                 addedPath:path
-                                                           externalLibrary:externalLibrary
-                                                                completion:completion];
-}
-
-- (void)documentImportCoordinatorLaunchGameAtPath:(const std::filesystem::path&)gamePath
-                                      displayName:(NSString*)displayName {
-  [self launchGameAtPath:gamePath displayName:displayName];
-}
-
-- (BOOL)documentImportCoordinatorCanInstallTitleUpdates {
-  return self.appContext != nullptr;
-}
-
-- (BOOL)documentImportCoordinatorInstallTitleUpdateAtPath:(const std::filesystem::path&)path
-                                                   status:(std::string*)statusOut
-                                           notTitleUpdate:(bool*)notTitleUpdateOut {
-  if (!self.appContext) {
-    if (statusOut) {
-      *statusOut = "Title update installation is unavailable.";
-    }
-    if (notTitleUpdateOut) {
-      *notTitleUpdateOut = false;
-    }
-    return NO;
-  }
-  if (!self.appContext->InstallTitleUpdate(path.string(), statusOut, notTitleUpdateOut)) {
-    return NO;
-  }
-  // Its description and thumbnail, for Updates & Add-ons.
-  xe_save_title_update_metadata(path);
-  return YES;
-}
-
-- (void)documentImportCoordinatorPresentAlertWithTitle:(NSString*)title message:(NSString*)message {
-  XEPresentOKAlert([self topPresentedControllerForModalPresentation] ?: self, title, message);
-}
-
-- (void)documentImportCoordinatorImportTouchLayoutAtURL:(NSURL*)url {
-  [self.touchLayoutCoordinator importLayoutAtURL:url];
-}
-
-- (void)documentImportCoordinatorTouchLayoutImportCancelled {
+- (void)touchLayoutImportCancelled {
   if (gameplay_modal_presentation_pending_) {
     gameplay_modal_presentation_pending_ = NO;
     [self updateTouchControlsOverlayVisibilityAnimated:YES];
   }
-}
-
-#pragma mark - ZAR conversion coordinator host
-
-- (UIViewController*)zarConversionCoordinatorPresenter {
-  return [self topPresentedControllerForModalPresentation] ?: self;
-}
-
-- (void)zarConversionCoordinatorShowStatusToast:(NSString*)message
-                                          style:(XeniaIOSStatusToastStyle)style {
-  [self showStatusToast:message style:style];
-}
-
-- (void)zarConversionCoordinatorRefreshImportedGames {
-  [self refreshImportedGamesAsync];
-}
-
-- (void)zarConversionCoordinatorRefreshImportedGamesWithCompletion:(void (^)(void))completion {
-  [self refreshImportedGamesAsyncWithCompletion:completion];
 }
 
 #pragma mark - Status bar / home indicator
@@ -8059,10 +7184,10 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 
 - (void)leaveGame {
   if (touch_layout_edit_mode_active_) {
-    [self saveTouchLayoutModelForTitleID:active_game_title_id_];
+    [self.touchLayoutCoordinator saveCurrentLayoutForTitleID:active_game_title_id_];
     [self setTouchLayoutEditModeActive:NO animated:NO];
   }
-  [self saveTouchLayoutModelForTitleID:active_game_title_id_];
+  [self.touchLayoutCoordinator saveCurrentLayoutForTitleID:active_game_title_id_];
   active_game_title_id_ = 0;
   xe_ios_system_link_set_playing(active_game_title_id_);
   active_touch_layout_local_id_.clear();
@@ -8107,55 +7232,35 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
     [self presentJITTurnedOffAlertForLaunchPath:std::filesystem::path() displayName:nil];
     return;
   }
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Couldn't Start Game",
-                                                 @"Alert title: the game failed to start")
-                       message:message
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Share Log",
-                                                         @"Alert button: shares the log file")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(__unused UIAlertAction* action) {
-                                 xe_ios_present_log_share(self, nil, NO);
-                               }]];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Alert button: dismiss")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:alert animated:YES completion:nil];
+  UIAlertController* alert = XEAlert(
+      NSLocalizedString(@"Couldn't Start Game", @"Alert title: the game failed to start"), message);
+  XEAddAlertButton(alert, NSLocalizedString(@"Share Log", @"Alert button: shares the log file"),
+                   UIAlertActionStyleDefault, ^{
+                     xe_ios_present_log_share(self, nil, NO);
+                   });
+  XEAddAlertButton(alert, NSLocalizedString(@"OK", @"Alert button: dismiss"),
+                   UIAlertActionStyleCancel);
+  [self.topPresenter presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)presentGameStopStuckAlert {
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Game Isn't Responding",
-                                                 @"Alert title: the game is not stopping")
-                       message:xe_host_is_mac()
-                                   ? NSLocalizedString(
-                                         @"The game is taking too long to stop. You can wait a "
-                                         @"little longer, or quit XeniOS and open it again.",
-                                         @"Alert message: the game is not stopping (Mac)")
-                                   : NSLocalizedString(
-                                         @"The game is taking too long to stop. You can wait a "
-                                         @"little longer, or force-quit XeniOS from the app "
-                                         @"switcher and open it again.",
-                                         @"Alert message: the game is not stopping")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Share Log",
-                                                         @"Alert button: shares the log file")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(__unused UIAlertAction* action) {
-                                 xe_ios_present_log_share(self, nil, NO);
-                               }]];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(
-                                           @"Keep Waiting",
-                                           @"Alert button: keep waiting for the game to stop")
-                                 style:UIAlertActionStyleCancel
-                               handler:nil]];
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:alert animated:YES completion:nil];
+  UIAlertController* alert = XEAlert(
+      NSLocalizedString(@"Game Isn't Responding", @"Alert title: the game is not stopping"),
+      xe_host_is_mac() ? NSLocalizedString(@"The game is taking too long to stop. You can wait a "
+                                           @"little longer, or quit XeniOS and open it again.",
+                                           @"Alert message: the game is not stopping (Mac)")
+                       : NSLocalizedString(@"The game is taking too long to stop. You can wait a "
+                                           @"little longer, or force-quit XeniOS from the app "
+                                           @"switcher and open it again.",
+                                           @"Alert message: the game is not stopping"));
+  XEAddAlertButton(alert, NSLocalizedString(@"Share Log", @"Alert button: shares the log file"),
+                   UIAlertActionStyleDefault, ^{
+                     xe_ios_present_log_share(self, nil, NO);
+                   });
+  XEAddAlertButton(
+      alert, NSLocalizedString(@"Keep Waiting", @"Alert button: keep waiting for the game to stop"),
+      UIAlertActionStyleCancel);
+  [self.topPresenter presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)presentGuestCrashAlertWithReport:(NSString*)report {
@@ -8163,23 +7268,20 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
     return;
   }
   // One notice for the game, however many of its threads go down with it.
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
+  UIViewController* presenter = self.topPresenter;
   if ([presenter.view.accessibilityIdentifier isEqualToString:@"xe.guestCrash"]) {
     return;
   }
   // The report's first line says what happened and where.
   NSString* summary = [report componentsSeparatedByString:@"\n"].firstObject ?: @"";
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"The Game Crashed",
-                                                 @"Alert title: a guest thread crashed")
-                       message:[NSString stringWithFormat:@"%@\n\n%@", summary,
-                                                          NSLocalizedString(
-                                                              @"It can't go on. Copy the crash "
-                                                              @"report to include it in a bug "
-                                                              @"report.",
-                                                              @"Alert message: a guest thread "
-                                                              @"crashed")]
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert =
+      XEAlert(NSLocalizedString(@"The Game Crashed", @"Alert title: a guest thread crashed"),
+              [NSString stringWithFormat:@"%@\n\n%@", summary,
+                                         NSLocalizedString(@"It can't go on. Copy the crash "
+                                                           @"report to include it in a bug "
+                                                           @"report.",
+                                                           @"Alert message: a guest thread "
+                                                           @"crashed")]);
   alert.view.accessibilityIdentifier = @"xe.guestCrash";
   UIAlertAction* stop = [UIAlertAction
       actionWithTitle:NSLocalizedString(@"Stop Game", @"Alert button: stops the crashed game")
@@ -8199,12 +7301,9 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
                                }];
   [alert addAction:copy];
   [alert addAction:stop];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(
-                                           @"Keep Open",
-                                           @"Alert button: leaves the crashed game on screen")
-                                 style:UIAlertActionStyleCancel
-                               handler:nil]];
+  XEAddAlertButton(
+      alert, NSLocalizedString(@"Keep Open", @"Alert button: leaves the crashed game on screen"),
+      UIAlertActionStyleCancel);
   alert.preferredAction = copy;
   [presenter presentViewController:alert animated:YES completion:nil];
 }
@@ -8283,30 +7382,22 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 // Original Xbox games need the Xbox 360's Xbox emulator, which XeniOS doesn't include: the
 // System Software page installs it.
 - (void)presentMissingXboxEmulatorAlert {
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Xbox Emulator Needed",
-                                                 @"Alert title: original Xbox games need the "
-                                                 @"Xbox 360's Xbox emulator")
-                       message:NSLocalizedString(
-                                   @"Original Xbox games need the Xbox 360's Xbox emulator. XeniOS "
-                                   @"doesn't include it. Install it from Files in System "
-                                   @"Software.",
-                                   @"Alert message: original Xbox games need the Xbox emulator")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
+  UIAlertController* alert = XEAlert(
+      NSLocalizedString(@"Xbox Emulator Needed", @"Alert title: original Xbox games need the "
+                                                 @"Xbox 360's Xbox emulator"),
+      NSLocalizedString(@"Original Xbox games need the Xbox 360's Xbox emulator. XeniOS "
+                        @"doesn't include it. Install it from Files in System "
+                        @"Software.",
+                        @"Alert message: original Xbox games need the Xbox emulator"));
+  XEAddCancelButton(alert);
   __unsafe_unretained XeniaViewController* unsafe_self = self;
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Open System Software",
-                                                         @"Alert button: opens the System "
-                                                         @"Software page")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(UIAlertAction* __unused action) {
-                                 [unsafe_self openSystemSoftwareAtOriginalXboxGames];
-                               }]];
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:alert animated:YES completion:nil];
+  XEAddAlertButton(alert,
+                   NSLocalizedString(@"Open System Software", @"Alert button: opens the System "
+                                                              @"Software page"),
+                   UIAlertActionStyleDefault, ^{
+                     [unsafe_self openSystemSoftwareAtOriginalXboxGames];
+                   });
+  [self.topPresenter presentViewController:alert animated:YES completion:nil];
 }
 
 - (uint32_t)titleIDForGamePath:(const std::filesystem::path&)game_path {
@@ -8367,7 +7458,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 }
 
 - (void)finishTouchLayoutEditMode {
-  [self saveTouchLayoutModelForTitleID:active_game_title_id_];
+  [self.touchLayoutCoordinator saveCurrentLayoutForTitleID:active_game_title_id_];
   [self setTouchLayoutEditModeActive:NO animated:YES];
 }
 
@@ -8408,10 +7499,6 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   [self.statusToastPresenter presentMessage:message style:style inView:self.view duration:0.0];
 }
 
-- (void)updateStatusToast:(NSString*)message {
-  [self.statusToastPresenter updateMessage:message];
-}
-
 - (void)dismissStatusToast {
   [self.statusToastPresenter dismiss];
 }
@@ -8422,7 +7509,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   if (!self.gameRunning || active_game_title_id_ != title_id) {
     return;
   }
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
+  UIViewController* presenter = self.topPresenter;
   NSString* reason =
       NSLocalizedString(@"This game looks for a network, and some games stop with an error "
                         @"without one. System Link gives it one.",
@@ -8436,24 +7523,17 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   if (xe_ios_online_features_enabled()) {
     // Online features are on, so the config file has System Link off. Turn On sets it back to
     // playing over the internet, as it is by default.
-    UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:NSLocalizedString(@"Turn On System Link?",
-                                                   @"Alert title: a game looked for a "
-                                                   @"network while System Link is off")
-                         message:reason
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(@"Not Now", @"Alert button: dismiss")
-                                   style:UIAlertActionStyleCancel
-                                 handler:nil]];
-    [alert addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(@"Turn On",
-                                                           @"Alert button: turn on System Link")
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(__unused UIAlertAction* action) {
-                                   xe_ios_system_link_use_relay();
-                                   turned_on();
-                                 }]];
+    UIAlertController* alert =
+        XEAlert(NSLocalizedString(@"Turn On System Link?", @"Alert title: a game looked for a "
+                                                           @"network while System Link is off"),
+                reason);
+    XEAddAlertButton(alert, NSLocalizedString(@"Not Now", @"Alert button: dismiss"),
+                     UIAlertActionStyleCancel);
+    XEAddAlertButton(alert, NSLocalizedString(@"Turn On", @"Alert button: turn on System Link"),
+                     UIAlertActionStyleDefault, ^{
+                       xe_ios_system_link_use_relay();
+                       turned_on();
+                     });
     [presenter presentViewController:alert animated:YES completion:nil];
     return;
   }
@@ -8538,7 +7618,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
     return;
   }
   // A sheet on its way in or out can't present: UIKit drops the alert. Wait for it to settle.
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation];
+  UIViewController* presenter = self.topPresenter;
   if (presenter.isBeingDismissed || presenter.isBeingPresented) {
     NSString* held = [[message copy] autorelease];
     __unsafe_unretained XeniaViewController* unsafe_retry = self;
@@ -8556,18 +7636,14 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
                      message);
     return;
   }
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:removed ? NSLocalizedString(@"Removed from the Account",
-                                                           @"Alert title: another device removed "
+  UIAlertController* alert = XEAlert(
+      removed
+          ? NSLocalizedString(@"Removed from the Account", @"Alert title: another device removed "
                                                            @"this one")
-                                       : NSLocalizedString(@"Signed In on Another Device",
-                                                           @"Alert title: the account signed in "
-                                                           @"elsewhere")
-                       message:message
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Not Now", @"Alert button")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
+          : NSLocalizedString(@"Signed In on Another Device", @"Alert title: the account signed in "
+                                                              @"elsewhere"),
+      message);
+  XEAddAlertButton(alert, NSLocalizedString(@"Not Now", @"Alert button"), UIAlertActionStyleCancel);
   __unsafe_unretained XeniaViewController* unsafe_self = self;
   UIAlertAction* back = [UIAlertAction
       actionWithTitle:removed ? NSLocalizedString(@"Sign In…", @"Removed from the account: "
@@ -8578,8 +7654,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
                 style:UIAlertActionStyleDefault
               handler:^(UIAlertAction* __unused action) {
                 if (removed) {
-                  xe_ios_present_sign_in([unsafe_self topPresentedControllerForModalPresentation],
-                                         nil);
+                  xe_ios_present_sign_in(unsafe_self.topPresenter, nil);
                 } else if (![[XeniaLiveSocial shared] turnOnOnlineForProfile]) {
                   [unsafe_self showStatusToast:NSLocalizedString(
                                                    @"Couldn’t sign in. Try again from Friends.",
@@ -8592,7 +7667,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
   [presenter presentViewController:alert animated:YES completion:nil];
 }
 
-- (UIViewController*)topPresentedControllerForModalPresentation {
+- (UIViewController*)topPresenter {
   return XETopPresenterAbove(self);
 }
 
@@ -8623,7 +7698,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 }
 
 - (UIViewController*)touchLayoutCoordinatorTopPresenter {
-  return [self topPresentedControllerForModalPresentation];
+  return self.topPresenter;
 }
 
 - (void)touchLayoutCoordinatorSetGameplayModalPresentationPending:(BOOL)pending {
@@ -8671,7 +7746,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 }
 
 - (void)touchLayoutCoordinatorOpenTouchLayoutFileImportPicker {
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation];
+  UIViewController* presenter = self.topPresenter;
   [self.documentImportCoordinator presentTouchLayoutImportPickerFromViewController:presenter];
 }
 
@@ -8681,77 +7756,33 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 
 #pragma mark - Touch layout coordination
 
-- (void)applyDefaultTouchLayoutModel {
-  [self.touchLayoutCoordinator applyDefaultLayoutModel];
-}
-
-- (void)applyTouchLayoutModelForTitleID:(uint32_t)title_id {
-  [self.touchLayoutCoordinator applyLayoutModelForTitleID:title_id];
-}
-
-- (void)saveTouchLayoutModelForTitleID:(uint32_t)title_id {
-  [self.touchLayoutCoordinator saveCurrentLayoutForTitleID:title_id];
-}
-
 - (void)presentTouchLayoutLibrarySheet {
   if (self.gameRunning && self.touchControlsOverlay) {
     [self.touchLayoutCoordinator presentLibrary];
     return;
   }
-
   // The library lives in the touch overlay, which only exists in game. Outside a game, open the
   // standalone editor straight into its library; title 0 edits the shared default layouts.
-  XeniaIOSTouchLayoutEditorViewController* editor_controller =
-      [[XeniaIOSTouchLayoutEditorViewController alloc]
-          initWithTitleID:0
-                    title:NSLocalizedString(@"Touch Layouts",
-                                            @"Touch layout editor prompt when no game is chosen")];
-  editor_controller.opensLayoutLibraryOnAppear = YES;
-  XeniaLandscapeNavigationController* navigation_controller =
-      [[XeniaLandscapeNavigationController alloc] initWithRootViewController:editor_controller];
-  navigation_controller.landscapeOnly = YES;
-  navigation_controller.modalPresentationStyle = UIModalPresentationFullScreen;
-  navigation_controller.navigationBarHidden = YES;
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation] ?: self;
-  [presenter presentViewController:navigation_controller animated:YES completion:nil];
-  [navigation_controller release];
-  [editor_controller release];
+  [self presentTouchLayoutEditorForTitleID:0
+                                     title:NSLocalizedString(
+                                               @"Touch Layouts",
+                                               @"Touch layout editor prompt when no game is chosen")
+                                   library:YES];
 }
 
-- (void)presentRenameTouchLayoutSheet {
-  [self.touchLayoutCoordinator presentRenameSheet];
-}
-
-- (void)presentDeleteTouchLayoutSheet {
-  [self.touchLayoutCoordinator presentDeleteSheet];
-}
-
-- (void)saveCurrentTouchLayoutCopy {
-  [self.touchLayoutCoordinator saveCurrentLayoutCopy];
-}
-
-- (void)importTouchLayoutFromFile {
-  [self.touchLayoutCoordinator importFromFile];
-}
-
-- (void)exportCurrentTouchLayout {
-  [self.touchLayoutCoordinator exportCurrentLayout];
-}
-
-- (void)resetToOfficialTouchLayoutPreset {
-  [self.touchLayoutCoordinator resetToOfficialPreset];
-}
-
-- (BOOL)handleExternalTouchLayoutFileURL:(NSURL*)url {
-  return [self.touchLayoutCoordinator handleExternalFileURL:url];
-}
-
-- (BOOL)handleExternalTouchLayoutSchemeURL:(NSURL*)url {
-  return [self.touchLayoutCoordinator handleExternalSchemeURL:url];
-}
-
-- (void)presentPendingTouchLayoutInstallIfReady {
-  [self.touchLayoutCoordinator presentPendingInstallIfReady];
+- (void)presentTouchLayoutEditorForTitleID:(uint32_t)title_id
+                                     title:(NSString*)title
+                                   library:(BOOL)library {
+  XeniaIOSTouchLayoutEditorViewController* editor =
+      [[[XeniaIOSTouchLayoutEditorViewController alloc] initWithTitleID:title_id
+                                                                  title:title] autorelease];
+  editor.opensLayoutLibraryOnAppear = library;
+  XeniaLandscapeNavigationController* navigation =
+      [[[XeniaLandscapeNavigationController alloc] initWithRootViewController:editor] autorelease];
+  navigation.landscapeOnly = YES;
+  navigation.modalPresentationStyle = UIModalPresentationFullScreen;
+  navigation.navigationBarHidden = YES;
+  [self.topPresenter presentViewController:navigation animated:YES completion:nil];
 }
 
 @end

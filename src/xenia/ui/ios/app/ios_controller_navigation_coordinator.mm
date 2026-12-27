@@ -15,6 +15,9 @@
 #include <chrono>
 #include <vector>
 
+#import "xenia/ui/ios/app/ios_main_view_controller_private.h"
+#import "xenia/ui/ios/app/windowed_app_context_ios.h"
+#import "xenia/ui/ios/launcher/ios_library_inspector_view.h"
 #import "xenia/ui/ios/settings/ios_log_view_controller.h"
 #import "xenia/ui/ios/shared/ios_alert_actions.h"
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
@@ -246,7 +249,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 }  // namespace
 
 @implementation XeniaIOSControllerNavigationCoordinator {
-  id<XeniaIOSControllerNavigationHost> _host;
+  XeniaViewController* _host;  // not retained: it owns this
   NSTimer* _timer;
   BOOL _started;
   xe::ui::apple::ControllerNavigationMapper _mapper;
@@ -282,7 +285,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   NSHashTable<UIViewController*>* _ringPages;
 }
 
-- (instancetype)initWithHost:(id<XeniaIOSControllerNavigationHost>)host {
+- (instancetype)initWithHost:(XeniaViewController*)host {
   if (!(self = [super init])) {
     return nil;
   }
@@ -306,6 +309,50 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   [_ringTable release];
   [_ringPages release];
   [super dealloc];
+}
+
+- (XeniaIOSLauncherOverlayView*)library {
+  return _host.launcherOverlayView;
+}
+
+- (BOOL)libraryVisible {
+  return self.library && !self.library.hidden;
+}
+
+- (BOOL)gameMenuVisible {
+  return _host.inGameMenuOverlay && !_host.inGameMenuOverlay.hidden;
+}
+
+// The topmost sheet or alert, or nil when nothing is presented. One on its way out is skipped.
+- (UIViewController*)presentedController {
+  UIViewController* top = nil;
+  for (UIViewController* presented = _host.presentedViewController;
+       presented && !presented.isBeingDismissed; presented = presented.presentedViewController) {
+    top = presented;
+  }
+  return top;
+}
+
+- (void)presentMenu:(UIAlertController*)menu {
+  if (menu && !_host.presentedViewController) {
+    [_host presentViewController:menu animated:YES completion:nil];
+  }
+}
+
+// Moves the Mac game panel's tabs by |delta|, wrapping.
+- (void)switchInspectorTab:(NSInteger)delta {
+  const NSInteger count = XeniaLibraryInspectorTabCount;
+  [self.library selectInspectorTab:((self.library.inspectorTab + delta) % count + count) % count];
+}
+
+- (BOOL)readEmulatorControllerState:(xe::hid::X_INPUT_STATE*)state {
+  for (uint32_t user_index = 0; _host.appContext && user_index < xe::XUserMaxUserCount;
+       ++user_index) {
+    if (_host.appContext->GetControllerState(user_index, state)) {
+      return YES;
+    }
+  }
+  return NO;
 }
 
 - (NSInteger)focusedGameIndex {
@@ -344,8 +391,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 // Polls at 60 Hz only while a controller is connected or a key is held, so
 // touch-only use doesn't wake the app every frame.
 - (void)updatePolling {
-  if (_started &&
-      ([_host controllerNavigationHasConnectedController] || _keyboardButtons || _gameKeysHeld)) {
+  if (_started && ([_host hasConnectedGameplayController] || _keyboardButtons || _gameKeysHeld)) {
     if (!_timer) {
       _timer = [[NSTimer scheduledTimerWithTimeInterval:(1.0 / 60.0)
                                                 target:self
@@ -384,7 +430,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 }
 
 - (void)setFocusedGameIndex:(NSInteger)index scroll:(BOOL)scroll {
-  const NSInteger game_count = [_host controllerNavigationGameCount];
+  const NSInteger game_count = [self.library libraryItemCount];
   if (game_count <= 0) {
     index = -1;
   } else {
@@ -397,7 +443,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
     }
   }
   _focusedGameIndex = index;
-  [_host controllerNavigationApplyFocusedGameIndex:_focusedGameIndex scroll:scroll];
+  [self.library setFocusedGameIndex:_focusedGameIndex scroll:scroll];
 }
 
 - (void)focusLibraryGameAtIndex:(NSInteger)index {
@@ -408,8 +454,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 
 // Focus shows while a controller is connected and once the keyboard has moved it.
 - (BOOL)navigationEnabled {
-  return _keyboardNavigationUsed || _gameKeysHeld ||
-         [_host controllerNavigationHasConnectedController];
+  return _keyboardNavigationUsed || _gameKeysHeld || [_host hasConnectedGameplayController];
 }
 
 - (void)refreshLauncherFocus {
@@ -456,8 +501,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
     // A Mac's header is the window's toolbar, which a controller doesn't reach.
     return row;
   }
-  if ([_host controllerNavigationLauncherSideLayout] &&
-      [_host controllerNavigationLauncherShowsSearch]) {
+  if (self.library.controllerSideLayout && self.library.controllerShowsSearch) {
     row = {kLauncherFocusSearch, kLauncherFocusSort};
   }
   row.insert(row.end(),
@@ -470,13 +514,12 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   IOSFocusNodeId previous_focus = _launcherFocusGraph.current();
   _launcherFocusGraph.Clear();
 
-  const BOOL launcher_visible = [_host controllerNavigationLauncherVisible];
-  const BOOL actions_enabled =
-      launcher_visible && [_host controllerNavigationLauncherActionsEnabled];
-  const BOOL side = [_host controllerNavigationLauncherSideLayout];
-  const BOOL hero = actions_enabled && [_host controllerNavigationLauncherShowsHero];
-  const BOOL search = actions_enabled && [_host controllerNavigationLauncherShowsSearch];
-  const BOOL games = [_host controllerNavigationGameCount] > 0;
+  const BOOL launcher_visible = self.libraryVisible;
+  const BOOL actions_enabled = launcher_visible && self.library.actionsEnabled;
+  const BOOL side = self.library.controllerSideLayout;
+  const BOOL hero = actions_enabled && self.library.controllerShowsHero;
+  const BOOL search = actions_enabled && self.library.controllerShowsSearch;
+  const BOOL games = [self.library libraryItemCount] > 0;
   const IOSFocusNodeId none = xe::ui::apple::kInvalidFocusNodeId;
 
   const std::vector<IOSFocusNodeId> header = [self launcherHeaderRow];
@@ -543,7 +586,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
     CGRect frame;
   };
   std::vector<Item> items;
-  for (NSDictionary* item in [_host controllerNavigationInGameMenuFocusItems]) {
+  for (NSDictionary* item in [_host.inGameMenuOverlay focusItems]) {
     items.push_back({static_cast<IOSFocusNodeId>([item[@"action"] integerValue] + 1),
                      [item[@"frame"] CGRectValue]});
   }
@@ -598,8 +641,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 - (void)applyLauncherFocusVisuals {
   if (!_navigationWasEnabled || !_launcherFocusShown) {
     _launcherLibraryFocusActive = NO;
-    [_host controllerNavigationApplyLauncherFocusEnabled:NO
-                                             focusTarget:XeniaIOSLauncherFocusTargetNone];
+    [self.library setControllerNavigationEnabled:NO focusTarget:XeniaIOSLauncherFocusTargetNone];
     return;
   }
 
@@ -610,28 +652,26 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
     _lastHeaderFocus = current_focus;
   }
 
-  if (library_focused && _focusedGameIndex < 0 &&
-      [_host controllerNavigationGameCount] > 0) {
+  if (library_focused && _focusedGameIndex < 0 && [self.library libraryItemCount] > 0) {
     [self setFocusedGameIndex:0 scroll:NO];
   }
 
   _launcherLibraryFocusActive = library_focused;
-  [_host controllerNavigationApplyLauncherFocusEnabled:YES
-                                          focusTarget:static_cast<XeniaIOSLauncherFocusTarget>(
-                                                          current_focus)];
+  [self.library
+      setControllerNavigationEnabled:YES
+                         focusTarget:static_cast<XeniaIOSLauncherFocusTarget>(current_focus)];
 }
 
 - (void)applyInGameMenuFocusVisuals {
-  if (![_host controllerNavigationInGameMenuVisible] || !_navigationWasEnabled ||
-      !_inGameFocusShown) {
-    [_host controllerNavigationApplyInGameMenuFocusEnabled:NO
-                                            focusedAction:XeniaIOSInGameMenuActionNone];
+  if (!self.gameMenuVisible || !_navigationWasEnabled || !_inGameFocusShown) {
+    [_host.inGameMenuOverlay setControllerNavigationEnabled:NO
+                                              focusedAction:XeniaIOSInGameMenuActionNone];
     return;
   }
 
-  [_host controllerNavigationApplyInGameMenuFocusEnabled:YES
-                                          focusedAction:InGameActionForFocus(
-                                                            _inGameFocusGraph.current())];
+  [_host.inGameMenuOverlay
+      setControllerNavigationEnabled:YES
+                       focusedAction:InGameActionForFocus(_inGameFocusGraph.current())];
 }
 
 - (BOOL)handleControllerActionsForTableController:(UIViewController*)table_controller
@@ -794,7 +834,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 
 // The page of rows a presented sheet shows now, or nil (an alert, the log, nothing presented).
 - (UIViewController*)presentedTablePage {
-  UIViewController* page = [_host controllerNavigationPresentedController];
+  UIViewController* page = [self presentedController];
   if ([page isKindOfClass:[UIAlertController class]]) {
     return nil;
   }
@@ -837,7 +877,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 }
 
 - (BOOL)handlePresentedControllerActions:(const xe::ui::apple::ControllerActionSet&)actions {
-  UIViewController* presented = [_host controllerNavigationPresentedController];
+  UIViewController* presented = [self presentedController];
   if (!presented) {
     return NO;
   }
@@ -929,17 +969,20 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
                                      page:(UIViewController*)page {
   if (actions.back) {
     _detailButtonFocus = NSNotFound;
-    [_host controllerNavigationApplyGameDetailButtonFocus:NSNotFound];
-    [_host controllerNavigationCloseGameDetail];
+    [self.library setControllerDetailButtonFocus:NSNotFound];
+    [self.library hideGameDetailAnimated:YES];
     return;
   }
   if (actions.quick_action) {
-    [_host controllerNavigationPlayGameDetail];
+    XeniaIOSGameActionsViewController* detail = _host.gameDetailController;
+    if (detail.actionHandler) {
+      detail.actionHandler(XeniaIOSGameActionPlay);
+    }
     return;
   }
   UITableView* table_view = PrimaryTableViewForController(page);
-  const BOOL side = [_host controllerNavigationLauncherSideLayout];
-  const NSUInteger count = [_host controllerNavigationGameDetailButtonCount];
+  const BOOL side = self.library.controllerSideLayout;
+  const NSUInteger count = self.library.controllerDetailButtonCount;
 
   if (_detailButtonFocus != NSNotFound) {
     if (!count) {
@@ -962,7 +1005,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
       to_rows = YES;
     }
     if (actions.accept) {
-      [_host controllerNavigationActivateGameDetailButton:_detailButtonFocus];
+      [self presentMenu:[self.library activateControllerDetailButton:_detailButtonFocus]];
     }
     if (to_rows && table_view) {
       _detailButtonFocus = NSNotFound;
@@ -978,7 +1021,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
         [_ringTable addObject:table_view];
       }
     }
-    [_host controllerNavigationApplyGameDetailButtonFocus:_detailButtonFocus];
+    [self.library setControllerDetailButtonFocus:_detailButtonFocus];
     return;
   }
 
@@ -987,7 +1030,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   if (count && ((side && actions.navigate_left) || (!side && actions.navigate_up && first_row))) {
     _detailButtonFocus = 0;
     [[table_view viewWithTag:kControllerCursorRingTag] setHidden:YES];
-    [_host controllerNavigationApplyGameDetailButtonFocus:_detailButtonFocus];
+    [self.library setControllerDetailButtonFocus:_detailButtonFocus];
     return;
   }
   [self handleControllerActionsForTableController:page actions:actions];
@@ -1000,8 +1043,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
     return;
   }
   _inspectorFocused = YES;
-  [_host controllerNavigationApplyLauncherFocusEnabled:NO
-                                           focusTarget:XeniaIOSLauncherFocusTargetLibrary];
+  [self.library setControllerNavigationEnabled:NO focusTarget:XeniaIOSLauncherFocusTargetLibrary];
   NSIndexPath* cursor = [_tableCursors objectForKey:table_view];
   if (!cursor && [table_view numberOfSections] > 0 && [table_view numberOfRowsInSection:0] > 0) {
     cursor = [NSIndexPath indexPathForRow:0 inSection:0];
@@ -1015,35 +1057,35 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 }
 
 - (BOOL)handleLauncherControllerActions:(const xe::ui::apple::ControllerActionSet&)actions {
-  if (![_host controllerNavigationLauncherVisible]) {
+  if (!self.libraryVisible) {
     return NO;
   }
   // A game's page in place of the grid: its rows move and open with A, Y plays, B closes it.
-  if (UIViewController* page = [_host controllerNavigationGameDetailController]) {
+  if (UIViewController* page = _host.gameDetailController) {
     [self handleGameDetailControllerActions:actions page:page];
     return YES;
   }
   if (_detailButtonFocus != NSNotFound) {
     _detailButtonFocus = NSNotFound;
-    [_host controllerNavigationApplyGameDetailButtonFocus:NSNotFound];
+    [self.library setControllerDetailButtonFocus:NSNotFound];
   }
   // Typing in Search: A or B ends it, back on Search; the rest is the keyboard's.
-  if ([_host controllerNavigationLauncherSearchEditing]) {
+  if (self.library.controllerSearchEditing) {
     if (actions.accept || actions.back) {
-      [_host controllerNavigationEndLauncherSearch];
+      [self.library endControllerSearch];
     }
     return YES;
   }
 
   // A Mac's game panel: LB and RB change its tab; in it, B goes back to the grid.
-  UIViewController* inspector = [_host controllerNavigationLibraryInspectorController];
+  UIViewController* inspector = _host.libraryInspectorController;
   if (!inspector) {
     _inspectorFocused = NO;
   } else {
     if (actions.section_prev || actions.section_next) {
-      [_host controllerNavigationSwitchInspectorTab:actions.section_next ? 1 : -1];
+      [self switchInspectorTab:actions.section_next ? 1 : -1];
       if (_inspectorFocused) {
-        [self enterInspectorPage:[_host controllerNavigationLibraryInspectorController]];
+        [self enterInspectorPage:_host.libraryInspectorController];
       }
       return YES;
     }
@@ -1052,8 +1094,8 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
         _inspectorFocused = NO;
         [[PrimaryTableViewForController(inspector) viewWithTag:kControllerCursorRingTag]
             setHidden:YES];
-        [_host controllerNavigationApplyLauncherFocusEnabled:YES
-                                                 focusTarget:XeniaIOSLauncherFocusTargetLibrary];
+        [self.library setControllerNavigationEnabled:YES
+                                         focusTarget:XeniaIOSLauncherFocusTargetLibrary];
         return YES;
       }
       [self handleControllerActionsForTableController:inspector actions:actions];
@@ -1063,7 +1105,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 
   [self rebuildLauncherFocusGraph];
   IOSFocusNodeId current_focus = _launcherFocusGraph.current();
-  NSInteger game_count = [_host controllerNavigationGameCount];
+  NSInteger game_count = [self.library libraryItemCount];
   BOOL handled = NO;
   BOOL focus_changed = NO;
 
@@ -1092,7 +1134,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 
   current_focus = _launcherFocusGraph.current();
   if (current_focus == kLauncherFocusLibrary && game_count > 0) {
-    NSInteger columns = std::max<NSInteger>(1, [_host controllerNavigationLauncherColumnCount]);
+    NSInteger columns = std::max<NSInteger>(1, [self.library columnCount]);
     NSInteger next_index = _focusedGameIndex < 0 ? 0 : _focusedGameIndex;
 
     if (actions.navigate_left) {
@@ -1129,12 +1171,12 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
       handled = YES;
     }
     if (actions.page_prev) {
-      NSInteger page_step = std::max<NSInteger>(1, [_host controllerNavigationLauncherPageStep]);
+      NSInteger page_step = std::max<NSInteger>(1, [self.library pageStep]);
       next_index = std::max<NSInteger>(0, next_index - page_step);
       handled = YES;
     }
     if (actions.page_next) {
-      NSInteger page_step = std::max<NSInteger>(1, [_host controllerNavigationLauncherPageStep]);
+      NSInteger page_step = std::max<NSInteger>(1, [self.library pageStep]);
       next_index = std::min<NSInteger>(game_count - 1, next_index + page_step);
       handled = YES;
     }
@@ -1166,38 +1208,38 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   if (actions.context) {
     if (_launcherFocusGraph.current() == kLauncherFocusLibrary && _focusedGameIndex >= 0 &&
         _focusedGameIndex < game_count) {
-      [_host controllerNavigationManageGameAtIndex:_focusedGameIndex];
+      [_host manageLibraryItem:_focusedGameIndex];
     } else {
-      [_host controllerNavigationOpenProfile];
+      [_host openProfileTapped:nil];
     }
     handled = YES;
   }
   if (actions.quick_action) {
-    [_host controllerNavigationImportGame];
+    [_host openGameTapped:nil];
     handled = YES;
   }
   if (actions.guide) {
-    [_host controllerNavigationOpenSettings];
+    [_host openSettingsTapped:nil];
     handled = YES;
   }
 
   if (actions.accept) {
     switch (_launcherFocusGraph.current()) {
       case kLauncherFocusSettings:
-        [_host controllerNavigationOpenSettings];
+        [_host openSettingsTapped:nil];
         handled = YES;
         break;
       case kLauncherFocusProfile:
-        [_host controllerNavigationOpenProfile];
+        [_host openProfileTapped:nil];
         handled = YES;
         break;
       case kLauncherFocusImport:
-        [_host controllerNavigationImportGame];
+        [_host openGameTapped:nil];
         handled = YES;
         break;
       case kLauncherFocusLibrary:
         if (_focusedGameIndex >= 0 && _focusedGameIndex < game_count) {
-          [_host controllerNavigationLaunchGameAtIndex:_focusedGameIndex];
+          [_host launchLibraryItem:_focusedGameIndex];
           handled = YES;
         }
         break;
@@ -1206,8 +1248,10 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
       case kLauncherFocusOnline:
       case kLauncherFocusHeroPlay:
       case kLauncherFocusHeroMore:
-        [_host controllerNavigationActivateLauncherTarget:static_cast<XeniaIOSLauncherFocusTarget>(
-                                                              _launcherFocusGraph.current())];
+        [self
+            presentMenu:[self.library
+                            activateControllerFocusTarget:static_cast<XeniaIOSLauncherFocusTarget>(
+                                                              _launcherFocusGraph.current())]];
         handled = YES;
         break;
       default:
@@ -1222,46 +1266,46 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
 }
 
 - (BOOL)handleInGameControllerActions:(const xe::ui::apple::ControllerActionSet&)actions {
-  if ([_host controllerNavigationLauncherVisible] || ![_host controllerNavigationGameRunning]) {
+  if (self.libraryVisible || !_host.gameRunning) {
     return NO;
   }
 
   if (actions.guide) {
-    if (![_host controllerNavigationInGameMenuVisible]) {
-      [_host controllerNavigationShowInGameMenu];
+    if (!self.gameMenuVisible) {
+      [_host showInGameMenuOverlayAnimated:YES];
     } else {
-      [_host controllerNavigationHideInGameMenu];
+      [_host hideInGameMenuOverlay];
     }
     return YES;
   }
 
-  if (![_host controllerNavigationInGameMenuVisible]) {
+  if (!self.gameMenuVisible) {
     return NO;
   }
 
-  if ([_host controllerNavigationDisplayPageVisible]) {
+  if (_host.inGameMenuOverlay.controllerPageActive) {
     // The Display page takes the controller: up and down between rows, left and right change a
     // choice, A does the row, B goes back to the menu. The Online panel the controller went into
     // takes it the same way: A presses its button, B goes back a page, then out of the panel.
     using Input = XeniaIOSDisplayPageInput;
     if (actions.back) {
-      [_host controllerNavigationDisplayPageInput:Input::XeniaIOSDisplayPageInputBack];
+      [_host.inGameMenuOverlay handleControllerPageInput:Input::XeniaIOSDisplayPageInputBack];
     } else if (actions.navigate_up) {
-      [_host controllerNavigationDisplayPageInput:Input::XeniaIOSDisplayPageInputUp];
+      [_host.inGameMenuOverlay handleControllerPageInput:Input::XeniaIOSDisplayPageInputUp];
     } else if (actions.navigate_down) {
-      [_host controllerNavigationDisplayPageInput:Input::XeniaIOSDisplayPageInputDown];
+      [_host.inGameMenuOverlay handleControllerPageInput:Input::XeniaIOSDisplayPageInputDown];
     } else if (actions.navigate_left) {
-      [_host controllerNavigationDisplayPageInput:Input::XeniaIOSDisplayPageInputLeft];
+      [_host.inGameMenuOverlay handleControllerPageInput:Input::XeniaIOSDisplayPageInputLeft];
     } else if (actions.navigate_right) {
-      [_host controllerNavigationDisplayPageInput:Input::XeniaIOSDisplayPageInputRight];
+      [_host.inGameMenuOverlay handleControllerPageInput:Input::XeniaIOSDisplayPageInputRight];
     } else if (actions.accept) {
-      [_host controllerNavigationDisplayPageInput:Input::XeniaIOSDisplayPageInputAccept];
+      [_host.inGameMenuOverlay handleControllerPageInput:Input::XeniaIOSDisplayPageInputAccept];
     }
     return YES;
   }
 
   if (actions.back) {
-    [_host controllerNavigationHideInGameMenu];
+    [_host hideInGameMenuOverlay];
     return YES;
   }
 
@@ -1297,7 +1341,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
     move_focus(xe::ui::apple::NavigationDirection::kRight);
     if (focus_changed == was_changed) {
       // Past the menu's right edge: into the Online panel, when it is open beside the menu.
-      [_host controllerNavigationPerformInGameMenuAction:XeniaIOSInGameMenuActionOnlinePanel];
+      [_host.inGameMenuOverlay performControllerAction:XeniaIOSInGameMenuActionOnlinePanel];
     }
     handled = YES;
   }
@@ -1312,17 +1356,17 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   }
 
   if (actions.context) {
-    [_host controllerNavigationPerformInGameMenuAction:XeniaIOSInGameMenuActionSettings];
+    [_host.inGameMenuOverlay performControllerAction:XeniaIOSInGameMenuActionSettings];
     handled = YES;
   }
   if (actions.quick_action) {
-    [_host controllerNavigationPerformInGameMenuAction:XeniaIOSInGameMenuActionLiveLog];
+    [_host.inGameMenuOverlay performControllerAction:XeniaIOSInGameMenuActionLiveLog];
     handled = YES;
   }
 
   if (actions.accept) {
-    [_host controllerNavigationPerformInGameMenuAction:InGameActionForFocus(
-                                                       _inGameFocusGraph.current())];
+    [_host.inGameMenuOverlay
+        performControllerAction:InGameActionForFocus(_inGameFocusGraph.current())];
     handled = YES;
   }
 
@@ -1357,7 +1401,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   }
 
   xe::hid::X_INPUT_STATE state = {};
-  bool has_state = [_host controllerNavigationReadEmulatorControllerState:&state];
+  bool has_state = [self readEmulatorControllerState:&state];
   if (!has_state) {
     has_state = [self readNativeControllerState:&state];
   }
@@ -1373,7 +1417,7 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   const uint64_t now_ms = GetNowMs();
   xe::ui::apple::ControllerActionSet actions = _mapper.Update(state, now_ms);
   // The game menu just opened: its ring shows if a controller press opened it.
-  const BOOL in_game_menu_visible = [_host controllerNavigationInGameMenuVisible];
+  const BOOL in_game_menu_visible = self.gameMenuVisible;
   if (in_game_menu_visible != _inGameMenuWasVisible) {
     _inGameMenuWasVisible = in_game_menu_visible;
     _inGameFocusShown = in_game_menu_visible && _lastActionMs && now_ms - _lastActionMs < 1000;
@@ -1391,22 +1435,20 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   }
   // Presses made while another app is in front are that app's: a controller reaches a Mac app in
   // the background too. The mapper still saw them, so a button held while coming back doesn't act.
-  if (!actions.Any() || ![_host controllerNavigationWindowInFront]) {
+  if (!actions.Any() ||
+      _host.view.window.windowScene.activationState != UISceneActivationStateForegroundActive) {
     return;
   }
   // The first press on the Library shows where focus is rather than acting on it.
-  if (!_launcherFocusShown && [_host controllerNavigationLauncherVisible] &&
-      ![_host controllerNavigationInGameMenuVisible] &&
-      ![_host controllerNavigationPresentedController] &&
-      ![_host controllerNavigationGameDetailController]) {
+  if (!_launcherFocusShown && self.libraryVisible && !self.gameMenuVisible &&
+      ![self presentedController] && !_host.gameDetailController) {
     _launcherFocusShown = YES;
     [self applyLauncherFocusVisuals];
     return;
   }
   _launcherFocusShown = YES;
   // The first press in a game menu opened another way shows where focus is.
-  if (in_game_menu_visible && !_inGameFocusShown &&
-      ![_host controllerNavigationPresentedController]) {
+  if (in_game_menu_visible && !_inGameFocusShown && ![self presentedController]) {
     _inGameFocusShown = YES;
     [self applyInGameMenuFocusVisuals];
     return;

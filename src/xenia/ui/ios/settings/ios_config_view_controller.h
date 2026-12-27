@@ -18,12 +18,11 @@
 
 // Settings sheet shown from the launcher and from the in-game overlay. Each
 // row maps to either a Xenia cvar or an iOS NSUserDefaults key; rows are
-// constructed by ios_config_builder, and Save persists every dirty row back
+// constructed by ios_config_catalog, and Save persists every dirty row back
 // through ApplyIOSConfigSections.
 @interface XeniaConfigViewController : XESheetTableViewController
 @property(nonatomic, copy) void (^dismissalHandler)(void);
 @property(nonatomic, assign) BOOL showsRootDismissButton;
-@property(nonatomic, readonly) IOSConfigCatalogKind catalogKind;
 @property(nonatomic, readonly) uint32_t gameTitleID;
 @property(nonatomic, copy, readonly) NSString* gameTitle;
 // The game is an original Xbox game, which starts through the Xbox emulator: its settings offer
@@ -44,15 +43,6 @@
                               style:(UITableViewStyle)style
                         gameTitleID:(uint32_t)gameTitleID
                           gameTitle:(NSString*)gameTitle;
-
-// Replaces the section list and reloads the table. Intended for subclasses
-// that need dynamic filtering. Pages that search (Game Settings, All Settings, the developer
-// pages) filter themselves; Save always writes the unfiltered list.
-- (void)replaceSections:(std::vector<IOSConfigSection>)newSections;
-
-// Subclass hooks for dynamic catalogs and filtered save surfaces.
-- (std::vector<IOSConfigSection>)buildSections;
-- (std::vector<IOSConfigSection>)sectionsForSaving;
 @end
 
 // A settings-style trailing value for a table cell's accessoryView: grey text, truncated at

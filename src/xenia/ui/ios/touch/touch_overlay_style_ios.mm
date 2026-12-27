@@ -13,67 +13,66 @@
 
 #import "xenia/ui/ios/shared/ios_theme.h"
 
+using namespace xe::hid::touch;
+
 namespace xe {
 namespace ui {
 
-UIColor* XeniaTouchOverlayAccentColor(
-    xe::hid::touch::IOSTouchTintStyle tint_style,
-    xe::hid::touch::IOSTouchControlType type) {
+UIColor* XeniaTouchOverlayAccentColor(IOSTouchTintStyle tint_style, IOSTouchControlType type) {
   switch (tint_style) {
-    case xe::hid::touch::IOSTouchTintStyle::kAmber:
+    case IOSTouchTintStyle::kAmber:
       return [XeniaTheme touchTintAmber];
-    case xe::hid::touch::IOSTouchTintStyle::kSky:
+    case IOSTouchTintStyle::kSky:
       return [XeniaTheme touchTintSky];
-    case xe::hid::touch::IOSTouchTintStyle::kMint:
+    case IOSTouchTintStyle::kMint:
       return [XeniaTheme touchTintMint];
-    case xe::hid::touch::IOSTouchTintStyle::kRose:
+    case IOSTouchTintStyle::kRose:
       return [XeniaTheme touchTintRose];
-    case xe::hid::touch::IOSTouchTintStyle::kLime:
+    case IOSTouchTintStyle::kLime:
       return [XeniaTheme touchTintLime];
-    case xe::hid::touch::IOSTouchTintStyle::kCoral:
+    case IOSTouchTintStyle::kCoral:
       return [XeniaTheme touchTintCoral];
-    case xe::hid::touch::IOSTouchTintStyle::kSlate:
+    case IOSTouchTintStyle::kSlate:
       return [XeniaTheme touchTintSlate];
-    case xe::hid::touch::IOSTouchTintStyle::kAuto:
+    case IOSTouchTintStyle::kAuto:
     default:
-      if (type == xe::hid::touch::IOSTouchControlType::kPauseButton) {
+      if (type == IOSTouchControlType::kPauseButton) {
         return [XeniaTheme touchTintAmber];
       }
       return [UIColor colorWithWhite:1.0 alpha:1.0];
   }
 }
 
-UIColor* XeniaTouchOverlayBorderColorForControl(
-    const xe::hid::touch::IOSTouchControlDefinition& control) {
+UIColor* XeniaTouchOverlayBorderColorForControl(const IOSTouchControlDefinition& control) {
   UIColor* accent_color =
       XeniaTouchOverlayAccentColor(control.tint_style, control.type);
   switch (control.type) {
-    case xe::hid::touch::IOSTouchControlType::kPauseButton:
+    case IOSTouchControlType::kPauseButton:
       return [accent_color colorWithAlphaComponent:0.95];
-    case xe::hid::touch::IOSTouchControlType::kMoveStick:
+    case IOSTouchControlType::kMoveStick:
       return [accent_color colorWithAlphaComponent:0.38];
-    case xe::hid::touch::IOSTouchControlType::kLookSwipeZone:
+    case IOSTouchControlType::kLookSwipeZone:
       return [accent_color colorWithAlphaComponent:0.12];
-    case xe::hid::touch::IOSTouchControlType::kActionButton:
+    case IOSTouchControlType::kActionButton:
     default:
       return [accent_color colorWithAlphaComponent:0.32];
   }
 }
 
-UIColor* XeniaTouchOverlayFillColorForControl(
-    const xe::hid::touch::IOSTouchControlDefinition& control, float opacity) {
+UIColor* XeniaTouchOverlayFillColorForControl(const IOSTouchControlDefinition& control,
+                                              float opacity) {
   const CGFloat alpha =
       static_cast<CGFloat>(std::clamp(opacity, 0.0f, 1.0f));
   UIColor* accent_color =
       XeniaTouchOverlayAccentColor(control.tint_style, control.type);
   switch (control.type) {
-    case xe::hid::touch::IOSTouchControlType::kPauseButton:
+    case IOSTouchControlType::kPauseButton:
       return [accent_color colorWithAlphaComponent:0.18f * alpha];
-    case xe::hid::touch::IOSTouchControlType::kMoveStick:
+    case IOSTouchControlType::kMoveStick:
       return [accent_color colorWithAlphaComponent:0.10f * alpha];
-    case xe::hid::touch::IOSTouchControlType::kLookSwipeZone:
+    case IOSTouchControlType::kLookSwipeZone:
       return [UIColor clearColor];
-    case xe::hid::touch::IOSTouchControlType::kActionButton:
+    case IOSTouchControlType::kActionButton:
     default:
       return [accent_color colorWithAlphaComponent:0.08f * alpha];
   }
@@ -85,29 +84,27 @@ NSString* XeniaTouchNSStringFromStdString(const std::string& value) {
 
 // The built-in look area was labelled "Look Background", which reads like a setting. Layouts saved
 // with that label show plain words instead; a label the player typed is left alone.
-static NSString* XeniaTouchDisplayLabel(const xe::hid::touch::IOSTouchControlDefinition& control,
-                                 const std::string& label) {
-  if (control.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone &&
+static NSString* XeniaTouchDisplayLabel(const IOSTouchControlDefinition& control,
+                                        const std::string& label) {
+  if (control.type == IOSTouchControlType::kLookSwipeZone &&
       (label == "Look Background" || label == control.identifier)) {
     return NSLocalizedString(@"Swipe to Look", @"Touch editor: the screen-wide look area");
   }
   return XeniaTouchNSStringFromStdString(label);
 }
 
-NSString* XeniaTouchConfiguredControlLabelText(
-    const xe::hid::touch::IOSTouchControlDefinition& control,
-    BOOL fallback_to_identifier) {
-  std::string label = xe::hid::touch::IOSTouchConfiguredControlLabel(control);
+NSString* XeniaTouchConfiguredControlLabelText(const IOSTouchControlDefinition& control,
+                                               BOOL fallback_to_identifier) {
+  std::string label = IOSTouchConfiguredControlLabel(control);
   if (label.empty() && fallback_to_identifier) {
     label = control.identifier;
   }
   return XeniaTouchDisplayLabel(control, label);
 }
 
-NSString* XeniaTouchVisibleControlLabelText(
-    const xe::hid::touch::IOSTouchControlDefinition& control,
-    BOOL fallback_to_identifier) {
-  std::string label = xe::hid::touch::IOSTouchVisibleControlLabel(control);
+NSString* XeniaTouchVisibleControlLabelText(const IOSTouchControlDefinition& control,
+                                            BOOL fallback_to_identifier) {
+  std::string label = IOSTouchVisibleControlLabel(control);
   if (label.empty() && fallback_to_identifier) {
     label = control.identifier;
   }

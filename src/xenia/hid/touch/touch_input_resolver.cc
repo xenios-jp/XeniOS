@@ -97,11 +97,6 @@ IOSTouchPoint ClampTouchLookVector(IOSTouchPoint value) {
                        std::clamp(value.y, -1.0f, 1.0f)};
 }
 
-IOSTouchPoint ApplyTouchAnalogTuning(IOSTouchPoint value,
-                                     const IOSTouchAnalogTuning& tuning) {
-  return ApplyTouchAnalogTuningImpl(value, tuning, true, 0.0f);
-}
-
 IOSTouchPoint ApplyTouchAnalogTuningWithVelocity(
     IOSTouchPoint value, const IOSTouchAnalogTuning& tuning,
     float velocity_full_scales_per_second) {

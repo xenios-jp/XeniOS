@@ -28,10 +28,10 @@
   cell.detailTextLabel.adjustsFontSizeToFitWidth = YES;
   cell.detailTextLabel.minimumScaleFactor = 0.8;
   if (row == 0) {
-    cell.textLabel.text = NSLocalizedString(@"Title", @"compat report cells: label text");
+    cell.textLabel.text = NSLocalizedString(@"Title", nil);
     cell.detailTextLabel.text = title;
   } else {
-    cell.textLabel.text = NSLocalizedString(@"Title ID", @"compat report cells: label text");
+    cell.textLabel.text = NSLocalizedString(@"Title ID", nil);
     cell.detailTextLabel.text = XEFormatTitleIDHexUpper(title_id);
   }
   return cell;
@@ -48,22 +48,20 @@
   NSDictionary* build_info = xe_current_compat_report_build_info();
   switch (row) {
     case 0:
-      cell.textLabel.text = NSLocalizedString(@"Device", @"compat report cells: label text");
+      cell.textLabel.text = NSLocalizedString(@"Device", nil);
       cell.detailTextLabel.text = xe_device_display_name();
       break;
     case 1:
-      cell.textLabel.text =
-          xe_host_is_mac()
-              ? NSLocalizedString(@"macOS Version", @"compat report cells: label text (Mac)")
-              : NSLocalizedString(@"iOS Version", @"compat report cells: label text");
+      cell.textLabel.text = xe_host_is_mac() ? NSLocalizedString(@"macOS Version", nil)
+                                             : NSLocalizedString(@"iOS Version", nil);
       cell.detailTextLabel.text = xe_report_os_version();
       break;
     case 2:
-      cell.textLabel.text = NSLocalizedString(@"Graphics", @"compat report cells: label text");
+      cell.textLabel.text = NSLocalizedString(@"Graphics", nil);
       cell.detailTextLabel.text = @"Metal";
       break;
     case 3:
-      cell.textLabel.text = NSLocalizedString(@"Build", @"compat report cells: label text");
+      cell.textLabel.text = NSLocalizedString(@"Build", nil);
       cell.detailTextLabel.text = xe_user_facing_build_label(build_info);
       break;
     default:
@@ -200,9 +198,8 @@
   cell.imageView.contentMode = UIViewContentModeScaleAspectFill;
   cell.imageView.clipsToBounds = YES;
   cell.imageView.layer.cornerRadius = XeniaRadiusXs;
-  cell.textLabel.text = [NSString
-      stringWithFormat:NSLocalizedString(@"Screenshot %ld", @"compat report cells: label text"),
-                       (long)(index + 1)];
+  cell.textLabel.text =
+      [NSString stringWithFormat:NSLocalizedString(@"Screenshot %ld", nil), (long)(index + 1)];
   cell.textLabel.textColor = [XeniaTheme textPrimary];
   return cell;
 }
@@ -211,7 +208,7 @@
   UITableViewCell* cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                   reuseIdentifier:nil] autorelease];
   xe_style_table_cell(cell);
-  cell.textLabel.text = NSLocalizedString(@"Add Screenshot", @"compat report cells: label text");
+  cell.textLabel.text = NSLocalizedString(@"Add Screenshot", nil);
   cell.textLabel.textColor = [XeniaTheme accent];
   cell.imageView.image = [UIImage systemImageNamed:@"plus.circle"];
   cell.imageView.tintColor = [XeniaTheme accent];
@@ -225,9 +222,7 @@
   cell.backgroundColor = [XeniaTheme accent];
   cell.clipsToBounds = YES;
   cell.layer.cornerRadius = XeniaRadiusMd;
-  cell.textLabel.text =
-      submitting ? @"Submitting..."
-                 : NSLocalizedString(@"Submit Report", @"compat report cells: label text");
+  cell.textLabel.text = submitting ? @"Submitting..." : NSLocalizedString(@"Submit Report", nil);
   cell.textLabel.textColor = [XeniaTheme accentFg];
   cell.textLabel.textAlignment = NSTextAlignmentCenter;
   xe_apply_label_font(cell.textLabel, UIFontTextStyleHeadline, 17.0, UIFontWeightSemibold);

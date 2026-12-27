@@ -27,13 +27,10 @@
 #import "xenia/ui/ios/app/ios_landscape_navigation_controller.h"
 #import "xenia/ui/ios/app/ios_window_layout.h"
 #import "xenia/ui/ios/launcher/ios_compat_data.h"
-#import "xenia/ui/ios/launcher/ios_external_folders_view_controller.h"
 #import "xenia/ui/ios/settings/ios_choice_list_view_controller.h"
-#import "xenia/ui/ios/settings/ios_config_builder.h"
 #import "xenia/ui/ios/settings/ios_config_catalog.h"
 #import "xenia/ui/ios/settings/ios_config_models.h"
 #import "xenia/ui/ios/settings/ios_config_storage.h"
-#import "xenia/ui/ios/settings/ios_debug_settings_view_controller.h"
 #import "xenia/ui/ios/settings/ios_log_view_controller.h"
 #import "xenia/ui/ios/settings/ios_system_software_view_controller.h"
 #import "xenia/ui/ios/shared/ios_art_wash.h"
@@ -43,6 +40,7 @@
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
+#import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 namespace {
 
@@ -280,11 +278,8 @@ UIView* XeniaConfigMakeValueAccessoryView(NSString* value, CGFloat max_width, BO
 // own kind of value.
 // VoiceOver's hint for a row with a text field. A Mac's VoiceOver isn't driven by taps.
 static NSString* XeniaConfigEditHint() {
-  return xe_host_is_mac()
-             ? NSLocalizedString(@"Click to edit. ",
-                                 @"config view controller: accessibility hint (Mac)")
-             : NSLocalizedString(@"Double tap to edit. ",
-                                 @"config view controller: accessibility hint");
+  return xe_host_is_mac() ? NSLocalizedString(@"Click to edit. ", nil)
+                          : NSLocalizedString(@"Double tap to edit. ", nil);
 }
 
 static const NSInteger kXeniaConfigIntegerFieldTag = 9101;
@@ -360,10 +355,6 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   focus_key_ = [focusKey copy];
 }
 
-- (instancetype)initWithStyle:(UITableViewStyle)style {
-  return [self initWithCatalogKind:IOSConfigCatalogKind::kMain style:style];
-}
-
 - (instancetype)initWithCatalogKind:(IOSConfigCatalogKind)catalogKind
                               style:(UITableViewStyle)style {
   return [self initWithCatalogKind:catalogKind style:style gameTitleID:0 gameTitle:nil];
@@ -381,10 +372,6 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     shows_root_dismiss_button_ = YES;
   }
   return self;
-}
-
-- (IOSConfigCatalogKind)catalogKind {
-  return catalog_kind_;
 }
 
 - (uint32_t)gameTitleID {
@@ -416,16 +403,11 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     case IOSConfigCatalogKind::kPerGame:
     case IOSConfigCatalogKind::kAllSettings:
     case IOSConfigCatalogKind::kAllCvars:
-    case IOSConfigCatalogKind::kAdvanced:
     case IOSConfigCatalogKind::kDebugSettings:
       return YES;
     default:
       return NO;
   }
-}
-
-- (std::vector<IOSConfigSection>)sectionsForSaving {
-  return [self supportsSearch] ? full_sections_ : sections_;
 }
 
 - (void)replaceSections:(std::vector<IOSConfigSection>)newSections {
@@ -510,9 +492,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   title.translatesAutoresizingMaskIntoConstraints = NO;
   title.backgroundColor = [UIColor clearColor];
   // Only the per-game page needs a heading; the global note is one line of guidance.
-  title.text = game_title_id_
-                   ? NSLocalizedString(@"Game-Specific Settings", @"config view controller: title")
-                   : nil;
+  title.text = game_title_id_ ? NSLocalizedString(@"Game-Specific Settings", nil) : nil;
   title.textColor = [XeniaTheme textPrimary];
   title.numberOfLines = 0;
   xe_apply_form_label_font(title, UIFontTextStyleHeadline, 17.0, UIFontWeightSemibold);
@@ -525,19 +505,17 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   body.backgroundColor = [UIColor clearColor];
   if (game_title_id_) {
     NSString* title_id = XEFormatTitleIDHexUpper(game_title_id_);
-    NSString* game_name = game_title_.length
-                              ? game_title_
-                              : NSLocalizedString(@"this game", @"config view controller: title");
+    NSString* game_name = game_title_.length ? game_title_ : NSLocalizedString(@"this game", nil);
     body.text = [NSString
         stringWithFormat:NSLocalizedString(
                              @"These apply only to %1$@ (%2$@) and take effect the next time it "
                              @"starts.",
-                             @"config view controller: label text"),
+                             nil),
                          game_name, title_id];
   } else {
     body.text = NSLocalizedString(@"A game is running. Changes take effect after you relaunch "
                                   @"XeniOS.",
-                                  @"config view controller: label text");
+                                  nil);
   }
   body.textColor = [XeniaTheme textSecondary];
   body.numberOfLines = 0;
@@ -576,11 +554,10 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   UILabel* label = [[[UILabel alloc] init] autorelease];
   label.translatesAutoresizingMaskIntoConstraints = NO;
   label.backgroundColor = [UIColor clearColor];
-  label.text = game_title_id_
-                   ? NSLocalizedString(@"Changes apply immediately and are saved for this game",
-                                       @"config view controller: title")
-                   : NSLocalizedString(@"Changes apply immediately for this session",
-                                       @"config view controller: title");
+  label.text =
+      game_title_id_
+          ? NSLocalizedString(@"Changes apply immediately and are saved for this game", nil)
+          : NSLocalizedString(@"Changes apply immediately for this session", nil);
   label.textAlignment = NSTextAlignmentCenter;
   label.textColor = [XeniaTheme textMuted];
   // Wraps at large text sizes and in longer languages; the layout helper measures the height.
@@ -729,8 +706,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     search_controller_.searchResultsUpdater = self;
     search_controller_.obscuresBackgroundDuringPresentation = NO;
     search_controller_.hidesNavigationBarDuringPresentation = NO;
-    search_controller_.searchBar.placeholder =
-        NSLocalizedString(@"Search Settings", @"config view controller: placeholder");
+    search_controller_.searchBar.placeholder = NSLocalizedString(@"Search Settings", nil);
     self.navigationItem.searchController = search_controller_;
     self.navigationItem.hidesSearchBarWhenScrolling = NO;
     // Under the title, not floating over the rows at the bottom of a phone in landscape. A Mac's
@@ -1136,6 +1112,24 @@ static bool IsSliderItem(const IOSConfigItem* item) {
                            MAX(32.0, ceil(font.lineHeight) + 8.0));
 }
 
+- (void)showField:(UITextField*)field
+           inCell:(UITableViewCell*)cell
+          content:(UIListContentConfiguration*)content {
+  cell.contentConfiguration = content;
+  cell.accessoryView = field;
+  cell.accessoryType = UITableViewCellAccessoryNone;
+  // The row is the VoiceOver element (the field alone has no label); activating it
+  // focuses the field through didSelectRow.
+  field.isAccessibilityElement = NO;
+  cell.isAccessibilityElement = YES;
+  cell.accessibilityLabel = content.text;
+  cell.accessibilityValue = field.text;
+  cell.accessibilityHint =
+      [XeniaConfigEditHint() stringByAppendingString:content.secondaryText ?: @""];
+  cell.accessibilityTraits = UIAccessibilityTraitNone;
+  cell.selectionStyle = UITableViewCellSelectionStyleNone;
+}
+
 // Rows in the glass groups of the charcoal page, as on the Settings list.
 - (void)tableView:(UITableView* __unused)tableView
       willDisplayCell:(UITableViewCell*)cell
@@ -1204,8 +1198,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     toggle.enabled = !letterbox_blocked;
     toggle.accessibilityLabel = content.text;
     toggle.accessibilityValue =
-        toggle.on ? NSLocalizedString(@"On", @"config view controller: accessibility value")
-                  : NSLocalizedString(@"Off", @"config view controller: accessibility value");
+        toggle.on ? NSLocalizedString(@"On", nil) : NSLocalizedString(@"Off", nil);
     toggle.accessibilityHint = content.secondaryText;
     cell.contentConfiguration = content;
     cell.accessoryView = toggle;
@@ -1226,19 +1219,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
                     text:[NSString stringWithFormat:@"%lld", item->integer_value]
                     font:field_font
                baseWidth:100.0];
-    cell.contentConfiguration = content;
-    cell.accessoryView = field;
-    cell.accessoryType = UITableViewCellAccessoryNone;
-    // The row is the VoiceOver element (the field alone has no label); activating it
-    // focuses the field through didSelectRow.
-    field.isAccessibilityElement = NO;
-    cell.isAccessibilityElement = YES;
-    cell.accessibilityLabel = content.text;
-    cell.accessibilityValue = field.text;
-    cell.accessibilityHint =
-        [XeniaConfigEditHint() stringByAppendingString:content.secondaryText ?: @""];
-    cell.accessibilityTraits = UIAccessibilityTraitNone;
-    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    [self showField:field inCell:cell content:content];
   } else if (item->control_type == IOSConfigControlType::kDouble && item->step > 0.0) {
     content.secondaryText = [self secondaryTextForItem:*item];
     cell.contentConfiguration = content;
@@ -1261,19 +1242,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
                     text:[NSString stringWithFormat:@"%.6g", item->double_value]
                     font:field_font
                baseWidth:100.0];
-    cell.contentConfiguration = content;
-    cell.accessoryView = field;
-    cell.accessoryType = UITableViewCellAccessoryNone;
-    // The row is the VoiceOver element (the field alone has no label); activating it
-    // focuses the field through didSelectRow.
-    field.isAccessibilityElement = NO;
-    cell.isAccessibilityElement = YES;
-    cell.accessibilityLabel = content.text;
-    cell.accessibilityValue = field.text;
-    cell.accessibilityHint =
-        [XeniaConfigEditHint() stringByAppendingString:content.secondaryText ?: @""];
-    cell.accessibilityTraits = UIAccessibilityTraitNone;
-    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    [self showField:field inCell:cell content:content];
   } else if (item->control_type == IOSConfigControlType::kString ||
              item->control_type == IOSConfigControlType::kPath) {
     content.secondaryText = [self secondaryTextForItem:*item];
@@ -1283,19 +1252,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     field.autocapitalizationType = UITextAutocapitalizationTypeNone;
     field.autocorrectionType = UITextAutocorrectionTypeNo;
     [self configureField:field text:ToNSString(item->string_value) font:text_font baseWidth:120.0];
-    cell.contentConfiguration = content;
-    cell.accessoryView = field;
-    cell.accessoryType = UITableViewCellAccessoryNone;
-    // The row is the VoiceOver element (the field alone has no label); activating it
-    // focuses the field through didSelectRow.
-    field.isAccessibilityElement = NO;
-    cell.isAccessibilityElement = YES;
-    cell.accessibilityLabel = content.text;
-    cell.accessibilityValue = field.text;
-    cell.accessibilityHint =
-        [XeniaConfigEditHint() stringByAppendingString:content.secondaryText ?: @""];
-    cell.accessibilityTraits = UIAccessibilityTraitNone;
-    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    [self showField:field inCell:cell content:content];
   } else if (item->control_type == IOSConfigControlType::kAction) {
     const bool destructive_action = item->action == IOSConfigAction::kResetGameSettings ||
                                     item->action == IOSConfigAction::kResetAllSettings;
@@ -1316,12 +1273,9 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     cell.accessibilityValue = content.secondaryText;
     cell.accessibilityHint =
         item->action == IOSConfigAction::kResetAllSettings
-            ? NSLocalizedString(@"Asks before putting every setting back to its default.",
-                                @"config view controller: accessibility hint")
-        : destructive_action ? NSLocalizedString(@"Deletes saved game-specific overrides.",
-                                                 @"config view controller: user-visible text")
-                             : NSLocalizedString(@"Opens another settings page.",
-                                                 @"config view controller: user-visible text");
+            ? NSLocalizedString(@"Asks before putting every setting back to its default.", nil)
+        : destructive_action ? NSLocalizedString(@"Deletes saved game-specific overrides.", nil)
+                             : NSLocalizedString(@"Opens another settings page.", nil);
     cell.accessibilityTraits = UIAccessibilityTraitButton;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
   } else if (xe_host_is_mac() && !item->choices.empty()) {
@@ -1369,8 +1323,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     cell.isAccessibilityElement = YES;
     cell.accessibilityLabel = ToNSString(item->title);
     cell.accessibilityValue = value_title.empty() ? nil : ToNSString(value_title);
-    cell.accessibilityHint = NSLocalizedString(@"Opens choices for this setting.",
-                                               @"config view controller: accessibility hint");
+    cell.accessibilityHint = NSLocalizedString(@"Opens choices for this setting.", nil);
     cell.accessibilityTraits = UIAccessibilityTraitButton;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
   }
@@ -1425,8 +1378,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   if (IsLetterboxBlockedByWindowStretch(*item)) {
     item->bool_value = false;
     [sender setOn:NO animated:YES];
-    sender.accessibilityValue =
-        NSLocalizedString(@"Off", @"config view controller: accessibility value");
+    sender.accessibilityValue = NSLocalizedString(@"Off", nil);
     [self markPendingChangesForItem:item];
     if (live_override_) {
       [self applyLiveOverrideForItem:item];
@@ -1436,8 +1388,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   }
   item->bool_value = sender.isOn;
   sender.accessibilityValue =
-      sender.isOn ? NSLocalizedString(@"On", @"config view controller: accessibility value")
-                  : NSLocalizedString(@"Off", @"config view controller: accessibility value");
+      sender.isOn ? NSLocalizedString(@"On", nil) : NSLocalizedString(@"Off", nil);
   [self markPendingChangesForItem:item];
   if (live_override_) {
     [self applyLiveOverrideForItem:item];
@@ -1522,11 +1473,9 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   }
   sender.text = [NSString stringWithFormat:@"%lld", item->integer_value];
   [self.tableView cellForRowAtIndexPath:indexPath].accessibilityValue = sender.text;
-  XEPresentOKAlert(
-      self, NSLocalizedString(@"Value Not Accepted", @"config view controller: user-visible text"),
-      [NSString stringWithFormat:NSLocalizedString(@"%1$@ was not changed. %2$@",
-                                                   @"config view controller: user-visible text"),
-                                 ToNSString(item->title), ToNSString(problem)]);
+  XEPresentOKAlert(self, NSLocalizedString(@"Value Not Accepted", nil),
+                   [NSString stringWithFormat:NSLocalizedString(@"%1$@ was not changed. %2$@", nil),
+                                              ToNSString(item->title), ToNSString(problem)]);
 }
 
 // A range: the title with its value and unit on one line, and under it a slider between two
@@ -1768,11 +1717,9 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   }
   sender.text = [NSString stringWithFormat:@"%.6g", item->double_value];
   [self.tableView cellForRowAtIndexPath:indexPath].accessibilityValue = sender.text;
-  XEPresentOKAlert(
-      self, NSLocalizedString(@"Value Not Accepted", @"config view controller: user-visible text"),
-      [NSString stringWithFormat:NSLocalizedString(@"%1$@ was not changed. %2$@",
-                                                   @"config view controller: user-visible text"),
-                                 ToNSString(item->title), ToNSString(problem)]);
+  XEPresentOKAlert(self, NSLocalizedString(@"Value Not Accepted", nil),
+                   [NSString stringWithFormat:NSLocalizedString(@"%1$@ was not changed. %2$@", nil),
+                                              ToNSString(item->title), ToNSString(problem)]);
 }
 
 - (void)stringFieldChanged:(UITextField*)sender {
@@ -1808,8 +1755,7 @@ static bool IsSliderItem(const IOSConfigItem* item) {
 
   // Advanced Debug toggles last for this session only: a harmful one would otherwise stick to
   // the title until its settings are reset, with nothing asking the player to keep it.
-  const BOOL session_only = catalog_kind_ == IOSConfigCatalogKind::kDebugSettings ||
-                            catalog_kind_ == IOSConfigCatalogKind::kAdvanced;
+  const BOOL session_only = catalog_kind_ == IOSConfigCatalogKind::kDebugSettings;
   if (game_title_id_ && !session_only) {
     IOSConfigSection section;
     section.items.push_back(*item);
@@ -1820,22 +1766,12 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   }
 }
 
-- (void)pushCatalogKind:(IOSConfigCatalogKind)catalogKind {
-  XeniaConfigViewController* config_vc = nil;
-  if (catalogKind == IOSConfigCatalogKind::kAllCvars ||
-      catalogKind == IOSConfigCatalogKind::kDebugSettings ||
-      catalogKind == IOSConfigCatalogKind::kAdvanced) {
-    config_vc = [[XeniaIOSDebugSettingsViewController alloc]
-        initWithCatalogKind:catalogKind
-               liveOverride:NO
-                gameTitleID:game_title_id_
-                  gameTitle:game_title_];
-  } else {
-    config_vc = [[XeniaConfigViewController alloc] initWithCatalogKind:catalogKind
-                                                                  style:UITableViewStyleInsetGrouped
-                                                            gameTitleID:game_title_id_
-                                                              gameTitle:game_title_];
-  }
+- (void)openAllConfigSettings {
+  XeniaConfigViewController* config_vc =
+      [[XeniaConfigViewController alloc] initWithCatalogKind:IOSConfigCatalogKind::kAllCvars
+                                                       style:UITableViewStyleInsetGrouped
+                                                 gameTitleID:game_title_id_
+                                                   gameTitle:game_title_];
   config_vc.dismissalHandler = self.dismissalHandler;
   config_vc.showsRootDismissButton = self.showsRootDismissButton;
   config_vc.appContext = app_context_;
@@ -1872,14 +1808,8 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   if (item->control_type == IOSConfigControlType::kAction) {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     switch (item->action) {
-      case IOSConfigAction::kOpenAdvancedSettings:
-        [self pushCatalogKind:IOSConfigCatalogKind::kAdvanced];
-        break;
-      case IOSConfigAction::kOpenDiagnosticsSettings:
-        [self pushCatalogKind:IOSConfigCatalogKind::kDiagnostics];
-        break;
       case IOSConfigAction::kOpenAllConfigSettings:
-        [self pushCatalogKind:IOSConfigCatalogKind::kAllCvars];
+        [self openAllConfigSettings];
         break;
       case IOSConfigAction::kViewRecentLog: {
         XeniaLogViewController* log_vc = [[XeniaLogViewController alloc] init];
@@ -1898,12 +1828,6 @@ static bool IsSliderItem(const IOSConfigItem* item) {
         system_software_vc.showsOriginalXboxGames = YES;
         [self.navigationController pushViewController:system_software_vc animated:YES];
         [system_software_vc release];
-      } break;
-      case IOSConfigAction::kManageExternalFolders: {
-        XeniaIOSExternalFoldersViewController* folders_vc =
-            [[XeniaIOSExternalFoldersViewController alloc] init];
-        [self.navigationController pushViewController:folders_vc animated:YES];
-        [folders_vc release];
       } break;
       case IOSConfigAction::kResetGameSettings:
         [self confirmResetGameSettings];
@@ -1993,115 +1917,71 @@ static bool IsSliderItem(const IOSConfigItem* item) {
     return;
   }
 
-  NSString* game_name = game_title_.length
-                            ? game_title_
-                            : NSLocalizedString(@"this game", @"config view controller: title");
+  NSString* game_name = game_title_.length ? game_title_ : NSLocalizedString(@"this game", nil);
   NSString* message = [NSString
       stringWithFormat:NSLocalizedString(
                            @"Delete saved overrides for %@ and discard unsaved changes in "
                            @"this sheet?",
-                           @"config view controller: message"),
+                           nil),
                        game_name];
-  UIAlertController* confirm = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Reset Game Settings?",
-                                                 @"config view controller: title")
-                       message:message
-                preferredStyle:UIAlertControllerStyleAlert];
-  [confirm addAction:[UIAlertAction actionWithTitle:NSLocalizedString(
-                                                        @"Cancel", @"config view controller: title")
-                                              style:UIAlertActionStyleCancel
-                                            handler:nil]];
-  [confirm
-      addAction:
-          [UIAlertAction
-              actionWithTitle:NSLocalizedString(@"Reset", @"config view controller: title")
-                        style:UIAlertActionStyleDestructive
-                      handler:^(__unused UIAlertAction* action) {
-                        const bool deleted = xe::ui::DeleteIOSGameConfig(game_title_id_);
-                        if (deleted) {
-                          dirty_keys_.clear();
-                          hasPendingChanges_ = NO;
-                          [self reloadSectionsFromCatalog];
-                        }
+  UIAlertController* confirm = XEAlert(NSLocalizedString(@"Reset Game Settings?", nil), message);
+  XEAddCancelButton(confirm);
+  XEAddAlertButton(confirm, NSLocalizedString(@"Reset", nil), UIAlertActionStyleDestructive, ^{
+    const bool deleted = xe::ui::DeleteIOSGameConfig(game_title_id_);
+    if (deleted) {
+      dirty_keys_.clear();
+      hasPendingChanges_ = NO;
+      [self reloadSectionsFromCatalog];
+    }
 
-                        NSString* title =
-                            deleted
-                                ? NSLocalizedString(@"Game Settings Reset",
-                                                    @"config view controller: title")
-                                : NSLocalizedString(@"Game Settings Not Reset",
-                                                    @"config view controller: user-visible text");
-                        NSString* result_message =
-                            deleted
-                                ? NSLocalizedString(@"Deleted title-specific overrides. "
-                                                    @"Relaunch the game before testing.",
-                                                    @"config view controller: user-visible text")
-                                : NSLocalizedString(@"Failed to delete title-specific "
-                                                    @"overrides. Check xenia.log.",
-                                                    @"config view controller: user-visible text");
-                        UIAlertController* result = [UIAlertController
-                            alertControllerWithTitle:title
-                                             message:result_message
-                                      preferredStyle:UIAlertControllerStyleAlert];
-                        [result addAction:[UIAlertAction
-                                              actionWithTitle:NSLocalizedString(
-                                                                  @"Done",
-                                                                  @"config view controller: title")
-                                                        style:UIAlertActionStyleDefault
-                                                      handler:nil]];
-                        [self presentViewController:result animated:YES completion:nil];
-                      }]];
+    NSString* title = deleted ? NSLocalizedString(@"Game Settings Reset", nil)
+                              : NSLocalizedString(@"Game Settings Not Reset", nil);
+    NSString* result_message = deleted ? NSLocalizedString(@"Deleted title-specific overrides. "
+                                                           @"Relaunch the game before testing.",
+                                                           nil)
+                                       : NSLocalizedString(@"Failed to delete title-specific "
+                                                           @"overrides. Check xenia.log.",
+                                                           nil);
+    UIAlertController* result = XEAlert(title, result_message);
+    XEAddAlertButton(result, NSLocalizedString(@"Done", nil), UIAlertActionStyleDefault);
+    [self presentViewController:result animated:YES completion:nil];
+  });
   [self presentViewController:confirm animated:YES completion:nil];
 }
 
 - (void)confirmResetAllSettings {
-  UIAlertController* confirm = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Reset All Settings?",
-                                                 @"config view controller: title")
-                       message:NSLocalizedString(
-                                   @"Every XeniOS setting goes back to its default, including the "
-                                   @"display scaling mode. Games, saves, profiles and their "
-                                   @"sign-ins, touch layouts, per-game overrides, the shader "
-                                   @"compile indicator, Online Features and Share Diagnostics "
-                                   @"are kept. Relaunch XeniOS afterwards.",
-                                   @"config view controller: message")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [confirm addAction:[UIAlertAction actionWithTitle:NSLocalizedString(
-                                                        @"Cancel", @"config view controller: title")
-                                              style:UIAlertActionStyleCancel
-                                            handler:nil]];
-  [confirm
-      addAction:[UIAlertAction
-                    actionWithTitle:NSLocalizedString(@"Reset", @"config view controller: title")
-                              style:UIAlertActionStyleDestructive
-                            handler:^(__unused UIAlertAction* action) {
-                              bool ok = false;
-                              auto reset = [&ok]() { ok = ResetAllIOSConfigToDefaults(); };
-                              if (app_context_) {
-                                app_context_->ApplyLiveSettings(reset);
-                              } else {
-                                reset();
-                              }
-                              dirty_keys_.clear();
-                              hasPendingChanges_ = NO;
-                                  [self reloadSectionsFromCatalog];
-                              XEPresentOKAlert(
-                                  self,
-                                  ok ? NSLocalizedString(
-                                           @"Settings Reset",
-                                           @"config view controller: user-visible text")
-                                     : NSLocalizedString(
-                                           @"Reset Failed",
-                                           @"config view controller: user-visible text"),
-                                  ok ? NSLocalizedString(
-                                           @"All settings are back to their "
-                                           @"defaults. Relaunch XeniOS before "
-                                           @"testing.",
-                                           @"config view controller: user-visible text")
-                                     : NSLocalizedString(
-                                           @"Settings could not be reset. Check "
-                                           @"xenia.log.",
-                                           @"config view controller: user-visible text"));
-                            }]];
+  UIAlertController* confirm =
+      XEAlert(NSLocalizedString(@"Reset All Settings?", nil),
+              NSLocalizedString(@"Every XeniOS setting goes back to its default, including the "
+                                @"display scaling mode. Games, saves, profiles and their "
+                                @"sign-ins, touch layouts, per-game overrides, the shader "
+                                @"compile indicator, Online Features and Share Diagnostics "
+                                @"are kept. Relaunch XeniOS afterwards.",
+                                nil));
+  XEAddCancelButton(confirm);
+  XEAddAlertButton(confirm, NSLocalizedString(@"Reset", nil), UIAlertActionStyleDestructive,
+                   ^{
+                     bool ok = false;
+                     auto reset = [&ok]() { ok = ResetAllIOSConfigToDefaults(); };
+                     if (app_context_) {
+                       app_context_->ApplyLiveSettings(reset);
+                     } else {
+                       reset();
+                     }
+                     dirty_keys_.clear();
+                     hasPendingChanges_ = NO;
+                     [self reloadSectionsFromCatalog];
+                     XEPresentOKAlert(self,
+                                      ok ? NSLocalizedString(@"Settings Reset", nil)
+                                         : NSLocalizedString(@"Reset Failed", nil),
+                                      ok ? NSLocalizedString(@"All settings are back to their "
+                                                             @"defaults. Relaunch XeniOS before "
+                                                             @"testing.",
+                                                             nil)
+                                         : NSLocalizedString(@"Settings could not be reset. Check "
+                                                             @"xenia.log.",
+                                                             nil));
+                   });
   [self presentViewController:confirm animated:YES completion:nil];
 }
 
@@ -2134,7 +2014,8 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   if (live_override_ || !hasPendingChanges_) {
     return;
   }
-  const std::vector<IOSConfigSection> sections_for_save = [self sectionsForSaving];
+  const std::vector<IOSConfigSection>& sections_for_save =
+      [self supportsSearch] ? full_sections_ : sections_;
   BOOL saved = NO;
   if (game_title_id_) {
     saved = ApplyIOSConfigSectionsToGameConfig(sections_for_save, game_title_id_, dirty_keys_) ? YES
@@ -2153,11 +2034,8 @@ static bool IsSliderItem(const IOSConfigItem* item) {
   hasPendingChanges_ = NO;
   dirty_keys_.clear();
   if (!saved) {
-    XEPresentOKAlert(self,
-                     NSLocalizedString(@"Some Settings Weren't Saved",
-                                       @"config view controller: title"),
-                     NSLocalizedString(@"Check xenia.log for details.",
-                                       @"config view controller: message"));
+    XEPresentOKAlert(self, NSLocalizedString(@"Some Settings Weren't Saved", nil),
+                     NSLocalizedString(@"Check xenia.log for details.", nil));
   }
 }
 

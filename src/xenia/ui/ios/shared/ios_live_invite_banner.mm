@@ -50,10 +50,6 @@ constexpr NSTimeInterval kOverGameArmDelay = 1.2;
   return nil;
 }
 
-+ (void)dismissInView:(UIView*)host {
-  [[self bannerInView:host] dismissAnimated:YES];
-}
-
 + (void)showInvite:(XeniaLiveInvite*)invite
             inView:(UIView*)host
           overGame:(BOOL)over_game

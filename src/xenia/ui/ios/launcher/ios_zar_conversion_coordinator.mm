@@ -31,6 +31,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/ui/ios/launcher/zar_converter.h"
 
+#import "xenia/ui/ios/app/ios_main_view_controller_private.h"
 #import "xenia/ui/ios/launcher/ios_file_transfer.h"
 #import "xenia/ui/ios/launcher/ios_game_library_store.h"
 #import "xenia/ui/ios/shared/ios_diagnostics.h"
@@ -217,34 +218,27 @@ NSString* XEZarFormatTimeRemaining(double seconds) {
     return nil;
   }
   if (seconds <= 5.0) {
-    return NSLocalizedString(@"A few seconds remaining",
-                             @"zar conversion coordinator: user-visible text");
+    return NSLocalizedString(@"A few seconds remaining", nil);
   }
   if (seconds < 60.0) {
     long rounded = static_cast<long>(std::llround(seconds / 5.0)) * 5;
     if (rounded < 5) {
       rounded = 5;
     }
-    return [NSString
-        stringWithFormat:NSLocalizedString(@"About %ld seconds remaining",
-                                           @"zar conversion coordinator: user-visible text"),
-                         rounded];
+    return
+        [NSString stringWithFormat:NSLocalizedString(@"About %ld seconds remaining", nil), rounded];
   }
   if (seconds < 3600.0) {
     long minutes = static_cast<long>(std::ceil(seconds / 60.0));
-    return [NSString
-        stringWithFormat:NSLocalizedString(@"About %1$ld minute%2$@ remaining",
-                                           @"zar conversion coordinator: user-visible text"),
-                         minutes, minutes == 1 ? @"" : @"s"];
+    return [NSString stringWithFormat:NSLocalizedString(@"About %1$ld minute%2$@ remaining", nil),
+                                      minutes, minutes == 1 ? @"" : @"s"];
   }
   long hours = static_cast<long>(std::llround(seconds / 3600.0));
   if (hours < 1) {
     hours = 1;
   }
-  return [NSString
-      stringWithFormat:NSLocalizedString(@"About %1$ld hour%2$@ remaining",
-                                         @"zar conversion coordinator: user-visible text"),
-                       hours, hours == 1 ? @"" : @"s"];
+  return [NSString stringWithFormat:NSLocalizedString(@"About %1$ld hour%2$@ remaining", nil),
+                                    hours, hours == 1 ? @"" : @"s"];
 }
 
 NSString* const kXEZarSummaryRowTitleKey = @"title";
@@ -425,40 +419,34 @@ void XEZarRefreshConversionRequestEstimate(XeniaIOSZarConversionRequest* request
 
 NSString* XEZarSpaceDeltaSummary(uint64_t source_bytes, uint64_t output_bytes) {
   if (!source_bytes || !output_bytes) {
-    return NSLocalizedString(@"Space saved could not be estimated.",
-                             @"zar conversion coordinator: user-visible text");
+    return NSLocalizedString(@"Space saved could not be estimated.", nil);
   }
   if (source_bytes >= output_bytes) {
     const uint64_t saved_bytes = source_bytes - output_bytes;
-    return [NSString
-        stringWithFormat:NSLocalizedString(@"Saved %1$@ (%2$@ → %3$@).",
-                                           @"zar conversion coordinator: user-visible text"),
-                         XEZarFormatByteCount(saved_bytes), XEZarFormatByteCount(source_bytes),
-                         XEZarFormatByteCount(output_bytes)];
+    return [NSString stringWithFormat:NSLocalizedString(@"Saved %1$@ (%2$@ → %3$@).", nil),
+                                      XEZarFormatByteCount(saved_bytes),
+                                      XEZarFormatByteCount(source_bytes),
+                                      XEZarFormatByteCount(output_bytes)];
   }
   return [NSString
-      stringWithFormat:NSLocalizedString(@"Archive is %1$@ larger (%2$@ → %3$@).",
-                                         @"zar conversion coordinator: user-visible text"),
+      stringWithFormat:NSLocalizedString(@"Archive is %1$@ larger (%2$@ → %3$@).", nil),
                        XEZarFormatByteCount(output_bytes - source_bytes),
                        XEZarFormatByteCount(source_bytes), XEZarFormatByteCount(output_bytes)];
 }
 
 NSString* XEZarEstimatedSpaceDeltaSummary(uint64_t source_bytes, uint64_t output_bytes) {
   if (!source_bytes || !output_bytes) {
-    return NSLocalizedString(@"Estimated savings unavailable.",
-                             @"zar conversion coordinator: user-visible text");
+    return NSLocalizedString(@"Estimated savings unavailable.", nil);
   }
   if (source_bytes >= output_bytes) {
     const uint64_t saved_bytes = source_bytes - output_bytes;
     return [NSString
-        stringWithFormat:NSLocalizedString(@"Estimated savings: %1$@ (%2$@ → %3$@).",
-                                           @"zar conversion coordinator: user-visible text"),
+        stringWithFormat:NSLocalizedString(@"Estimated savings: %1$@ (%2$@ → %3$@).", nil),
                          XEZarFormatByteCount(saved_bytes), XEZarFormatByteCount(source_bytes),
                          XEZarFormatByteCount(output_bytes)];
   }
   return [NSString
-      stringWithFormat:NSLocalizedString(@"Estimated .zar is %1$@ larger (%2$@ → %3$@).",
-                                         @"zar conversion coordinator: user-visible text"),
+      stringWithFormat:NSLocalizedString(@"Estimated .zar is %1$@ larger (%2$@ → %3$@).", nil),
                        XEZarFormatByteCount(output_bytes - source_bytes),
                        XEZarFormatByteCount(source_bytes), XEZarFormatByteCount(output_bytes)];
 }
@@ -468,58 +456,41 @@ NSString* XEZarEstimatedSpaceDeltaSummary(uint64_t source_bytes, uint64_t output
 // is self-explanatory both live during conversion and in the final results.
 NSDictionary<NSString*, NSString*>* XEZarResultRowForItem(
     const XeniaIOSZarConversionItemResult& item, XeniaIOSZarConversionCleanupMode cleanup_mode) {
-  NSString* name =
-      XEZarResultDisplayName(item)
-          ?: NSLocalizedString(@"Game", @"zar conversion coordinator: user-visible text");
-  NSString* source_name =
-      XEZarResultSourceName(item)
-          ?: NSLocalizedString(@"Source", @"zar conversion coordinator: user-visible text");
+  NSString* name = XEZarResultDisplayName(item) ?: NSLocalizedString(@"Game", nil);
+  NSString* source_name = XEZarResultSourceName(item) ?: NSLocalizedString(@"Source", nil);
   NSMutableArray<NSString*>* detail_parts = [NSMutableArray array];
   NSString* symbol = @"circle";
   NSString* style = kXEZarSummaryRowStyleMuted;
 
   if (item.skipped_after_cancel) {
-    [detail_parts addObject:NSLocalizedString(@"Not started. Cancelled before reaching this item.",
-                                              @"zar conversion coordinator: detail text")];
     [detail_parts
-        addObject:[NSString stringWithFormat:NSLocalizedString(
-                                                 @"Source: %@",
-                                                 @"zar conversion coordinator: detail text"),
-                                             source_name]];
+        addObject:NSLocalizedString(@"Not started. Cancelled before reaching this item.", nil)];
+    [detail_parts
+        addObject:[NSString stringWithFormat:NSLocalizedString(@"Source: %@", nil), source_name]];
     symbol = @"clock";
     style = kXEZarSummaryRowStyleMuted;
   } else if (item.conversion.cancelled) {
-    [detail_parts addObject:NSLocalizedString(@"Cancelled. Partial .zar output was removed.",
-                                              @"zar conversion coordinator: detail text")];
+    [detail_parts addObject:NSLocalizedString(@"Cancelled. Partial .zar output was removed.", nil)];
     if (item.conversion.files_written > 0 || item.conversion.bytes_written > 0) {
       [detail_parts
           addObject:[NSString
                         stringWithFormat:NSLocalizedString(
                                              @"%1$u file(s), %2$@ packed before cancellation.",
-                                             @"zar conversion coordinator: detail text"),
+                                             nil),
                                          item.conversion.files_written,
                                          XEZarFormatByteCount(item.conversion.bytes_written)]];
     }
     [detail_parts
-        addObject:[NSString stringWithFormat:NSLocalizedString(
-                                                 @"Source: %@",
-                                                 @"zar conversion coordinator: detail text"),
-                                             source_name]];
+        addObject:[NSString stringWithFormat:NSLocalizedString(@"Source: %@", nil), source_name]];
     symbol = @"xmark.circle";
     style = kXEZarSummaryRowStyleWarning;
   } else if (!item.conversion.success) {
-    NSString* error =
-        item.conversion.error_message.empty()
-            ? NSLocalizedString(@"Conversion failed.", @"zar conversion coordinator: message")
-            : ToNSString(item.conversion.error_message);
-    [detail_parts addObject:(error
-                                 ?: NSLocalizedString(@"Conversion failed.",
-                                                      @"zar conversion coordinator: detail text"))];
+    NSString* error = item.conversion.error_message.empty()
+                          ? NSLocalizedString(@"Conversion failed.", nil)
+                          : ToNSString(item.conversion.error_message);
+    [detail_parts addObject:(error ?: NSLocalizedString(@"Conversion failed.", nil))];
     [detail_parts
-        addObject:[NSString stringWithFormat:NSLocalizedString(
-                                                 @"Source: %@",
-                                                 @"zar conversion coordinator: detail text"),
-                                             source_name]];
+        addObject:[NSString stringWithFormat:NSLocalizedString(@"Source: %@", nil), source_name]];
     symbol = @"exclamationmark.triangle";
     style = kXEZarSummaryRowStyleError;
   } else {
@@ -527,43 +498,32 @@ NSDictionary<NSString*, NSString*>* XEZarResultRowForItem(
       [detail_parts addObject:XEZarSpaceDeltaSummary(item.request.source_bytes, item.output_bytes)];
     } else if (item.output_bytes > 0) {
       [detail_parts
-          addObject:[NSString stringWithFormat:NSLocalizedString(
-                                                   @"Output size: %@.",
-                                                   @"zar conversion coordinator: detail text"),
+          addObject:[NSString stringWithFormat:NSLocalizedString(@"Output size: %@.", nil),
                                                XEZarFormatByteCount(item.output_bytes)]];
     } else {
-      [detail_parts addObject:NSLocalizedString(@"Conversion complete.",
-                                                @"zar conversion coordinator: detail text")];
+      [detail_parts addObject:NSLocalizedString(@"Conversion complete.", nil)];
     }
     [detail_parts
-        addObject:[NSString stringWithFormat:NSLocalizedString(
-                                                 @"Created %@.",
-                                                 @"zar conversion coordinator: detail text"),
+        addObject:[NSString stringWithFormat:NSLocalizedString(@"Created %@.", nil),
                                              XEZarResultOutputName(item) ?: @"archive.zar"]];
     symbol = @"checkmark.circle";
     style = kXEZarSummaryRowStyleSuccess;
     if (item.cleanup_attempted) {
       NSString* cleanup_message = item.cleanup_message.empty()
-                                      ? NSLocalizedString(@"Original cleanup finished.",
-                                                          @"zar conversion coordinator: message")
+                                      ? NSLocalizedString(@"Original cleanup finished.", nil)
                                       : ToNSString(item.cleanup_message);
       if (item.cleanup_succeeded) {
-        [detail_parts addObject:(cleanup_message
-                                     ?: NSLocalizedString(@"Original cleanup finished.",
-                                                          @"zar conversion coordinator: message"))];
+        [detail_parts
+            addObject:(cleanup_message ?: NSLocalizedString(@"Original cleanup finished.", nil))];
         symbol = cleanup_mode == XeniaIOSZarConversionCleanupMode::kDeleteOriginalsAfterSuccess
                      ? @"trash.circle"
                      : @"checkmark.circle";
       } else {
         [detail_parts
             addObject:[NSString
-                          stringWithFormat:NSLocalizedString(
-                                               @"Cleanup failed: %@",
-                                               @"zar conversion coordinator: detail text"),
+                          stringWithFormat:NSLocalizedString(@"Cleanup failed: %@", nil),
                                            (cleanup_message
-                                                ?: NSLocalizedString(
-                                                       @"Unknown error.",
-                                                       @"zar conversion coordinator: message"))]];
+                                                ?: NSLocalizedString(@"Unknown error.", nil))]];
         symbol = @"exclamationmark.triangle";
         style = kXEZarSummaryRowStyleWarning;
       }
@@ -848,12 +808,8 @@ NSString* XEZarRequestSourceName(const XeniaIOSZarConversionRequest& request) {
 }
 
 NSString* XEZarPreflightItemCountText(size_t count) {
-  return count == 1
-             ? NSLocalizedString(@"1 item", @"zar conversion coordinator: user-visible text")
-             : [NSString stringWithFormat:NSLocalizedString(
-                                              @"%zu items",
-                                              @"zar conversion coordinator: user-visible text"),
-                                          count];
+  return count == 1 ? NSLocalizedString(@"1 item", nil)
+                    : [NSString stringWithFormat:NSLocalizedString(@"%zu items", nil), count];
 }
 
 NSArray<NSDictionary<NSString*, NSString*>*>* XEZarPreflightRowsForRequests(
@@ -863,36 +819,23 @@ NSArray<NSDictionary<NSString*, NSString*>*>* XEZarPreflightRowsForRequests(
     NSMutableArray<NSString*>* detail_parts = [NSMutableArray array];
     NSString* output_name = XEZarRequestOutputName(request) ?: @"archive.zar";
     [detail_parts
-        addObject:[NSString stringWithFormat:NSLocalizedString(
-                                                 @"Output: %@",
-                                                 @"zar conversion coordinator: detail text"),
-                                             output_name]];
+        addObject:[NSString stringWithFormat:NSLocalizedString(@"Output: %@", nil), output_name]];
     if (request.estimate_available) {
       [detail_parts addObject:XEZarEstimatedSpaceDeltaSummary(request.source_bytes,
                                                               request.estimated_zar_bytes)];
     } else {
       [detail_parts addObject:estimating
-                                  ? NSLocalizedString(@"Waiting for estimate.",
-                                                      @"zar conversion coordinator: detail text")
-                                  : NSLocalizedString(@"Estimated savings unavailable.",
-                                                      @"zar conversion coordinator: detail text")];
+                                  ? NSLocalizedString(@"Waiting for estimate.", nil)
+                                  : NSLocalizedString(@"Estimated savings unavailable.", nil)];
     }
-    NSString* source_name =
-        XEZarRequestSourceName(request)
-            ?: NSLocalizedString(@"Source", @"zar conversion coordinator: user-visible text");
+    NSString* source_name = XEZarRequestSourceName(request) ?: NSLocalizedString(@"Source", nil);
     [detail_parts
-        addObject:[NSString stringWithFormat:NSLocalizedString(
-                                                 @"Source: %@",
-                                                 @"zar conversion coordinator: detail text"),
-                                             source_name]];
+        addObject:[NSString stringWithFormat:NSLocalizedString(@"Source: %@", nil), source_name]];
     if (request.likely_source_external) {
-      [detail_parts addObject:NSLocalizedString(@"External library item.",
-                                                @"zar conversion coordinator: detail text")];
+      [detail_parts addObject:NSLocalizedString(@"External library item.", nil)];
     }
     XEZarAddSummaryRow(
-        rows,
-        XEZarRequestDisplayName(request)
-            ?: NSLocalizedString(@"Game", @"zar conversion coordinator: user-visible text"),
+        rows, XEZarRequestDisplayName(request) ?: NSLocalizedString(@"Game", nil),
         [detail_parts componentsJoinedByString:@"\n"],
         request.estimate_available ? @"archivebox" : @"clock",
         request.estimate_available ? kXEZarSummaryRowStyleSuccess : kXEZarSummaryRowStyleMuted);
@@ -1130,8 +1073,7 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
 
   warning_label_ = [[UILabel alloc] initWithFrame:CGRectZero];
   warning_label_.text = NSLocalizedString(
-      @"Keep XeniOS open until conversion finishes. Cancel removes partial output.",
-      @"zar conversion coordinator: label text");
+      @"Keep XeniOS open until conversion finishes. Cancel removes partial output.", nil);
   warning_label_.textColor = [XeniaTheme textSecondary];
   warning_label_.font = warning_font;
   warning_label_.adjustsFontForContentSizeCategory = YES;
@@ -1246,11 +1188,9 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
   finished_ = NO;
   item_rows_ = [[NSArray alloc] init];
   actions_ = [[NSArray alloc] init];
-  summary_headline_ = [NSLocalizedString(@"Estimating savings...",
-                                         @"zar conversion coordinator: user-visible text") copy];
+  summary_headline_ = [NSLocalizedString(@"Estimating savings...", nil) copy];
   summary_detail_ =
-      [[NSString stringWithFormat:NSLocalizedString(@"Scanning %1$lu item%2$@...",
-                                                    @"zar conversion coordinator: detail text"),
+      [[NSString stringWithFormat:NSLocalizedString(@"Scanning %1$lu item%2$@...", nil),
                                   static_cast<unsigned long>(requestCount),
                                   requestCount == 1 ? @"" : @"s"] retain];
   summary_show_spinner_ = YES;
@@ -1426,20 +1366,18 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
     phase_ = XeniaIOSZarPreflightPhaseEstimating;
     summary_show_spinner_ = YES;
     [summary_headline_ release];
-    summary_headline_ = [NSLocalizedString(@"Estimating savings...",
-                                           @"zar conversion coordinator: user-visible text") copy];
+    summary_headline_ = [NSLocalizedString(@"Estimating savings...", nil) copy];
     const NSUInteger safe_total = total > 0 ? total : request_count_;
     double percent = 0.0;
     if (safe_total > 0) {
       percent = (static_cast<double>(completed) / static_cast<double>(safe_total)) * 100.0;
     }
     [summary_detail_ release];
-    summary_detail_ =
-        [[NSString stringWithFormat:NSLocalizedString(@"Scanned %1$lu of %2$lu item%3$@ (%4$.0f%%)",
-                                                      @"zar conversion coordinator: detail text"),
-                                    static_cast<unsigned long>(completed),
-                                    static_cast<unsigned long>(safe_total),
-                                    safe_total == 1 ? @"" : @"s", percent] retain];
+    summary_detail_ = [[NSString
+        stringWithFormat:NSLocalizedString(@"Scanned %1$lu of %2$lu item%3$@ (%4$.0f%%)", nil),
+                         static_cast<unsigned long>(completed),
+                         static_cast<unsigned long>(safe_total), safe_total == 1 ? @"" : @"s",
+                         percent] retain];
   } else {
     phase_ = XeniaIOSZarPreflightPhaseReady;
     summary_show_spinner_ = NO;
@@ -1447,26 +1385,22 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
     NSString* detail = nil;
     if (any_estimate && source_bytes > 0 && estimated_zar_bytes > 0) {
       if (source_bytes >= estimated_zar_bytes) {
-        headline = [NSString
-            stringWithFormat:NSLocalizedString(@"Save about %@",
-                                               @"zar conversion coordinator: user-visible text"),
-                             XEZarFormatByteCount(source_bytes - estimated_zar_bytes)];
+        headline =
+            [NSString stringWithFormat:NSLocalizedString(@"Save about %@", nil),
+                                       XEZarFormatByteCount(source_bytes - estimated_zar_bytes)];
       } else {
-        headline = [NSString
-            stringWithFormat:NSLocalizedString(@"Uses about %@ more",
-                                               @"zar conversion coordinator: user-visible text"),
-                             XEZarFormatByteCount(estimated_zar_bytes - source_bytes)];
+        headline =
+            [NSString stringWithFormat:NSLocalizedString(@"Uses about %@ more", nil),
+                                       XEZarFormatByteCount(estimated_zar_bytes - source_bytes)];
       }
       detail =
           [NSString stringWithFormat:@"%@ · %@ → %@", XEZarPreflightItemCountText(request_count_),
                                      XEZarFormatByteCount(source_bytes),
                                      XEZarFormatByteCount(estimated_zar_bytes)];
     } else {
-      headline =
-          NSLocalizedString(@"Ready to convert", @"zar conversion coordinator: user-visible text");
+      headline = NSLocalizedString(@"Ready to convert", nil);
       detail =
-          [NSString stringWithFormat:NSLocalizedString(@"%@ - estimated savings unavailable",
-                                                       @"zar conversion coordinator: detail text"),
+          [NSString stringWithFormat:NSLocalizedString(@"%@ - estimated savings unavailable", nil),
                                      XEZarPreflightItemCountText(request_count_)];
     }
     [summary_headline_ release];
@@ -1621,68 +1555,57 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
 
   NSString* batch_text = nil;
   if (!converting_cancel_enabled_) {
-    batch_text = NSLocalizedString(@"Cancelling after the current file",
-                                   @"zar conversion coordinator: label text");
+    batch_text = NSLocalizedString(@"Cancelling after the current file", nil);
   } else if (converting_count_ > 1) {
-    batch_text =
-        [NSString stringWithFormat:NSLocalizedString(@"Item %1$lu of %2$lu",
-                                                     @"zar conversion coordinator: label text"),
-                                   static_cast<unsigned long>(converting_index_),
-                                   static_cast<unsigned long>(converting_count_)];
+    batch_text = [NSString stringWithFormat:NSLocalizedString(@"Item %1$lu of %2$lu", nil),
+                                            static_cast<unsigned long>(converting_index_),
+                                            static_cast<unsigned long>(converting_count_)];
   } else {
-    batch_text = NSLocalizedString(@"Current item", @"zar conversion coordinator: label text");
+    batch_text = NSLocalizedString(@"Current item", nil);
   }
 
   NSString* percent_text =
       converting_finalizing_
-          ? NSLocalizedString(@"Finalizing", @"zar conversion coordinator: label text")
+          ? NSLocalizedString(@"Finalizing", nil)
           : (converting_total_bytes_ > 0 ? [NSString stringWithFormat:@"%.0f%%", progress * 100.0f]
                                          : @"--");
 
   NSString* eta_text = nil;
   if (!converting_cancel_enabled_) {
-    eta_text = NSLocalizedString(@"Finishing the current file...",
-                                 @"zar conversion coordinator: label text");
+    eta_text = NSLocalizedString(@"Finishing the current file...", nil);
   } else if (converting_finalizing_) {
-    eta_text = NSLocalizedString(@"Finishing up...", @"zar conversion coordinator: label text");
+    eta_text = NSLocalizedString(@"Finishing up...", nil);
   } else if (converting_eta_text_.length > 0) {
     eta_text = converting_eta_text_;
   } else {
-    eta_text = NSLocalizedString(@"Estimating time remaining...",
-                                 @"zar conversion coordinator: label text");
+    eta_text = NSLocalizedString(@"Estimating time remaining...", nil);
   }
 
   NSString* detail_text = nil;
   if (converting_finalizing_) {
-    detail_text = NSLocalizedString(@"Writing archive index and validating output.",
-                                    @"zar conversion coordinator: detail text");
+    detail_text = NSLocalizedString(@"Writing archive index and validating output.", nil);
   } else if (converting_total_bytes_ > 0) {
-    NSString* size_text = [NSString
-        stringWithFormat:NSLocalizedString(@"%1$@ of %2$@", @"zar conversion coordinator: label text"),
-                         XEZarFormatByteCount(converting_bytes_),
-                         XEZarFormatByteCount(converting_total_bytes_)];
-    detail_text = converting_files_ > 0
-                      ? [NSString stringWithFormat:NSLocalizedString(
-                                                       @"%1$@, %2$u file%3$@ packed",
-                                                       @"zar conversion coordinator: detail text"),
-                                                   size_text, converting_files_,
-                                                   converting_files_ == 1 ? @"" : @"s"]
-                      : size_text;
-  } else {
+    NSString* size_text = [NSString stringWithFormat:NSLocalizedString(@"%1$@ of %2$@", nil),
+                                                     XEZarFormatByteCount(converting_bytes_),
+                                                     XEZarFormatByteCount(converting_total_bytes_)];
     detail_text =
-        NSLocalizedString(@"Preparing file list.", @"zar conversion coordinator: detail text");
+        converting_files_ > 0
+            ? [NSString stringWithFormat:NSLocalizedString(@"%1$@, %2$u file%3$@ packed", nil),
+                                         size_text, converting_files_,
+                                         converting_files_ == 1 ? @"" : @"s"]
+            : size_text;
+  } else {
+    detail_text = NSLocalizedString(@"Preparing file list.", nil);
   }
 
-  [cell
-      updateWithBatchText:batch_text
-               outputName:converting_output_name_.length > 0
-                              ? converting_output_name_
-                              : NSLocalizedString(@"Preparing archive",
-                                                  @"zar conversion coordinator: user-visible text")
-              percentText:percent_text
-                 progress:progress
-                  etaText:eta_text
-               detailText:detail_text];
+  [cell updateWithBatchText:batch_text
+                 outputName:converting_output_name_.length > 0
+                                ? converting_output_name_
+                                : NSLocalizedString(@"Preparing archive", nil)
+                percentText:percent_text
+                   progress:progress
+                    etaText:eta_text
+                 detailText:detail_text];
 }
 
 - (void)showResultsWithTitle:(NSString*)title
@@ -1732,23 +1655,19 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
 - (NSString*)tableView:(UITableView*)__unused tableView titleForHeaderInSection:(NSInteger)section {
   switch ([self sectionKindAtIndex:section]) {
     case XeniaIOSZarPreflightSectionActions:
-      return phase_ == XeniaIOSZarPreflightPhaseDone
-                 ? NSLocalizedString(@"Original Files",
-                                     @"zar conversion coordinator: user-visible text")
-                 : NSLocalizedString(@"Convert Options",
-                                     @"zar conversion coordinator: user-visible text");
+      return phase_ == XeniaIOSZarPreflightPhaseDone ? NSLocalizedString(@"Original Files", nil)
+                                                     : NSLocalizedString(@"Convert Options", nil);
     case XeniaIOSZarPreflightSectionProgress:
-      return NSLocalizedString(@"Converting", @"zar conversion coordinator: user-visible text");
+      return NSLocalizedString(@"Converting", nil);
     case XeniaIOSZarPreflightSectionSummary:
       return done_title_;
     case XeniaIOSZarPreflightSectionItems:
       if (phase_ == XeniaIOSZarPreflightPhaseConverting ||
           phase_ == XeniaIOSZarPreflightPhaseDone) {
-        return NSLocalizedString(@"Items", @"zar conversion coordinator: user-visible text");
+        return NSLocalizedString(@"Items", nil);
       }
-      return request_count_ == 1
-                 ? NSLocalizedString(@"Item", @"zar conversion coordinator: user-visible text")
-                 : NSLocalizedString(@"Items", @"zar conversion coordinator: user-visible text");
+      return request_count_ == 1 ? NSLocalizedString(@"Item", nil)
+                                 : NSLocalizedString(@"Items", nil);
   }
   return nil;
 }
@@ -1764,8 +1683,7 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
     case XeniaIOSZarPreflightSectionItems:
       if (phase_ == XeniaIOSZarPreflightPhaseReady) {
         return NSLocalizedString(
-            @"Keep XeniOS open during conversion. Canceling removes partial output.",
-            @"zar conversion coordinator: user-visible text");
+            @"Keep XeniOS open during conversion. Canceling removes partial output.", nil);
       }
       return nil;
     case XeniaIOSZarPreflightSectionSummary:
@@ -1850,10 +1768,8 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
   cell.textLabel.text = action.title;
   cell.textLabel.textColor = tint;
   cell.textLabel.font = xe_text_style_font(UIFontTextStyleBody);
-  cell.detailTextLabel.text = estimating
-                                  ? NSLocalizedString(@"Available once the estimate finishes.",
-                                                      @"zar conversion coordinator: detail text")
-                                  : action.detail;
+  cell.detailTextLabel.text =
+      estimating ? NSLocalizedString(@"Available once the estimate finishes.", nil) : action.detail;
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
   cell.detailTextLabel.font = xe_text_style_font(UIFontTextStyleSubheadline);
   cell.accessoryType =
@@ -1978,12 +1894,11 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
     }
     style = kXEZarSummaryRowStyleSuccess;
   } else if (row < current) {
-    status =
-        NSLocalizedString(@"Finishing up...", @"zar conversion coordinator: user-visible text");
+    status = NSLocalizedString(@"Finishing up...", nil);
     symbol_name = @"checkmark.circle";
     style = kXEZarSummaryRowStyleSuccess;
   } else {
-    status = NSLocalizedString(@"Waiting", @"zar conversion coordinator: user-visible text");
+    status = NSLocalizedString(@"Waiting", nil);
     symbol_name = @"clock";
     style = kXEZarSummaryRowStyleMuted;
   }
@@ -1994,10 +1909,9 @@ typedef NS_ENUM(NSInteger, XeniaIOSZarPreflightSection) {
   UIImage* symbol = [UIImage systemImageNamed:symbol_name withConfiguration:symbol_config];
   cell.imageView.image = [symbol imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
   cell.imageView.tintColor = tint;
-  cell.textLabel.text =
-      (row >= 0 && row < static_cast<NSInteger>(converting_item_names_.count))
-          ? [converting_item_names_ objectAtIndex:row]
-          : NSLocalizedString(@"Game", @"zar conversion coordinator: user-visible text");
+  cell.textLabel.text = (row >= 0 && row < static_cast<NSInteger>(converting_item_names_.count))
+                            ? [converting_item_names_ objectAtIndex:row]
+                            : NSLocalizedString(@"Game", nil);
   cell.textLabel.textColor = [XeniaTheme textPrimary];
   cell.textLabel.font = xe_text_style_font(UIFontTextStyleBody);
   cell.detailTextLabel.text = status;
@@ -2280,10 +2194,6 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
 }
 
 @interface XeniaIOSZarConversionCoordinator ()
-- (UIViewController*)topPresentedControllerForModalPresentation;
-- (void)showStatusToast:(NSString*)message style:(XeniaIOSStatusToastStyle)style;
-- (void)refreshImportedGamesAsync;
-- (void)refreshImportedGamesAsyncWithCompletion:(void (^)(void))completion;
 - (void)presentZarConversionOptionsForIndex:(size_t)game_index;
 - (void)presentBulkZarConversionOptions;
 - (XeniaIOSZarConversionPreflightViewController*)
@@ -2300,7 +2210,6 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
     bulkZarPreflightActionsForRequestsHolder:
         (std::shared_ptr<std::vector<XeniaIOSZarConversionRequest>>)requestsHolder
                           completionOnChoice:(void (^)(BOOL))completion;
-- (void)convertGameToZarForIndex:(size_t)game_index;
 - (void)startZarConversionRequests:(std::vector<XeniaIOSZarConversionRequest>)requests
                        cleanupMode:(XeniaIOSZarConversionCleanupMode)cleanupMode;
 - (void)checkPendingZarConversionOnLaunch;
@@ -2328,7 +2237,7 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
 @end
 
 @implementation XeniaIOSZarConversionCoordinator {
-  id<XeniaIOSZarConversionCoordinatorHost> host_;
+  XeniaViewController* host_;  // not retained: it owns this
   std::vector<IOSDiscoveredGame> discovered_games_;
   BOOL checked_pending_zar_conversion_;
   UINavigationController* zar_conversion_preflight_navigation_;
@@ -2343,7 +2252,7 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
   std::shared_ptr<std::atomic<uint64_t>> savings_generation_;
 }
 
-- (instancetype)initWithHost:(id<XeniaIOSZarConversionCoordinatorHost>)host {
+- (instancetype)initWithHost:(XeniaViewController*)host {
   if (!(self = [super init])) {
     return nil;
   }
@@ -2359,22 +2268,6 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
   [zar_conversion_preflight_navigation_ release];
   [zar_conversion_preflight_controller_ release];
   [super dealloc];
-}
-
-- (UIViewController*)topPresentedControllerForModalPresentation {
-  return [host_ zarConversionCoordinatorPresenter];
-}
-
-- (void)showStatusToast:(NSString*)message style:(XeniaIOSStatusToastStyle)style {
-  [host_ zarConversionCoordinatorShowStatusToast:message style:style];
-}
-
-- (void)refreshImportedGamesAsync {
-  [host_ zarConversionCoordinatorRefreshImportedGames];
-}
-
-- (void)refreshImportedGamesAsyncWithCompletion:(void (^)(void))completion {
-  [host_ zarConversionCoordinatorRefreshImportedGamesWithCompletion:completion];
 }
 
 // Fills in the size estimates of a preflight's requests on a utility queue (each samples and
@@ -2458,7 +2351,7 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
   [zar_conversion_preflight_controller_ release];
   zar_conversion_preflight_controller_ = nil;
 
-  UIViewController* presenter = [self topPresentedControllerForModalPresentation];
+  UIViewController* presenter = host_.topPresenter;
   if (!presenter) {
     return nil;
   }
@@ -2541,13 +2434,12 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
   __unsafe_unretained XeniaIOSZarConversionCoordinator* unsafe_self = self;
   void (^completion_copy)(BOOL) = [completion copy];
   [actions addObject:[XeniaIOSZarConversionPreflightAction
-                         actionWithTitle:NSLocalizedString(@"Convert to ZAR",
-                                                           @"zar conversion coordinator: title")
+                         actionWithTitle:NSLocalizedString(@"Convert to ZAR", nil)
                                   detail:
                                       NSLocalizedString(
                                           @"Create the archive in XeniOS, then choose what to do "
                                           @"with the original.",
-                                          @"zar conversion coordinator: title")
+                                          nil)
                               symbolName:@"archivebox"
                                    style:kXEZarSummaryRowStyleSuccess
                                  handler:^{
@@ -2561,19 +2453,16 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
                                  }]];
 
   if (supports_auto_cleanup) {
-    NSString* cleanup_title =
-        supports_external_delete
-            ? NSLocalizedString(@"Convert and Unlink Originals",
-                                @"zar conversion coordinator: title")
-            : NSLocalizedString(@"Convert and Delete Original Copies",
-                                @"zar conversion coordinator: user-visible text");
+    NSString* cleanup_title = supports_external_delete
+                                  ? NSLocalizedString(@"Convert and Unlink Originals", nil)
+                                  : NSLocalizedString(@"Convert and Delete Original Copies", nil);
     [actions
         addObject:[XeniaIOSZarConversionPreflightAction
                       actionWithTitle:cleanup_title
                                detail:NSLocalizedString(
                                           @"Create the archive and clean up the old library entry "
                                           @"after a successful conversion.",
-                                          @"zar conversion coordinator: title")
+                                          nil)
                            symbolName:supports_external_delete ? @"link.badge.minus" : @"trash"
                                 style:kXEZarSummaryRowStyleWarning
                               handler:^{
@@ -2592,16 +2481,16 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
     [actions
         addObject:[XeniaIOSZarConversionPreflightAction
                       actionWithTitle:NSLocalizedString(@"Convert In Place and Delete Original",
-                                                        @"zar conversion coordinator: title")
+                                                        nil)
                                detail:XEZarDeleteMovesToTrash(XEZarExternalDeletePath(game.path))
                                           ? NSLocalizedString(
                                                 @"Write the archive beside the external source, "
                                                 @"then move the original files to the Trash.",
-                                                @"zar conversion coordinator: title")
+                                                nil)
                                           : NSLocalizedString(
                                                 @"Write the archive beside the external source, "
                                                 @"then delete the original files.",
-                                                @"zar conversion coordinator: title")
+                                                nil)
                            symbolName:@"trash.circle"
                                 style:kXEZarSummaryRowStyleError
                               handler:^{
@@ -2612,14 +2501,12 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
                                     XEZarSingleConversionRequest(game_copy, true);
                                 if (in_place_requests.empty()) {
                                   XEPresentOKAlert(
-                                      [unsafe_self topPresentedControllerForModalPresentation],
-                                      NSLocalizedString(
-                                          @"External Folder Unavailable",
-                                          @"zar conversion coordinator: user-visible text"),
+                                      unsafe_self->host_.topPresenter,
+                                      NSLocalizedString(@"External Folder Unavailable", nil),
                                       NSLocalizedString(
                                           @"XeniOS could not access the linked external folder "
                                           @"for in-place conversion.",
-                                          @"zar conversion coordinator: user-visible text"));
+                                          nil));
                                   return;
                                 }
                                 [unsafe_self confirmAndStartDeleteOriginalsForRequests:std::move(
@@ -2657,13 +2544,12 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
   __unsafe_unretained XeniaIOSZarConversionCoordinator* unsafe_self = self;
   void (^completion_copy)(BOOL) = [completion copy];
   [actions addObject:[XeniaIOSZarConversionPreflightAction
-                         actionWithTitle:NSLocalizedString(@"Convert in Place",
-                                                           @"zar conversion coordinator: title")
+                         actionWithTitle:NSLocalizedString(@"Convert in Place", nil)
                                   detail:
                                       NSLocalizedString(
                                           @"Write .zar archives beside the source games and keep "
                                           @"the originals.",
-                                          @"zar conversion coordinator: title")
+                                          nil)
                               symbolName:@"archivebox"
                                    style:kXEZarSummaryRowStyleSuccess
                                  handler:^{
@@ -2675,14 +2561,12 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
                                    }
                                    if (in_place_requests.empty()) {
                                      XEPresentOKAlert(
-                                         [unsafe_self topPresentedControllerForModalPresentation],
-                                         NSLocalizedString(
-                                             @"No Games to Convert",
-                                             @"zar conversion coordinator: user-visible text"),
+                                         unsafe_self->host_.topPresenter,
+                                         NSLocalizedString(@"No Games to Convert", nil),
                                          NSLocalizedString(
                                              @"No non-.zar games were available for in-place "
                                              @"conversion.",
-                                             @"zar conversion coordinator: user-visible text"));
+                                             nil));
                                      return;
                                    }
                                    [unsafe_self
@@ -2692,12 +2576,11 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
                                  }]];
 
   [actions addObject:[XeniaIOSZarConversionPreflightAction
-                         actionWithTitle:NSLocalizedString(@"Convert and Import",
-                                                           @"zar conversion coordinator: title")
+                         actionWithTitle:NSLocalizedString(@"Convert and Import", nil)
                                   detail:NSLocalizedString(
                                              @"Create .zar archives in XeniOS, then decide how to "
                                              @"handle the originals.",
-                                             @"zar conversion coordinator: title")
+                                             nil)
                               symbolName:@"square.and.arrow.down"
                                    style:kXEZarSummaryRowStyleSuccess
                                  handler:^{
@@ -2712,12 +2595,11 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
 
   [actions
       addObject:[XeniaIOSZarConversionPreflightAction
-                    actionWithTitle:NSLocalizedString(@"Convert and Delete Originals",
-                                                      @"zar conversion coordinator: title")
+                    actionWithTitle:NSLocalizedString(@"Convert and Delete Originals", nil)
                              detail:NSLocalizedString(
                                         @"Write archives beside the source games and delete the "
                                         @"original files after success.",
-                                        @"zar conversion coordinator: title")
+                                        nil)
                          symbolName:@"trash.circle"
                               style:kXEZarSummaryRowStyleError
                             handler:^{
@@ -2729,14 +2611,12 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
                               }
                               if (in_place_requests.empty()) {
                                 XEPresentOKAlert(
-                                    [unsafe_self topPresentedControllerForModalPresentation],
-                                    NSLocalizedString(
-                                        @"No Games to Convert",
-                                        @"zar conversion coordinator: user-visible text"),
+                                    unsafe_self->host_.topPresenter,
+                                    NSLocalizedString(@"No Games to Convert", nil),
                                     NSLocalizedString(
                                         @"No non-.zar games were available for in-place "
                                         @"conversion.",
-                                        @"zar conversion coordinator: user-visible text"));
+                                        nil));
                                 return;
                               }
                               [unsafe_self
@@ -2841,7 +2721,7 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
                                   externalLibrary:(BOOL)externalLibrary
                                        completion:(void (^)(BOOL conversionChosen))completion
                                      attemptsLeft:(int)attempts {
-  if (!XEPresentationIsIdle([self topPresentedControllerForModalPresentation])) {
+  if (!XEPresentationIsIdle(host_.topPresenter)) {
     if (attempts <= 0) {
       XELOGI("iOS ZAR: post-import conversion prompt dropped (presenter busy)");
       if (completion) {
@@ -2883,14 +2763,10 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
          requests.size());
   auto requests_holder =
       std::make_shared<std::vector<XeniaIOSZarConversionRequest>>(std::move(requests));
-  NSString* title =
-      externalLibrary ? NSLocalizedString(@"Convert External Library to ZAR",
-                                          @"zar conversion coordinator: title")
-                      : (requests_holder->size() == 1
-                             ? NSLocalizedString(@"Convert Imported Game to ZAR",
-                                                 @"zar conversion coordinator: user-visible text")
-                             : NSLocalizedString(@"Convert Added Games to ZAR",
-                                                 @"zar conversion coordinator: user-visible text"));
+  NSString* title = externalLibrary ? NSLocalizedString(@"Convert External Library to ZAR", nil)
+                                    : (requests_holder->size() == 1
+                                           ? NSLocalizedString(@"Convert Imported Game to ZAR", nil)
+                                           : NSLocalizedString(@"Convert Added Games to ZAR", nil));
   __unsafe_unretained XeniaIOSZarConversionCoordinator* unsafe_self = self;
   XeniaIOSZarConversionPreflightViewController* preflight_controller = [self
       presentZarConversionPreflightWithTitle:title
@@ -2989,13 +2865,6 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
   });
 }
 
-- (void)convertGameToZarForGames:(const std::vector<IOSDiscoveredGame>&)games
-                           index:(size_t)gameIndex {
-  XELOGI("iOS ZAR: direct convert request games={} index={}", games.size(), gameIndex);
-  discovered_games_ = games;
-  [self convertGameToZarForIndex:gameIndex];
-}
-
 - (void)presentZarConversionOptionsForIndex:(size_t)game_index {
   if (game_index >= discovered_games_.size()) {
     return;
@@ -3007,10 +2876,9 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
     XELOGI("iOS ZAR: no single conversion requests title_id={:08X} path='{}'", game.title_id,
            xe::strip_pii(game.path.string()));
     XEPresentOKAlert(
-        [self topPresentedControllerForModalPresentation],
-        NSLocalizedString(@"Already ZAR", @"zar conversion coordinator: user-visible text"),
+        host_.topPresenter, NSLocalizedString(@"Already ZAR", nil),
         NSLocalizedString(@"This game is already a .zar archive and does not need conversion.",
-                          @"zar conversion coordinator: user-visible text"));
+                          nil));
     return;
   }
 
@@ -3018,8 +2886,7 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
       std::make_shared<std::vector<XeniaIOSZarConversionRequest>>(std::move(requests));
   __unsafe_unretained XeniaIOSZarConversionCoordinator* unsafe_self = self;
   XeniaIOSZarConversionPreflightViewController* preflight_controller = [self
-      presentZarConversionPreflightWithTitle:NSLocalizedString(@"Convert to ZAR",
-                                                               @"zar conversion coordinator: title")
+      presentZarConversionPreflightWithTitle:NSLocalizedString(@"Convert to ZAR", nil)
                                 requestCount:requests_holder->size()
                                cancelHandler:^{
                                  [unsafe_self dismissZarConversionPreflightWithCompletion:nil];
@@ -3047,10 +2914,8 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
   if (requests.empty()) {
     XELOGI("iOS ZAR: no bulk conversion requests");
     XEPresentOKAlert(
-        [self topPresentedControllerForModalPresentation],
-        NSLocalizedString(@"No Games to Convert", @"zar conversion coordinator: user-visible text"),
-        NSLocalizedString(@"No non-.zar games were found in the current library.",
-                          @"zar conversion coordinator: user-visible text"));
+        host_.topPresenter, NSLocalizedString(@"No Games to Convert", nil),
+        NSLocalizedString(@"No non-.zar games were found in the current library.", nil));
     return;
   }
 
@@ -3080,25 +2945,12 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
                 finished:nil];
 }
 
-- (void)convertGameToZarForIndex:(size_t)game_index {
-  if (game_index >= discovered_games_.size()) {
-    return;
-  }
-  std::vector<XeniaIOSZarConversionRequest> requests =
-      XEZarSingleConversionRequest(discovered_games_[game_index]);
-  [self startZarConversionRequests:std::move(requests)
-                       cleanupMode:XeniaIOSZarConversionCleanupMode::kAskAfterSuccess];
-}
-
 - (void)startZarConversionRequests:(std::vector<XeniaIOSZarConversionRequest>)requests
                        cleanupMode:(XeniaIOSZarConversionCleanupMode)cleanupMode {
   if (requests.empty()) {
     XELOGI("iOS ZAR: start requested with no conversion requests");
-    XEPresentOKAlert(
-        [self topPresentedControllerForModalPresentation],
-        NSLocalizedString(@"No Games to Convert", @"zar conversion coordinator: user-visible text"),
-        NSLocalizedString(@"No non-.zar games were selected for conversion.",
-                          @"zar conversion coordinator: user-visible text"));
+    XEPresentOKAlert(host_.topPresenter, NSLocalizedString(@"No Games to Convert", nil),
+                     NSLocalizedString(@"No non-.zar games were selected for conversion.", nil));
     return;
   }
 
@@ -3123,15 +2975,11 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
   // that did not route through the preflight options first.
   NSMutableArray<NSString*>* item_names = [NSMutableArray array];
   for (const XeniaIOSZarConversionRequest& request : requests) {
-    [item_names addObject:(XEZarRequestDisplayName(request)
-                               ?: NSLocalizedString(
-                                      @"Game", @"zar conversion coordinator: user-visible text"))];
+    [item_names addObject:(XEZarRequestDisplayName(request) ?: NSLocalizedString(@"Game", nil))];
   }
   NSString* batch_output_name = ToNSString(requests.front().output_name);
   if (!zar_conversion_preflight_controller_) {
-    [self presentZarConversionPreflightWithTitle:NSLocalizedString(
-                                                     @"Convert to ZAR",
-                                                     @"zar conversion coordinator: title")
+    [self presentZarConversionPreflightWithTitle:NSLocalizedString(@"Convert to ZAR", nil)
                                     requestCount:requests.size()
                                    cancelHandler:nil];
   }
@@ -3346,7 +3194,7 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
     xe_ios_idle_timer_release(@"zar-conversion");
     end_background_task();
     dispatch_async(dispatch_get_main_queue(), ^{
-      [unsafe_self refreshImportedGamesAsyncWithCompletion:^{
+      [unsafe_self->host_ refreshImportedGamesAsyncWithCompletion:^{
         [unsafe_self presentZarConversionSummaryForResults:std::move(results)
                                                cleanupMode:cleanupMode
                                                     isBulk:requests_holder->size() > 1 ? YES : NO];
@@ -3387,16 +3235,14 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
     XELOGI("iOS ZAR: pending conversion output is valid output='{}'",
            xe::strip_pii(output_path.string()));
     ClearPendingZarConversionRecord();
-    [self refreshImportedGamesAsync];
+    [host_ refreshImportedGamesAsync];
     XEPresentOKAlert(
-        [self topPresentedControllerForModalPresentation],
-        NSLocalizedString(@"ZAR Conversion Finished",
-                          @"zar conversion coordinator: user-visible text"),
+        host_.topPresenter, NSLocalizedString(@"ZAR Conversion Finished", nil),
         [NSString
             stringWithFormat:NSLocalizedString(
                                  @"%@ is present and valid. The original source was kept because "
                                  @"XeniOS was closed before cleanup could be confirmed.",
-                                 @"zar conversion coordinator: user-visible text"),
+                                 nil),
                              output_name ?: output_path_string.lastPathComponent]);
     return;
   }
@@ -3408,13 +3254,11 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
          xe::strip_pii(output_path.string()), remove_ec ? remove_ec.message() : "none",
          validation_error);
   ClearPendingZarConversionRecord();
-  [self refreshImportedGamesAsync];
+  [host_ refreshImportedGamesAsync];
   XEPresentOKAlert(
-      [self topPresentedControllerForModalPresentation],
-      NSLocalizedString(@"Incomplete ZAR Conversion Removed",
-                        @"zar conversion coordinator: user-visible text"),
+      host_.topPresenter, NSLocalizedString(@"Incomplete ZAR Conversion Removed", nil),
       NSLocalizedString(@"XeniOS removed the partial .zar output from the interrupted conversion.",
-                        @"zar conversion coordinator: user-visible text"));
+                        nil));
 }
 
 - (void)updateZarConversionProgressWithFiles:(uint32_t)files
@@ -3446,12 +3290,11 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
   const std::filesystem::path source_path = sourcePath;
   if (sourceWasExternal) {
     [actions addObject:[XeniaIOSZarConversionPreflightAction
-                           actionWithTitle:NSLocalizedString(@"Unlink Original",
-                                                             @"zar conversion coordinator: title")
+                           actionWithTitle:NSLocalizedString(@"Unlink Original", nil)
                                     detail:NSLocalizedString(
                                                @"Remove the linked library entry. The source files "
                                                @"stay on the external drive.",
-                                               @"zar conversion coordinator: title")
+                                               nil)
                                 symbolName:@"link.badge.minus"
                                      style:kXEZarSummaryRowStyleWarning
                                    handler:^{
@@ -3462,16 +3305,14 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
                                    }]];
     [actions
         addObject:[XeniaIOSZarConversionPreflightAction
-                      actionWithTitle:NSLocalizedString(@"Delete External Files",
-                                                        @"zar conversion coordinator: title")
+                      actionWithTitle:NSLocalizedString(@"Delete External Files", nil)
                                detail:XEZarDeleteMovesToTrash(XEZarExternalDeletePath(source_path))
                                           ? NSLocalizedString(
-                                                @"Move the original files to the Trash.",
-                                                @"zar conversion coordinator: title")
+                                                @"Move the original files to the Trash.", nil)
                                           : NSLocalizedString(
                                                 @"Permanently delete the original files from the "
                                                 @"external drive.",
-                                                @"zar conversion coordinator: title")
+                                                nil)
                            symbolName:@"trash"
                                 style:kXEZarSummaryRowStyleError
                               handler:^{
@@ -3483,12 +3324,11 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
   } else if (xe::ui::IsISOPath(sourcePath) &&
              xe::ui::IsPathInIOSImportedGamesDirectory(sourcePath)) {
     [actions addObject:[XeniaIOSZarConversionPreflightAction
-                           actionWithTitle:NSLocalizedString(@"Delete Original Copy",
-                                                             @"zar conversion coordinator: title")
+                           actionWithTitle:NSLocalizedString(@"Delete Original Copy", nil)
                                     detail:NSLocalizedString(
                                                @"Delete the imported source file now that the .zar "
                                                @"archive exists.",
-                                               @"zar conversion coordinator: title")
+                                               nil)
                                 symbolName:@"trash"
                                      style:kXEZarSummaryRowStyleError
                                    handler:^{
@@ -3499,17 +3339,16 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
                                    }]];
   }
   [actions addObject:[XeniaIOSZarConversionPreflightAction
-                         actionWithTitle:NSLocalizedString(@"Keep Original",
-                                                           @"zar conversion coordinator: title")
+                         actionWithTitle:NSLocalizedString(@"Keep Original", nil)
                                   detail:NSLocalizedString(
                                              @"Leave the original game in place alongside the new "
                                              @".zar archive.",
-                                             @"zar conversion coordinator: title")
+                                             nil)
                               symbolName:@"checkmark.circle"
                                    style:kXEZarSummaryRowStyleSuccess
                                  handler:^{
                                    [unsafe_self dismissZarConversionPreflightWithCompletion:^{
-                                     [unsafe_self refreshImportedGamesAsync];
+                                     [unsafe_self->host_ refreshImportedGamesAsync];
                                    }];
                                  }]];
   return actions;
@@ -3573,43 +3412,30 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
       static_cast<unsigned long>(cleanup_failure_count), static_cast<unsigned long>(failure_count),
       source_bytes, output_bytes, XEZarCleanupModeName(cleanupMode), isBulk ? "true" : "false");
 
-  NSString* title =
-      NSLocalizedString(@"ZAR Conversion Complete", @"zar conversion coordinator: title");
+  NSString* title = NSLocalizedString(@"ZAR Conversion Complete", nil);
   if (cancelled_count > 0 || skipped_count > 0) {
-    title = NSLocalizedString(@"ZAR Conversion Cancelled", @"zar conversion coordinator: title");
+    title = NSLocalizedString(@"ZAR Conversion Cancelled", nil);
   } else if (success_count > 0 && failure_count > 0) {
-    title = NSLocalizedString(@"ZAR Conversion Finished with Errors",
-                              @"zar conversion coordinator: title");
+    title = NSLocalizedString(@"ZAR Conversion Finished with Errors", nil);
   } else if (success_count == 0) {
-    title = NSLocalizedString(@"ZAR Conversion Failed", @"zar conversion coordinator: title");
+    title = NSLocalizedString(@"ZAR Conversion Failed", nil);
   }
 
   NSMutableArray<NSString*>* lines = [NSMutableArray array];
-  [lines addObject:[NSString stringWithFormat:NSLocalizedString(
-                                                  @"Converted: %1$lu of %2$lu.",
-                                                  @"zar conversion coordinator: user-visible text"),
+  [lines addObject:[NSString stringWithFormat:NSLocalizedString(@"Converted: %1$lu of %2$lu.", nil),
                                               static_cast<unsigned long>(success_count),
                                               static_cast<unsigned long>(results.size())]];
   if (failure_count > 0) {
-    [lines
-        addObject:[NSString stringWithFormat:NSLocalizedString(
-                                                 @"Failed: %lu.",
-                                                 @"zar conversion coordinator: user-visible text"),
-                                             static_cast<unsigned long>(failure_count)]];
+    [lines addObject:[NSString stringWithFormat:NSLocalizedString(@"Failed: %lu.", nil),
+                                                static_cast<unsigned long>(failure_count)]];
   }
   if (cancelled_count > 0) {
-    [lines
-        addObject:[NSString stringWithFormat:NSLocalizedString(
-                                                 @"Cancelled: %lu.",
-                                                 @"zar conversion coordinator: user-visible text"),
-                                             static_cast<unsigned long>(cancelled_count)]];
+    [lines addObject:[NSString stringWithFormat:NSLocalizedString(@"Cancelled: %lu.", nil),
+                                                static_cast<unsigned long>(cancelled_count)]];
   }
   if (skipped_count > 0) {
-    [lines
-        addObject:[NSString stringWithFormat:NSLocalizedString(
-                                                 @"Not started: %lu.",
-                                                 @"zar conversion coordinator: user-visible text"),
-                                             static_cast<unsigned long>(skipped_count)]];
+    [lines addObject:[NSString stringWithFormat:NSLocalizedString(@"Not started: %lu.", nil),
+                                                static_cast<unsigned long>(skipped_count)]];
   }
   if (success_count > 0 && source_bytes > 0 && output_bytes > 0) {
     [lines addObject:XEZarSpaceDeltaSummary(source_bytes, output_bytes)];
@@ -3617,27 +3443,20 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
   if (cleanup_success_count > 0) {
     NSString* cleanup_label =
         cleanupMode == XeniaIOSZarConversionCleanupMode::kDeleteOriginalsAfterSuccess
-            ? NSLocalizedString(@"Deleted originals",
-                                @"zar conversion coordinator: user-visible text")
-            : NSLocalizedString(@"Cleaned originals",
-                                @"zar conversion coordinator: user-visible text");
+            ? NSLocalizedString(@"Deleted originals", nil)
+            : NSLocalizedString(@"Cleaned originals", nil);
     [lines
-        addObject:[NSString stringWithFormat:NSLocalizedString(
-                                                 @"%1$@: %2$lu.",
-                                                 @"zar conversion coordinator: user-visible text"),
-                                             cleanup_label,
+        addObject:[NSString stringWithFormat:NSLocalizedString(@"%1$@: %2$lu.", nil), cleanup_label,
                                              static_cast<unsigned long>(cleanup_success_count)]];
   }
   if (cleanup_failure_count > 0) {
     [lines
-        addObject:[NSString stringWithFormat:NSLocalizedString(
-                                                 @"%lu cleanup step(s) failed.",
-                                                 @"zar conversion coordinator: user-visible text"),
+        addObject:[NSString stringWithFormat:NSLocalizedString(@"%lu cleanup step(s) failed.", nil),
                                              static_cast<unsigned long>(cleanup_failure_count)]];
   }
   if (cancelled_count > 0) {
     [lines addObject:NSLocalizedString(@"Partial .zar output from the cancelled item was removed.",
-                                       @"zar conversion coordinator: user-visible text")];
+                                       nil)];
   }
 
   NSString* summary = [lines componentsJoinedByString:@"\n"];
@@ -3656,20 +3475,17 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
                                                      actions:cleanup_actions];
 
   XeniaIOSStatusToastStyle toast_style = XeniaIOSStatusToastStyleSuccess;
-  NSString* toast_message =
-      NSLocalizedString(@"ZAR conversion finished.", @"zar conversion coordinator: message");
+  NSString* toast_message = NSLocalizedString(@"ZAR conversion finished.", nil);
   if (cancelled_count > 0 || skipped_count > 0) {
     toast_style = XeniaIOSStatusToastStyleInfo;
-    toast_message =
-        NSLocalizedString(@"ZAR conversion cancelled.", @"zar conversion coordinator: message");
+    toast_message = NSLocalizedString(@"ZAR conversion cancelled.", nil);
   } else if (failure_count > 0 || cleanup_failure_count > 0 || success_count == 0) {
     toast_style = success_count > 0 ? XeniaIOSStatusToastStyleInfo : XeniaIOSStatusToastStyleError;
-    toast_message = success_count > 0 ? NSLocalizedString(@"ZAR conversion finished with errors.",
-                                                          @"zar conversion coordinator: message")
-                                      : NSLocalizedString(@"ZAR conversion failed.",
-                                                          @"zar conversion coordinator: message");
+    toast_message = success_count > 0
+                        ? NSLocalizedString(@"ZAR conversion finished with errors.", nil)
+                        : NSLocalizedString(@"ZAR conversion failed.", nil);
   }
-  [self showStatusToast:toast_message style:toast_style];
+  [host_ showStatusToast:toast_message style:toast_style];
 }
 
 // "Delete Originals" asks first, showing every path that will be removed, and
@@ -3697,33 +3513,20 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
       std::make_shared<std::vector<XeniaIOSZarConversionRequest>>(std::move(requests));
   UIAlertController* alert = nil;
   if (refused_lines.count > 0) {
-    alert = [UIAlertController
-        alertControllerWithTitle:NSLocalizedString(@"Can't Delete These Originals",
-                                                   @"zar conversion coordinator: title")
-                         message:[NSString stringWithFormat:
-                                               NSLocalizedString(
-                                                   @"XeniOS won't delete:\n%@\n\nThey are or "
-                                                   @"contain folders XeniOS or you rely on. "
-                                                   @"You can still convert and keep the "
-                                                   @"originals.",
-                                                   @"zar conversion coordinator: message"),
-                                               [refused_lines componentsJoinedByString:@"\n"]]
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(@"Cancel",
-                                                           @"zar conversion coordinator: title")
-                                   style:UIAlertActionStyleCancel
-                                 handler:nil]];
-    [alert addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(@"Convert and Keep Originals",
-                                                           @"zar conversion coordinator: title")
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(__unused UIAlertAction* action) {
-                                   [unsafe_self
-                                       startZarConversionRequests:*requests_holder
-                                                      cleanupMode:XeniaIOSZarConversionCleanupMode::
-                                                                      kKeepOriginals];
-                                 }]];
+    alert = XEAlert(
+        NSLocalizedString(@"Can't Delete These Originals", nil),
+        [NSString stringWithFormat:NSLocalizedString(@"XeniOS won't delete:\n%@\n\nThey are or "
+                                                     @"contain folders XeniOS or you rely on. "
+                                                     @"You can still convert and keep the "
+                                                     @"originals.",
+                                                     nil),
+                                   [refused_lines componentsJoinedByString:@"\n"]]);
+    XEAddCancelButton(alert);
+    XEAddAlertButton(
+        alert, NSLocalizedString(@"Convert and Keep Originals", nil), UIAlertActionStyleDefault, ^{
+          [unsafe_self startZarConversionRequests:*requests_holder
+                                      cleanupMode:XeniaIOSZarConversionCleanupMode::kKeepOriginals];
+        });
   } else {
     // Long lists are shortened in the text; every path is still logged.
     NSMutableArray<NSString*>* shown = [NSMutableArray array];
@@ -3731,47 +3534,30 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
       [shown addObject:delete_lines[i]];
     }
     if (delete_lines.count > shown.count) {
-      [shown addObject:[NSString
-                           stringWithFormat:NSLocalizedString(
-                                                @"...and %lu more",
-                                                @"zar conversion coordinator: user-visible text"),
-                                            static_cast<unsigned long>(delete_lines.count -
-                                                                       shown.count)]];
+      [shown addObject:[NSString stringWithFormat:NSLocalizedString(@"...and %lu more", nil),
+                                                  static_cast<unsigned long>(delete_lines.count -
+                                                                             shown.count)]];
     }
-    alert = [UIAlertController
-        alertControllerWithTitle:NSLocalizedString(@"Delete Originals?",
-                                                   @"zar conversion coordinator: title")
-                         message:[NSString stringWithFormat:
-                                               all_to_trash
-                                                   ? NSLocalizedString(
-                                                         @"After each successful conversion, "
-                                                         @"these will be moved to the Trash:\n%@",
-                                                         @"zar conversion coordinator: message")
-                                                   : NSLocalizedString(
-                                                         @"After each successful conversion, "
-                                                         @"these will be permanently deleted:\n%@",
-                                                         @"zar conversion coordinator: message"),
-                                               [shown componentsJoinedByString:@"\n"]]
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(@"Cancel",
-                                                           @"zar conversion coordinator: title")
-                                   style:UIAlertActionStyleCancel
-                                 handler:nil]];
-    [alert addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(@"Convert and Delete",
-                                                           @"zar conversion coordinator: title")
-                                   style:UIAlertActionStyleDestructive
-                                 handler:^(__unused UIAlertAction* action) {
-                                   [unsafe_self
-                                       startZarConversionRequests:*requests_holder
-                                                      cleanupMode:XeniaIOSZarConversionCleanupMode::
-                                                                      kDeleteOriginalsAfterSuccess];
-                                 }]];
+    alert = XEAlert(
+        NSLocalizedString(@"Delete Originals?", nil),
+        [NSString
+            stringWithFormat:all_to_trash
+                                 ? NSLocalizedString(@"After each successful conversion, "
+                                                     @"these will be moved to the Trash:\n%@",
+                                                     nil)
+                                 : NSLocalizedString(@"After each successful conversion, "
+                                                     @"these will be permanently deleted:\n%@",
+                                                     nil),
+                             [shown componentsJoinedByString:@"\n"]]);
+    XEAddCancelButton(alert);
+    XEAddAlertButton(alert, NSLocalizedString(@"Convert and Delete", nil),
+                     UIAlertActionStyleDestructive, ^{
+                       [unsafe_self startZarConversionRequests:*requests_holder
+                                                   cleanupMode:XeniaIOSZarConversionCleanupMode::
+                                                                   kDeleteOriginalsAfterSuccess];
+                     });
   }
-  [[self topPresentedControllerForModalPresentation] presentViewController:alert
-                                                                  animated:YES
-                                                                completion:nil];
+  [host_.topPresenter presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)deleteOriginalGameAfterZarConversionAtPath:(const std::filesystem::path&)sourcePath {
@@ -3779,9 +3565,9 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
   std::string message;
   const bool success =
       XEZarCleanupOriginalAfterConversion(sourcePath, false, false, &attempted, &message);
-  [self refreshImportedGamesAsync];
-  [self showStatusToast:ToNSString(message)
-                  style:success ? XeniaIOSStatusToastStyleSuccess : XeniaIOSStatusToastStyleError];
+  [host_ refreshImportedGamesAsync];
+  [host_ showStatusToast:ToNSString(message)
+                   style:success ? XeniaIOSStatusToastStyleSuccess : XeniaIOSStatusToastStyleError];
 }
 
 - (void)deleteExternalGameFilesAfterZarConversionAtPath:(const std::filesystem::path&)sourcePath {
@@ -3789,59 +3575,36 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
   const std::string refusal = XEZarDeleteRefusalReason(delete_path);
   if (!refusal.empty()) {
     XEPresentOKAlert(
-        [self topPresentedControllerForModalPresentation],
-        NSLocalizedString(@"Can't Delete", @"zar conversion coordinator: user-visible text"),
+        host_.topPresenter, NSLocalizedString(@"Can't Delete", nil),
         [NSString
             stringWithFormat:xe_host_is_mac()
                                  ? NSLocalizedString(@"%1$@ can't be deleted because %2$@. Delete "
                                                      @"it in Finder if you want it gone.",
-                                                     @"zar conversion coordinator: user-visible "
-                                                     @"text")
+                                                     nil)
                                  : NSLocalizedString(@"%1$@ can't be deleted because %2$@. Delete "
                                                      @"it in Files if you want it gone.",
-                                                     @"zar conversion coordinator: user-visible "
-                                                     @"text"),
+                                                     nil),
                              ToNSString(XEZarDisplayPath(delete_path)), ToNSString(refusal)]);
     return;
   }
   const bool to_trash = XEZarDeleteMovesToTrash(delete_path);
-  UIAlertController* confirm = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Delete External Files?",
-                                                 @"zar conversion coordinator: title")
-                       message:[NSString
-                                   stringWithFormat:to_trash
-                                                        ? NSLocalizedString(
-                                                              @"This moves to the Trash:\n%@",
-                                                              @"zar conversion coordinator: "
-                                                              @"message")
-                                                        : NSLocalizedString(
-                                                              @"This permanently deletes:\n%@",
-                                                              @"zar conversion coordinator: "
-                                                              @"message"),
-                                                    ToNSString(XEZarDisplayPath(delete_path))]
-                preferredStyle:UIAlertControllerStyleAlert];
-  [confirm
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(
-                                                   @"Cancel", @"zar conversion coordinator: title")
-                                         style:UIAlertActionStyleCancel
-                                       handler:^(__unused UIAlertAction* action) {
-                                         [self refreshImportedGamesAsync];
-                                       }]];
+  UIAlertController* confirm = XEAlert(
+      NSLocalizedString(@"Delete External Files?", nil),
+      [NSString stringWithFormat:to_trash
+                                     ? NSLocalizedString(@"This moves to the Trash:\n%@", nil)
+                                     : NSLocalizedString(@"This permanently deletes:\n%@", nil),
+                                 ToNSString(XEZarDisplayPath(delete_path))]);
+  XEAddCancelButton(confirm, ^{
+    [host_ refreshImportedGamesAsync];
+  });
   const std::filesystem::path confirmed_path = sourcePath;
-  [confirm
-      addAction:[UIAlertAction actionWithTitle:to_trash ? NSLocalizedString(
-                                                              @"Move to Trash",
-                                                              @"zar conversion coordinator: title")
-                                                        : NSLocalizedString(
-                                                              @"Delete",
-                                                              @"zar conversion coordinator: title")
-                                         style:UIAlertActionStyleDestructive
-                                       handler:^(__unused UIAlertAction* action) {
-                                         [self performDeleteExternalGameFilesAtPath:confirmed_path];
-                                       }]];
-  [[self topPresentedControllerForModalPresentation] presentViewController:confirm
-                                                                  animated:YES
-                                                                completion:nil];
+  XEAddAlertButton(
+      confirm,
+      to_trash ? NSLocalizedString(@"Move to Trash", nil) : NSLocalizedString(@"Delete", nil),
+      UIAlertActionStyleDestructive, ^{
+        [self performDeleteExternalGameFilesAtPath:confirmed_path];
+      });
+  [host_.topPresenter presentViewController:confirm animated:YES completion:nil];
 }
 
 - (void)performDeleteExternalGameFilesAtPath:(const std::filesystem::path&)sourcePath {
@@ -3851,20 +3614,17 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
       sourcePath, &matched_external_location, &external_access_error) retain];
   if (matched_external_location && !external_access) {
     XEPresentOKAlert(
-        [self topPresentedControllerForModalPresentation],
-        NSLocalizedString(@"External Folder Unavailable",
-                          @"zar conversion coordinator: user-visible text"),
+        host_.topPresenter, NSLocalizedString(@"External Folder Unavailable", nil),
         external_access_error.localizedDescription
-            ?: NSLocalizedString(@"XeniOS could not access the linked external folder.",
-                                 @"zar conversion coordinator: user-visible text"));
+            ?: NSLocalizedString(@"XeniOS could not access the linked external folder.", nil));
     return;
   }
   std::string message;
   const bool success = XEZarDeleteSourceFiles(sourcePath, &message);
   [external_access release];
-  [self refreshImportedGamesAsync];
-  [self showStatusToast:ToNSString(message)
-                  style:success ? XeniaIOSStatusToastStyleSuccess : XeniaIOSStatusToastStyleError];
+  [host_ refreshImportedGamesAsync];
+  [host_ showStatusToast:ToNSString(message)
+                   style:success ? XeniaIOSStatusToastStyleSuccess : XeniaIOSStatusToastStyleError];
 }
 
 - (void)unlinkExternalGameForConvertedSourcePath:(const std::filesystem::path&)sourcePath {
@@ -3873,21 +3633,16 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path) {
   BOOL success = xe::ui::HideIOSExternalLibraryGameAtPath(sourcePath, &hidden_name, &error);
   NSString* message = nil;
   if (success) {
-    message =
-        hidden_name.length > 0
-            ? [NSString stringWithFormat:NSLocalizedString(@"Unlinked %@.",
-                                                           @"zar conversion coordinator: message"),
-                                         hidden_name]
-            : NSLocalizedString(@"Unlinked original game.",
-                                @"zar conversion coordinator: user-visible text");
+    message = hidden_name.length > 0
+                  ? [NSString stringWithFormat:NSLocalizedString(@"Unlinked %@.", nil), hidden_name]
+                  : NSLocalizedString(@"Unlinked original game.", nil);
   } else {
-    message = error.localizedDescription
-                  ?: NSLocalizedString(@"Failed to unlink original game.",
-                                       @"zar conversion coordinator: message");
+    message =
+        error.localizedDescription ?: NSLocalizedString(@"Failed to unlink original game.", nil);
   }
-  [self refreshImportedGamesAsync];
-  [self showStatusToast:message
-                  style:success ? XeniaIOSStatusToastStyleSuccess : XeniaIOSStatusToastStyleError];
+  [host_ refreshImportedGamesAsync];
+  [host_ showStatusToast:message
+                   style:success ? XeniaIOSStatusToastStyleSuccess : XeniaIOSStatusToastStyleError];
 }
 
 @end

@@ -8,6 +8,7 @@
  */
 
 #import "xenia/ui/ios/launcher/ios_file_transfer.h"
+#import "xenia/ui/ios/shared/ios_alert_actions.h"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -49,8 +50,7 @@ NSError* TransferError(NSInteger code, NSString* message) {
 }
 
 NSError* CancelledError() {
-  return TransferError(XeniaIOSFileTransferErrorCancelled,
-                       NSLocalizedString(@"Cancelled.", @"file transfer: error message"));
+  return TransferError(XeniaIOSFileTransferErrorCancelled, NSLocalizedString(@"Cancelled.", nil));
 }
 
 // "<path>.<8 hex>.part": unique per writer, so two writers of the same final name (an import and
@@ -92,8 +92,8 @@ BOOL CopyOneFile(NSString* source, NSString* destination, CopyState* state, NSEr
   if (in_fd < 0) {
     const int err = errno;
     if (error) {
-      *error = XeniaIOSErrorFromErrno(err, NSLocalizedString(@"Could not read the selected file.",
-                                                             @"file transfer: error message"));
+      *error =
+          XeniaIOSErrorFromErrno(err, NSLocalizedString(@"Could not read the selected file.", nil));
     }
     return NO;
   }
@@ -103,9 +103,8 @@ BOOL CopyOneFile(NSString* source, NSString* destination, CopyState* state, NSEr
     const int err = errno;
     close(in_fd);
     if (error) {
-      *error =
-          XeniaIOSErrorFromErrno(err, NSLocalizedString(@"Could not create the destination file.",
-                                                        @"file transfer: error message"));
+      *error = XeniaIOSErrorFromErrno(
+          err, NSLocalizedString(@"Could not create the destination file.", nil));
     }
     return NO;
   }
@@ -130,8 +129,8 @@ BOOL CopyOneFile(NSString* source, NSString* destination, CopyState* state, NSEr
       }
       const int err = errno;
       if (error) {
-        *error = XeniaIOSErrorFromErrno(err, NSLocalizedString(@"Reading the selected file failed.",
-                                                               @"file transfer: error message"));
+        *error = XeniaIOSErrorFromErrno(
+            err, NSLocalizedString(@"Reading the selected file failed.", nil));
       }
       ok = NO;
       break;
@@ -148,8 +147,7 @@ BOOL CopyOneFile(NSString* source, NSString* destination, CopyState* state, NSEr
         }
         const int err = errno;
         if (error) {
-          *error = XeniaIOSErrorFromErrno(
-              err, NSLocalizedString(@"Writing the copy failed.", @"file transfer: error message"));
+          *error = XeniaIOSErrorFromErrno(err, NSLocalizedString(@"Writing the copy failed.", nil));
         }
         ok = NO;
         break;
@@ -169,16 +167,14 @@ BOOL CopyOneFile(NSString* source, NSString* destination, CopyState* state, NSEr
   if (ok && fsync(out_fd) != 0) {
     const int err = errno;
     if (error) {
-      *error = XeniaIOSErrorFromErrno(
-          err, NSLocalizedString(@"Flushing the copy failed.", @"file transfer: error message"));
+      *error = XeniaIOSErrorFromErrno(err, NSLocalizedString(@"Flushing the copy failed.", nil));
     }
     ok = NO;
   }
   if (close(out_fd) != 0 && ok) {
     const int err = errno;
     if (error) {
-      *error = XeniaIOSErrorFromErrno(
-          err, NSLocalizedString(@"Finishing the copy failed.", @"file transfer: error message"));
+      *error = XeniaIOSErrorFromErrno(err, NSLocalizedString(@"Finishing the copy failed.", nil));
     }
     ok = NO;
   }
@@ -191,8 +187,7 @@ BOOL CopyOneItem(NSString* source, NSString* destination_part, CopyState* state,
   if (![file_manager fileExistsAtPath:source isDirectory:&is_directory]) {
     if (error) {
       *error = TransferError(XeniaIOSFileTransferErrorFailed,
-                             NSLocalizedString(@"The selected file is no longer available.",
-                                               @"file transfer: user-visible text"));
+                             NSLocalizedString(@"The selected file is no longer available.", nil));
     }
     return NO;
   }
@@ -307,7 +302,7 @@ BOOL XeniaIOSCheckFreeSpace(NSString* path, uint64_t needed_bytes, NSError** err
                                  @"Not enough storage: need %1$@, have %2$@. Free up space on this "
                                  @"device, or use Link Folder to play from the original "
                                  @"location without copying.",
-                                 @"file transfer: user-visible text"),
+                                 nil),
                              XeniaIOSFormatByteCount(needed_bytes + kFreeSpaceReserveBytes),
                              XeniaIOSFormatByteCount(available)]);
   }
@@ -318,8 +313,7 @@ NSError* XeniaIOSErrorFromErrno(int err, NSString* fallback) {
   if (err == ENOSPC || err == EDQUOT) {
     return TransferError(
         XeniaIOSFileTransferErrorInsufficientSpace,
-        NSLocalizedString(@"Storage is full. Free up space on this device and try again.",
-                          @"file transfer: user-visible text"));
+        NSLocalizedString(@"Storage is full. Free up space on this device and try again.", nil));
   }
   return TransferError(XeniaIOSFileTransferErrorFailed,
                        [NSString stringWithFormat:@"%@ (%s)", fallback, strerror(err)]);
@@ -598,27 +592,26 @@ size_t XeniaIOSSweepStalePartFiles(const std::filesystem::path& directory) {
   // A Mac draws the alert as its own panel, which shows no added views: the progress is
   // written in the message there, with no blank lines kept for a bar.
   const BOOL bar_shown = !xe_host_is_mac();
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:title
-                       message:bar_shown ? [message stringByAppendingString:@"\n\n"] : message
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert =
+      XEAlert(title, bar_shown ? [message stringByAppendingString:@"\n\n"] : message);
   progress_alert->_alert = [alert retain];
   // Not retained by the block: the caller owns the object until it has called
   // dismissWithCompletion: (or the user tapped Cancel and the transfer ended).
   __block XeniaIOSTransferProgressAlert* unretained_alert = progress_alert;
-  progress_alert->_cancelAction =
-      [UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"file transfer: title")
-                               style:UIAlertActionStyleCancel
-                             handler:^(__unused UIAlertAction* action) {
-                               // UIKit dismisses the alert itself after the tap.
-                               unretained_alert->_cancelTapped = YES;
-                               void (^handler)(void) = unretained_alert->_cancelHandler;
-                               unretained_alert->_cancelHandler = nil;
-                               if (handler) {
-                                 handler();
-                                 [handler release];
-                               }
-                             }];
+  progress_alert->_cancelAction = [UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", nil)
+                                                           style:UIAlertActionStyleCancel
+                                                         handler:^(__unused UIAlertAction* action) {
+                                                           // UIKit dismisses the alert itself after
+                                                           // the tap.
+                                                           unretained_alert->_cancelTapped = YES;
+                                                           void (^handler)(void) =
+                                                               unretained_alert->_cancelHandler;
+                                                           unretained_alert->_cancelHandler = nil;
+                                                           if (handler) {
+                                                             handler();
+                                                             [handler release];
+                                                           }
+                                                         }];
   [alert addAction:progress_alert->_cancelAction];
 
   if (!bar_shown) {
@@ -680,10 +673,7 @@ size_t XeniaIOSSweepStalePartFiles(const std::filesystem::path& directory) {
   if (_dismissRequested) {
     return;
   }
-  UIViewController* top = presenter;
-  while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) {
-    top = top.presentedViewController;
-  }
+  UIViewController* top = XeniaTopPresenter(presenter);
   if ((top.isBeingDismissed || top.presentedViewController) && attempts > 0) {
     [presenter retain];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(0.3 * NSEC_PER_SEC)),
@@ -711,10 +701,9 @@ size_t XeniaIOSSweepStalePartFiles(const std::filesystem::path& directory) {
     const double fraction = static_cast<double>(copied) / total;
     if (_progressView) {
       _progressView.progress = static_cast<float>(fraction);
-      _alert.message = [NSString
-          stringWithFormat:NSLocalizedString(@"%1$@\n%2$@ of %3$@\n", @"file transfer: message"),
-                           _baseMessage, XeniaIOSFormatByteCount(copied),
-                           XeniaIOSFormatByteCount(total)];
+      _alert.message = [NSString stringWithFormat:NSLocalizedString(@"%1$@\n%2$@ of %3$@\n", nil),
+                                                  _baseMessage, XeniaIOSFormatByteCount(copied),
+                                                  XeniaIOSFormatByteCount(total)];
     } else {
       _alert.message = [NSString
           stringWithFormat:NSLocalizedString(@"%1$@\n%2$@ of %3$@ (%4$d%%)",

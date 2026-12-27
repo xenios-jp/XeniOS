@@ -70,10 +70,7 @@ NSString* XeniaPatchDisplayName(const xe::ui::IOSPatchEntrySummary& patch) {
     return NSLocalizedString(@"Picture", @"Patches: the game's Picture setting");
   }
   if (patch.name.empty()) {
-    return [NSString
-        stringWithFormat:NSLocalizedString(@"Patch %zu",
-                                           @"game patches view controller: label text"),
-                         patch.patch_index + 1];
+    return [NSString stringWithFormat:NSLocalizedString(@"Patch %zu", nil), patch.patch_index + 1];
   }
   return PatchDisplayName(patch.name);
 }
@@ -107,10 +104,8 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
                                        }] autorelease]];
   }
   if (!patch.author.empty()) {
-    NSString* author = [NSString
-        stringWithFormat:NSLocalizedString(@"by %@",
-                                           @"game patches view controller: user-visible text"),
-                         ToNSString(patch.author)];
+    NSString* author =
+        [NSString stringWithFormat:NSLocalizedString(@"by %@", nil), ToNSString(patch.author)];
     [text appendAttributedString:[[[NSAttributedString alloc]
                                      initWithString:[NSString
                                                         stringWithFormat:@"%@%@",
@@ -158,7 +153,7 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
     title_id_ = titleID;
     game_title_ = [title copy];
     app_context_ = appContext;
-    self.title = NSLocalizedString(@"Patches", @"game patches view controller: title");
+    self.title = NSLocalizedString(@"Patches", nil);
   }
   return self;
 }
@@ -253,7 +248,7 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
   if (section == static_cast<NSInteger>(patch_files_.size()) - 1) {
     return NSLocalizedString(@"Patch changes are saved immediately and take effect the next time "
                              @"the game launches.",
-                             @"game patches view controller: user-visible text");
+                             nil);
   }
   return nil;
 }
@@ -272,10 +267,9 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
 
   const auto& file = patch_files_[static_cast<size_t>(indexPath.section)];
   if (file.patches.empty()) {
-    cell.textLabel.text =
-        NSLocalizedString(@"No patch entries", @"game patches view controller: label text");
-    cell.detailTextLabel.text = NSLocalizedString(@"This patch file did not contain any toggles.",
-                                                  @"game patches view controller: detail text");
+    cell.textLabel.text = NSLocalizedString(@"No patch entries", nil);
+    cell.detailTextLabel.text =
+        NSLocalizedString(@"This patch file did not contain any toggles.", nil);
     cell.textLabel.textColor = [XeniaTheme textMuted];
     cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
     cell.accessoryView = nil;
@@ -308,9 +302,7 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
   cell.accessoryView = toggle;
   cell.accessibilityLabel = cell.textLabel.text;
   cell.accessibilityValue =
-      toggle.on
-          ? NSLocalizedString(@"Enabled", @"game patches view controller: accessibility value")
-          : NSLocalizedString(@"Disabled", @"game patches view controller: accessibility value");
+      toggle.on ? NSLocalizedString(@"Enabled", nil) : NSLocalizedString(@"Disabled", nil);
   if (!patch.apply_status.empty()) {
     NSString* state =
         patch.apply_status == "applied"
@@ -326,8 +318,7 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
   if (needs_update) {
     cell.textLabel.textColor = [XeniaTheme textMuted];
   }
-  cell.accessibilityHint = NSLocalizedString(@"Toggles this patch for the next launch.",
-                                             @"game patches view controller: accessibility hint");
+  cell.accessibilityHint = NSLocalizedString(@"Toggles this patch for the next launch.", nil);
   return cell;
 }
 
@@ -355,12 +346,9 @@ NSAttributedString* PatchDetailText(const xe::ui::IOSPatchEntrySummary& patch) {
                  app_context_->SetPatchEnabled(title_id_, file.filename, patch, sender.on, &status);
   if (!success) {
     sender.on = !sender.on;
-    XEPresentOKAlert(
-        self,
-        NSLocalizedString(@"Patch Not Saved", @"game patches view controller: user-visible text"),
-        status.empty() ? NSLocalizedString(@"Failed to update patch state.",
-                                           @"game patches view controller: user-visible text")
-                       : ToNSString(status));
+    XEPresentOKAlert(self, NSLocalizedString(@"Patch Not Saved", nil),
+                     status.empty() ? NSLocalizedString(@"Failed to update patch state.", nil)
+                                    : ToNSString(status));
     return;
   }
   [self reloadPatches];

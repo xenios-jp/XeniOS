@@ -110,8 +110,6 @@ void LinkIOSExternalLibraryLocation(NSURL* folder_url,
                                     void (^completion)(BOOL linked, NSError* error));
 BOOL HideIOSExternalLibraryGameAtPath(const std::filesystem::path& path, NSString** hiddenName,
                                       NSError** error);
-BOOL RemoveIOSExternalLibraryLocationForPath(const std::filesystem::path& path,
-                                             NSString** removedName, NSError** error);
 // Removes only the location whose root matches `path` exactly (for the linked
 // folders list, where containment matching would also unlink parent folders).
 BOOL RemoveIOSExternalLibraryLocationAtRoot(const std::filesystem::path& path,

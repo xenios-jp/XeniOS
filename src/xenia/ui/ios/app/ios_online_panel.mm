@@ -566,12 +566,8 @@ UIViewController* PresenterFor(UIView* view) {
   while (responder && ![responder isKindOfClass:[UIViewController class]]) {
     responder = responder.nextResponder;
   }
-  UIViewController* presenter =
-      responder ? (UIViewController*)responder : view.window.rootViewController;
-  while (presenter.presentedViewController && !presenter.presentedViewController.isBeingDismissed) {
-    presenter = presenter.presentedViewController;
-  }
-  return presenter;
+  return XeniaTopPresenter(responder ? (UIViewController*)responder
+                                     : view.window.rootViewController);
 }
 
 }  // namespace
@@ -978,27 +974,20 @@ UIViewController* PresenterFor(UIView* view) {
                        ? _gamertag
                        : NSLocalizedString(@"this friend", @"Remove friend alert: a friend whose "
                                                            @"gamertag isn't known");
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:[NSString stringWithFormat:NSLocalizedString(
-                                                              @"Remove %@ as a friend?",
-                                                              @"Remove friend alert title; %@ is "
-                                                              @"a gamertag"),
-                                                          name]
-                       message:NSLocalizedString(@"You’ll each leave the other’s friends list. "
-                                                 @"You can send a new request later.",
-                                                 @"Remove friend alert message")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel",
-                                                                    @"Remove friend alert button")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
+  UIAlertController* alert =
+      XEAlert([NSString stringWithFormat:NSLocalizedString(@"Remove %@ as a friend?",
+                                                           @"Remove friend alert title; %@ is "
+                                                           @"a gamertag"),
+                                         name],
+              NSLocalizedString(@"You’ll each leave the other’s friends list. "
+                                @"You can send a new request later.",
+                                @"Remove friend alert message"));
+  XEAddCancelButton(alert);
   const uint64_t xuid = _xuid;
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Remove",
-                                                                    @"Remove friend alert button")
-                                            style:UIAlertActionStyleDestructive
-                                          handler:^(UIAlertAction* __unused action) {
-                                            [[XeniaLiveSocial shared] removeFriend:xuid];
-                                          }]];
+  XEAddAlertButton(alert, NSLocalizedString(@"Remove", @"Remove friend alert button"),
+                   UIAlertActionStyleDestructive, ^{
+                     [[XeniaLiveSocial shared] removeFriend:xuid];
+                   });
   [presenter presentViewController:alert animated:YES completion:nil];
 }
 
@@ -1012,31 +1001,22 @@ UIViewController* PresenterFor(UIView* view) {
                        ? _gamertag
                        : NSLocalizedString(@"this player", @"Block alert: a player whose "
                                                            @"gamertag isn't known");
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:[NSString
-                                   stringWithFormat:NSLocalizedString(@"Block %@?",
-                                                                      @"Block alert title; %@ is a "
-                                                                      @"gamertag"),
-                                                    name]
-                       message:
-                           NSLocalizedString(
-                               @"They can’t send you friend requests or "
-                               @"invites, and you won’t see them in your friends or player lists. "
-                               @"If you’re friends, that ends too. You can "
-                               @"unblock them in your online account.",
-                               @"Block alert message")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Block alert button")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
+  UIAlertController* alert = XEAlert(
+      [NSString stringWithFormat:NSLocalizedString(@"Block %@?", @"Block alert title; %@ is a "
+                                                                 @"gamertag"),
+                                 name],
+      NSLocalizedString(@"They can’t send you friend requests or "
+                        @"invites, and you won’t see them in your friends or player lists. "
+                        @"If you’re friends, that ends too. You can "
+                        @"unblock them in your online account.",
+                        @"Block alert message"));
+  XEAddCancelButton(alert);
   const uint64_t xuid = _xuid;
   NSString* gamertag = [[_gamertag copy] autorelease];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Block", @"Block alert button")
-                                            style:UIAlertActionStyleDestructive
-                                          handler:^(UIAlertAction* __unused action) {
-                                            [[XeniaLiveSocial shared] blockPlayer:xuid
-                                                                         gamertag:gamertag];
-                                          }]];
+  XEAddAlertButton(alert, NSLocalizedString(@"Block", @"Block alert button"),
+                   UIAlertActionStyleDestructive, ^{
+                     [[XeniaLiveSocial shared] blockPlayer:xuid gamertag:gamertag];
+                   });
   [presenter presentViewController:alert animated:YES completion:nil];
 }
 
@@ -1828,31 +1808,6 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
 
 #pragma mark Header pieces
 
-- (UIButton*)backButtonTo:(NSString*)title action:(SEL)action {
-  UIButton* back = xe_make_button_of_type(UIButtonTypeSystem);
-  back.translatesAutoresizingMaskIntoConstraints = NO;
-  UIButtonConfiguration* config = [UIButtonConfiguration plainButtonConfiguration];
-  config.title = title;
-  config.image = [UIImage systemImageNamed:@"chevron.left"];
-  config.imagePadding = 2.0;
-  config.baseForegroundColor = InviteBlue();
-  config.contentInsets = NSDirectionalEdgeInsetsMake(4, 0, 4, 0);
-  config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration
-      configurationWithTextStyle:UIFontTextStyleSubheadline
-                           scale:UIImageSymbolScaleMedium];
-  UIFont* font = xe_scaled_system_font(UIFontTextStyleBody, 16.0, UIFontWeightRegular);
-  config.titleTextAttributesTransformer =
-      [[^NSDictionary<NSAttributedStringKey, id>*(NSDictionary<NSAttributedStringKey, id>* in) {
-        NSMutableDictionary<NSAttributedStringKey, id>* out = [[in mutableCopy] autorelease];
-        out[NSFontAttributeName] = font;
-        return out;
-      } copy] autorelease];
-  back.configuration = config;
-  back.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-  [back addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-  return back;
-}
-
 // "‹ Online" on the left, a centred title, and room on the right to balance.
 - (UIView*)navHeaderBack:(NSString*)back_title action:(SEL)action title:(NSString*)title {
   __unsafe_unretained XeniaIOSOnlinePanel* unsafe_self = self;
@@ -1972,21 +1927,12 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
 }
 
 - (void)showProblem:(NSString*)message {
-  UIResponder* responder = self;
-  while (responder && ![responder isKindOfClass:[UIViewController class]]) {
-    responder = responder.nextResponder;
-  }
-  UIViewController* presenter = (UIViewController*)responder;
+  UIViewController* presenter = [self owningController];
   while (presenter.presentedViewController) {
     presenter = presenter.presentedViewController;
   }
-  UIAlertController* alert =
-      [UIAlertController alertControllerWithTitle:message
-                                          message:nil
-                                   preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"alert button")
-                                            style:UIAlertActionStyleDefault
-                                          handler:nil]];
+  UIAlertController* alert = XEAlert(message, nil);
+  XEAddAlertButton(alert, NSLocalizedString(@"OK", @"alert button"), UIAlertActionStyleDefault);
   [presenter presentViewController:alert animated:YES completion:nil];
 }
 
@@ -3019,10 +2965,7 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
   share.popoverPresentationController.sourceView = source;
   share.popoverPresentationController.sourceRect = source.bounds;
   // On iPad the owner is the library, already presenting the Friends card: present on top.
-  while (owner.presentedViewController && !owner.presentedViewController.isBeingDismissed) {
-    owner = owner.presentedViewController;
-  }
-  [owner presentViewController:share animated:YES completion:nil];
+  [XeniaTopPresenter(owner) presentViewController:share animated:YES completion:nil];
 }
 
 - (void)shareJoinURL:(NSURL*)url from:(UIView*)source {
@@ -3044,10 +2987,7 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
                                          applicationActivities:nil] autorelease];
   share.popoverPresentationController.sourceView = source ?: self;
   share.popoverPresentationController.sourceRect = (source ?: self).bounds;
-  while (owner.presentedViewController && !owner.presentedViewController.isBeingDismissed) {
-    owner = owner.presentedViewController;
-  }
-  [owner presentViewController:share animated:YES completion:nil];
+  [XeniaTopPresenter(owner) presentViewController:share animated:YES completion:nil];
 }
 
 - (void)scanFriendCode {
@@ -3326,12 +3266,9 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
       }];
 }
 
-// Mac: a sheet in the system appearance, closed with Done, sized to the panel.
-- (void)loadMacSheet {
-  self.view.backgroundColor = [UIColor systemBackgroundColor];
+// Accepting an invite or joining a friend closes the sheet first.
+- (void)setPanelHandlers {
   __unsafe_unretained XeniaIOSOnlineSheetViewController* unsafe_self = self;
-  _panel = [[XeniaIOSOnlinePanel alloc] initWithFrame:CGRectZero];
-  _panel.translatesAutoresizingMaskIntoConstraints = NO;
   _panel.acceptInviteHandler = ^(XeniaLiveInvite* invite) {
     void (^handler)(XeniaLiveInvite*) = [[unsafe_self->_acceptInviteHandler copy] autorelease];
     XeniaLiveInvite* held = [[invite retain] autorelease];
@@ -3348,6 +3285,14 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
                                       if (handler) handler(held);
                                     }];
   };
+}
+
+// Mac: a sheet in the system appearance, closed with Done, sized to the panel.
+- (void)loadMacSheet {
+  self.view.backgroundColor = [UIColor systemBackgroundColor];
+  _panel = [[XeniaIOSOnlinePanel alloc] initWithFrame:CGRectZero];
+  _panel.translatesAutoresizingMaskIntoConstraints = NO;
+  [self setPanelHandlers];
   // No close handler: the sheet's Done closes it, so the panel has no ✕.
   _panel.embedded = YES;
   _panel.fitsContent = YES;
@@ -3405,22 +3350,7 @@ XE_COPY_BLOCK_PROPERTY(void (^)(void), closeHandler, setCloseHandler, _closeHand
   _panel.closeHandler = ^{
     [unsafe_self closeAnimated];
   };
-  _panel.acceptInviteHandler = ^(XeniaLiveInvite* invite) {
-    void (^handler)(XeniaLiveInvite*) = [[unsafe_self->_acceptInviteHandler copy] autorelease];
-    XeniaLiveInvite* held = [[invite retain] autorelease];
-    [unsafe_self dismissViewControllerAnimated:YES
-                                    completion:^{
-                                      if (handler) handler(held);
-                                    }];
-  };
-  _panel.joinFriendHandler = ^(XeniaLiveFriend* peer) {
-    void (^handler)(XeniaLiveFriend*) = [[unsafe_self->_joinFriendHandler copy] autorelease];
-    XeniaLiveFriend* held = [[peer retain] autorelease];
-    [unsafe_self dismissViewControllerAnimated:YES
-                                    completion:^{
-                                      if (handler) handler(held);
-                                    }];
-  };
+  [self setPanelHandlers];
   _panel.embedded = YES;  // after the handlers, so the first page has its close button
   _panel.fitsContent = YES;
   // The same Liquid Glass card as Profiles and Public Games.
@@ -4083,20 +4013,15 @@ static void xe_ios_send_friend_request_reporting_failure(NSString* code,
                    queue:[NSOperationQueue mainQueue]
               usingBlock:^(NSNotification* note) {
                 stop();
-                UIAlertController* alert = [UIAlertController
-                    alertControllerWithTitle:NSLocalizedString(@"Couldn’t Send Request",
-                                                               @"Friend link alert title")
-                                     message:note.userInfo[XeniaLiveSocialMessageKey]
-                              preferredStyle:UIAlertControllerStyleAlert];
-                [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK",
-                                                                                  @"Alert button")
-                                                          style:UIAlertActionStyleCancel
-                                                        handler:nil]];
-                UIViewController* top = presenter.view.window ? presenter : nil;
-                while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) {
-                  top = top.presentedViewController;
-                }
-                [top presentViewController:alert animated:YES completion:nil];
+                UIAlertController* alert =
+                    XEAlert(NSLocalizedString(@"Couldn’t Send Request", @"Friend link alert title"),
+                            note.userInfo[XeniaLiveSocialMessageKey]);
+                XEAddAlertButton(alert, NSLocalizedString(@"OK", @"Alert button"),
+                                 UIAlertActionStyleCancel);
+                [XeniaTopPresenter(presenter.view.window ? presenter : nil)
+                    presentViewController:alert
+                                 animated:YES
+                               completion:nil];
               }] retain];
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)),
                  dispatch_get_main_queue(), stop);
@@ -4108,10 +4033,7 @@ BOOL xe_ios_handle_friend_url(NSURL* url, UIViewController* presenter) {
       ![url.host.lowercaseString isEqualToString:@"friend"]) {
     return NO;
   }
-  UIViewController* top = presenter;
-  while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) {
-    top = top.presentedViewController;
-  }
+  UIViewController* top = XeniaTopPresenter(presenter);
   XeniaLiveSocial* social = [XeniaLiveSocial shared];
   NSString* code = xe_ios_friend_code_from_text(url.absoluteString);
   NSString* title = nil;
@@ -4131,26 +4053,17 @@ BOOL xe_ios_handle_friend_url(NSURL* url, UIViewController* presenter) {
   }
   UIAlertController* alert = nil;
   if (title) {
-    alert = [UIAlertController alertControllerWithTitle:title
-                                                message:message
-                                         preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Alert button")
-                                              style:UIAlertActionStyleCancel
-                                            handler:nil]];
+    alert = XEAlert(title, message);
+    XEAddAlertButton(alert, NSLocalizedString(@"OK", @"Alert button"), UIAlertActionStyleCancel);
   } else {
     // Any page can open a xenios:// link, so the player says yes before a request goes out.
-    alert = [UIAlertController
-        alertControllerWithTitle:NSLocalizedString(@"Add Friend?", @"Friend link alert title")
-                         message:[NSString stringWithFormat:
-                                               NSLocalizedString(
-                                                   @"Send a friend request to the player with "
-                                                   @"code %@.",
-                                                   @"Friend link alert; %@ is their friend code"),
-                                               xe_ios_format_friend_code(code)]
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button")
-                                              style:UIAlertActionStyleCancel
-                                            handler:nil]];
+    alert = XEAlert(
+        NSLocalizedString(@"Add Friend?", @"Friend link alert title"),
+        [NSString stringWithFormat:NSLocalizedString(@"Send a friend request to the player with "
+                                                     @"code %@.",
+                                                     @"Friend link alert; %@ is their friend code"),
+                                   xe_ios_format_friend_code(code)]);
+    XEAddCancelButton(alert);
     UIAlertAction* send = [UIAlertAction
         actionWithTitle:NSLocalizedString(@"Send Request", @"Friend link alert button")
                   style:UIAlertActionStyleDefault

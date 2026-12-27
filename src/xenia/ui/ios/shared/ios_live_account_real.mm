@@ -1584,11 +1584,6 @@ NSArray* TakeWaiters(NSMutableArray* list) {
                  });
 }
 
-- (void)requestQRLinkWithCompletion:(void (^)(XeniaLiveApprovalRequest*,
-                                              XeniaLiveApprovalStatus))completion {
-  [self requestApprovalForGamertag:@"" completion:completion];
-}
-
 - (void)approvalPending:(const std::string&)requestId
                  number:(const std::string&)number
                     ttl:(uint32_t)ttl_s {
@@ -1796,36 +1791,6 @@ NSArray* TakeWaiters(NSMutableArray* list) {
     (*share)->DenyJoin(ToStd(key));
   }
   [self joinClosed:ToStd(key) reason:"declined"];
-}
-
-- (void)beginApprovalFromQRPayload:(NSString*)payload
-                        completion:(void (^)(XeniaLiveIncomingApproval*,
-                                             XeniaLiveLinkStatus))completion {
-  void (^done)(XeniaLiveIncomingApproval*, XeniaLiveLinkStatus) = [[completion copy] autorelease];
-  const std::string id = live::ParseJoinQrPayload(ToStd(payload));
-  auto share = SignedInShare();
-  if (id.empty() || !share) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-      done(nil, id.empty() ? XeniaLiveLinkStatusBadCode : XeniaLiveLinkStatusUnreachable);
-    });
-    return;
-  }
-  if (_peekDone) {
-    void (^previous)(XeniaLiveIncomingApproval*, XeniaLiveLinkStatus) = [_peekDone autorelease];
-    _peekDone = nil;
-    previous(nil, XeniaLiveLinkStatusUnreachable);
-  }
-  _peekDone = [done copy];
-  [_peekId release];
-  _peekId = [ToNS(id) copy];
-  void (^waiting)(XeniaLiveIncomingApproval*, XeniaLiveLinkStatus) = _peekDone;
-  (*share)->PeekJoin(id);
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kAnswerTimeout * NSEC_PER_SEC)),
-                 dispatch_get_main_queue(), ^{
-                   if (_peekDone == waiting) {
-                     [self requestFailed:"join_peek" reason:"unreachable"];
-                   }
-                 });
 }
 
 @end

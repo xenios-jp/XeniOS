@@ -38,10 +38,6 @@ UIFont* xe_scaled_system_font(UIFontTextStyle text_style, CGFloat point_size, UI
 UIFont* xe_form_font(UIFontTextStyle text_style, CGFloat point_size, UIFontWeight weight);
 UIFont* xe_scaled_monospaced_font(UIFontTextStyle text_style, CGFloat point_size,
                                   UIFontWeight weight);
-// A fixed iOS point size with no text style of its own (what systemFontOfSize: gave): the system
-// font at exactly that size on iPhone and iPad; on a Mac the Mac's size for the text style that
-// size is on iOS (11 Caption2, 12 Caption1, 13 Footnote, 15 Subheadline, 17 Body, 20+ Title3).
-UIFont* xe_system_font(CGFloat point_size, UIFontWeight weight);
 void xe_apply_label_font(UILabel* label, UIFontTextStyle text_style, CGFloat point_size,
                          UIFontWeight weight);
 // xe_apply_label_font with xe_form_font: a page's label at the Mac's size on a Mac.
@@ -115,7 +111,6 @@ UIListContentConfiguration* xe_style_sidebar_list_content(UIListContentConfigura
 UIView* xe_table_footer_view(UITableView* table_view, NSString* text);
 
 // Reusable controls.
-XeniaPaddedLabel* xe_make_tag_pill(NSString* text, UIColor* text_color);
 // The round glass ✕ for a sheet that draws its own header; hidden on a Mac, whose sheets close
 // with Done (XESetSheetClose), Esc or Command-W.
 UIButton* xe_make_ios_sheet_close_button(id target, SEL action);

@@ -61,8 +61,7 @@ UIImage* xe_sanitized_report_screenshot(UIImage* image) {
                      completion:(XeniaCompatReportSubmissionCompletion)completion {
   if (!xe_ios_online_features_enabled()) {
     xe_finish_report_submission(completion, nil, nil, nil,
-                                NSLocalizedString(@"Online Features Are Off",
-                                                  @"compat report submission: user-visible text"),
+                                NSLocalizedString(@"Online Features Are Off", nil),
                                 xe_ios_online_features_off_message());
     return;
   }
@@ -109,12 +108,9 @@ UIImage* xe_sanitized_report_screenshot(UIImage* image) {
                                                            error:&json_error];
   if (!request_body) {
     NSString* message = json_error.localizedDescription
-                            ?: NSLocalizedString(@"Unable to serialize the report payload.",
-                                                 @"compat report submission: message");
-    xe_finish_report_submission(
-        completion, nil, nil, nil,
-        NSLocalizedString(@"Submission Failed", @"compat report submission: user-visible text"),
-        message);
+                            ?: NSLocalizedString(@"Unable to serialize the report payload.", nil);
+    xe_finish_report_submission(completion, nil, nil, nil,
+                                NSLocalizedString(@"Submission Failed", nil), message);
     return;
   }
 
@@ -141,13 +137,11 @@ UIImage* xe_sanitized_report_screenshot(UIImage* image) {
               XELOGW("iOS compat submit: network error domain={} code={}",
                      [error.domain UTF8String], static_cast<long>(error.code));
               xe_finish_report_submission(
-                  completion, nil, nil, nil,
-                  NSLocalizedString(@"Couldn't Send Report",
-                                    @"compat report submission: user-visible text"),
-                  xe_ios_connection_failure_text(NSLocalizedString(
-                      @"XeniOS couldn't reach the report server. Check your "
-                      @"connection and try again.",
-                      @"compat report submission: user-visible text")));
+                  completion, nil, nil, nil, NSLocalizedString(@"Couldn't Send Report", nil),
+                  xe_ios_connection_failure_text(
+                      NSLocalizedString(@"XeniOS couldn't reach the report server. Check your "
+                                        @"connection and try again.",
+                                        nil)));
               return;
             }
 
@@ -164,21 +158,16 @@ UIImage* xe_sanitized_report_screenshot(UIImage* image) {
               NSString* message =
                   status_code == 429
                       ? NSLocalizedString(
-                            @"Too many reports were sent recently. Please try again later.",
-                            @"compat report submission: message")
+                            @"Too many reports were sent recently. Please try again later.", nil)
                   : (status_code >= 400 && status_code < 500)
                       ? NSLocalizedString(
-                            @"The server didn't accept this report. Please try again later.",
-                            @"compat report submission: user-visible text")
+                            @"The server didn't accept this report. Please try again later.", nil)
                       : NSLocalizedString(
                             @"The report server is having trouble right now. Please try again "
                             @"later.",
-                            @"compat report submission: user-visible text");
-              xe_finish_report_submission(
-                  completion, nil, nil, nil,
-                  NSLocalizedString(@"Couldn't Send Report",
-                                    @"compat report submission: user-visible text"),
-                  message);
+                            nil);
+              xe_finish_report_submission(completion, nil, nil, nil,
+                                          NSLocalizedString(@"Couldn't Send Report", nil), message);
               return;
             }
 

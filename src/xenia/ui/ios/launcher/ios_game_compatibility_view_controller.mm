@@ -231,7 +231,7 @@ NSString* ReportDetail(NSDictionary* report) {
     discussion_controller_ = [[XeniaGameCompatibilityDiscussionController alloc]
         initWithTitleID:title_id
              compatInfo:compat_data];
-    self.title = NSLocalizedString(@"Compatibility", @"game compatibility view controller: title");
+    self.title = NSLocalizedString(@"Compatibility", nil);
   }
   return self;
 }
@@ -392,8 +392,8 @@ NSString* ReportDetail(NSDictionary* report) {
 - (NSString*)tableView:(UITableView* __unused)table_view
     titleForHeaderInSection:(NSInteger __unused)section {
   // A Mac's group titles are title case, as macOS's are.
-  return xe_host_is_mac() ? NSLocalizedString(@"Latest Reports", @"compatibility: section (Mac)")
-                          : NSLocalizedString(@"Latest reports", @"compatibility: section");
+  return xe_host_is_mac() ? NSLocalizedString(@"Latest Reports", nil)
+                          : NSLocalizedString(@"Latest reports", nil);
 }
 
 - (NSInteger)tableView:(UITableView* __unused)table_view
@@ -414,19 +414,19 @@ NSString* ReportDetail(NSDictionary* report) {
     NSString* title = nil;
     NSString* detail = nil;
     if (discussion_controller_.loading) {
-      title = NSLocalizedString(@"Loading reports…", @"compatibility: state");
+      title = NSLocalizedString(@"Loading reports…", nil);
       UIActivityIndicatorView* spinner = [[[UIActivityIndicatorView alloc]
           initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium] autorelease];
       [spinner startAnimating];
       cell.accessoryView = spinner;
     } else if (discussion_controller_.onlineFeaturesOff) {
-      title = NSLocalizedString(@"Reports need Online Features", @"compatibility: state");
+      title = NSLocalizedString(@"Reports need Online Features", nil);
       detail = NSLocalizedString(@"Turn them on in Settings to see what "
                                  @"other players report.",
-                                 @"compatibility: state");
+                                 nil);
     } else {
-      title = NSLocalizedString(@"No reports yet", @"compatibility: state");
-      detail = NSLocalizedString(@"Played it? Yours would be the first.", @"compatibility: state");
+      title = NSLocalizedString(@"No reports yet", nil);
+      detail = NSLocalizedString(@"Played it? Yours would be the first.", nil);
     }
     if (xe_host_is_mac()) {
       // The legacy subtitle cell's text sits 4 pt in on a Mac, short of the section's header:

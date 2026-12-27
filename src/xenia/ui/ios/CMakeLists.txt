@@ -28,12 +28,6 @@ target_sources(xenia-ui-ios PRIVATE
   app/ios_main_view_controller_private.h
   app/ios_main_window.h
   app/ios_main_window.mm
-  app/ios_pause_dashboard_view_controller.h
-  app/ios_pause_dashboard_view_controller.mm
-  app/ios_pause_workspace_view_controller.h
-  app/ios_pause_workspace_view_controller.mm
-  app/ios_display_settings_view_controller.h
-  app/ios_display_settings_view_controller.mm
   app/ios_frame_rate_counter.h
   app/ios_frame_rate_counter.mm
   app/ios_external_display.h
@@ -94,8 +88,6 @@ target_sources(xenia-ui-ios PRIVATE
   launcher/ios_file_transfer.mm
   launcher/ios_game_art.h
   launcher/ios_game_art.mm
-  launcher/ios_game_compatibility_cells.h
-  launcher/ios_game_compatibility_cells.mm
   launcher/ios_game_compatibility_discussion_controller.h
   launcher/ios_game_compatibility_discussion_controller.mm
   launcher/ios_game_compatibility_view_controller.h
@@ -147,8 +139,6 @@ target_sources(xenia-ui-ios PRIVATE
   settings/ios_acknowledgements_view_controller.mm
   settings/ios_choice_list_view_controller.h
   settings/ios_choice_list_view_controller.mm
-  settings/ios_config_builder.h
-  settings/ios_config_builder.mm
   settings/ios_config_catalog.h
   settings/ios_config_catalog.mm
   settings/ios_config_models.h
@@ -156,8 +146,6 @@ target_sources(xenia-ui-ios PRIVATE
   settings/ios_config_storage.mm
   settings/ios_config_view_controller.h
   settings/ios_config_view_controller.mm
-  settings/ios_debug_settings_view_controller.h
-  settings/ios_debug_settings_view_controller.mm
   settings/ios_quick_settings_view_controller.h
   settings/ios_quick_settings_view_controller.mm
   settings/ios_log_view_controller.h
@@ -223,8 +211,6 @@ target_sources(xenia-ui-ios PRIVATE
   shared/ios_diagnostics_outbox.mm
   shared/ios_fault_record.h
   shared/ios_fault_record.mm
-  shared/ios_hero_glow_palette.h
-  shared/ios_hero_glow_palette.mm
   shared/ios_host_capabilities.h
   shared/ios_host_capabilities.mm
   shared/ios_idle_timer.h

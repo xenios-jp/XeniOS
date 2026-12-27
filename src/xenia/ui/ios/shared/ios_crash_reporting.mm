@@ -24,10 +24,12 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/system_ios.h"
 #import "xenia/ui/ios/launcher/ios_compat_data.h"
+#import "xenia/ui/ios/shared/ios_alert_actions.h"
 #include "xenia/ui/ios/shared/ios_diagnostics.h"
 #import "xenia/ui/ios/shared/ios_diagnostics_outbox.h"
 #include "xenia/ui/ios/shared/ios_fault_record.h"
 #include "xenia/ui/ios/shared/ios_system_utils.h"
+#import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 #if __has_include(<MetricKit/MetricKit.h>)
 #import <MetricKit/MetricKit.h>
@@ -289,19 +291,11 @@ UIViewController* TopPresenter() {
   if (!window) {
     window = best.windows.firstObject;
   }
-  UIViewController* top = window.rootViewController;
-  while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) {
-    top = top.presentedViewController;
-  }
-  return top;
+  return XeniaTopPresenter(window.rootViewController);
 }
 
 UIViewController* TopOf(UIViewController* presenter) {
-  UIViewController* top = presenter ? presenter : TopPresenter();
-  while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) {
-    top = top.presentedViewController;
-  }
-  return top;
+  return XeniaTopPresenter(presenter ?: TopPresenter());
 }
 
 // Main thread. Returns nil if there was nowhere to present.
@@ -311,17 +305,12 @@ UIAlertController* PresentSingleButtonAlert(NSString* title, NSString* message, 
   if (!top) {
     return nil;
   }
-  UIAlertController* alert =
-      [UIAlertController alertControllerWithTitle:title
-                                          message:message
-                                   preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:button
-                                            style:UIAlertActionStyleDefault
-                                          handler:^(UIAlertAction* __unused action) {
-                                            if (dismissed) {
-                                              dismissed();
-                                            }
-                                          }]];
+  UIAlertController* alert = XEAlert(title, message);
+  XEAddAlertButton(alert, button, UIAlertActionStyleDefault, ^{
+    if (dismissed) {
+      dismissed();
+    }
+  });
   [top presentViewController:alert animated:YES completion:nil];
   return alert;
 }
@@ -524,20 +513,13 @@ void PresentShare(UIViewController* presenter, UIView* source_view,
   NSString* source_log = ToNS((previous_session ? PreviousLogPath(log_path) : log_path).string());
   const char* log_name = previous_session ? "xenia.previous.log" : "xenia.log";
   if (![[NSFileManager defaultManager] fileExistsAtPath:source_log]) {
-    UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:NSLocalizedString(
-                                     @"Log Not Found",
-                                     @"Alert title: the log file to share does not exist")
-                         message:[NSString stringWithFormat:
-                                               NSLocalizedString(
-                                                   @"No %s file exists yet.",
-                                                   @"Alert message; %s is the log file name"),
-                                               log_name]
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [alert
-        addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Alert button: dismiss")
-                                           style:UIAlertActionStyleDefault
-                                         handler:nil]];
+    UIAlertController* alert = XEAlert(
+        NSLocalizedString(@"Log Not Found", @"Alert title: the log file to share does not exist"),
+        [NSString stringWithFormat:NSLocalizedString(@"No %s file exists yet.",
+                                                     @"Alert message; %s is the log file name"),
+                                   log_name]);
+    XEAddAlertButton(alert, NSLocalizedString(@"OK", @"Alert button: dismiss"),
+                     UIAlertActionStyleDefault);
     [top presentViewController:alert animated:YES completion:nil];
     return;
   }
@@ -1209,36 +1191,27 @@ void xe_ios_offer_previous_session_report_if_needed(UIViewController* presenter)
     return;
   }
 
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:
-          NSLocalizedString(@"XeniOS Quit Unexpectedly",
-                            @"Alert title: shown after the app crashed in the previous session")
-                       message:summary_text
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert = XEAlert(
+      NSLocalizedString(@"XeniOS Quit Unexpectedly",
+                        @"Alert title: shown after the app crashed in the previous session"),
+      summary_text);
   UIViewController* weak_presenter = presenter;
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Dismiss", @"Alert button: dismiss")
-                                 style:UIAlertActionStyleCancel
-                               handler:nil]];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Share Log",
-                                                         @"Alert button: shares the log file")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(UIAlertAction* __unused action) {
-                                 xe_ios_present_log_share(weak_presenter, nil, YES);
-                               }]];
+  XEAddAlertButton(alert, NSLocalizedString(@"Dismiss", @"Alert button: dismiss"),
+                   UIAlertActionStyleCancel);
+  XEAddAlertButton(alert, NSLocalizedString(@"Share Log", @"Alert button: shares the log file"),
+                   UIAlertActionStyleDefault, ^{
+                     xe_ios_present_log_share(weak_presenter, nil, YES);
+                   });
   alert.preferredAction = alert.actions.lastObject;
   // The report, when there is one, is the thing to send.
   if (report.length) {
     const std::filesystem::path log = PreviousLogPath(CurrentLogPath());
-    [alert addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(@"Copy Crash Report",
-                                                           @"Alert button: copies the crash report")
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(UIAlertAction* __unused action) {
-                                   UIPasteboard.generalPasteboard.string =
-                                       WithLogTail(report, log, nil);
-                                 }]];    alert.preferredAction = alert.actions.lastObject;
+    XEAddAlertButton(
+        alert, NSLocalizedString(@"Copy Crash Report", @"Alert button: copies the crash report"),
+        UIAlertActionStyleDefault, ^{
+          UIPasteboard.generalPasteboard.string = WithLogTail(report, log, nil);
+        });
+    alert.preferredAction = alert.actions.lastObject;
   }
   // Offered once per crash, whatever the user picks, but only counted once the
   // alert is really on screen; a failed present is retried at the next appearance.
@@ -1268,20 +1241,14 @@ void xe_ios_present_init_failure_alert(UIViewController* presenter, NSString* me
   if (!top) {
     return;
   }
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"XeniOS could not start",
-                                                 @"Alert title: the emulator failed to start")
-                       message:message
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Alert button: dismiss")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Share Log",
-                                                         @"Alert button: shares the log file")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(UIAlertAction* __unused action) {
-                                 xe_ios_present_log_share(presenter, nil, NO);
-                               }]];
+  UIAlertController* alert = XEAlert(
+      NSLocalizedString(@"XeniOS could not start", @"Alert title: the emulator failed to start"),
+      message);
+  XEAddAlertButton(alert, NSLocalizedString(@"OK", @"Alert button: dismiss"),
+                   UIAlertActionStyleCancel);
+  XEAddAlertButton(alert, NSLocalizedString(@"Share Log", @"Alert button: shares the log file"),
+                   UIAlertActionStyleDefault, ^{
+                     xe_ios_present_log_share(presenter, nil, NO);
+                   });
   [top presentViewController:alert animated:YES completion:nil];
 }

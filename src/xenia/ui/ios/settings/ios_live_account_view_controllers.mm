@@ -59,12 +59,9 @@ UIViewController* TopOf(UIViewController* controller) {
 }
 
 void ShowAlert(UIViewController* host, NSString* title, NSString* message) {
-  UIAlertController* alert = [UIAlertController alertControllerWithTitle:title
-                                                                 message:message
-                                                          preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Account: alert button")
-                                            style:UIAlertActionStyleDefault
-                                          handler:nil]];
+  UIAlertController* alert = XEAlert(title, message);
+  XEAddAlertButton(alert, NSLocalizedString(@"OK", @"Account: alert button"),
+                   UIAlertActionStyleDefault);
   [TopOf(host) presentViewController:alert animated:YES completion:nil];
 }
 
@@ -1311,24 +1308,19 @@ typedef NS_ENUM(NSInteger, XEGamertagState) {
     apply();
     return;
   }
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Share Saves With Every Profile?",
-                                                 @"Share saves: alert title")
-                       message:NSLocalizedString(@"Saves from every profile are merged, keeping the newest "
-                                                 @"of each. The originals are backed up first. Don’t play "
-                                                 @"while this is running.",
-                                                 @"Share saves: alert message")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Share saves: alert button")
-                                            style:UIAlertActionStyleCancel
-                                          handler:^(UIAlertAction* __unused a) {
-                                            [unsafe_self.tableView reloadData];
-                                          }]];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Share", @"Share saves: alert button")
-                                            style:UIAlertActionStyleDefault
-                                          handler:^(UIAlertAction* __unused a) {
-                                            apply();
-                                          }]];
+  UIAlertController* alert =
+      XEAlert(NSLocalizedString(@"Share Saves With Every Profile?", @"Share saves: alert title"),
+              NSLocalizedString(@"Saves from every profile are merged, keeping the newest "
+                                @"of each. The originals are backed up first. Don’t play "
+                                @"while this is running.",
+                                @"Share saves: alert message"));
+  XEAddCancelButton(alert, ^{
+    [unsafe_self.tableView reloadData];
+  });
+  XEAddAlertButton(alert, NSLocalizedString(@"Share", @"Share saves: alert button"),
+                   UIAlertActionStyleDefault, ^{
+                     apply();
+                   });
   [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -2358,21 +2350,15 @@ UIView* AttentionAccessory() {
 }
 
 - (void)chooseProfileFrom:(UIView*)source {
-  UIAlertController* sheet = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Copy Game Saves To", @"Copy profile sheet: menu title")
-                       message:nil
-                preferredStyle:XEActionSheetStyle()];
+  UIAlertController* sheet = XEActionSheet(
+      NSLocalizedString(@"Copy Game Saves To", @"Copy profile sheet: menu title"), nil);
   __unsafe_unretained XECopyProfileForm* unsafe_self = self;
   for (XeniaLiveLocalProfile* profile in _others) {
-    [sheet addAction:[UIAlertAction actionWithTitle:profile.gamertag
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction* __unused action) {
-                                              [unsafe_self copyToProfile:profile];
-                                            }]];
+    XEAddAlertButton(sheet, profile.gamertag, UIAlertActionStyleDefault, ^{
+      [unsafe_self copyToProfile:profile];
+    });
   }
-  [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Copy profile sheet: menu")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
+  XEAddCancelButton(sheet);
   sheet.popoverPresentationController.sourceView = source;
   sheet.popoverPresentationController.sourceRect = source.bounds;
   [self presentViewController:sheet animated:YES completion:nil];
@@ -4412,57 +4398,45 @@ typedef NS_ENUM(NSInteger, XEPageRow) {
 }
 
 - (void)confirmNewRecoveryCode {
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Make a New Recovery Code?",
-                                                 @"Profile page: alert title")
-                       message:NSLocalizedString(@"Your old code stops working. The new one is "
-                                                 @"shown once.",
-                                                 @"Profile page: alert message")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Profile page: alert button")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
+  UIAlertController* alert =
+      XEAlert(NSLocalizedString(@"Make a New Recovery Code?", @"Profile page: alert title"),
+              NSLocalizedString(@"Your old code stops working. The new one is "
+                                @"shown once.",
+                                @"Profile page: alert message"));
+  XEAddCancelButton(alert);
   __unsafe_unretained XEProfilePageViewController* unsafe_self = self;
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Make Code",
-                                                                    @"Profile page: alert button")
-                                            style:UIAlertActionStyleDefault
-                                          handler:^(UIAlertAction* __unused action) {
-                                            [unsafe_self makeRecoveryCodeFirstTime:NO];
-                                          }]];
+  XEAddAlertButton(alert, NSLocalizedString(@"Make Code", @"Profile page: alert button"),
+                   UIAlertActionStyleDefault, ^{
+                     [unsafe_self makeRecoveryCodeFirstTime:NO];
+                   });
   [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)confirmRemove:(XeniaLiveDevice*)device {
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:[NSString stringWithFormat:NSLocalizedString(
-                                                              @"Remove %@?",
-                                                              @"Profile page: alert title; %@ is "
-                                                              @"the device name"),
-                                                          device.name]
-                       message:NSLocalizedString(@"It’s signed out, and needs a new code from Add a "
-                                                 @"Device to come back.",
-                                                 @"Profile page: alert message")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Profile page: alert button")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
+  UIAlertController* alert =
+      XEAlert([NSString stringWithFormat:NSLocalizedString(@"Remove %@?",
+                                                           @"Profile page: alert title; %@ is "
+                                                           @"the device name"),
+                                         device.name],
+              NSLocalizedString(@"It’s signed out, and needs a new code from Add a "
+                                @"Device to come back.",
+                                @"Profile page: alert message"));
+  XEAddCancelButton(alert);
   __unsafe_unretained XEProfilePageViewController* unsafe_self = self;
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Remove", @"Profile page: alert button")
-                                 style:UIAlertActionStyleDestructive
-                               handler:^(UIAlertAction* __unused action) {
-                                 [xe_ios_live_account_service()
-                                     removeDevice:device
-                                       completion:^(NSError* error) {
-                                         if (error) {
-                                           ShowAlert(unsafe_self,
-                                                     NSLocalizedString(@"Couldn’t Remove",
-                                                                       @"Profile page: alert title"),
-                                                     error.localizedDescription);
-                                         }
-                                         [unsafe_self refreshDevices];
-                                       }];
-                               }]];
+  XEAddAlertButton(
+      alert, NSLocalizedString(@"Remove", @"Profile page: alert button"),
+      UIAlertActionStyleDestructive, ^{
+        [xe_ios_live_account_service()
+            removeDevice:device
+              completion:^(NSError* error) {
+                if (error) {
+                  ShowAlert(unsafe_self,
+                            NSLocalizedString(@"Couldn’t Remove", @"Profile page: alert title"),
+                            error.localizedDescription);
+                }
+                [unsafe_self refreshDevices];
+              }];
+      });
   [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -4585,10 +4559,6 @@ void xe_ios_observe_incoming_approvals(UIViewController* (^presenter)(void)) {
                 }
               }];
   [observer retain];
-}
-
-void xe_ios_present_copy_profile(UIViewController* presenter) {
-  PresentForm(presenter, [[[XECopyProfileForm alloc] init] autorelease], NO);
 }
 
 UIImage* xe_ios_qr_image(NSString* text, CGFloat side) { return QRImage(text, side); }

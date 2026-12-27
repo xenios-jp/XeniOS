@@ -14,7 +14,6 @@
 
 #include <cstdint>
 #include <filesystem>
-#include <system_error>
 #include <vector>
 
 #import "xenia/ui/ios/app/ios_controller_navigation_coordinator.h"
@@ -39,18 +38,17 @@
 #import "xenia/ui/ios/touch/touch_controls_overlay_ios.h"
 #import "xenia/ui/ios/touch/touch_layout_ui_coordinator_ios.h"
 
-// Private touch-overlay/library methods and internal UI state. Kept out of the
-// public header so the app delegate sees only the bridge surface it needs.
-@interface XeniaViewController () <XeniaIOSControllerNavigationHost,
-                                   XeniaIOSDocumentImportCoordinatorHost,
-                                   XeniaIOSTouchLayoutUICoordinatorHost,
+@class XeniaLiveFriend;
+@class XeniaLiveInvite;
+@class XeniaPatchChips;
+
+// What the main screen's own helpers use of it; the app delegate sees only the public header.
+@interface XeniaViewController () <XeniaIOSTouchLayoutUICoordinatorHost,
                                    XeniaGameContentHost,
-                                   XeniaIOSZarConversionCoordinatorHost,
                                    UIDropInteractionDelegate,
                                    UIAdaptivePresentationControllerDelegate>
 @property(nonatomic, strong) XeniaIOSLauncherOverlayView* launcherOverlayView;
 @property(nonatomic, strong) XeniaMainKeyboard* mainKeyboard;
-@property(nonatomic, strong) UILabel* signedInProfileLabel;
 @property(nonatomic, strong) XeniaIOSInGameMenuOverlay* inGameMenuOverlay;
 @property(nonatomic, strong) XeniaIOSWindowPositionOverlay* windowPositionOverlay;
 @property(nonatomic, strong)
@@ -79,140 +77,65 @@
 @property(nonatomic, assign) BOOL memoryEntitlementEnabled;
 - (BOOL)hasConnectedGameplayController;
 - (BOOL)shouldBlockGameplayInput;
-- (BOOL)shouldShowTouchControlsOverlay;
-- (void)refreshLauncherGameSnapshots;
 - (void)refreshImportedGamesAsync;
 - (void)refreshImportedGamesAsyncWithCompletion:(void (^)(void))completion;
 - (void)refreshImportedGamesAsyncWithScannedGamesCompletion:
     (void (^)(const std::vector<xe::ui::IOSDiscoveredGame>& games))completion;
-- (void)finishImportedGamesRefresh;
-- (void)presentJITRequiredAlertForLaunchPath:(const std::filesystem::path&)gamePath
-                                 displayName:(NSString*)displayName;
-- (void)presentJITRequiredAlertForLaunchPath:(const std::filesystem::path&)gamePath
-                                 displayName:(NSString*)displayName
-                                startPairing:(BOOL)startPairing;
-- (void)presentJITTurnedOffAlertForLaunchPath:(const std::filesystem::path&)gamePath
-                                  displayName:(NSString*)displayName;
-- (void)updateMemoryEntitlementStatusUI;
-- (void)presentMemoryEntitlementWarningForLaunchPath:(const std::filesystem::path&)gamePath
-                                         displayName:(NSString*)displayName;
-- (void)launchGameAtPath:(const std::filesystem::path&)gamePath
-                     displayName:(NSString*)displayName
-    skipMemoryEntitlementWarning:(BOOL)skipMemoryEntitlementWarning;
-- (BOOL)requestStikDebugJITHandoffForPendingLaunchPath:(const std::filesystem::path*)launchPath
-                                     requirePreference:(BOOL)requirePreference
-                          promptForAutomationOnSuccess:(BOOL)promptForAutomation;
-- (BOOL)requestBuiltInJITForPendingLaunchPath:(const std::filesystem::path*)launchPath;
-- (void)builtInJITFinishedWithError:(NSError*)error;
-- (void)finishJITAcquiredPendingLaunchWithQueuedPath:(const std::filesystem::path&)queuedPath
-                                       persistedPath:(const std::filesystem::path&)persistedPath;
-- (BOOL)consumePendingStikDebugAutomationPrompt;
-- (void)presentStikDebugAutomationPromptWithCompletion:(void (^)(void))completion;
-- (void)setTouchLayoutEditModeActive:(BOOL)active animated:(BOOL)animated;
-- (void)finishTouchLayoutEditMode;
-- (void)updateTouchControlsOverlayVisibilityAnimated:(BOOL)animated;
-- (void)showStatusToast:(NSString*)message style:(XeniaIOSStatusToastStyle)style;
-- (void)showSignedOut:(NSString*)message removed:(BOOL)removed deleted:(BOOL)deleted;
-- (void)showPersistentStatusToast:(NSString*)message style:(XeniaIOSStatusToastStyle)style;
-- (void)updateStatusToast:(NSString*)message;
-- (void)dismissStatusToast;
+- (void)launchGameAtPath:(const std::filesystem::path&)game_path
+             displayName:(NSString*)display_name;
 - (void)showStatusToastForMessage:(NSString*)message;
-- (void)presentLaunchProblemAlertWithMessage:(NSString*)message;
-- (void)presentSystemLinkOffPromptForTitleId:(uint32_t)title_id;
-- (void)presentLinkCouldNotBeOpenedAlert;
-- (void)presentGameActionsSheetForIndex:(size_t)game_index;
-- (void)presentTouchLayoutGamePicker;
-- (void)performGameAction:(XeniaIOSGameAction)action forIndex:(size_t)game_index;
-- (void)presentGameSettingsSheetForIndex:(size_t)game_index;
-- (void)confirmResetGameSettingsForIndex:(size_t)game_index;
-- (void)presentGameTouchLayoutSheetForIndex:(size_t)game_index;
-- (void)presentCompatibilitySheetForIndex:(size_t)game_index;
-- (void)presentManageContentSheetForIndex:(size_t)game_index;
-- (void)presentDiscSelectionSheetForIndex:(size_t)game_index;
-- (void)presentPatchesSheetForIndex:(size_t)game_index;
-- (void)scheduleNextJITPoll;
-- (void)pauseButtonTapped:(id)sender;
-- (void)resumeGameTapped:(UIButton*)sender;
-- (void)inGameEditControlsTapped:(UIButton*)sender;
-- (void)inGameAchievementsTapped:(UIButton*)sender;
-- (void)inGameSettingsTapped:(UIButton*)sender;
-- (void)inGameLiveLogTapped:(UIButton*)sender;
-- (void)exitGameTapped:(UIButton*)sender;
-- (void)exitGameToDashboard;
-- (void)handleSettingsHubAction:(XeniaSettingsHubAction)action;
-- (void)confirmClearCurrentGameShaderCache;
-- (void)confirmClearAllShaderCaches;
-- (void)clearCurrentGameShaderCache;
-- (void)clearAllShaderCaches;
-- (void)presentShaderCacheResultWithTitle:(NSString*)title
-                                  success:(BOOL)success
-                                  removed:(uintmax_t)removed
-                                    error:(const std::error_code&)error;
-- (void)refreshInGameDisplayMenu;
 - (void)showInGameMenuOverlayAnimated:(BOOL)animated;
 - (void)hideInGameMenuOverlay;
+// What the pause menu's buttons and pages do.
+- (void)inGameEditControlsTapped;
+- (void)inGameAchievementsTapped;
+- (void)inGameSettingsTapped;
+- (void)inGameLiveLogTapped;
+- (void)inGamePauseTapped;
+- (void)presentQuickSettings;
+- (void)refreshInGameDisplayMenu;
+- (void)exitGameTapped:(UIButton*)sender;
+- (void)exitGameToDashboard;
+- (void)acceptLiveInvite:(XeniaLiveInvite*)invite;
+- (void)joinLiveFriend:(XeniaLiveFriend*)peer;
 - (void)openSettingsTapped:(UIButton*)sender;
-// Settings opened at one of its pages (a Mac's sheet; the first page elsewhere it isn't one).
-- (void)openSettingsAtSection:(XeniaSettingsInitialSection)section;
 - (void)openProfileTapped:(UIButton*)sender;
 // The Dashboard at |dashboard_path|; nil: the first installed one, or its setup.
 - (void)openDashboardAtPath:(NSString*)dashboard_path;
 - (void)copyDashboardLaunchURL;
 - (void)openSystemSoftware;
-- (void)applyDefaultTouchLayoutModel;
-- (void)applyTouchLayoutModelForTitleID:(uint32_t)title_id;
-- (void)presentTouchLayoutLibrarySheet;
-- (void)presentRenameTouchLayoutSheet;
-- (void)presentDeleteTouchLayoutSheet;
-- (void)saveCurrentTouchLayoutCopy;
-- (UIViewController*)topPresentedControllerForModalPresentation;
-- (void)importTouchLayoutFromFile;
-- (void)exportCurrentTouchLayout;
-- (void)resetToOfficialTouchLayoutPreset;
-- (void)saveTouchLayoutModelForTitleID:(uint32_t)title_id;
-- (uint32_t)titleIDForGamePath:(const std::filesystem::path&)game_path;
-- (uint32_t)knownTitleIDForGamePath:(const std::filesystem::path&)game_path;
-- (BOOL)isKnownOriginalXboxGamePath:(const std::filesystem::path&)game_path;
-- (void)presentMissingXboxEmulatorAlert;
-- (BOOL)handleExternalTouchLayoutFileURL:(NSURL*)url;
-- (void)presentURLConfirmation:(UIAlertController*)alert;
-- (void)clearURLConfirmation;
-- (void)proceedWithExternalLaunchPath:(const std::filesystem::path&)launch_path
-                          displayName:(NSString*)display_name;
-- (void)sendGameInfoToCallbackScheme:(NSString*)callback_scheme requestURL:(NSURL*)url;
-- (NSString*)runningGameDisplayName;
-- (BOOL)handleExternalTouchLayoutSchemeURL:(NSURL*)url;
-- (void)presentPendingTouchLayoutInstallIfReady;
-- (void)handleAppDidBecomeActive:(NSNotification*)note;
-- (void)handleBuiltInJITPairingFileChanged:(NSNotification*)note;
-- (void)handleControllerConnectionChanged:(NSNotification*)note;
-- (BOOL)isGuestDisplayUncapped;
-- (void)setGuestDisplayUncapped:(BOOL)uncapped;
-- (BOOL)isPresentLetterboxEnabled;
-- (void)setPresentLetterboxEnabled:(BOOL)enabled;
-- (void)presentLibraryAddSheetFromView:(UIView*)sourceView;
+- (UIViewController*)topPresenter;
 - (void)presentExternalFoldersSheet;
-- (BOOL)appendLinkedContentAccessesForTitleID:(uint32_t)title_id
-                                     accesses:
-                                         (NSMutableArray<XeniaIOSExternalLibraryAccess*>*)accesses
-                                 errorMessage:(NSString**)errorMessage;
-- (void)retainExternalGameAccessForLaunch:(XeniaIOSExternalLibraryAccess*)access
-                          replaceExisting:(BOOL)replaceExisting;
-- (void)retainExternalGameAccessesForLaunch:(NSArray<XeniaIOSExternalLibraryAccess*>*)accesses
-                            replaceExisting:(BOOL)replaceExisting;
-- (void)clearActiveExternalGameAccesses;
-
-// Presents `rootController` as the standardized in-game/settings sheet: wraps it
-// in a XeniaLandscapeNavigationController, applies the shared task-sheet chrome,
-// suppresses the gameplay touch overlay while presented, and clears that
-// suppression on both completion and interactive dismissal. Centralizes the
-// boilerplate previously duplicated across the quick settings, live log and
-// achievements presenters. Returns the autoreleased wrapping controller.
-- (XeniaLandscapeNavigationController*)
-    presentPauseSheetWithRootController:(UIViewController*)rootController
-                          preferredSize:(CGSize)preferredSize
-            preventInteractiveDismissal:(BOOL)preventInteractiveDismissal
-                             completion:(void (^)(void))completion;
+- (BOOL)canLaunchGame;
+- (void)openGameTapped:(UIButton*)sender;
+- (void)touchLayoutImportCancelled;
+// The game's page shown in place of the Library grid, or nil.
+- (XeniaIOSGameActionsViewController*)gameDetailController;
+// The page in the Mac Library's game panel, or nil (always nil on iPhone and iPad).
+- (UIViewController*)libraryInspectorController;
+- (void)manageLibraryItem:(NSInteger)index;
+- (void)launchLibraryItem:(NSInteger)index;
+// What the Library's own buttons, tiles and game panel do; an index past the last game does
+// nothing, and a menu for it is nil.
+- (void)addGamesTapped;
+- (void)turnOnJITTapped;
+- (void)convertSuggestedGames;
+- (void)dismissZarSuggestion;
+- (void)launchGameAtIndex:(NSUInteger)index;
+- (void)presentGameActionsSheetForIndex:(size_t)game_index;
+- (void)presentGameSettingsSheetForIndex:(size_t)game_index;
+- (void)presentGameTouchLayoutSheetForIndex:(size_t)game_index;
+- (void)presentCompatibilitySheetForIndex:(size_t)game_index;
+- (void)releaseInPlaceGameActions;
+- (UIMenu*)libraryTileMenuForIndex:(NSUInteger)game_index;
+- (UIMenu*)libraryInspectorMenuForIndex:(NSUInteger)game_index;
+- (UIMenu*)libraryInspectorDiscMenuForIndex:(NSUInteger)index;
+// Puts the tab's page in |container|; an index of NSNotFound takes it out.
+- (void)showLibraryInspectorPageForIndex:(NSUInteger)game_index
+                                     tab:(NSInteger)tab
+                                  inView:(UIView*)container;
+// The game's cover chips (ios_patch_kinds.h), or nil while they can't be read yet.
+- (XeniaPatchChips*)patchChipsForTitleId:(uint32_t)title_id;
 @end
 
 #endif  // XENIA_UI_IOS_APP_IOS_MAIN_VIEW_CONTROLLER_PRIVATE_H_

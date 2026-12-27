@@ -17,15 +17,8 @@
 #include <vector>
 
 #include "xenia/ui/ios/launcher/ios_game_library.h"
-#import "xenia/ui/ios/shared/ios_status_toast.h"
 
-@protocol XeniaIOSZarConversionCoordinatorHost <NSObject>
-- (UIViewController*)zarConversionCoordinatorPresenter;
-- (void)zarConversionCoordinatorShowStatusToast:(NSString*)message
-                                          style:(XeniaIOSStatusToastStyle)style;
-- (void)zarConversionCoordinatorRefreshImportedGames;
-- (void)zarConversionCoordinatorRefreshImportedGamesWithCompletion:(void (^)(void))completion;
-@end
+@class XeniaViewController;
 
 // One way to convert a game, as the game page lists it.
 @interface XeniaIOSZarConversionChoice : NSObject
@@ -46,7 +39,7 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path);
 
 @interface XeniaIOSZarConversionCoordinator : NSObject
 
-- (instancetype)initWithHost:(id<XeniaIOSZarConversionCoordinatorHost>)host;
+- (instancetype)initWithHost:(XeniaViewController*)host;
 - (void)checkPendingConversionOnLaunch;
 - (void)presentConversionOptionsForGames:(const std::vector<xe::ui::IOSDiscoveredGame>&)games
                                    index:(size_t)gameIndex;
@@ -69,8 +62,6 @@ bool XeniaGameFilesGoToTrash(const std::filesystem::path& source_path);
 // newer call supersedes an older one, whose completion never comes.
 - (void)estimateLibrarySavingsForGames:(const std::vector<xe::ui::IOSDiscoveredGame>&)games
                             completion:(void (^)(uint64_t savedBytes, NSUInteger games))completion;
-- (void)convertGameToZarForGames:(const std::vector<xe::ui::IOSDiscoveredGame>&)games
-                           index:(size_t)gameIndex;
 
 @end
 

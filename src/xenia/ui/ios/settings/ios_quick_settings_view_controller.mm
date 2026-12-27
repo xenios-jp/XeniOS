@@ -11,15 +11,10 @@
 
 #include "xenia/ui/ios/settings/ios_config_models.h"
 #import "xenia/ui/ios/settings/ios_config_storage.h"
-#import "xenia/ui/ios/settings/ios_debug_settings_view_controller.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 @implementation XeniaIOSQuickSettingsViewController
-
-- (instancetype)init {
-  return [self initWithGameTitleID:0 gameTitle:nil];
-}
 
 - (instancetype)initWithGameTitleID:(uint32_t)gameTitleID gameTitle:(NSString*)gameTitle {
   self = [super initWithCatalogKind:IOSConfigCatalogKind::kGraphicsCompat
@@ -28,7 +23,6 @@
                           gameTitle:gameTitle];
   if (self) {
     self.liveOverride = YES;
-    self.showsRootDismissButton = YES;
   }
   return self;
 }
@@ -41,9 +35,8 @@
 
   UIButton* debugButton = xe_make_custom_button_of_type(UIButtonTypeSystem);
   debugButton.translatesAutoresizingMaskIntoConstraints = NO;
-  [debugButton
-      setTitle:NSLocalizedString(@"Show Advanced Debug", @"quick settings view controller: title")
-      forState:UIControlStateNormal];
+  [debugButton setTitle:NSLocalizedString(@"Show Advanced Debug", nil)
+               forState:UIControlStateNormal];
   debugButton.titleLabel.font = xe_text_style_font(UIFontTextStyleBody);
   [debugButton addTarget:self
                   action:@selector(showDebugSettings)
@@ -60,11 +53,13 @@
 }
 
 - (void)showDebugSettings {
-  XeniaIOSDebugSettingsViewController* debugVC = [[XeniaIOSDebugSettingsViewController alloc]
-      initWithCatalogKind:IOSConfigCatalogKind::kDebugSettings
-             liveOverride:YES
-              gameTitleID:self.gameTitleID
-                gameTitle:self.gameTitle];
+  XeniaConfigViewController* debugVC =
+      [[XeniaConfigViewController alloc] initWithCatalogKind:IOSConfigCatalogKind::kDebugSettings
+                                                       style:UITableViewStyleInsetGrouped
+                                                 gameTitleID:self.gameTitleID
+                                                   gameTitle:self.gameTitle];
+  debugVC.liveOverride = YES;
+  debugVC.showsRootDismissButton = NO;
   debugVC.appContext = self.appContext;
   [self.navigationController pushViewController:debugVC animated:YES];
   [debugVC release];

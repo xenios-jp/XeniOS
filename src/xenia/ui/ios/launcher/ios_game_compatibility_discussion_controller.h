@@ -38,8 +38,6 @@
 - (NSDictionary*)latestReport;
 - (void)loadFromCompatibilityData;
 - (BOOL)handleDiscussionNotification:(NSNotification*)notification;
-- (void)toggleShowAll;
-- (void)toggleReportExpandedAtIndex:(NSInteger)report_index;
 @end
 
 #endif  // XENIA_UI_IOS_LAUNCHER_IOS_GAME_COMPATIBILITY_DISCUSSION_CONTROLLER_H_

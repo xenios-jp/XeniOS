@@ -230,9 +230,8 @@ void XEConfigureTaskSheet(UINavigationController* navigation_controller, UIView*
   XEAddMacSheetKeys(navigation_controller);
 }
 
-void XEConfigureDestinationControllerPresentation(UIViewController* view_controller,
-                                                  UIView* host_view, CGSize preferred_size,
-                                                  BOOL prevent_interactive_dismissal) {
+void XEConfigureDestinationPresentation(UIViewController* view_controller, UIView* host_view,
+                                        CGSize preferred_size, BOOL prevent_interactive_dismissal) {
   if (!view_controller) {
     return;
   }
@@ -274,13 +273,6 @@ void XEConfigureDestinationControllerPresentation(UIViewController* view_control
     sheet.prefersEdgeAttachedInCompactHeight = NO;
     sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = NO;
   }
-}
-
-void XEConfigureDestinationPresentation(UINavigationController* navigation_controller,
-                                        UIView* host_view, CGSize preferred_size,
-                                        BOOL prevent_interactive_dismissal) {
-  XEConfigureDestinationControllerPresentation(navigation_controller, host_view, preferred_size,
-                                               prevent_interactive_dismissal);
 }
 
 @implementation XeniaTraitObserverView
@@ -433,23 +425,42 @@ BOOL XEPresentationIsIdle(UIViewController* presenter) {
          !presenter.isBeingPresented && !presenter.isBeingDismissed;
 }
 
-UIAlertControllerStyle XEActionSheetStyle(void) {
-  return xe_host_is_mac() ? UIAlertControllerStyleAlert : UIAlertControllerStyleActionSheet;
+UIAlertController* XEAlert(NSString* title, NSString* message) {
+  return [UIAlertController alertControllerWithTitle:title
+                                             message:message
+                                      preferredStyle:UIAlertControllerStyleAlert];
+}
+
+UIAlertController* XEActionSheet(NSString* title, NSString* message) {
+  return [UIAlertController
+      alertControllerWithTitle:title
+                       message:message
+                preferredStyle:xe_host_is_mac() ? UIAlertControllerStyleAlert
+                                                : UIAlertControllerStyleActionSheet];
+}
+
+void XEAddAlertButton(UIAlertController* alert, NSString* title, UIAlertActionStyle style,
+                      void (^handler)(void)) {
+  [alert addAction:[UIAlertAction actionWithTitle:title
+                                            style:style
+                                          handler:handler ? ^(UIAlertAction* __unused action) {
+                                            handler();
+                                          } : (void (^)(UIAlertAction*))nil]];
+}
+
+void XEAddCancelButton(UIAlertController* alert, void (^handler)(void)) {
+  XEAddAlertButton(alert, NSLocalizedString(@"Cancel", @"Alert button: cancel"),
+                   UIAlertActionStyleCancel, handler);
 }
 
 void XEPresentOKAlert(UIViewController* presenter, NSString* title, NSString* message) {
   if (!presenter) {
     return;
   }
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:title
-                                   ?: NSLocalizedString(@"Notice",
-                                                        @"Fallback title of a plain alert")
-                       message:message ?: @""
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Alert button: dismiss")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
+  UIAlertController* alert = XEAlert(
+      title ?: NSLocalizedString(@"Notice", @"Fallback title of a plain alert"), message ?: @"");
+  XEAddAlertButton(alert, NSLocalizedString(@"OK", @"Alert button: dismiss"),
+                   UIAlertActionStyleCancel);
   [presenter presentViewController:alert animated:YES completion:nil];
 }
 

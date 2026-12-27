@@ -16,6 +16,8 @@
 #include "xenia/hid/touch/touch_layout_editor.h"
 #include "xenia/ui/ios/touch/touch_overlay_style_ios.h"
 
+using namespace xe::hid::touch;
+
 DEFINE_bool(ios_touch_haptics, true,
             "Play haptic feedback (UIImpactFeedbackGenerator / "
             "UISelectionFeedbackGenerator) on touch button presses, control selection, and snap "
@@ -57,127 +59,50 @@ namespace xe::ui::ios::touch_overlay {
 
 namespace {
 
-void AppendTouchButtonMaskNames(uint16_t buttons, NSMutableArray<NSString*>* parts) {
-  if (!parts) {
-    return;
-  }
-  if (buttons & xe::hid::X_INPUT_GAMEPAD_A) {
-    [parts addObject:@"A"];
-  }
-  if (buttons & xe::hid::X_INPUT_GAMEPAD_B) {
-    [parts addObject:@"B"];
-  }
-  if (buttons & xe::hid::X_INPUT_GAMEPAD_X) {
-    [parts addObject:@"X"];
-  }
-  if (buttons & xe::hid::X_INPUT_GAMEPAD_Y) {
-    [parts addObject:@"Y"];
-  }
-  if (buttons & xe::hid::X_INPUT_GAMEPAD_LEFT_SHOULDER) {
-    [parts addObject:@"LB"];
-  }
-  if (buttons & xe::hid::X_INPUT_GAMEPAD_RIGHT_SHOULDER) {
-    [parts addObject:@"RB"];
-  }
-  if (buttons & xe::hid::X_INPUT_GAMEPAD_BACK) {
-    [parts addObject:NSLocalizedString(@"Back",
-                                       @"Name of a controller button in a touch control preview")];
-  }
-  if (buttons & xe::hid::X_INPUT_GAMEPAD_START) {
-    [parts addObject:NSLocalizedString(@"Start",
-                                       @"Name of a controller button in a touch control preview")];
-  }
-  if (buttons & xe::hid::X_INPUT_GAMEPAD_LEFT_THUMB) {
-    [parts addObject:@"LS"];
-  }
-  if (buttons & xe::hid::X_INPUT_GAMEPAD_RIGHT_THUMB) {
-    [parts addObject:@"RS"];
-  }
-  if (buttons & xe::hid::X_INPUT_GAMEPAD_DPAD_UP) {
-    [parts addObject:NSLocalizedString(@"D-Up",
-                                       @"Name of a controller button in a touch control preview")];
-  }
-  if (buttons & xe::hid::X_INPUT_GAMEPAD_DPAD_DOWN) {
-    [parts addObject:NSLocalizedString(@"D-Down",
-                                       @"Name of a controller button in a touch control preview")];
-  }
-  if (buttons & xe::hid::X_INPUT_GAMEPAD_DPAD_LEFT) {
-    [parts addObject:NSLocalizedString(@"D-Left",
-                                       @"Name of a controller button in a touch control preview")];
-  }
-  if (buttons & xe::hid::X_INPUT_GAMEPAD_DPAD_RIGHT) {
-    [parts addObject:NSLocalizedString(@"D-Right",
-                                       @"Name of a controller button in a touch control preview")];
-  }
+IOSTouchPoint ToInputPoint(CGPoint point) {
+  return IOSTouchPoint{static_cast<float>(point.x), static_cast<float>(point.y)};
 }
 
-NSString* TouchInteractionBehaviorOutputText(
-    const xe::hid::touch::IOSTouchInteractionBehavior& behavior) {
-  NSMutableArray<NSString*>* outputs = [NSMutableArray array];
-  if (behavior.action != xe::hid::touch::IOSTouchAction::kNone) {
-    [outputs addObject:[NSString stringWithUTF8String:xe::hid::touch::IOSTouchActionDisplayName(
-                                                          behavior.action)]];
-  }
-  xe::hid::touch::IOSTouchAnalogOutput analog_output = behavior.analog_output;
-  if (analog_output == xe::hid::touch::IOSTouchAnalogOutput::kNone &&
-      behavior.enables_relative_look) {
-    analog_output = xe::hid::touch::IOSTouchAnalogOutput::kLook;
-  }
-  if (analog_output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
-    [outputs addObject:[NSString stringWithUTF8String:
-                                     xe::hid::touch::IOSTouchAnalogOutputDisplayName(
-                                         analog_output)]];
-  }
-  return outputs.count
-             ? [outputs componentsJoinedByString:@" + "]
-             : NSLocalizedString(@"Unused", @"Touch control preview when nothing is mapped");
-}
+CGPoint ToCGPoint(IOSTouchPoint point) { return CGPointMake(point.x, point.y); }
 
-xe::hid::touch::IOSTouchPoint ToInputPoint(CGPoint point) {
-  return xe::hid::touch::IOSTouchPoint{static_cast<float>(point.x), static_cast<float>(point.y)};
-}
-
-CGPoint ToCGPoint(xe::hid::touch::IOSTouchPoint point) { return CGPointMake(point.x, point.y); }
-
-xe::hid::touch::IOSTouchComboSubzone ToInputComboSubzone(TouchCaptureState::ComboSubzone subzone) {
+IOSTouchComboSubzone ToInputComboSubzone(TouchCaptureState::ComboSubzone subzone) {
   switch (subzone) {
     case TouchCaptureState::ComboSubzone::kStick:
-      return xe::hid::touch::IOSTouchComboSubzone::kStick;
+      return IOSTouchComboSubzone::kStick;
     case TouchCaptureState::ComboSubzone::kDpadUp:
-      return xe::hid::touch::IOSTouchComboSubzone::kDpadUp;
+      return IOSTouchComboSubzone::kDpadUp;
     case TouchCaptureState::ComboSubzone::kDpadDown:
-      return xe::hid::touch::IOSTouchComboSubzone::kDpadDown;
+      return IOSTouchComboSubzone::kDpadDown;
     case TouchCaptureState::ComboSubzone::kDpadLeft:
-      return xe::hid::touch::IOSTouchComboSubzone::kDpadLeft;
+      return IOSTouchComboSubzone::kDpadLeft;
     case TouchCaptureState::ComboSubzone::kDpadRight:
-      return xe::hid::touch::IOSTouchComboSubzone::kDpadRight;
+      return IOSTouchComboSubzone::kDpadRight;
     case TouchCaptureState::ComboSubzone::kNone:
     default:
-      return xe::hid::touch::IOSTouchComboSubzone::kNone;
+      return IOSTouchComboSubzone::kNone;
   }
 }
 
-TouchCaptureState::ComboSubzone ToOverlayComboSubzone(
-    xe::hid::touch::IOSTouchComboSubzone subzone) {
+TouchCaptureState::ComboSubzone ToOverlayComboSubzone(IOSTouchComboSubzone subzone) {
   switch (subzone) {
-    case xe::hid::touch::IOSTouchComboSubzone::kStick:
+    case IOSTouchComboSubzone::kStick:
       return TouchCaptureState::ComboSubzone::kStick;
-    case xe::hid::touch::IOSTouchComboSubzone::kDpadUp:
+    case IOSTouchComboSubzone::kDpadUp:
       return TouchCaptureState::ComboSubzone::kDpadUp;
-    case xe::hid::touch::IOSTouchComboSubzone::kDpadDown:
+    case IOSTouchComboSubzone::kDpadDown:
       return TouchCaptureState::ComboSubzone::kDpadDown;
-    case xe::hid::touch::IOSTouchComboSubzone::kDpadLeft:
+    case IOSTouchComboSubzone::kDpadLeft:
       return TouchCaptureState::ComboSubzone::kDpadLeft;
-    case xe::hid::touch::IOSTouchComboSubzone::kDpadRight:
+    case IOSTouchComboSubzone::kDpadRight:
       return TouchCaptureState::ComboSubzone::kDpadRight;
-    case xe::hid::touch::IOSTouchComboSubzone::kNone:
+    case IOSTouchComboSubzone::kNone:
     default:
       return TouchCaptureState::ComboSubzone::kNone;
   }
 }
 
-xe::hid::touch::IOSTouchInputCapture ToInputCapture(const TouchCaptureState& capture) {
-  xe::hid::touch::IOSTouchInputCapture input_capture;
+IOSTouchInputCapture ToInputCapture(const TouchCaptureState& capture) {
+  IOSTouchInputCapture input_capture;
   input_capture.anchor_point = ToInputPoint(capture.anchor_point);
   input_capture.current_point = ToInputPoint(capture.current_point);
   input_capture.began_time = capture.began_time;
@@ -228,9 +153,9 @@ const float kTouchAnalogMaxOutputChoices[5] = {
     0.25f, 0.50f, 0.75f, 0.90f, 1.00f,
 };
 
-const xe::hid::touch::IOSTouchControlShape kEditShapeChoices[2] = {
-    xe::hid::touch::IOSTouchControlShape::kCircle,
-    xe::hid::touch::IOSTouchControlShape::kRoundedRect,
+const IOSTouchControlShape kEditShapeChoices[2] = {
+    IOSTouchControlShape::kCircle,
+    IOSTouchControlShape::kRoundedRect,
 };
 
 float TouchLookPointsPerFullScale() {
@@ -249,30 +174,20 @@ float TouchButtonTapHoldSeconds() {
   return std::clamp(static_cast<float>(::cvars::ios_touch_button_tap_hold_seconds), 0.016f, 0.25f);
 }
 
-CGPoint ClampLookVector(CGPoint value) {
-  return ToCGPoint(xe::hid::touch::ClampTouchLookVector(ToInputPoint(value)));
-}
-
 CGPoint SwipeLookVectorForDelta(CGPoint delta, float look_scale) {
-  return ToCGPoint(xe::hid::touch::TouchSwipeLookVectorForDelta(
+  return ToCGPoint(TouchSwipeLookVectorForDelta(
       ToInputPoint(delta), look_scale, TouchLookPointsPerFullScale(), TouchLookVerticalScale()));
 }
 
-CGPoint ApplyTouchAnalogTuning(CGPoint value,
-                               const xe::hid::touch::IOSTouchAnalogTuning& tuning) {
-  return ToCGPoint(xe::hid::touch::ApplyTouchAnalogTuning(ToInputPoint(value), tuning));
-}
-
-CGPoint ApplyTouchAnalogTuningWithVelocity(
-    CGPoint value, const xe::hid::touch::IOSTouchAnalogTuning& tuning,
-    float velocity_full_scales_per_second) {
+CGPoint ApplyTouchAnalogTuningWithVelocity(CGPoint value, const IOSTouchAnalogTuning& tuning,
+                                           float velocity_full_scales_per_second) {
   return ToCGPoint(xe::hid::touch::ApplyTouchAnalogTuningWithVelocity(
       ToInputPoint(value), tuning, velocity_full_scales_per_second));
 }
 
 std::array<CGRect, kEditChromeDockCount> EditChromeDockCandidateFrames(
-    const xe::hid::touch::IOSTouchLayoutSpace& safe_area, CGFloat chrome_margin,
-    CGFloat chrome_width, CGFloat chrome_height) {
+    const IOSTouchLayoutSpace& safe_area, CGFloat chrome_margin, CGFloat chrome_width,
+    CGFloat chrome_height) {
   const CGFloat min_x = safe_area.origin_x + chrome_margin;
   const CGFloat max_x =
       MAX(min_x, safe_area.origin_x + safe_area.width - chrome_width - chrome_margin);
@@ -295,86 +210,53 @@ std::array<CGRect, kEditChromeDockCount> EditChromeDockCandidateFrames(
   };
 }
 
-TouchCaptureState::ComboSubzone TouchComboSubzoneForPoint(
-    const xe::hid::touch::IOSTouchControlDefinition& control,
-    const xe::hid::touch::IOSTouchRect& resolved_frame, CGPoint point) {
+TouchCaptureState::ComboSubzone TouchComboSubzoneForPoint(const IOSTouchControlDefinition& control,
+                                                          const IOSTouchRect& resolved_frame,
+                                                          CGPoint point) {
   return ToOverlayComboSubzone(
-      xe::hid::touch::ResolveTouchComboSubzone(control, resolved_frame, ToInputPoint(point)));
+      ResolveTouchComboSubzone(control, resolved_frame, ToInputPoint(point)));
 }
 
-bool TouchControlHitContainsPoint(const xe::hid::touch::IOSTouchControlDefinition& control,
-                                  const xe::hid::touch::IOSTouchRect& resolved_frame,
-                                  CGPoint point) {
+bool TouchControlHitContainsPoint(const IOSTouchControlDefinition& control,
+                                  const IOSTouchRect& resolved_frame, CGPoint point) {
   return xe::hid::touch::TouchControlHitContainsPoint(control, resolved_frame,
                                                       ToInputPoint(point));
 }
 
-bool TouchControlContainsPoint(const xe::hid::touch::IOSTouchControlDefinition& control,
-                               const xe::hid::touch::IOSTouchRect& resolved_frame, CGPoint point) {
+bool TouchControlContainsPoint(const IOSTouchControlDefinition& control,
+                               const IOSTouchRect& resolved_frame, CGPoint point) {
   return xe::hid::touch::TouchControlContainsPoint(control, resolved_frame, ToInputPoint(point));
 }
 
 TouchInteractionBehaviorState ResolveTouchInteractionBehaviorState(
-    const xe::hid::touch::IOSTouchInteractionBehavior& behavior, const TouchCaptureState& capture,
+    const IOSTouchInteractionBehavior& behavior, const TouchCaptureState& capture,
     CFTimeInterval current_time) {
   return xe::hid::touch::ResolveTouchInteractionBehaviorState(behavior, ToInputCapture(capture),
                                                               current_time);
 }
 
-NSString* TouchInteractionBehaviorSummaryText(
-    const xe::hid::touch::IOSTouchInteractionBehavior& behavior) {
-  if (behavior.trigger == xe::hid::touch::IOSTouchInteractionTrigger::kNone) {
-    return NSLocalizedString(@"Behavior: Off",
-                             @"Touch control edit panel summary of a disabled secondary behavior");
-  }
-  NSString* trigger = [NSString
-      stringWithUTF8String:xe::hid::touch::IOSTouchInteractionTriggerDisplayName(behavior.trigger)];
-  NSString* outputs = TouchInteractionBehaviorOutputText(behavior);
-  return
-      [NSString stringWithFormat:
-                    NSLocalizedString(
-                        @"Behavior: %1$@ -> %2$@",
-                        @"Touch control edit panel summary; %1$@ is the trigger, %2$@ the outputs"),
-                    trigger, outputs];
-}
-
-CGPoint MoveStickUnitVectorForCapture(const xe::hid::touch::IOSTouchControlDefinition& control,
-                                      const xe::hid::touch::IOSTouchRect& frame,
-                                      const TouchCaptureState& capture) {
+CGPoint MoveStickUnitVectorForCapture(const IOSTouchControlDefinition& control,
+                                      const IOSTouchRect& frame, const TouchCaptureState& capture) {
   return ToCGPoint(
       xe::hid::touch::MoveStickUnitVectorForCapture(control, frame, ToInputCapture(capture)));
 }
 
-bool MoveStickCaptureQualifiesForDoubleTapForward(
-    const xe::hid::touch::IOSTouchControlDefinition& control,
-    const xe::hid::touch::IOSTouchRect& frame, const TouchCaptureState& capture,
-    CFTimeInterval current_time) {
+bool MoveStickCaptureQualifiesForDoubleTapForward(const IOSTouchControlDefinition& control,
+                                                  const IOSTouchRect& frame,
+                                                  const TouchCaptureState& capture,
+                                                  CFTimeInterval current_time) {
   return xe::hid::touch::MoveStickCaptureQualifiesForDoubleTapForward(
       control, frame, ToInputCapture(capture), current_time);
 }
 
-NSString* TouchButtonMaskPreviewText(uint16_t buttons) {
-  NSMutableArray<NSString*>* parts = [NSMutableArray array];
-  AppendTouchButtonMaskNames(buttons, parts);
-  return parts.count ? [parts componentsJoinedByString:@" + "] : @"0";
-}
-
-NSString* TouchControlShapeDisplayText(xe::hid::touch::IOSTouchControlShape shape) {
+NSString* TouchControlShapeDisplayText(IOSTouchControlShape shape) {
   switch (shape) {
-    case xe::hid::touch::IOSTouchControlShape::kCircle:
+    case IOSTouchControlShape::kCircle:
       return NSLocalizedString(@"Circle", @"Name of a touch control shape");
-    case xe::hid::touch::IOSTouchControlShape::kRoundedRect:
+    case IOSTouchControlShape::kRoundedRect:
       return NSLocalizedString(@"Rounded Rectangle", @"Name of a touch control shape");
   }
   return NSLocalizedString(@"Round", @"Name of a touch control shape");
-}
-
-CGFloat TouchEditPreviewHeightForLabel(UILabel* label, CGFloat width) {
-  if (label.hidden || width <= 0.0f) {
-    return 0.0f;
-  }
-  CGSize measured = [label sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)];
-  return MAX(34.0f, ceil(measured.height) + 12.0f);
 }
 
 CGFloat LayoutVisibleButtonsRow(CGFloat y, CGFloat x, CGFloat width, CGFloat height, CGFloat gap,

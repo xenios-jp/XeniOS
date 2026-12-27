@@ -120,10 +120,9 @@
   cell.accessibilityLabel = has_subtitle ? [NSString stringWithFormat:@"%@, %@", cell.textLabel.text,
                                                                        cell.detailTextLabel.text]
                                          : cell.textLabel.text;
-  cell.accessibilityValue =
-      (choice.value == selected_value_)
-          ? NSLocalizedString(@"Selected", @"choice list view controller: accessibility value")
-          : NSLocalizedString(@"Not selected", @"choice list view controller: accessibility value");
+  cell.accessibilityValue = (choice.value == selected_value_)
+                                ? NSLocalizedString(@"Selected", nil)
+                                : NSLocalizedString(@"Not selected", nil);
   // A custom value only marks what is stored now; it can't be picked.
   cell.selectionStyle =
       choice.is_custom ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;

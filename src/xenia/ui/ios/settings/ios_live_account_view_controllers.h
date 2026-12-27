@@ -40,10 +40,6 @@ void xe_ios_present_sign_in(UIViewController* presenter, NSString* _Nullable cod
 // with that code. Returns NO for any other URL.
 BOOL xe_ios_handle_link_url(NSURL* url, UIViewController* presenter);
 
-// Copy Profile: saves, achievements and settings to AirDrop or Files, or saves to another
-// profile here.
-void xe_ios_present_copy_profile(UIViewController* presenter);
-
 // The QR code for |text| as a |side|-point image: round dots, black on clear (draw it on white).
 UIImage* xe_ios_qr_image(NSString* text, CGFloat side);
 

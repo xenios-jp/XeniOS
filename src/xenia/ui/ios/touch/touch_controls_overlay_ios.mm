@@ -19,6 +19,7 @@
 #include "xenia/base/math.h"
 #include "xenia/hid/touch/touch_layout_editor.h"
 #include "xenia/hid/touch/touch_layout_ios.h"
+#import "xenia/ui/ios/shared/ios_alert_actions.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 #import "xenia/ui/ios/touch/touch_control_shell_view_ios.h"
@@ -30,6 +31,8 @@
 #include "xenia/ui/ios/touch/touch_overlay_geometry_ios.h"
 #include "xenia/ui/ios/touch/touch_overlay_style_ios.h"
 #include "xenia/ui/metal/metal_touch_glass.h"
+
+using namespace xe::hid::touch;
 
 DECLARE_bool(ios_touch_haptics);
 DECLARE_bool(ios_touch_live_glass);
@@ -78,29 +81,46 @@ using xe::ui::XeniaTouchVisibleControlLabelText;
 
 using namespace xe::ui::ios::touch_overlay;
 
-xe::hid::touch::IOSTouchAnalogOutput EffectiveControlDragOutput(
-    const xe::hid::touch::IOSTouchControlDefinition& control) {
-  if (control.drag_output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
+bool SupportsSecondaryBehavior(const IOSTouchControlDefinition& control) {
+  return control.type == IOSTouchControlType::kActionButton ||
+         control.type == IOSTouchControlType::kMoveStick;
+}
+
+// Carries a new analog tuning over to the secondary behaviour and to looking around.
+void UseAnalogTuning(IOSTouchControlDefinition& control) {
+  if (control.secondary_behavior.analog_output != IOSTouchAnalogOutput::kNone) {
+    control.secondary_behavior.analog_tuning = control.analog_tuning;
+  }
+  if (control.drag_output == IOSTouchAnalogOutput::kLook || control.enables_relative_look ||
+      control.type == IOSTouchControlType::kLookSwipeZone) {
+    control.relative_look_scale = control.analog_tuning.horizontal_scale;
+  }
+  if (control.secondary_behavior.analog_output == IOSTouchAnalogOutput::kLook) {
+    control.secondary_behavior.relative_look_scale =
+        control.secondary_behavior.analog_tuning.horizontal_scale;
+  }
+}
+
+IOSTouchAnalogOutput EffectiveControlDragOutput(const IOSTouchControlDefinition& control) {
+  if (control.drag_output != IOSTouchAnalogOutput::kNone) {
     return control.drag_output;
   }
   if (control.enables_relative_look) {
-    return xe::hid::touch::IOSTouchAnalogOutput::kLook;
+    return IOSTouchAnalogOutput::kLook;
   }
-  if (control.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
-    return control.action == xe::hid::touch::IOSTouchAction::kMove
-               ? xe::hid::touch::IOSTouchAnalogOutput::kMove
-               : xe::hid::touch::IOSTouchAnalogOutput::kLook;
+  if (control.type == IOSTouchControlType::kLookSwipeZone) {
+    return control.action == IOSTouchAction::kMove ? IOSTouchAnalogOutput::kMove
+                                                   : IOSTouchAnalogOutput::kLook;
   }
-  return xe::hid::touch::IOSTouchAnalogOutput::kNone;
+  return IOSTouchAnalogOutput::kNone;
 }
 
-bool IsTriggerAction(xe::hid::touch::IOSTouchAction action) {
-  return action == xe::hid::touch::IOSTouchAction::kLeftTrigger ||
-         action == xe::hid::touch::IOSTouchAction::kRightTrigger;
+bool IsTriggerAction(IOSTouchAction action) {
+  return action == IOSTouchAction::kLeftTrigger || action == IOSTouchAction::kRightTrigger;
 }
 
 CGPoint TouchAnalogVectorForDelta(CGPoint delta, CFTimeInterval elapsed_seconds,
-                                  const xe::hid::touch::IOSTouchAnalogTuning& tuning) {
+                                  const IOSTouchAnalogTuning& tuning) {
   const float safe_elapsed = std::clamp(static_cast<float>(elapsed_seconds), 1.0f / 240.0f, 0.25f);
   const float velocity_points_per_second =
       static_cast<float>(std::hypot(delta.x, delta.y)) / safe_elapsed;
@@ -108,7 +128,7 @@ CGPoint TouchAnalogVectorForDelta(CGPoint delta, CFTimeInterval elapsed_seconds,
       velocity_points_per_second / std::max(TouchLookPointsPerFullScale(), 1.0f);
   // The same turn per second at any touch rate, as at 120 Hz.
   const float sample_scale =
-      xe::hid::touch::TouchLookSampleScale(static_cast<float>(elapsed_seconds), TouchLookHoldSeconds());
+      TouchLookSampleScale(static_cast<float>(elapsed_seconds), TouchLookHoldSeconds());
   const CGPoint sample_delta = CGPointMake(delta.x * sample_scale, delta.y * sample_scale);
   return ApplyTouchAnalogTuningWithVelocity(SwipeLookVectorForDelta(sample_delta, 1.0f), tuning,
                                             velocity_full_scales_per_second);
@@ -126,17 +146,16 @@ void BlendMaxMagnitude(CGPoint vector, CGPoint* accumulator) {
   }
 }
 
-std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutModel& layout,
+std::string UniqueTouchControlIdentifier(const IOSTouchLayoutModel& layout,
                                          const std::string& base_identifier) {
   int suffix = 1;
   while (true) {
     std::string identifier =
         suffix == 1 ? base_identifier : (base_identifier + "_" + std::to_string(suffix));
-    const bool exists =
-        std::any_of(layout.controls.begin(), layout.controls.end(),
-                    [&identifier](const xe::hid::touch::IOSTouchControlDefinition& control) {
-                      return control.identifier == identifier;
-                    });
+    const bool exists = std::any_of(layout.controls.begin(), layout.controls.end(),
+                                    [&identifier](const IOSTouchControlDefinition& control) {
+                                      return control.identifier == identifier;
+                                    });
     if (!exists) {
       return identifier;
     }
@@ -146,22 +165,18 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
 
 }  // namespace
 
-@interface XeniaTouchControlsOverlayView () <XeniaTouchOverlayEditChromeIOSDelegate,
-                                             XeniaTouchEditCommandBarDelegate,
-                                             XeniaTouchUprightAreaProvider>
+@interface XeniaTouchControlsOverlayView () <XeniaTouchEditActions, XeniaTouchUprightAreaProvider>
 
 // Where a control is on screen, and back: anchored layouts by their anchors, others by fractions of
 // the view.
-- (xe::hid::touch::IOSTouchRect)resolveFrame:(const xe::hid::touch::IOSTouchRect&)frame
-                                     control:
-                                         (const xe::hid::touch::IOSTouchControlDefinition&)control;
-- (xe::hid::touch::IOSTouchRect)
-    frameForResolved:(const xe::hid::touch::IOSTouchRect&)resolved
-             control:(const xe::hid::touch::IOSTouchControlDefinition&)control
-       keepAnchorsOf:(const xe::hid::touch::IOSTouchRect*)keep_anchors_of;
+- (IOSTouchRect)resolveFrame:(const IOSTouchRect&)frame
+                     control:(const IOSTouchControlDefinition&)control;
+- (IOSTouchRect)frameForResolved:(const IOSTouchRect&)resolved
+                         control:(const IOSTouchControlDefinition&)control
+                   keepAnchorsOf:(const IOSTouchRect*)keep_anchors_of;
 
 - (void)finalizeTouches:(NSSet<UITouch*>*)touches cancelled:(BOOL)cancelled;
-- (BOOL)copySelectedAnalogTuningForPanel:(xe::hid::touch::IOSTouchAnalogTuning*)tuning
+- (BOOL)copySelectedAnalogTuningForPanel:(IOSTouchAnalogTuning*)tuning
                                 deadzone:(float*)deadzone
                         activationRadius:(float*)activation_radius
                                 heldLook:(float*)held_look_scale
@@ -172,31 +187,24 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
 - (void)setSelectedControlHeldLookScale:(float)look_scale;
 - (void)setSelectedControlHeldMoveScale:(float)move_scale;
 - (void)resetSelectedControlAnalogTuning;
-- (void)clearSelectedControlExtras;
-- (void)setSelectedControlSecondaryBehaviorTrigger:
-            (xe::hid::touch::IOSTouchInteractionTrigger)trigger
-                                            action:(xe::hid::touch::IOSTouchAction)action
-                                      analogOutput:(xe::hid::touch::IOSTouchAnalogOutput)output;
-- (void)addActionButtonWithAction:(xe::hid::touch::IOSTouchAction)action;
-- (void)addJoystickWithAction:(xe::hid::touch::IOSTouchAction)action;
-- (BOOL)layoutContainsJoystickAction:(xe::hid::touch::IOSTouchAction)action;
+- (void)addActionButtonWithAction:(IOSTouchAction)action;
+- (void)addJoystickWithAction:(IOSTouchAction)action;
+- (BOOL)layoutContainsJoystickAction:(IOSTouchAction)action;
 - (UIMenu*)addControlMenu;
 - (BOOL)canDuplicateSelectedControl;
 - (void)addNewActionButton;
-- (void)presentAnalogTuningPanel;
-- (void)toggleEditGrid;
 - (void)updateControlBehaviorAnnotations;
 
 @end
 
 @interface XeniaTouchAnalogPreviewView : UIView
-- (void)setTuning:(const xe::hid::touch::IOSTouchAnalogTuning&)tuning
+- (void)setTuning:(const IOSTouchAnalogTuning&)tuning
             deadzone:(float)deadzone
     activationRadius:(float)activation_radius;
 @end
 
 @implementation XeniaTouchAnalogPreviewView {
-  xe::hid::touch::IOSTouchAnalogTuning tuning_;
+  IOSTouchAnalogTuning tuning_;
   float deadzone_;
   float activation_radius_;
 }
@@ -211,13 +219,13 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   self.layer.borderColor =
       [[UIColor whiteColor] colorWithAlphaComponent:[XeniaTheme opacitySoft]].CGColor;
   self.clipsToBounds = YES;
-  tuning_ = xe::hid::touch::IOSTouchAnalogTuning();
+  tuning_ = IOSTouchAnalogTuning();
   deadzone_ = 0.12f;
   activation_radius_ = 0.72f;
   return self;
 }
 
-- (void)setTuning:(const xe::hid::touch::IOSTouchAnalogTuning&)tuning
+- (void)setTuning:(const IOSTouchAnalogTuning&)tuning
             deadzone:(float)deadzone
     activationRadius:(float)activation_radius {
   tuning_ = tuning;
@@ -459,94 +467,56 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
                     forControlEvents:UIControlEventValueChanged];
   [content_view_ addSubview:tuning_section_control_];
 
+  auto add_slider = [&](NSString* title, TouchAnalogTuningField field, NSInteger kind,
+                        float min_value, float max_value) {
+    [self addSliderRow:title field:field kind:kind min:min_value max:max_value];
+  };
   [self addSectionLabel:NSLocalizedString(@"Basic",
                                           @"Section label in the touch analog tuning screen")
                 section:kTuningSectionBasic];
-  [self
-      addSliderRow:NSLocalizedString(@"Deadzone", @"Slider label in the touch analog tuning screen")
-             field:TouchAnalogTuningField::kDeadzone
-              kind:0
-               min:0.0f
-               max:0.95f];
-  [self addSliderRow:NSLocalizedString(@"Radius", @"Slider label in the touch analog tuning screen")
-               field:TouchAnalogTuningField::kActivationRadius
-                kind:0
-                 min:0.05f
-                 max:1.0f];
-  [self addSliderRow:NSLocalizedString(@"Overall Sensitivity",
-                                       @"Slider label in the touch analog tuning screen")
-               field:TouchAnalogTuningField::kHorizontalScale
-                kind:kTuningSliderOverallSensitivity
-                 min:0.25f
-                 max:4.0f];
-  [self addSliderRow:NSLocalizedString(@"Output Cap",
-                                       @"Slider label in the touch analog tuning screen")
-               field:TouchAnalogTuningField::kMaxOutput
-                kind:kTuningSliderAnalogField
-                 min:0.1f
-                 max:1.0f];
+  add_slider(NSLocalizedString(@"Deadzone", @"Slider label in the touch analog tuning screen"),
+             TouchAnalogTuningField::kDeadzone, 0, 0.0f, 0.95f);
+  add_slider(NSLocalizedString(@"Radius", @"Slider label in the touch analog tuning screen"),
+             TouchAnalogTuningField::kActivationRadius, 0, 0.05f, 1.0f);
+  add_slider(
+      NSLocalizedString(@"Overall Sensitivity", @"Slider label in the touch analog tuning screen"),
+      TouchAnalogTuningField::kHorizontalScale, kTuningSliderOverallSensitivity, 0.25f, 4.0f);
+  add_slider(NSLocalizedString(@"Output Cap", @"Slider label in the touch analog tuning screen"),
+             TouchAnalogTuningField::kMaxOutput, kTuningSliderAnalogField, 0.1f, 1.0f);
 
   [self
       addSectionLabel:NSLocalizedString(@"Feel", @"Section label in the touch analog tuning screen")
               section:kTuningSectionFeel];
-  [self addSliderRow:NSLocalizedString(@"Horizontal Sensitivity",
-                                       @"Slider label in the touch analog tuning screen")
-               field:TouchAnalogTuningField::kHorizontalScale
-                kind:kTuningSliderAnalogField
-                 min:0.25f
-                 max:4.0f];
-  [self addSliderRow:NSLocalizedString(@"Vertical Sensitivity",
-                                       @"Slider label in the touch analog tuning screen")
-               field:TouchAnalogTuningField::kVerticalScale
-                kind:kTuningSliderAnalogField
-                 min:0.25f
-                 max:4.0f];
-  [self
-      addSliderRow:NSLocalizedString(@"Response", @"Slider label in the touch analog tuning screen")
-             field:TouchAnalogTuningField::kResponseCurve
-              kind:0
-               min:0.25f
-               max:4.0f];
-  [self addSliderRow:NSLocalizedString(@"Swipe Acceleration",
-                                       @"Slider label in the touch analog tuning screen")
-               field:TouchAnalogTuningField::kAccelerationScale
-                kind:kTuningSliderAnalogField
-                 min:0.0f
-                 max:2.0f];
-  [self addSliderRow:NSLocalizedString(@"Input Smoothing",
-                                       @"Slider label in the touch analog tuning screen")
-               field:TouchAnalogTuningField::kSmoothing
-                kind:kTuningSliderAnalogField
-                 min:0.0f
-                 max:0.95f];
+  add_slider(NSLocalizedString(@"Horizontal Sensitivity",
+                               @"Slider label in the touch analog tuning screen"),
+             TouchAnalogTuningField::kHorizontalScale, kTuningSliderAnalogField, 0.25f, 4.0f);
+  add_slider(
+      NSLocalizedString(@"Vertical Sensitivity", @"Slider label in the touch analog tuning screen"),
+      TouchAnalogTuningField::kVerticalScale, kTuningSliderAnalogField, 0.25f, 4.0f);
+  add_slider(NSLocalizedString(@"Response", @"Slider label in the touch analog tuning screen"),
+             TouchAnalogTuningField::kResponseCurve, 0, 0.25f, 4.0f);
+  add_slider(
+      NSLocalizedString(@"Swipe Acceleration", @"Slider label in the touch analog tuning screen"),
+      TouchAnalogTuningField::kAccelerationScale, kTuningSliderAnalogField, 0.0f, 2.0f);
+  add_slider(
+      NSLocalizedString(@"Input Smoothing", @"Slider label in the touch analog tuning screen"),
+      TouchAnalogTuningField::kSmoothing, kTuningSliderAnalogField, 0.0f, 0.95f);
 
   [self addSectionLabel:NSLocalizedString(@"Advanced",
                                           @"Section label in the touch analog tuning screen")
                 section:kTuningSectionAdvanced];
-  [self
-      addSliderRow:NSLocalizedString(@"Diagonal", @"Slider label in the touch analog tuning screen")
-             field:TouchAnalogTuningField::kDiagonalScale
-              kind:0
-               min:0.25f
-               max:4.0f];
+  add_slider(NSLocalizedString(@"Diagonal", @"Slider label in the touch analog tuning screen"),
+             TouchAnalogTuningField::kDiagonalScale, 0, 0.25f, 4.0f);
   [self addSwitchRow:NSLocalizedString(@"Invert Horizontal",
                                        @"Switch label in the touch analog tuning screen")
                field:TouchAnalogTuningField::kInvertX];
   [self addSwitchRow:NSLocalizedString(@"Invert Vertical",
                                        @"Switch label in the touch analog tuning screen")
                field:TouchAnalogTuningField::kInvertY];
-  [self addSliderRow:NSLocalizedString(@"Held Look",
-                                       @"Slider label in the touch analog tuning screen")
-               field:TouchAnalogTuningField::kHorizontalScale
-                kind:kTuningSliderHeldLook
-                 min:0.25f
-                 max:4.0f];
-  [self addSliderRow:NSLocalizedString(@"Held Move",
-                                       @"Slider label in the touch analog tuning screen")
-               field:TouchAnalogTuningField::kVerticalScale
-                kind:kTuningSliderHeldMove
-                 min:0.25f
-                 max:4.0f];
+  add_slider(NSLocalizedString(@"Held Look", @"Slider label in the touch analog tuning screen"),
+             TouchAnalogTuningField::kHorizontalScale, kTuningSliderHeldLook, 0.25f, 4.0f);
+  add_slider(NSLocalizedString(@"Held Move", @"Slider label in the touch analog tuning screen"),
+             TouchAnalogTuningField::kVerticalScale, kTuningSliderHeldMove, 0.25f, 4.0f);
   [self reloadValuesFromOverlay];
 }
 
@@ -559,50 +529,38 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   const CGFloat panel_width =
       MIN(landscape_layout ? 900.0 : 560.0, MAX(320.0, available_width - 28.0));
   const CGFloat panel_x = (available_width - panel_width) * 0.5;
-  CGFloat content_height = 0.0;
-
+  // Beside the preview in landscape, without section labels; under it otherwise.
+  CGFloat row_x = 0.0;
+  CGFloat row_width = panel_width;
+  CGFloat y;
   if (landscape_layout) {
     const CGFloat left_width = MIN(320.0, MAX(240.0, panel_width * 0.34));
-    const CGFloat right_x = 16.0 + left_width + 18.0;
-    const CGFloat right_width = panel_width - right_x - 16.0;
+    row_x = 16.0 + left_width + 18.0;
+    row_width = panel_width - row_x - 16.0;
     preview_view_.frame = CGRectMake(16.0, 16.0, left_width, 168.0);
-    tuning_section_control_.frame = CGRectMake(right_x, 16.0, right_width, 34.0);
-    CGFloat y = CGRectGetMaxY(tuning_section_control_.frame) + 12.0;
-    for (NSUInteger row_index = 0; row_index < rows_.count; ++row_index) {
-      UIView* row = [rows_ objectAtIndex:row_index];
-      const NSInteger section = [[row_sections_ objectAtIndex:row_index] integerValue];
-      row.hidden = section != active_section_ || row.tag == 9001;
-      if (row.hidden) {
-        row.frame = CGRectZero;
-        continue;
-      }
-      CGFloat row_height = row.tag == 9001 ? 30.0 : (row.tag == 9002 ? 46.0 : 58.0);
-      row.frame = CGRectMake(right_x, y, right_width, row_height);
-      [self layoutRow:row];
-      y += row_height;
-    }
-    content_height = MAX(CGRectGetMaxY(preview_view_.frame), y) + 16.0;
+    tuning_section_control_.frame = CGRectMake(row_x, 16.0, row_width, 34.0);
+    y = CGRectGetMaxY(tuning_section_control_.frame) + 12.0;
   } else {
-    CGFloat y = 16.0;
-    preview_view_.frame = CGRectMake(16.0, y, panel_width - 32.0, 126.0);
-    y = CGRectGetMaxY(preview_view_.frame) + 12.0;
-    tuning_section_control_.frame = CGRectMake(16.0, y, panel_width - 32.0, 34.0);
+    preview_view_.frame = CGRectMake(16.0, 16.0, panel_width - 32.0, 126.0);
+    tuning_section_control_.frame =
+        CGRectMake(16.0, CGRectGetMaxY(preview_view_.frame) + 12.0, panel_width - 32.0, 34.0);
     y = CGRectGetMaxY(tuning_section_control_.frame) + 10.0;
-    for (NSUInteger row_index = 0; row_index < rows_.count; ++row_index) {
-      UIView* row = [rows_ objectAtIndex:row_index];
-      const NSInteger section = [[row_sections_ objectAtIndex:row_index] integerValue];
-      row.hidden = section != active_section_;
-      if (row.hidden) {
-        row.frame = CGRectZero;
-        continue;
-      }
-      CGFloat row_height = row.tag == 9001 ? 30.0 : (row.tag == 9002 ? 46.0 : 58.0);
-      row.frame = CGRectMake(0.0, y, panel_width, row_height);
-      [self layoutRow:row];
-      y += row_height;
-    }
-    content_height = y + 12.0;
   }
+  for (NSUInteger row_index = 0; row_index < rows_.count; ++row_index) {
+    UIView* row = [rows_ objectAtIndex:row_index];
+    const NSInteger section = [[row_sections_ objectAtIndex:row_index] integerValue];
+    row.hidden = section != active_section_ || (landscape_layout && row.tag == 9001);
+    if (row.hidden) {
+      row.frame = CGRectZero;
+      continue;
+    }
+    CGFloat row_height = row.tag == 9001 ? 30.0 : (row.tag == 9002 ? 46.0 : 58.0);
+    row.frame = CGRectMake(row_x, y, row_width, row_height);
+    [self layoutRow:row];
+    y += row_height;
+  }
+  const CGFloat content_height =
+      landscape_layout ? MAX(CGRectGetMaxY(preview_view_.frame), y) + 16.0 : y + 12.0;
 
   content_view_.frame = CGRectMake(panel_x, 12.0, panel_width, content_height);
   scroll_view_.contentSize = CGSizeMake(available_width, content_height + 24.0);
@@ -745,7 +703,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
 }
 
 - (void)reloadValuesFromOverlay {
-  xe::hid::touch::IOSTouchAnalogTuning tuning;
+  IOSTouchAnalogTuning tuning;
   float deadzone = 0.0f;
   float activation_radius = 1.0f;
   float held_look = 1.0f;
@@ -865,7 +823,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     @"XeniaTouchGlassDidChangeNotification";
 
 @implementation XeniaTouchControlsOverlayView {
-  xe::hid::touch::IOSTouchRuntimeModel* runtime_model_;
+  IOSTouchRuntimeModel* runtime_model_;
   NSMutableArray<XeniaTouchControlShellView*>* control_views_;
   UIButton* pause_button_;
   // Invisible, touch-transparent VoiceOver target that lets the user play by direct touch.
@@ -885,7 +843,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   CALayer* deck_ground_;
   BOOL touch_glass_publish_pending_;
   CADisplayLink* display_link_;
-  std::vector<xe::hid::touch::IOSTouchRect> resolved_control_frames_;
+  std::vector<IOSTouchRect> resolved_control_frames_;
   std::vector<bool> conflicting_control_indices_;
   std::vector<uint8_t> visually_active_control_indices_;
   std::vector<CFTimeInterval> recent_action_press_times_;
@@ -899,7 +857,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   std::vector<TouchCaptureState> active_captures_;
   std::vector<CGFloat> active_snap_vertical_guides_;
   std::vector<CGFloat> active_snap_horizontal_guides_;
-  xe::hid::touch::IOSTouchResolvedState last_published_state_;
+  IOSTouchResolvedState last_published_state_;
   uint32_t next_packet_number_;
   BOOL gameplay_overlay_active_;
   BOOL editing_controls_enabled_;
@@ -924,7 +882,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   UITouch* edit_pinch_touch_a_;
   UITouch* edit_pinch_touch_b_;
   CGFloat edit_pinch_initial_distance_;
-  xe::hid::touch::IOSTouchRect edit_pinch_initial_frame_;
+  IOSTouchRect edit_pinch_initial_frame_;
   UIImpactFeedbackGenerator* haptic_press_;        // medium impact on action press
   UIImpactFeedbackGenerator* haptic_press_light_;  // light impact on stick engage
   UIImpactFeedbackGenerator* haptic_snap_;         // rigid impact on snap engage
@@ -943,20 +901,6 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 
 @synthesize pauseHandler = pauseHandler_;
 @synthesize doneEditingHandler = doneEditingHandler_;
-@synthesize layoutLibraryHandler = layoutLibraryHandler_;
-@synthesize layoutLibraryLoadHandler = layoutLibraryLoadHandler_;
-@synthesize layoutLibrarySaveCopyHandler = layoutLibrarySaveCopyHandler_;
-@synthesize layoutLibraryRenameHandler = layoutLibraryRenameHandler_;
-@synthesize layoutLibraryDeleteHandler = layoutLibraryDeleteHandler_;
-@synthesize layoutLibraryImportHandler = layoutLibraryImportHandler_;
-@synthesize layoutLibraryExportHandler = layoutLibraryExportHandler_;
-@synthesize layoutLibraryResetHandler = layoutLibraryResetHandler_;
-@synthesize layoutLibraryRenameLayoutHandler = layoutLibraryRenameLayoutHandler_;
-@synthesize layoutLibraryDeleteLayoutHandler = layoutLibraryDeleteLayoutHandler_;
-@synthesize layoutLibraryExportLayoutHandler = layoutLibraryExportLayoutHandler_;
-@synthesize layoutLibrarySetTitleDefaultHandler = layoutLibrarySetTitleDefaultHandler_;
-@synthesize layoutLibrarySetGlobalDefaultHandler = layoutLibrarySetGlobalDefaultHandler_;
-@synthesize layoutLibraryFavoriteHandler = layoutLibraryFavoriteHandler_;
 
 - (void)createDisplayLinkIfNeeded {
   if (display_link_) {
@@ -968,7 +912,8 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   [display_link_ addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
 }
 
-- (instancetype)initWithRuntimeModel:(xe::hid::touch::IOSTouchRuntimeModel*)runtime_model {
+- (instancetype)initWithRuntimeModel:(IOSTouchRuntimeModel*)runtime_model
+                   layoutCoordinator:(XeniaIOSTouchLayoutUICoordinator*)coordinator {
   if (!(self = [super initWithFrame:CGRectZero])) {
     return nil;
   }
@@ -1072,12 +1017,12 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   edit_safe_area_guide_.userInteractionEnabled = NO;
   [self addSubview:edit_safe_area_guide_];
 
-  edit_chrome_ = [[XeniaTouchOverlayEditChromeIOS alloc] initWithFrame:CGRectZero];
-  edit_chrome_.delegate = self;
+  edit_chrome_ = [[XeniaTouchOverlayEditChromeIOS alloc] initWithActions:self
+                                                       layoutCoordinator:coordinator];
   [self addSubview:edit_chrome_];
 
-  edit_command_bar_ = [[XeniaTouchEditCommandBar alloc] initWithFrame:CGRectZero];
-  edit_command_bar_.delegate = self;
+  edit_command_bar_ = [[XeniaTouchEditCommandBar alloc] initWithActions:self
+                                                      layoutCoordinator:coordinator];
   edit_command_bar_.hidden = YES;
   [self addSubview:edit_command_bar_];
 
@@ -1198,62 +1143,38 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   }
   UIKeyCommand* undo = [UIKeyCommand keyCommandWithInput:@"z"
                                            modifierFlags:UIKeyModifierCommand
-                                                  action:@selector(keyCommandUndo:)];
+                                                  action:@selector(undoEditLayoutChange)];
   undo.discoverabilityTitle =
       NSLocalizedString(@"Undo edit", @"Keyboard shortcut name shown in the shortcut overlay");
   UIKeyCommand* redo = [UIKeyCommand keyCommandWithInput:@"z"
                                            modifierFlags:UIKeyModifierCommand | UIKeyModifierShift
-                                                  action:@selector(keyCommandRedo:)];
+                                                  action:@selector(redoEditLayoutChange)];
   redo.discoverabilityTitle =
       NSLocalizedString(@"Redo edit", @"Keyboard shortcut name shown in the shortcut overlay");
   UIKeyCommand* duplicate = [UIKeyCommand keyCommandWithInput:@"d"
                                                 modifierFlags:UIKeyModifierCommand
-                                                       action:@selector(keyCommandDuplicate:)];
+                                                       action:@selector(duplicateSelectedControl)];
   duplicate.discoverabilityTitle = NSLocalizedString(
       @"Duplicate selected control", @"Keyboard shortcut name shown in the shortcut overlay");
-  UIKeyCommand* mirror = [UIKeyCommand keyCommandWithInput:@"m"
-                                             modifierFlags:UIKeyModifierCommand
-                                                    action:@selector(keyCommandMirror:)];
+  UIKeyCommand* mirror =
+      [UIKeyCommand keyCommandWithInput:@"m"
+                          modifierFlags:UIKeyModifierCommand
+                                 action:@selector(mirrorSelectedControlHorizontally)];
   mirror.discoverabilityTitle =
       NSLocalizedString(@"Mirror selected control horizontally",
                         @"Keyboard shortcut name shown in the shortcut overlay");
-  UIKeyCommand* delete_command = [UIKeyCommand keyCommandWithInput:@"\b"
-                                                     modifierFlags:UIKeyModifierCommand
-                                                            action:@selector(keyCommandDelete:)];
+  UIKeyCommand* delete_command =
+      [UIKeyCommand keyCommandWithInput:@"\b"
+                          modifierFlags:UIKeyModifierCommand
+                                 action:@selector(deleteSelectedControl)];
   delete_command.discoverabilityTitle = NSLocalizedString(
       @"Delete selected control", @"Keyboard shortcut name shown in the shortcut overlay");
   UIKeyCommand* done = [UIKeyCommand keyCommandWithInput:UIKeyInputEscape
                                            modifierFlags:0
-                                                  action:@selector(keyCommandDone:)];
+                                                  action:@selector(finishEditing)];
   done.discoverabilityTitle =
       NSLocalizedString(@"Exit edit mode", @"Keyboard shortcut name shown in the shortcut overlay");
   return @[ undo, redo, duplicate, mirror, delete_command, done ];
-}
-
-- (void)keyCommandUndo:(UIKeyCommand*)__unused command {
-  [self undoEditLayoutChange];
-}
-
-- (void)keyCommandRedo:(UIKeyCommand*)__unused command {
-  [self redoEditLayoutChange];
-}
-
-- (void)keyCommandDuplicate:(UIKeyCommand*)__unused command {
-  [self duplicateSelectedControl];
-}
-
-- (void)keyCommandMirror:(UIKeyCommand*)__unused command {
-  [self mirrorSelectedControlHorizontally];
-}
-
-- (void)keyCommandDelete:(UIKeyCommand*)__unused command {
-  [self deleteSelectedControl];
-}
-
-- (void)keyCommandDone:(UIKeyCommand*)__unused command {
-  if (doneEditingHandler_) {
-    doneEditingHandler_();
-  }
 }
 
 #pragma mark - Long-press tooltip
@@ -1279,7 +1200,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   if (control_index >= controls.size()) {
     return;
   }
-  const xe::hid::touch::IOSTouchControlDefinition& control = controls[control_index];
+  const IOSTouchControlDefinition& control = controls[control_index];
 
   NSMutableString* text = [NSMutableString string];
   NSString* label = XeniaTouchVisibleControlLabelText(control, NO);
@@ -1288,23 +1209,22 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   }
   [text
       appendFormat:NSLocalizedString(@"Action: %s", @"Control tooltip line; %s is the action name"),
-                   xe::hid::touch::IOSTouchActionDisplayName(control.action)];
-  if (control.secondary_behavior.trigger != xe::hid::touch::IOSTouchInteractionTrigger::kNone &&
-      control.secondary_behavior.action != xe::hid::touch::IOSTouchAction::kNone) {
+                   IOSTouchActionDisplayName(control.action)];
+  if (control.secondary_behavior.trigger != IOSTouchInteractionTrigger::kNone &&
+      control.secondary_behavior.action != IOSTouchAction::kNone) {
     [text appendFormat:
               NSLocalizedString(
                   @"\n2nd: %1$s, %2$s",
                   @"Control tooltip line; the first %s is the trigger, the second the action"),
-              xe::hid::touch::IOSTouchInteractionTriggerDisplayName(
-                  control.secondary_behavior.trigger),
-              xe::hid::touch::IOSTouchActionDisplayName(control.secondary_behavior.action)];
+              IOSTouchInteractionTriggerDisplayName(control.secondary_behavior.trigger),
+              IOSTouchActionDisplayName(control.secondary_behavior.action)];
   }
   [text
       appendFormat:NSLocalizedString(@"\nTint: %s", @"Control tooltip line; %s is the tint style"),
-                   xe::hid::touch::IOSTouchTintStyleDisplayName(control.tint_style)];
+                   IOSTouchTintStyleDisplayName(control.tint_style)];
   const bool tooltip_is_portrait = TouchOverlayIsPortraitForView(self);
-  const xe::hid::touch::IOSTouchRect& tooltip_frame =
-      xe::hid::touch::ActiveControlFrameForOrientation(control, tooltip_is_portrait);
+  const IOSTouchRect& tooltip_frame =
+      ActiveControlFrameForOrientation(control, tooltip_is_portrait);
   [text appendFormat:NSLocalizedString(@"\nFrame: %1$.2f, %2$.2f, %3$.2f x %4$.2f",
                                        @"Control tooltip line; the numbers are the control frame"),
                      tooltip_frame.x, tooltip_frame.y, tooltip_frame.width, tooltip_frame.height];
@@ -1358,7 +1278,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
       if (control_index >= resolved_control_frames_.size()) {
         continue;
       }
-      const xe::hid::touch::IOSTouchControlDefinition& control = controls[control_index];
+      const IOSTouchControlDefinition& control = controls[control_index];
       if (!TouchControlContainsPoint(control, resolved_control_frames_[control_index], point)) {
         continue;
       }
@@ -1398,20 +1318,6 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   [tooltip_long_press_ release];
   [tooltip_label_ release];
   [tooltip_view_ release];
-  [layoutLibraryFavoriteHandler_ release];
-  [layoutLibrarySetGlobalDefaultHandler_ release];
-  [layoutLibrarySetTitleDefaultHandler_ release];
-  [layoutLibraryExportLayoutHandler_ release];
-  [layoutLibraryDeleteLayoutHandler_ release];
-  [layoutLibraryRenameLayoutHandler_ release];
-  [layoutLibraryResetHandler_ release];
-  [layoutLibraryExportHandler_ release];
-  [layoutLibraryImportHandler_ release];
-  [layoutLibraryDeleteHandler_ release];
-  [layoutLibraryRenameHandler_ release];
-  [layoutLibrarySaveCopyHandler_ release];
-  [layoutLibraryLoadHandler_ release];
-  [layoutLibraryHandler_ release];
   [doneEditingHandler_ release];
   [pauseHandler_ release];
   [pause_button_ release];
@@ -1422,9 +1328,8 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   [edit_grid_dots_layer_ release];
   [edit_grid_overlay_ release];
   [edit_resize_handle_ release];
-  edit_command_bar_.delegate = nil;
   [edit_command_bar_ release];
-  edit_chrome_.delegate = nil;
+  edit_chrome_.editPanel.actions = nil;
   [edit_chrome_ release];
   [edit_safe_area_guide_ release];
   [move_knob_ release];
@@ -1491,7 +1396,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   return edit_history_.CanRedo();
 }
 
-- (void)applyEditLayoutHistoryState:(const xe::hid::touch::IOSTouchLayoutModel&)layout
+- (void)applyEditLayoutHistoryState:(const IOSTouchLayoutModel&)layout
                 selectingIdentifier:(const std::string&)preferred_identifier {
   if (!runtime_model_) {
     return;
@@ -1533,7 +1438,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
       edit_pinch_active_) {
     return;
   }
-  xe::hid::touch::IOSTouchLayoutModel layout;
+  IOSTouchLayoutModel layout;
   std::string preferred_identifier;
   if (!edit_history_.Undo(&layout, &preferred_identifier)) {
     return;
@@ -1547,7 +1452,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
       edit_pinch_active_) {
     return;
   }
-  xe::hid::touch::IOSTouchLayoutModel layout;
+  IOSTouchLayoutModel layout;
   std::string preferred_identifier;
   if (!edit_history_.Redo(&layout, &preferred_identifier)) {
     return;
@@ -1618,8 +1523,8 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     [self addSubview:shell_view];
     [shell_view release];
     switch (control.type) {
-      case xe::hid::touch::IOSTouchControlType::kMoveStick:
-        if (control.action == xe::hid::touch::IOSTouchAction::kLook) {
+      case IOSTouchControlType::kMoveStick:
+        if (control.action == IOSTouchAction::kLook) {
           if (look_control_index_ == NSNotFound) {
             look_control_index_ = control_index;
           }
@@ -1627,15 +1532,15 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
           move_control_index_ = control_index;
         }
         break;
-      case xe::hid::touch::IOSTouchControlType::kLookSwipeZone:
+      case IOSTouchControlType::kLookSwipeZone:
         if (look_control_index_ == NSNotFound) {
           look_control_index_ = control_index;
         }
         break;
-      case xe::hid::touch::IOSTouchControlType::kPauseButton:
+      case IOSTouchControlType::kPauseButton:
         pause_control_index_ = control_index;
         break;
-      case xe::hid::touch::IOSTouchControlType::kActionButton:
+      case IOSTouchControlType::kActionButton:
       default:
         break;
     }
@@ -1728,26 +1633,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   [self setNeedsLayout];
 }
 
-#pragma mark - Command bar delegate
-
-- (void)touchEditCommandBarDidRequestLayouts:(XeniaTouchEditCommandBar*)__unused bar {
-  if (layoutLibraryHandler_) {
-    layoutLibraryHandler_();
-  }
-}
-- (void)touchEditCommandBarDidRequestUndo:(XeniaTouchEditCommandBar*)__unused bar {
-  [self undoEditLayoutChange];
-}
-- (void)touchEditCommandBarDidRequestRedo:(XeniaTouchEditCommandBar*)__unused bar {
-  [self redoEditLayoutChange];
-}
-- (void)touchEditCommandBarDidToggleGrid:(XeniaTouchEditCommandBar*)__unused bar {
-  [self toggleEditGrid];
-}
-- (void)touchEditCommandBarDidRequestAdd:(XeniaTouchEditCommandBar*)__unused bar {
-  [self addNewActionButton];
-}
-- (void)touchEditCommandBarDidRequestDone:(XeniaTouchEditCommandBar*)__unused bar {
+- (void)finishEditing {
   if (doneEditingHandler_) {
     doneEditingHandler_();
   }
@@ -1759,13 +1645,13 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     return CGRectZero;
   }
 
-  const xe::hid::touch::IOSTouchRect& frame = resolved_control_frames_[selected_control_index_];
+  const IOSTouchRect& frame = resolved_control_frames_[selected_control_index_];
   const CGFloat handle_size = 28.0f;
   CGRect handle_frame =
       CGRectMake(frame.x + frame.width - handle_size * 0.5f,
                  frame.y + frame.height - handle_size * 0.5f, handle_size, handle_size);
 
-  xe::hid::touch::IOSTouchLayoutSpace safe_area = TouchSafeAreaSpaceForView(self);
+  IOSTouchLayoutSpace safe_area = TouchSafeAreaSpaceForView(self);
   if (safe_area.IsEmpty()) {
     safe_area = TouchLayoutSpaceForView(self);
   }
@@ -1790,8 +1676,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   [self setNeedsLayout];
 }
 
-- (float)doubleTapWindowSecondsForControl:
-    (const xe::hid::touch::IOSTouchControlDefinition&)control {
+- (float)doubleTapWindowSecondsForControl:(const IOSTouchControlDefinition&)control {
   return std::clamp(control.secondary_behavior.hold_seconds, 0.12f, 0.60f);
 }
 
@@ -1803,7 +1688,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 
   const auto& controls = runtime_model_->layout().controls;
   if (control_index >= controls.size() ||
-      controls[control_index].secondary_behavior.action == xe::hid::touch::IOSTouchAction::kNone) {
+      controls[control_index].secondary_behavior.action == IOSTouchAction::kNone) {
     return;
   }
 
@@ -1849,40 +1734,52 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   recent_secondary_candidate_times_[control_index] = current_time;
 }
 
-- (void)setSelectedControlAction:(xe::hid::touch::IOSTouchAction)action {
+// The selected control while the controls are being edited, else null. Takes the snap guides away.
+- (IOSTouchControlDefinition*)selectedControlForEdit {
   if (!editing_controls_enabled_ || !runtime_model_) {
-    return;
+    return nullptr;
   }
-
   [self clearEditSnapGuides];
   auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
+  return selected_control_index_ < controls.size() ? &controls[selected_control_index_] : nullptr;
+}
+
+// Shows, publishes and records a change that beginEditLayoutChangeIfNeeded started.
+- (void)finishControlEdit {
+  [self syncControlViewDefinitions];
+  [self refreshEditChromeSelection];
+  [self refreshEditPreview];
+  [self applyCaptureVisualState];
+  [self publishResolvedState];
+  [self finishEditLayoutChangeIfNeeded];
+}
+
+- (void)setSelectedControlAction:(IOSTouchAction)action {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  auto& control = controls[selected_control_index_];
+  auto& control = *selected_control;
   if (control.action == action) {
     return;
   }
-  if (!xe::hid::touch::IsSupportedIOSTouchPrimaryAction(control.type, action)) {
+  if (!IsSupportedIOSTouchPrimaryAction(control.type, action)) {
     return;
   }
 
   [self beginEditLayoutChangeIfNeeded];
-  if (control.type == xe::hid::touch::IOSTouchControlType::kActionButton) {
-    const xe::hid::touch::IOSTouchAnalogOutput previous_drag_output =
-        EffectiveControlDragOutput(control);
+  if (control.type == IOSTouchControlType::kActionButton) {
+    const IOSTouchAnalogOutput previous_drag_output = EffectiveControlDragOutput(control);
     const bool previous_trigger_drag_disabled =
-        IsTriggerAction(control.action) &&
-        previous_drag_output == xe::hid::touch::IOSTouchAnalogOutput::kNone;
+        IsTriggerAction(control.action) && previous_drag_output == IOSTouchAnalogOutput::kNone;
     // Action buttons need their mapped XInput button bits / triggers /
     // hold-while-captured semantics reset and re-derived from the new action.
-    xe::hid::touch::ConfigureIOSTouchControlAction(action, &control);
+    ConfigureIOSTouchControlAction(action, &control);
     // LT/RT default to a held look-drag helper, but a user who had already
     // turned a trigger's primary drag off should not get it silently re-added
     // while simply changing the trigger binding.
     if (previous_trigger_drag_disabled) {
-      control.drag_output = xe::hid::touch::IOSTouchAnalogOutput::kNone;
+      control.drag_output = IOSTouchAnalogOutput::kNone;
       control.enables_relative_look = false;
     }
   } else {
@@ -1892,26 +1789,15 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     // control definition.
     control.action = action;
   }
-  [self syncControlViewDefinitions];
-  [self refreshEditChromeSelection];
-  [self refreshEditPreview];
-  [self applyCaptureVisualState];
-  [self publishResolvedState];
-  [self finishEditLayoutChangeIfNeeded];
+  [self finishControlEdit];
 }
 
 - (void)setSelectedControlLabelHidden:(BOOL)hidden {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
-    return;
-  }
-
-  auto& control = controls[selected_control_index_];
+  auto& control = *selected_control;
   if (control.label_hidden == hidden) {
     return;
   }
@@ -1925,23 +1811,17 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 }
 
 - (void)resetSelectedControlLabel {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
-    return;
-  }
-
-  auto& control = controls[selected_control_index_];
-  if (!xe::hid::touch::IOSTouchControlHasCustomLabel(control)) {
+  auto& control = *selected_control;
+  if (!IOSTouchControlHasCustomLabel(control)) {
     return;
   }
 
   [self beginEditLayoutChangeIfNeeded];
-  xe::hid::touch::ResetIOSTouchControlLabel(&control);
+  ResetIOSTouchControlLabel(&control);
   [self syncControlViewDefinitions];
   [self refreshEditChromeSelection];
   [self applyCaptureVisualState];
@@ -1949,24 +1829,18 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 }
 
 - (void)setSelectedControlCustomLabelText:(NSString*)label_text {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
-    return;
-  }
-
-  auto& control = controls[selected_control_index_];
+  auto& control = *selected_control;
   std::string next_label = label_text ? std::string(label_text.UTF8String) : std::string();
-  const std::string prior_label = xe::hid::touch::IOSTouchConfiguredControlLabel(control);
-  const bool prior_has_custom_label = xe::hid::touch::IOSTouchControlHasCustomLabel(control);
+  const std::string prior_label = IOSTouchConfiguredControlLabel(control);
+  const bool prior_has_custom_label = IOSTouchControlHasCustomLabel(control);
   [self beginEditLayoutChangeIfNeeded];
-  xe::hid::touch::SetIOSTouchControlCustomLabel(std::move(next_label), &control);
-  if (xe::hid::touch::IOSTouchConfiguredControlLabel(control) == prior_label &&
-      xe::hid::touch::IOSTouchControlHasCustomLabel(control) == prior_has_custom_label) {
+  SetIOSTouchControlCustomLabel(std::move(next_label), &control);
+  if (IOSTouchConfiguredControlLabel(control) == prior_label &&
+      IOSTouchControlHasCustomLabel(control) == prior_has_custom_label) {
     edit_history_.CancelChange();
     return;
   }
@@ -1981,21 +1855,10 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   UIResponder* responder = self;
   while ((responder = responder.nextResponder)) {
     if ([responder isKindOfClass:[UIViewController class]]) {
-      UIViewController* controller = (UIViewController*)responder;
-      while (controller.presentedViewController &&
-             !controller.presentedViewController.isBeingDismissed) {
-        controller = controller.presentedViewController;
-      }
-      return controller;
+      return XeniaTopPresenter((UIViewController*)responder);
     }
   }
-
-  UIViewController* controller = self.window.rootViewController;
-  while (controller.presentedViewController &&
-         !controller.presentedViewController.isBeingDismissed) {
-    controller = controller.presentedViewController;
-  }
-  return controller;
+  return XeniaTopPresenter(self.window.rootViewController);
 }
 
 - (void)presentLabelRenameAlert {
@@ -2015,12 +1878,10 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 
   const auto& control = controls[selected_control_index_];
   NSString* current_label = XeniaTouchConfiguredControlLabelText(control, NO);
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Control Label",
-                                                 @"Alert title: edit a control's label")
-                       message:NSLocalizedString(@"Leave blank to use the default label.",
-                                                 @"Alert message: edit a control's label")
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert =
+      XEAlert(NSLocalizedString(@"Control Label", @"Alert title: edit a control's label"),
+              NSLocalizedString(@"Leave blank to use the default label.",
+                                @"Alert message: edit a control's label"));
   [alert addTextFieldWithConfigurationHandler:^(UITextField* text_field) {
     text_field.text = current_label;
     text_field.placeholder =
@@ -2031,10 +1892,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 
   __unsafe_unretained XeniaTouchControlsOverlayView* unsafe_self = self;
   __unsafe_unretained UIAlertController* unsafe_alert = alert;
-  [alert
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:nil]];
+  XEAddCancelButton(alert);
   UIAlertAction* save_action =
       [UIAlertAction actionWithTitle:NSLocalizedString(@"Save", @"Alert button: save the label")
                                style:UIAlertActionStyleDefault
@@ -2047,7 +1905,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   [presenter presentViewController:alert animated:YES completion:nil];
 }
 
-- (BOOL)copySelectedAnalogTuningForPanel:(xe::hid::touch::IOSTouchAnalogTuning*)tuning
+- (BOOL)copySelectedAnalogTuningForPanel:(IOSTouchAnalogTuning*)tuning
                                 deadzone:(float*)deadzone
                         activationRadius:(float*)activation_radius
                                 heldLook:(float*)held_look_scale
@@ -2077,7 +1935,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     *held_move_scale = control.held_move_scale;
   }
   if (supports_held) {
-    *supports_held = control.type == xe::hid::touch::IOSTouchControlType::kActionButton;
+    *supports_held = control.type == IOSTouchControlType::kActionButton;
   }
   return YES;
 }
@@ -2100,197 +1958,131 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   [navigation_controller release];
 }
 
-- (void)setSelectedControlBehaviorTrigger:(xe::hid::touch::IOSTouchInteractionTrigger)trigger {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+- (void)setSelectedControlBehaviorTrigger:(IOSTouchInteractionTrigger)trigger {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
-    return;
-  }
-
-  auto& control = controls[selected_control_index_];
-  const bool supports_behavior =
-      control.type == xe::hid::touch::IOSTouchControlType::kActionButton ||
-      control.type == xe::hid::touch::IOSTouchControlType::kMoveStick;
-  if (!supports_behavior || control.secondary_behavior.trigger == trigger) {
+  auto& control = *selected_control;
+  if (!SupportsSecondaryBehavior(control) || control.secondary_behavior.trigger == trigger) {
     return;
   }
 
   [self beginEditLayoutChangeIfNeeded];
   control.secondary_behavior.trigger = trigger;
   control.secondary_behavior.hold_seconds =
-      xe::hid::touch::DefaultIOSTouchHoldSecondsForInteractionTrigger(trigger);
-  if (trigger == xe::hid::touch::IOSTouchInteractionTrigger::kNone) {
+      DefaultIOSTouchHoldSecondsForInteractionTrigger(trigger);
+  if (trigger == IOSTouchInteractionTrigger::kNone) {
     control.secondary_behavior.enables_relative_look = false;
-    control.secondary_behavior.analog_output = xe::hid::touch::IOSTouchAnalogOutput::kNone;
-  } else if (trigger == xe::hid::touch::IOSTouchInteractionTrigger::kHoldDrag) {
+    control.secondary_behavior.analog_output = IOSTouchAnalogOutput::kNone;
+  } else if (trigger == IOSTouchInteractionTrigger::kHoldDrag) {
     control.secondary_behavior.enables_relative_look = true;
-    if (control.secondary_behavior.analog_output == xe::hid::touch::IOSTouchAnalogOutput::kNone) {
-      control.secondary_behavior.analog_output = xe::hid::touch::IOSTouchAnalogOutput::kLook;
+    if (control.secondary_behavior.analog_output == IOSTouchAnalogOutput::kNone) {
+      control.secondary_behavior.analog_output = IOSTouchAnalogOutput::kLook;
     }
     if (control.secondary_behavior.relative_look_scale <= 0.0f) {
       control.secondary_behavior.relative_look_scale = 1.0f;
     }
   } else {
     control.secondary_behavior.enables_relative_look = false;
-    if (control.secondary_behavior.analog_output == xe::hid::touch::IOSTouchAnalogOutput::kLook) {
-      control.secondary_behavior.analog_output = xe::hid::touch::IOSTouchAnalogOutput::kNone;
+    if (control.secondary_behavior.analog_output == IOSTouchAnalogOutput::kLook) {
+      control.secondary_behavior.analog_output = IOSTouchAnalogOutput::kNone;
     }
   }
-  if (control.type == xe::hid::touch::IOSTouchControlType::kMoveStick &&
-      trigger == xe::hid::touch::IOSTouchInteractionTrigger::kDoubleTapForward &&
-      control.secondary_behavior.action == xe::hid::touch::IOSTouchAction::kNone) {
-    control.secondary_behavior.action = xe::hid::touch::IOSTouchAction::kLeftThumb;
+  if (control.type == IOSTouchControlType::kMoveStick &&
+      trigger == IOSTouchInteractionTrigger::kDoubleTapForward &&
+      control.secondary_behavior.action == IOSTouchAction::kNone) {
+    control.secondary_behavior.action = IOSTouchAction::kLeftThumb;
   }
-  [self syncControlViewDefinitions];
-  [self refreshEditChromeSelection];
-  [self refreshEditPreview];
-  [self applyCaptureVisualState];
-  [self publishResolvedState];
-  [self finishEditLayoutChangeIfNeeded];
+  [self finishControlEdit];
 }
 
-- (void)setSelectedControlBehaviorAction:(xe::hid::touch::IOSTouchAction)action {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+- (void)setSelectedControlBehaviorAction:(IOSTouchAction)action {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
-    return;
-  }
-
-  auto& control = controls[selected_control_index_];
-  const bool supports_behavior =
-      control.type == xe::hid::touch::IOSTouchControlType::kActionButton ||
-      control.type == xe::hid::touch::IOSTouchControlType::kMoveStick;
-  if (!supports_behavior || control.secondary_behavior.action == action) {
+  auto& control = *selected_control;
+  if (!SupportsSecondaryBehavior(control) || control.secondary_behavior.action == action) {
     return;
   }
 
   [self beginEditLayoutChangeIfNeeded];
   control.secondary_behavior.action = action;
-  [self syncControlViewDefinitions];
-  [self refreshEditChromeSelection];
-  [self refreshEditPreview];
-  [self applyCaptureVisualState];
-  [self publishResolvedState];
-  [self finishEditLayoutChangeIfNeeded];
+  [self finishControlEdit];
 }
 
-- (void)setSelectedControlDragOutput:(xe::hid::touch::IOSTouchAnalogOutput)output {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+- (void)setSelectedControlDragOutput:(IOSTouchAnalogOutput)output {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
-    return;
-  }
-
-  auto& control = controls[selected_control_index_];
-  const xe::hid::touch::IOSTouchAnalogOutput current_output = EffectiveControlDragOutput(control);
-  if (control.type != xe::hid::touch::IOSTouchControlType::kActionButton ||
+  auto& control = *selected_control;
+  const IOSTouchAnalogOutput current_output = EffectiveControlDragOutput(control);
+  if (control.type != IOSTouchControlType::kActionButton ||
       (current_output == output &&
-       control.enables_relative_look == (output == xe::hid::touch::IOSTouchAnalogOutput::kLook))) {
+       control.enables_relative_look == (output == IOSTouchAnalogOutput::kLook))) {
     return;
   }
 
   [self beginEditLayoutChangeIfNeeded];
   control.drag_output = output;
-  control.enables_relative_look = output == xe::hid::touch::IOSTouchAnalogOutput::kLook;
-  if (output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
+  control.enables_relative_look = output == IOSTouchAnalogOutput::kLook;
+  if (output != IOSTouchAnalogOutput::kNone) {
     control.hold_while_captured = true;
   }
   if (control.enables_relative_look) {
     control.relative_look_scale = control.analog_tuning.horizontal_scale;
   }
-  [self syncControlViewDefinitions];
-  [self refreshEditChromeSelection];
-  [self refreshEditPreview];
-  [self applyCaptureVisualState];
-  [self publishResolvedState];
-  [self finishEditLayoutChangeIfNeeded];
+  [self finishControlEdit];
 }
 
-- (void)setSelectedControlBehaviorAnalogOutput:(xe::hid::touch::IOSTouchAnalogOutput)output {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+- (void)setSelectedControlBehaviorAnalogOutput:(IOSTouchAnalogOutput)output {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
-    return;
-  }
-
-  auto& control = controls[selected_control_index_];
-  const bool supports_behavior =
-      control.type == xe::hid::touch::IOSTouchControlType::kActionButton ||
-      control.type == xe::hid::touch::IOSTouchControlType::kMoveStick;
-  if (!supports_behavior || control.secondary_behavior.analog_output == output) {
+  auto& control = *selected_control;
+  if (!SupportsSecondaryBehavior(control) || control.secondary_behavior.analog_output == output) {
     return;
   }
 
   [self beginEditLayoutChangeIfNeeded];
   control.secondary_behavior.analog_output = output;
-  control.secondary_behavior.enables_relative_look =
-      output == xe::hid::touch::IOSTouchAnalogOutput::kLook;
-  if (output != xe::hid::touch::IOSTouchAnalogOutput::kNone &&
-      control.secondary_behavior.trigger == xe::hid::touch::IOSTouchInteractionTrigger::kNone) {
-    control.secondary_behavior.trigger = xe::hid::touch::IOSTouchInteractionTrigger::kHoldDrag;
+  control.secondary_behavior.enables_relative_look = output == IOSTouchAnalogOutput::kLook;
+  if (output != IOSTouchAnalogOutput::kNone &&
+      control.secondary_behavior.trigger == IOSTouchInteractionTrigger::kNone) {
+    control.secondary_behavior.trigger = IOSTouchInteractionTrigger::kHoldDrag;
     control.secondary_behavior.hold_seconds =
-        xe::hid::touch::DefaultIOSTouchHoldSecondsForInteractionTrigger(
-            control.secondary_behavior.trigger);
+        DefaultIOSTouchHoldSecondsForInteractionTrigger(control.secondary_behavior.trigger);
   }
-  if (output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
+  if (output != IOSTouchAnalogOutput::kNone) {
     control.secondary_behavior.analog_tuning = control.analog_tuning;
   }
   if (control.secondary_behavior.enables_relative_look) {
     control.secondary_behavior.relative_look_scale =
         control.secondary_behavior.analog_tuning.horizontal_scale;
   }
-  [self syncControlViewDefinitions];
-  [self refreshEditChromeSelection];
-  [self refreshEditPreview];
-  [self applyCaptureVisualState];
-  [self publishResolvedState];
-  [self finishEditLayoutChangeIfNeeded];
+  [self finishControlEdit];
 }
 
-- (void)setSelectedControlSecondaryBehaviorTrigger:
-            (xe::hid::touch::IOSTouchInteractionTrigger)trigger
-                                            action:(xe::hid::touch::IOSTouchAction)action
-                                      analogOutput:(xe::hid::touch::IOSTouchAnalogOutput)output {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+- (void)setSelectedControlSecondaryBehaviorTrigger:(IOSTouchInteractionTrigger)trigger
+                                            action:(IOSTouchAction)action
+                                      analogOutput:(IOSTouchAnalogOutput)output {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
+  auto& control = *selected_control;
+  if (!SupportsSecondaryBehavior(control)) {
     return;
   }
-
-  auto& control = controls[selected_control_index_];
-  const bool supports_behavior =
-      control.type == xe::hid::touch::IOSTouchControlType::kActionButton ||
-      control.type == xe::hid::touch::IOSTouchControlType::kMoveStick;
-  if (!supports_behavior) {
-    return;
-  }
-  if (control.type != xe::hid::touch::IOSTouchControlType::kActionButton &&
-      output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
-    output = xe::hid::touch::IOSTouchAnalogOutput::kNone;
+  if (control.type != IOSTouchControlType::kActionButton && output != IOSTouchAnalogOutput::kNone) {
+    output = IOSTouchAnalogOutput::kNone;
   }
 
   auto& behavior = control.secondary_behavior;
-  const bool next_relative_look = output == xe::hid::touch::IOSTouchAnalogOutput::kLook;
+  const bool next_relative_look = output == IOSTouchAnalogOutput::kLook;
   if (behavior.trigger == trigger && behavior.action == action &&
       behavior.analog_output == output && behavior.enables_relative_look == next_relative_look) {
     return;
@@ -2301,88 +2093,62 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   behavior.action = action;
   behavior.analog_output = output;
   behavior.enables_relative_look = next_relative_look;
-  behavior.hold_seconds = xe::hid::touch::DefaultIOSTouchHoldSecondsForInteractionTrigger(trigger);
-  if (trigger == xe::hid::touch::IOSTouchInteractionTrigger::kNone) {
-    behavior.action = xe::hid::touch::IOSTouchAction::kNone;
-    behavior.analog_output = xe::hid::touch::IOSTouchAnalogOutput::kNone;
+  behavior.hold_seconds = DefaultIOSTouchHoldSecondsForInteractionTrigger(trigger);
+  if (trigger == IOSTouchInteractionTrigger::kNone) {
+    behavior.action = IOSTouchAction::kNone;
+    behavior.analog_output = IOSTouchAnalogOutput::kNone;
     behavior.enables_relative_look = false;
-  } else if (output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
+  } else if (output != IOSTouchAnalogOutput::kNone) {
     behavior.analog_tuning = control.analog_tuning;
   }
   if (behavior.enables_relative_look) {
     behavior.relative_look_scale = behavior.analog_tuning.horizontal_scale;
   }
 
-  [self syncControlViewDefinitions];
-  [self refreshEditChromeSelection];
-  [self refreshEditPreview];
-  [self applyCaptureVisualState];
-  [self publishResolvedState];
-  [self finishEditLayoutChangeIfNeeded];
+  [self finishControlEdit];
 }
 
 - (void)clearSelectedControlExtras {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
+    return;
+  }
+  auto& control = *selected_control;
+  if (!SupportsSecondaryBehavior(control)) {
     return;
   }
 
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
-    return;
-  }
-
-  auto& control = controls[selected_control_index_];
-  const bool supports_extras = control.type == xe::hid::touch::IOSTouchControlType::kActionButton ||
-                               control.type == xe::hid::touch::IOSTouchControlType::kMoveStick;
-  if (!supports_extras) {
-    return;
-  }
-
-  const bool has_primary_drag =
-      control.type == xe::hid::touch::IOSTouchControlType::kActionButton &&
-      EffectiveControlDragOutput(control) != xe::hid::touch::IOSTouchAnalogOutput::kNone;
-  const bool has_dpad_ring = control.type == xe::hid::touch::IOSTouchControlType::kMoveStick &&
-                             control.move_with_dpad_ring;
+  const bool has_primary_drag = control.type == IOSTouchControlType::kActionButton &&
+                                EffectiveControlDragOutput(control) != IOSTouchAnalogOutput::kNone;
+  const bool has_dpad_ring =
+      control.type == IOSTouchControlType::kMoveStick && control.move_with_dpad_ring;
   const auto& behavior = control.secondary_behavior;
-  const bool has_secondary =
-      behavior.trigger != xe::hid::touch::IOSTouchInteractionTrigger::kNone ||
-      behavior.action != xe::hid::touch::IOSTouchAction::kNone ||
-      behavior.analog_output != xe::hid::touch::IOSTouchAnalogOutput::kNone ||
-      behavior.enables_relative_look;
+  const bool has_secondary = behavior.trigger != IOSTouchInteractionTrigger::kNone ||
+                             behavior.action != IOSTouchAction::kNone ||
+                             behavior.analog_output != IOSTouchAnalogOutput::kNone ||
+                             behavior.enables_relative_look;
   if (!has_primary_drag && !has_dpad_ring && !has_secondary) {
     return;
   }
 
   [self beginEditLayoutChangeIfNeeded];
-  if (control.type == xe::hid::touch::IOSTouchControlType::kActionButton) {
-    control.drag_output = xe::hid::touch::IOSTouchAnalogOutput::kNone;
+  if (control.type == IOSTouchControlType::kActionButton) {
+    control.drag_output = IOSTouchAnalogOutput::kNone;
     control.enables_relative_look = false;
   }
-  if (control.type == xe::hid::touch::IOSTouchControlType::kMoveStick) {
+  if (control.type == IOSTouchControlType::kMoveStick) {
     control.move_with_dpad_ring = false;
   }
-  control.secondary_behavior = xe::hid::touch::IOSTouchInteractionBehavior{};
-  [self syncControlViewDefinitions];
-  [self refreshEditChromeSelection];
-  [self refreshEditPreview];
-  [self applyCaptureVisualState];
-  [self publishResolvedState];
-  [self finishEditLayoutChangeIfNeeded];
+  control.secondary_behavior = IOSTouchInteractionBehavior{};
+  [self finishControlEdit];
 }
 
 - (void)setSelectedControlAnalogTuningField:(TouchAnalogTuningField)field value:(float)value {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
-    return;
-  }
-
-  auto& control = controls[selected_control_index_];
+  auto& control = *selected_control;
   auto& tuning = control.analog_tuning;
   float* target_value = nullptr;
   bool* target_bool = nullptr;
@@ -2442,15 +2208,10 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     }
     [self beginEditLayoutChangeIfNeeded];
     *target_bool = next_value;
-    if (control.secondary_behavior.analog_output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
+    if (control.secondary_behavior.analog_output != IOSTouchAnalogOutput::kNone) {
       control.secondary_behavior.analog_tuning = tuning;
     }
-    [self syncControlViewDefinitions];
-    [self refreshEditChromeSelection];
-    [self refreshEditPreview];
-    [self applyCaptureVisualState];
-    [self publishResolvedState];
-    [self finishEditLayoutChangeIfNeeded];
+    [self finishControlEdit];
     return;
   }
   if (!target_value) {
@@ -2469,38 +2230,16 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   } else if (field == TouchAnalogTuningField::kActivationRadius) {
     tuning.activation_radius = control.activation_radius;
   }
-  if (control.secondary_behavior.analog_output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
-    control.secondary_behavior.analog_tuning = tuning;
-  }
-  if (control.drag_output == xe::hid::touch::IOSTouchAnalogOutput::kLook ||
-      control.enables_relative_look ||
-      control.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
-    control.relative_look_scale = tuning.horizontal_scale;
-  }
-  if (control.secondary_behavior.analog_output == xe::hid::touch::IOSTouchAnalogOutput::kLook) {
-    control.secondary_behavior.relative_look_scale =
-        control.secondary_behavior.analog_tuning.horizontal_scale;
-  }
-  [self syncControlViewDefinitions];
-  [self refreshEditChromeSelection];
-  [self refreshEditPreview];
-  [self applyCaptureVisualState];
-  [self publishResolvedState];
-  [self finishEditLayoutChangeIfNeeded];
+  UseAnalogTuning(control);
+  [self finishControlEdit];
 }
 
 - (void)setSelectedControlOverallAnalogSensitivity:(float)value {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
-    return;
-  }
-
-  auto& control = controls[selected_control_index_];
+  auto& control = *selected_control;
   auto& tuning = control.analog_tuning;
   const float clamped_scale = std::clamp(value, 0.25f, 4.0f);
   if (std::abs(tuning.horizontal_scale - clamped_scale) < 0.001f &&
@@ -2511,81 +2250,37 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   [self beginEditLayoutChangeIfNeeded];
   tuning.horizontal_scale = clamped_scale;
   tuning.vertical_scale = clamped_scale;
-  if (control.secondary_behavior.analog_output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
-    control.secondary_behavior.analog_tuning = tuning;
-  }
-  if (control.drag_output == xe::hid::touch::IOSTouchAnalogOutput::kLook ||
-      control.enables_relative_look ||
-      control.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
-    control.relative_look_scale = clamped_scale;
-  }
-  if (control.secondary_behavior.analog_output == xe::hid::touch::IOSTouchAnalogOutput::kLook) {
-    control.secondary_behavior.relative_look_scale =
-        control.secondary_behavior.analog_tuning.horizontal_scale;
-  }
-  [self syncControlViewDefinitions];
-  [self refreshEditChromeSelection];
-  [self refreshEditPreview];
-  [self applyCaptureVisualState];
-  [self publishResolvedState];
-  [self finishEditLayoutChangeIfNeeded];
+  UseAnalogTuning(control);
+  [self finishControlEdit];
 }
 
 - (void)resetSelectedControlAnalogTuning {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
-    return;
-  }
-
-  auto& control = controls[selected_control_index_];
-  const auto default_control = xe::hid::touch::CreateDefaultIOSTouchControlDefinition(control.type);
+  auto& control = *selected_control;
+  const auto default_control = CreateDefaultIOSTouchControlDefinition(control.type);
   [self beginEditLayoutChangeIfNeeded];
   control.deadzone = default_control.deadzone;
   control.activation_radius = default_control.activation_radius;
-  control.analog_tuning = xe::hid::touch::IOSTouchAnalogTuning();
+  control.analog_tuning = IOSTouchAnalogTuning();
   control.analog_tuning.deadzone = control.deadzone;
   control.analog_tuning.activation_radius = control.activation_radius;
   control.held_look_scale = 1.0f;
   control.held_move_scale = 1.0f;
-  if (control.secondary_behavior.analog_output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
-    control.secondary_behavior.analog_tuning = control.analog_tuning;
-  }
-  if (control.drag_output == xe::hid::touch::IOSTouchAnalogOutput::kLook ||
-      control.enables_relative_look ||
-      control.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
-    control.relative_look_scale = control.analog_tuning.horizontal_scale;
-  }
-  if (control.secondary_behavior.analog_output == xe::hid::touch::IOSTouchAnalogOutput::kLook) {
-    control.secondary_behavior.relative_look_scale =
-        control.secondary_behavior.analog_tuning.horizontal_scale;
-  }
-  [self syncControlViewDefinitions];
-  [self refreshEditChromeSelection];
-  [self refreshEditPreview];
-  [self applyCaptureVisualState];
-  [self publishResolvedState];
-  [self finishEditLayoutChangeIfNeeded];
+  UseAnalogTuning(control);
+  [self finishControlEdit];
 }
 
 - (void)setSelectedControlHeldLookScale:(float)look_scale {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
-    return;
-  }
-
-  auto& control = controls[selected_control_index_];
+  auto& control = *selected_control;
   const float clamped_scale = std::clamp(look_scale, 0.25f, 4.0f);
-  if (control.type != xe::hid::touch::IOSTouchControlType::kActionButton ||
+  if (control.type != IOSTouchControlType::kActionButton ||
       std::abs(control.held_look_scale - clamped_scale) < 0.001f) {
     return;
   }
@@ -2599,19 +2294,13 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 }
 
 - (void)setSelectedControlHeldMoveScale:(float)move_scale {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
-    return;
-  }
-
-  auto& control = controls[selected_control_index_];
+  auto& control = *selected_control;
   const float clamped_scale = std::clamp(move_scale, 0.25f, 4.0f);
-  if (control.type != xe::hid::touch::IOSTouchControlType::kActionButton ||
+  if (control.type != IOSTouchControlType::kActionButton ||
       std::abs(control.held_move_scale - clamped_scale) < 0.001f) {
     return;
   }
@@ -2624,18 +2313,12 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   [self finishEditLayoutChangeIfNeeded];
 }
 
-- (void)setSelectedControlTintStyle:(xe::hid::touch::IOSTouchTintStyle)tint_style {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+- (void)setSelectedControlTintStyle:(IOSTouchTintStyle)tint_style {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
-    return;
-  }
-
-  auto& control = controls[selected_control_index_];
+  auto& control = *selected_control;
   if (control.tint_style == tint_style) {
     return;
   }
@@ -2674,36 +2357,23 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   }
 }
 
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-             didRequestOpacity:(float)opacity {
-  [self setSelectedControlOpacity:opacity];
-}
-
-- (void)touchOverlayEditChromeDidBeginOpacityChange:(XeniaTouchOverlayEditChromeIOS*)__unused
-    chrome {
+- (void)beginSelectedControlOpacityChange {
   edit_opacity_slider_active_ = YES;
   [self beginEditLayoutChangeIfNeeded];
 }
 
-- (void)touchOverlayEditChromeDidEndOpacityChange:(XeniaTouchOverlayEditChromeIOS*)__unused chrome {
+- (void)endSelectedControlOpacityChange {
   edit_opacity_slider_active_ = NO;
   [self finishEditLayoutChangeIfNeeded];
 }
 
-- (void)setSelectedControlShape:(xe::hid::touch::IOSTouchControlShape)shape {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+- (void)setSelectedControlShape:(IOSTouchControlShape)shape {
+  auto* selected_control = [self selectedControlForEdit];
+  if (!selected_control) {
     return;
   }
-
-  [self clearEditSnapGuides];
-  auto& controls = runtime_model_->mutable_layout().controls;
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= controls.size()) {
-    return;
-  }
-
-  auto& control = controls[selected_control_index_];
-  if (control.type != xe::hid::touch::IOSTouchControlType::kActionButton ||
-      control.shape == shape) {
+  auto& control = *selected_control;
+  if (control.type != IOSTouchControlType::kActionButton || control.shape == shape) {
     return;
   }
 
@@ -2718,58 +2388,55 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   [self finishEditLayoutChangeIfNeeded];
 }
 
-- (BOOL)layoutContainsControlType:(xe::hid::touch::IOSTouchControlType)type {
+- (BOOL)layoutContainsControlType:(IOSTouchControlType)type {
   if (!runtime_model_) {
     return NO;
   }
   const auto& controls = runtime_model_->layout().controls;
-  return std::any_of(controls.begin(), controls.end(),
-                     [type](const xe::hid::touch::IOSTouchControlDefinition& control) {
-                       return control.type == type;
-                     });
+  return std::any_of(
+      controls.begin(), controls.end(),
+      [type](const IOSTouchControlDefinition& control) { return control.type == type; });
 }
 
-- (BOOL)layoutContainsJoystickAction:(xe::hid::touch::IOSTouchAction)action {
+- (BOOL)layoutContainsJoystickAction:(IOSTouchAction)action {
   if (!runtime_model_) {
     return NO;
   }
   const auto& controls = runtime_model_->layout().controls;
-  return std::any_of(controls.begin(), controls.end(),
-                     [action](const xe::hid::touch::IOSTouchControlDefinition& control) {
-                       return control.type == xe::hid::touch::IOSTouchControlType::kMoveStick &&
-                              control.action == action;
-                     });
+  return std::any_of(
+      controls.begin(), controls.end(), [action](const IOSTouchControlDefinition& control) {
+        return control.type == IOSTouchControlType::kMoveStick && control.action == action;
+      });
 }
 
-- (void)addActionButtonWithAction:(xe::hid::touch::IOSTouchAction)action {
+- (void)addActionButtonWithAction:(IOSTouchAction)action {
   if (!editing_controls_enabled_ || !runtime_model_) {
     return;
   }
 
   auto& layout = runtime_model_->mutable_layout();
-  if (layout.controls.size() >= xe::hid::touch::kMaxIOSTouchControls) {
+  if (layout.controls.size() >= kMaxIOSTouchControls) {
     return;
   }
 
   [self clearEditSnapGuides];
   [self beginEditLayoutChangeIfNeeded];
   const bool is_portrait = TouchOverlayIsPortraitForView(self);
-  xe::hid::touch::IOSTouchControlDefinition control;
-  control.identifier = xe::hid::touch::MakeUniqueIOSTouchActionButtonIdentifier(layout);
-  control.type = xe::hid::touch::IOSTouchControlType::kActionButton;
-  control.shape = xe::hid::touch::IOSTouchControlShape::kCircle;
+  IOSTouchControlDefinition control;
+  control.identifier = MakeUniqueIOSTouchActionButtonIdentifier(layout);
+  control.type = IOSTouchControlType::kActionButton;
+  control.shape = IOSTouchControlShape::kCircle;
   control.activation_radius = 0.5f;
   control.analog_tuning.activation_radius = control.activation_radius;
   control.visual_opacity = 0.92f;
   control.capture_priority = 232;
-  control.normalized_frame = xe::hid::touch::FindAvailableIOSTouchEditorControlFrame(
-      layout, xe::hid::touch::SuggestedNewIOSTouchActionButtonFrame(action), control.type,
-      is_portrait);
+  control.normalized_frame = FindAvailableIOSTouchEditorControlFrame(
+      layout, SuggestedNewIOSTouchActionButtonFrame(action), control.type, is_portrait);
   if (is_portrait) {
     control.has_portrait_frame = true;
     control.portrait_normalized_frame = control.normalized_frame;
   }
-  xe::hid::touch::ConfigureIOSTouchControlAction(action, &control);
+  ConfigureIOSTouchControlAction(action, &control);
   const std::string selected_identifier = control.identifier;
   layout.controls.push_back(std::move(control));
   [self refreshLayoutModel];
@@ -2778,13 +2445,12 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   [self finishEditLayoutChangeIfNeeded];
 }
 
-- (void)addJoystickWithAction:(xe::hid::touch::IOSTouchAction)action {
+- (void)addJoystickWithAction:(IOSTouchAction)action {
   if (!editing_controls_enabled_ || !runtime_model_) {
     return;
   }
 
-  if (action != xe::hid::touch::IOSTouchAction::kMove &&
-      action != xe::hid::touch::IOSTouchAction::kLook) {
+  if (action != IOSTouchAction::kMove && action != IOSTouchAction::kLook) {
     return;
   }
   if ([self layoutContainsJoystickAction:action]) {
@@ -2792,25 +2458,23 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   }
 
   auto& layout = runtime_model_->mutable_layout();
-  if (layout.controls.size() >= xe::hid::touch::kMaxIOSTouchControls) {
+  if (layout.controls.size() >= kMaxIOSTouchControls) {
     return;
   }
 
   [self clearEditSnapGuides];
   [self beginEditLayoutChangeIfNeeded];
   const bool is_portrait = TouchOverlayIsPortraitForView(self);
-  xe::hid::touch::IOSTouchControlDefinition control =
-      xe::hid::touch::CreateDefaultIOSTouchControlDefinition(
-          xe::hid::touch::IOSTouchControlType::kMoveStick);
+  IOSTouchControlDefinition control =
+      CreateDefaultIOSTouchControlDefinition(IOSTouchControlType::kMoveStick);
   control.identifier = UniqueTouchControlIdentifier(
-      layout, action == xe::hid::touch::IOSTouchAction::kLook ? "look_stick" : "move_stick");
+      layout, action == IOSTouchAction::kLook ? "look_stick" : "move_stick");
   control.action = action;
-  const xe::hid::touch::IOSTouchRect preferred_frame =
-      action == xe::hid::touch::IOSTouchAction::kLook
-          ? xe::hid::touch::IOSTouchRect{0.71f, 0.55f, 0.28f, 0.35f}
-          : control.normalized_frame;
-  control.normalized_frame = xe::hid::touch::FindAvailableIOSTouchEditorControlFrame(
-      layout, preferred_frame, control.type, is_portrait);
+  const IOSTouchRect preferred_frame = action == IOSTouchAction::kLook
+                                           ? IOSTouchRect{0.71f, 0.55f, 0.28f, 0.35f}
+                                           : control.normalized_frame;
+  control.normalized_frame =
+      FindAvailableIOSTouchEditorControlFrame(layout, preferred_frame, control.type, is_portrait);
   if (is_portrait) {
     control.has_portrait_frame = true;
     control.portrait_normalized_frame = control.normalized_frame;
@@ -2826,16 +2490,11 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 - (UIMenu*)addControlMenu {
   __unsafe_unretained XeniaTouchControlsOverlayView* unsafe_self = self;
   const BOOL at_limit =
-      !runtime_model_ ||
-      runtime_model_->layout().controls.size() >= xe::hid::touch::kMaxIOSTouchControls;
-  const BOOL has_move_stick =
-      [self layoutContainsJoystickAction:xe::hid::touch::IOSTouchAction::kMove];
-  const BOOL has_look_stick =
-      [self layoutContainsJoystickAction:xe::hid::touch::IOSTouchAction::kLook];
-  const BOOL has_look_zone =
-      [self layoutContainsControlType:xe::hid::touch::IOSTouchControlType::kLookSwipeZone];
-  const BOOL has_pause_button =
-      [self layoutContainsControlType:xe::hid::touch::IOSTouchControlType::kPauseButton];
+      !runtime_model_ || runtime_model_->layout().controls.size() >= kMaxIOSTouchControls;
+  const BOOL has_move_stick = [self layoutContainsJoystickAction:IOSTouchAction::kMove];
+  const BOOL has_look_stick = [self layoutContainsJoystickAction:IOSTouchAction::kLook];
+  const BOOL has_look_zone = [self layoutContainsControlType:IOSTouchControlType::kLookSwipeZone];
+  const BOOL has_pause_button = [self layoutContainsControlType:IOSTouchControlType::kPauseButton];
 
   UIAction* (^makeAction)(NSString*, NSString*, BOOL, void (^)(void)) =
       ^UIAction*(NSString* title, NSString* symbol, BOOL disabled, void (^handler)(void)) {
@@ -2854,14 +2513,13 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
         return action;
       };
 
-  void (^addActionEntries)(NSMutableArray<UIMenuElement*>*, NSString*,
-                           const xe::hid::touch::IOSTouchAction*, size_t) =
-      ^(NSMutableArray<UIMenuElement*>* items, NSString* symbol,
-        const xe::hid::touch::IOSTouchAction* actions, size_t count) {
+  void (^addActionEntries)(NSMutableArray<UIMenuElement*>*, NSString*, const IOSTouchAction*,
+                           size_t) =
+      ^(NSMutableArray<UIMenuElement*>* items, NSString* symbol, const IOSTouchAction* actions,
+        size_t count) {
         for (size_t i = 0; i < count; ++i) {
-          const xe::hid::touch::IOSTouchAction action = actions[i];
-          NSString* title =
-              [NSString stringWithUTF8String:xe::hid::touch::IOSTouchActionDisplayName(action)];
+          const IOSTouchAction action = actions[i];
+          NSString* title = [NSString stringWithUTF8String:IOSTouchActionDisplayName(action)];
           [items addObject:makeAction(title, symbol, at_limit, ^{
                    [unsafe_self addActionButtonWithAction:action];
                  })];
@@ -2869,55 +2527,50 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
       };
 
   NSMutableArray<UIMenuElement*>* face = [NSMutableArray arrayWithCapacity:4];
-  const xe::hid::touch::IOSTouchAction face_actions[] = {
-      xe::hid::touch::IOSTouchAction::kButtonA, xe::hid::touch::IOSTouchAction::kButtonB,
-      xe::hid::touch::IOSTouchAction::kButtonX, xe::hid::touch::IOSTouchAction::kButtonY};
+  const IOSTouchAction face_actions[] = {IOSTouchAction::kButtonA, IOSTouchAction::kButtonB,
+                                         IOSTouchAction::kButtonX, IOSTouchAction::kButtonY};
   addActionEntries(face, @"circle", face_actions, xe::countof(face_actions));
 
   NSMutableArray<UIMenuElement*>* shoulders = [NSMutableArray arrayWithCapacity:4];
-  const xe::hid::touch::IOSTouchAction shoulder_actions[] = {
-      xe::hid::touch::IOSTouchAction::kLeftBumper, xe::hid::touch::IOSTouchAction::kRightBumper,
-      xe::hid::touch::IOSTouchAction::kLeftTrigger, xe::hid::touch::IOSTouchAction::kRightTrigger};
+  const IOSTouchAction shoulder_actions[] = {
+      IOSTouchAction::kLeftBumper, IOSTouchAction::kRightBumper, IOSTouchAction::kLeftTrigger,
+      IOSTouchAction::kRightTrigger};
   addActionEntries(shoulders, @"rectangle.roundedtop", shoulder_actions,
                    xe::countof(shoulder_actions));
 
   NSMutableArray<UIMenuElement*>* system = [NSMutableArray arrayWithCapacity:10];
-  const xe::hid::touch::IOSTouchAction system_actions[] = {
-      xe::hid::touch::IOSTouchAction::kBack,      xe::hid::touch::IOSTouchAction::kStart,
-      xe::hid::touch::IOSTouchAction::kLeftThumb, xe::hid::touch::IOSTouchAction::kRightThumb,
-      xe::hid::touch::IOSTouchAction::kDpadUp,    xe::hid::touch::IOSTouchAction::kDpadDown,
-      xe::hid::touch::IOSTouchAction::kDpadLeft,  xe::hid::touch::IOSTouchAction::kDpadRight};
+  const IOSTouchAction system_actions[] = {IOSTouchAction::kBack,      IOSTouchAction::kStart,
+                                           IOSTouchAction::kLeftThumb, IOSTouchAction::kRightThumb,
+                                           IOSTouchAction::kDpadUp,    IOSTouchAction::kDpadDown,
+                                           IOSTouchAction::kDpadLeft,  IOSTouchAction::kDpadRight};
   addActionEntries(system, @"dpad", system_actions, xe::countof(system_actions));
   [system
       addObject:makeAction(NSLocalizedString(@"Blank Button", @"Menu item in the Add Control menu"),
                            @"square.dashed", at_limit, ^{
-                             [unsafe_self
-                                 addActionButtonWithAction:xe::hid::touch::IOSTouchAction::kNone];
+                             [unsafe_self addActionButtonWithAction:IOSTouchAction::kNone];
                            })];
 
   NSMutableArray<UIMenuElement*>* analog = [NSMutableArray arrayWithCapacity:5];
-  [analog addObject:makeAction(
-                        NSLocalizedString(@"Move Stick", @"Menu item in the Add Control menu"),
-                        @"circle.grid.cross", at_limit || has_move_stick, ^{
-                          [unsafe_self addJoystickWithAction:xe::hid::touch::IOSTouchAction::kMove];
-                        })];
-  [analog addObject:makeAction(
-                        NSLocalizedString(@"Look Stick", @"Menu item in the Add Control menu"),
-                        @"scope", at_limit || has_look_stick, ^{
-                          [unsafe_self addJoystickWithAction:xe::hid::touch::IOSTouchAction::kLook];
-                        })];
-  [analog addObject:makeAction(
-                        NSLocalizedString(@"Look Zone", @"Menu item in the Add Control menu"),
-                        @"rectangle.dashed", at_limit || has_look_zone, ^{
-                          [unsafe_self
-                              addControlOfType:xe::hid::touch::IOSTouchControlType::kLookSwipeZone];
-                        })];
-  [analog addObject:makeAction(
-                        NSLocalizedString(@"Pause Button", @"Menu item in the Add Control menu"),
-                        @"pause.fill", at_limit || has_pause_button, ^{
-                          [unsafe_self
-                              addControlOfType:xe::hid::touch::IOSTouchControlType::kPauseButton];
-                        })];
+  [analog
+      addObject:makeAction(NSLocalizedString(@"Move Stick", @"Menu item in the Add Control menu"),
+                           @"circle.grid.cross", at_limit || has_move_stick, ^{
+                             [unsafe_self addJoystickWithAction:IOSTouchAction::kMove];
+                           })];
+  [analog
+      addObject:makeAction(NSLocalizedString(@"Look Stick", @"Menu item in the Add Control menu"),
+                           @"scope", at_limit || has_look_stick, ^{
+                             [unsafe_self addJoystickWithAction:IOSTouchAction::kLook];
+                           })];
+  [analog
+      addObject:makeAction(NSLocalizedString(@"Look Zone", @"Menu item in the Add Control menu"),
+                           @"rectangle.dashed", at_limit || has_look_zone, ^{
+                             [unsafe_self addControlOfType:IOSTouchControlType::kLookSwipeZone];
+                           })];
+  [analog
+      addObject:makeAction(NSLocalizedString(@"Pause Button", @"Menu item in the Add Control menu"),
+                           @"pause.fill", at_limit || has_pause_button, ^{
+                             [unsafe_self addControlOfType:IOSTouchControlType::kPauseButton];
+                           })];
 
   return [UIMenu
       menuWithTitle:@""
@@ -2937,20 +2590,20 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
            ]];
 }
 
-- (void)addControlOfType:(xe::hid::touch::IOSTouchControlType)type {
+- (void)addControlOfType:(IOSTouchControlType)type {
   if (!editing_controls_enabled_ || !runtime_model_) {
     return;
   }
 
-  if (runtime_model_->layout().controls.size() >= xe::hid::touch::kMaxIOSTouchControls) {
+  if (runtime_model_->layout().controls.size() >= kMaxIOSTouchControls) {
     return;
   }
-  if (type == xe::hid::touch::IOSTouchControlType::kActionButton) {
+  if (type == IOSTouchControlType::kActionButton) {
     [self addNewActionButton];
     return;
   }
-  if (type == xe::hid::touch::IOSTouchControlType::kMoveStick) {
-    [self addJoystickWithAction:xe::hid::touch::IOSTouchAction::kMove];
+  if (type == IOSTouchControlType::kMoveStick) {
+    [self addJoystickWithAction:IOSTouchAction::kMove];
     return;
   }
   if ([self layoutContainsControlType:type]) {
@@ -2960,18 +2613,16 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   [self clearEditSnapGuides];
   [self beginEditLayoutChangeIfNeeded];
   auto& layout = runtime_model_->mutable_layout();
-  xe::hid::touch::IOSTouchControlDefinition control =
-      xe::hid::touch::CreateDefaultIOSTouchControlDefinition(type);
+  IOSTouchControlDefinition control = CreateDefaultIOSTouchControlDefinition(type);
   const std::string identifier_base =
-      type == xe::hid::touch::IOSTouchControlType::kMoveStick
-          ? (control.action == xe::hid::touch::IOSTouchAction::kLook ? "look_stick" : "move_stick")
+      type == IOSTouchControlType::kMoveStick
+          ? (control.action == IOSTouchAction::kLook ? "look_stick" : "move_stick")
           : control.identifier;
   control.identifier = UniqueTouchControlIdentifier(layout, identifier_base);
-  xe::hid::touch::IOSTouchRect& active_frame =
-      xe::hid::touch::MutableActiveControlFrameForOrientation(control,
-                                                              TouchOverlayIsPortraitForView(self));
-  active_frame = xe::hid::touch::FindAvailableIOSTouchEditorControlFrame(
-      layout, active_frame, control.type, TouchOverlayIsPortraitForView(self));
+  IOSTouchRect& active_frame =
+      MutableActiveControlFrameForOrientation(control, TouchOverlayIsPortraitForView(self));
+  active_frame = FindAvailableIOSTouchEditorControlFrame(layout, active_frame, control.type,
+                                                         TouchOverlayIsPortraitForView(self));
   const std::string selected_identifier = control.identifier;
   layout.controls.push_back(std::move(control));
   [self refreshLayoutModel];
@@ -2992,12 +2643,11 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   }
 
   const auto& selected_control = controls[selected_control_index_];
-  if (selected_control.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
+  if (selected_control.type == IOSTouchControlType::kLookSwipeZone) {
     return NSNotFound;
   }
 
-  const xe::hid::touch::IOSTouchRect& selected_frame =
-      resolved_control_frames_[selected_control_index_];
+  const IOSTouchRect& selected_frame = resolved_control_frames_[selected_control_index_];
   if (selected_frame.width <= 0.0f || selected_frame.height <= 0.0f) {
     return NSNotFound;
   }
@@ -3015,13 +2665,13 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
         continue;
       }
       const auto& candidate = controls[control_index];
-      if (candidate.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
+      if (candidate.type == IOSTouchControlType::kLookSwipeZone) {
         continue;
       }
       if (same_type_only && candidate.type != selected_control.type) {
         continue;
       }
-      const xe::hid::touch::IOSTouchRect& candidate_frame = resolved_control_frames_[control_index];
+      const IOSTouchRect& candidate_frame = resolved_control_frames_[control_index];
       const CGFloat candidate_center_x = candidate_frame.x + candidate_frame.width * 0.5f;
       const CGFloat candidate_center_y = candidate_frame.y + candidate_frame.height * 0.5f;
       const CGFloat distance = std::hypot(candidate_center_x - selected_center_x,
@@ -3038,7 +2688,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   return match_index != NSNotFound ? match_index : find_best_match(NO);
 }
 
-- (BOOL)commitSelectedControlResolvedFrame:(const xe::hid::touch::IOSTouchRect&)candidate_frame {
+- (BOOL)commitSelectedControlResolvedFrame:(const IOSTouchRect&)candidate_frame {
   if (!editing_controls_enabled_ || !runtime_model_) {
     return NO;
   }
@@ -3049,22 +2699,21 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   }
 
   const bool commit_is_portrait = TouchOverlayIsPortraitForView(self);
-  xe::hid::touch::IOSTouchControlDefinition& match_control = controls[selected_control_index_];
-  xe::hid::touch::IOSTouchLayoutSpace position_space =
+  IOSTouchControlDefinition& match_control = controls[selected_control_index_];
+  IOSTouchLayoutSpace position_space =
       TouchControlPositionSpaceForControlType(self, match_control.type);
-  xe::hid::touch::IOSTouchLayoutSpace size_space =
-      TouchControlSizeSpaceForControlType(self, match_control.type);
+  IOSTouchLayoutSpace size_space = TouchControlSizeSpaceForControlType(self, match_control.type);
   if (position_space.IsEmpty() || size_space.IsEmpty()) {
     return NO;
   }
   [self beginEditLayoutChangeIfNeeded];
-  xe::hid::touch::IOSTouchRect& match_active_frame =
-      xe::hid::touch::MutableActiveControlFrameForOrientation(match_control, commit_is_portrait);
-  const xe::hid::touch::IOSTouchRect match_anchors = match_active_frame;
+  IOSTouchRect& match_active_frame =
+      MutableActiveControlFrameForOrientation(match_control, commit_is_portrait);
+  const IOSTouchRect match_anchors = match_active_frame;
   match_active_frame = [self frameForResolved:candidate_frame
                                       control:match_control
                                 keepAnchorsOf:&match_anchors];
-  const xe::hid::touch::IOSTouchRect committed_match_frame = match_active_frame;
+  const IOSTouchRect committed_match_frame = match_active_frame;
 
   for (TouchCaptureState& capture : active_captures_) {
     if (capture.control_index == selected_control_index_) {
@@ -3092,10 +2741,9 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   }
 
   [self clearEditSnapGuides];
-  const xe::hid::touch::IOSTouchRect& selected_frame =
-      resolved_control_frames_[selected_control_index_];
-  const xe::hid::touch::IOSTouchRect& match_frame = resolved_control_frames_[match_index];
-  xe::hid::touch::IOSTouchRect candidate = selected_frame;
+  const IOSTouchRect& selected_frame = resolved_control_frames_[selected_control_index_];
+  const IOSTouchRect& match_frame = resolved_control_frames_[match_index];
+  IOSTouchRect candidate = selected_frame;
   const float center_x = selected_frame.x + selected_frame.width * 0.5f;
   const float center_y = selected_frame.y + selected_frame.height * 0.5f;
   if (match_width) {
@@ -3131,16 +2779,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   return YES;
 }
 
-- (void)matchSelectedControlToNearestSiblingWidth:(BOOL)match_width height:(BOOL)match_height {
-  NSUInteger match_index = [self nearestSizeMatchControlIndexForSelectedControl];
-  [self matchSelectedControlToControlIndex:match_index width:match_width height:match_height];
-}
-
-- (void)matchSelectedControlSizeToNearestSibling {
-  [self matchSelectedControlToNearestSiblingWidth:YES height:YES];
-}
-
-- (CGRect)preferredEditChromeFrameForSafeArea:(const xe::hid::touch::IOSTouchLayoutSpace&)safe_area
+- (CGRect)preferredEditChromeFrameForSafeArea:(const IOSTouchLayoutSpace&)safe_area
                                         width:(CGFloat)chrome_width
                                        height:(CGFloat)chrome_height {
   const CGFloat chrome_margin = 14.0f;
@@ -3151,36 +2790,13 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     return candidates[0];
   }
 
-  const auto& controls = runtime_model_->layout().controls;
   CGFloat best_penalty = CGFLOAT_MAX;
   CGRect best_frame = candidates[0];
   for (CGRect candidate : candidates) {
-    CGFloat penalty = 0.0f;
-    for (NSUInteger control_index = 0;
-         control_index < MIN(static_cast<NSUInteger>(controls.size()),
-                             static_cast<NSUInteger>(resolved_control_frames_.size()));
-         ++control_index) {
-      if (controls[control_index].type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
-        continue;
-      }
-      CGRect control_frame = CGRectFromTouchRect(resolved_control_frames_[control_index]);
-      CGRect intersection = CGRectIntersection(candidate, control_frame);
-      if (CGRectIsNull(intersection) || CGRectIsEmpty(intersection)) {
-        continue;
-      }
-      CGFloat weight = 1.0f;
-      if (control_index == selected_control_index_) {
-        weight = 7.0f;
-      } else if (control_index == pause_control_index_ ||
-                 controls[control_index].type ==
-                     xe::hid::touch::IOSTouchControlType::kPauseButton ||
-                 controls[control_index].action == xe::hid::touch::IOSTouchAction::kStart ||
-                 controls[control_index].action == xe::hid::touch::IOSTouchAction::kBack ||
-                 controls[control_index].action == xe::hid::touch::IOSTouchAction::kPauseMenu) {
-        weight = 4.0f;
-      }
-      penalty += CGRectGetWidth(intersection) * CGRectGetHeight(intersection) * weight;
-    }
+    CGFloat penalty = [self overlapOf:candidate
+                  withControlsGrownBy:CGSizeZero
+                       selectedWeight:7.0f
+                         systemWeight:4.0f];
     if (!edit_command_bar_.hidden) {
       CGRect intersection = CGRectIntersection(candidate, edit_command_bar_.frame);
       if (!CGRectIsNull(intersection) && !CGRectIsEmpty(intersection)) {
@@ -3195,6 +2811,42 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   return best_frame;
 }
 
+// The area |candidate| shares with the controls other than the look zone, the selected one and
+// Start, Back and pause counting more.
+- (CGFloat)overlapOf:(CGRect)candidate
+    withControlsGrownBy:(CGSize)margin
+         selectedWeight:(CGFloat)selected_weight
+           systemWeight:(CGFloat)system_weight {
+  if (!runtime_model_) {
+    return 0.0f;
+  }
+  CGFloat overlap = 0.0f;
+  const auto& controls = runtime_model_->layout().controls;
+  const NSUInteger control_count = MIN(static_cast<NSUInteger>(controls.size()),
+                                       static_cast<NSUInteger>(resolved_control_frames_.size()));
+  for (NSUInteger index = 0; index < control_count; ++index) {
+    const auto& control = controls[index];
+    if (control.type == IOSTouchControlType::kLookSwipeZone) {
+      continue;
+    }
+    CGRect intersection = CGRectIntersection(
+        candidate, CGRectInset(CGRectFromTouchRect(resolved_control_frames_[index]), -margin.width,
+                               -margin.height));
+    if (CGRectIsNull(intersection)) {
+      continue;
+    }
+    const bool system =
+        index == pause_control_index_ || control.type == IOSTouchControlType::kPauseButton ||
+        control.action == IOSTouchAction::kStart || control.action == IOSTouchAction::kBack ||
+        control.action == IOSTouchAction::kPauseMenu;
+    overlap += CGRectGetWidth(intersection) * CGRectGetHeight(intersection) *
+               (index == selected_control_index_ ? selected_weight
+                : system                         ? system_weight
+                                                 : 1.0f);
+  }
+  return overlap;
+}
+
 // Whether the inspector at |frame| covers any control other than the look zone.
 - (BOOL)editChromeFrameCoversControls:(CGRect)frame {
   if (!runtime_model_) {
@@ -3204,7 +2856,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   const NSUInteger control_count = MIN(static_cast<NSUInteger>(controls.size()),
                                        static_cast<NSUInteger>(resolved_control_frames_.size()));
   for (NSUInteger control_index = 0; control_index < control_count; ++control_index) {
-    if (controls[control_index].type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
+    if (controls[control_index].type == IOSTouchControlType::kLookSwipeZone) {
       continue;
     }
     if (CGRectIntersectsRect(frame, CGRectFromTouchRect(resolved_control_frames_[control_index]))) {
@@ -3215,45 +2867,17 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 }
 
 - (CGFloat)editCommandBarCollisionPenaltyForFrame:(CGRect)candidate
-                                         safeArea:
-                                             (const xe::hid::touch::IOSTouchLayoutSpace&)safe_area {
-  CGFloat penalty = 0.0f;
-  if (runtime_model_) {
-    const auto& controls = runtime_model_->layout().controls;
-    const NSUInteger control_count = MIN(static_cast<NSUInteger>(controls.size()),
-                                         static_cast<NSUInteger>(resolved_control_frames_.size()));
-    for (NSUInteger control_index = 0; control_index < control_count; ++control_index) {
-      if (controls[control_index].type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
-        continue;
-      }
-      CGRect control_frame =
-          CGRectInset(CGRectFromTouchRect(resolved_control_frames_[control_index]), -8.0f, -6.0f);
-      CGRect intersection = CGRectIntersection(candidate, control_frame);
-      if (CGRectIsNull(intersection) || CGRectIsEmpty(intersection)) {
-        continue;
-      }
-      CGFloat weight = 1.0f;
-      if (control_index == selected_control_index_) {
-        weight = 8.0f;
-      } else if (control_index == pause_control_index_ ||
-                 controls[control_index].type ==
-                     xe::hid::touch::IOSTouchControlType::kPauseButton ||
-                 controls[control_index].action == xe::hid::touch::IOSTouchAction::kStart ||
-                 controls[control_index].action == xe::hid::touch::IOSTouchAction::kBack ||
-                 controls[control_index].action == xe::hid::touch::IOSTouchAction::kPauseMenu) {
-        weight = 5.0f;
-      }
-      penalty += CGRectGetWidth(intersection) * CGRectGetHeight(intersection) * weight;
-    }
-  }
-
+                                         safeArea:(const IOSTouchLayoutSpace&)safe_area {
+  CGFloat penalty = [self overlapOf:candidate
+                withControlsGrownBy:CGSizeMake(8.0f, 6.0f)
+                     selectedWeight:8.0f
+                       systemWeight:5.0f];
   const CGFloat top_y = safe_area.origin_y + 10.0f;
   penalty += MAX(0.0f, CGRectGetMinY(candidate) - top_y) * 0.65f;
   return penalty;
 }
 
-- (CGRect)preferredEditCommandBarFrameForSafeArea:
-              (const xe::hid::touch::IOSTouchLayoutSpace&)safe_area
+- (CGRect)preferredEditCommandBarFrameForSafeArea:(const IOSTouchLayoutSpace&)safe_area
                                             width:(CGFloat)bar_width
                                            height:(CGFloat)bar_height {
   const CGFloat margin = 10.0f;
@@ -3290,8 +2914,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   return CGRectIntegral(best_frame);
 }
 
-- (CGRect)clampedEditChromeFrame:(CGRect)frame
-                        safeArea:(const xe::hid::touch::IOSTouchLayoutSpace&)safe_area {
+- (CGRect)clampedEditChromeFrame:(CGRect)frame safeArea:(const IOSTouchLayoutSpace&)safe_area {
   const CGFloat chrome_margin = 14.0f;
   const CGFloat min_x = safe_area.origin_x + chrome_margin;
   const CGFloat max_x =
@@ -3306,7 +2929,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   return frame;
 }
 
-- (CGRect)resolvedEditChromeFrameForSafeArea:(const xe::hid::touch::IOSTouchLayoutSpace&)safe_area
+- (CGRect)resolvedEditChromeFrameForSafeArea:(const IOSTouchLayoutSpace&)safe_area
                                        width:(CGFloat)chrome_width
                                       height:(CGFloat)chrome_height {
   if (edit_chrome_drag_active_) {
@@ -3410,7 +3033,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 }
 
 - (void)updateEditSnapGuidesPath {
-  xe::hid::touch::IOSTouchLayoutSpace layout_space = TouchLayoutSpaceForView(self);
+  IOSTouchLayoutSpace layout_space = TouchLayoutSpaceForView(self);
   const bool has_feedback = edit_snap_feedback_label_.text.length > 0;
   const bool guides_empty = !editing_controls_enabled_ || layout_space.IsEmpty() ||
                             (active_snap_vertical_guides_.empty() &&
@@ -3499,10 +3122,10 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 }
 
 - (void)storeAnalogMotion:(CGPoint)vector
-                   output:(xe::hid::touch::IOSTouchAnalogOutput)output
+                   output:(IOSTouchAnalogOutput)output
           forControlIndex:(NSUInteger)control_index
                    atTime:(CFTimeInterval)current_time
-                   tuning:(const xe::hid::touch::IOSTouchAnalogTuning&)tuning {
+                   tuning:(const IOSTouchAnalogTuning&)tuning {
   auto smooth_vector = [&](CGPoint previous_vector, CFTimeInterval previous_time) {
     const float smoothing = std::clamp(tuning.smoothing, 0.0f, 0.95f);
     if (smoothing <= 0.001f || previous_time <= 0.0 ||
@@ -3517,7 +3140,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   };
 
   switch (output) {
-    case xe::hid::touch::IOSTouchAnalogOutput::kLook:
+    case IOSTouchAnalogOutput::kLook:
       if (control_index >= recent_look_vectors_.size() ||
           control_index >= recent_look_motion_times_.size()) {
         return;
@@ -3526,7 +3149,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
                                                           recent_look_motion_times_[control_index]);
       recent_look_motion_times_[control_index] = current_time;
       return;
-    case xe::hid::touch::IOSTouchAnalogOutput::kMove:
+    case IOSTouchAnalogOutput::kMove:
       if (control_index >= recent_move_vectors_.size() ||
           control_index >= recent_move_motion_times_.size()) {
         return;
@@ -3535,14 +3158,14 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
                                                           recent_move_motion_times_[control_index]);
       recent_move_motion_times_[control_index] = current_time;
       return;
-    case xe::hid::touch::IOSTouchAnalogOutput::kNone:
+    case IOSTouchAnalogOutput::kNone:
     default:
       return;
   }
 }
 
 - (NSString*)snapFeedbackTextForControlIndex:(NSUInteger)control_index
-                                snappedFrame:(const xe::hid::touch::IOSTouchRect&)frame
+                                snappedFrame:(const IOSTouchRect&)frame
                                  gestureMode:(TouchCaptureState::EditGestureMode)gesture_mode {
   if (!runtime_model_ || control_index == NSNotFound) {
     return nil;
@@ -3559,7 +3182,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 
   for (NSUInteger peer_index = 0; peer_index < control_count; ++peer_index) {
     if (peer_index == control_index ||
-        controls[peer_index].type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
+        controls[peer_index].type == IOSTouchControlType::kLookSwipeZone) {
       continue;
     }
     const auto& peer = resolved_control_frames_[peer_index];
@@ -3640,20 +3263,18 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   return nil;
 }
 
-- (xe::hid::touch::IOSTouchRect)
-    snappedResolvedFrameForControlIndex:(NSUInteger)control_index
-                         candidateFrame:(const xe::hid::touch::IOSTouchRect&)candidate_frame
-                               safeArea:(const xe::hid::touch::IOSTouchLayoutSpace&)safe_area
-                            gestureMode:(TouchCaptureState::EditGestureMode)gesture_mode
-                    preserveAspectRatio:(BOOL)preserve_aspect_ratio
-                         preserveCenter:(BOOL)preserve_center {
+- (IOSTouchRect)snappedResolvedFrameForControlIndex:(NSUInteger)control_index
+                                     candidateFrame:(const IOSTouchRect&)candidate_frame
+                                           safeArea:(const IOSTouchLayoutSpace&)safe_area
+                                        gestureMode:(TouchCaptureState::EditGestureMode)gesture_mode
+                                preserveAspectRatio:(BOOL)preserve_aspect_ratio
+                                     preserveCenter:(BOOL)preserve_center {
   const auto& controls = runtime_model_->layout().controls;
   if (control_index >= controls.size()) {
     return candidate_frame;
   }
   const auto& control = controls[control_index];
-  xe::hid::touch::IOSTouchLayoutSpace size_space =
-      TouchControlSizeSpaceForControlType(self, control.type);
+  IOSTouchLayoutSpace size_space = TouchControlSizeSpaceForControlType(self, control.type);
   if (safe_area.IsEmpty() || size_space.IsEmpty()) {
     return candidate_frame;
   }
@@ -3728,8 +3349,8 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   // commit path (updatePinchedControlFrame) writes back through the same
   // orientation choke point.
   const bool pinch_begin_is_portrait = TouchOverlayIsPortraitForView(self);
-  edit_pinch_initial_frame_ = xe::hid::touch::ActiveControlFrameForOrientation(
-      controls[selected_control_index_], pinch_begin_is_portrait);
+  edit_pinch_initial_frame_ =
+      ActiveControlFrameForOrientation(controls[selected_control_index_], pinch_begin_is_portrait);
   primary_capture_it->current_point = primary_point;
   primary_capture_it->normalized_frame_at_capture = edit_pinch_initial_frame_;
   [self clearEditSnapGuides];
@@ -3738,11 +3359,11 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 
 - (void)endEditPinchRetainingTouch:(UITouch*)remaining_touch {
   const NSUInteger pinch_control_index = edit_pinch_control_index_;
-  xe::hid::touch::IOSTouchRect current_frame = {};
+  IOSTouchRect current_frame = {};
   if (runtime_model_ && pinch_control_index != NSNotFound &&
       pinch_control_index < runtime_model_->layout().controls.size()) {
     const bool pinch_end_is_portrait = TouchOverlayIsPortraitForView(self);
-    current_frame = xe::hid::touch::ActiveControlFrameForOrientation(
+    current_frame = ActiveControlFrameForOrientation(
         runtime_model_->layout().controls[pinch_control_index], pinch_end_is_portrait);
   }
 
@@ -3789,12 +3410,11 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     return;
   }
 
-  xe::hid::touch::IOSTouchControlDefinition& pinch_control =
+  IOSTouchControlDefinition& pinch_control =
       runtime_model_->mutable_layout().controls[edit_pinch_control_index_];
-  xe::hid::touch::IOSTouchLayoutSpace position_space =
+  IOSTouchLayoutSpace position_space =
       TouchControlPositionSpaceForControlType(self, pinch_control.type);
-  xe::hid::touch::IOSTouchLayoutSpace size_space =
-      TouchControlSizeSpaceForControlType(self, pinch_control.type);
+  IOSTouchLayoutSpace size_space = TouchControlSizeSpaceForControlType(self, pinch_control.type);
   if (position_space.IsEmpty() || size_space.IsEmpty() || edit_pinch_initial_distance_ <= 0.0f) {
     return;
   }
@@ -3804,17 +3424,17 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   const CGFloat current_distance = std::hypot(point_a.x - point_b.x, point_a.y - point_b.y);
   const float scale =
       std::clamp(static_cast<float>(current_distance / edit_pinch_initial_distance_), 0.45f, 2.75f);
-  xe::hid::touch::IOSTouchRect initial_resolved = [self resolveFrame:edit_pinch_initial_frame_
-                                                             control:pinch_control];
+  IOSTouchRect initial_resolved = [self resolveFrame:edit_pinch_initial_frame_
+                                             control:pinch_control];
   const float center_x = initial_resolved.x + initial_resolved.width * 0.5f;
   const float center_y = initial_resolved.y + initial_resolved.height * 0.5f;
-  xe::hid::touch::IOSTouchRect candidate = initial_resolved;
+  IOSTouchRect candidate = initial_resolved;
   candidate.width *= scale;
   candidate.height *= scale;
   candidate.x = center_x - candidate.width * 0.5f;
   candidate.y = center_y - candidate.height * 0.5f;
 
-  xe::hid::touch::IOSTouchRect snapped =
+  IOSTouchRect snapped =
       [self snappedResolvedFrameForControlIndex:edit_pinch_control_index_
                                  candidateFrame:candidate
                                        safeArea:position_space
@@ -3823,13 +3443,12 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
                                  preserveCenter:YES];
   [self beginEditLayoutChangeIfNeeded];
   const bool pinch_commit_is_portrait = TouchOverlayIsPortraitForView(self);
-  xe::hid::touch::IOSTouchRect& pinch_active_frame =
-      xe::hid::touch::MutableActiveControlFrameForOrientation(pinch_control,
-                                                              pinch_commit_is_portrait);
+  IOSTouchRect& pinch_active_frame =
+      MutableActiveControlFrameForOrientation(pinch_control, pinch_commit_is_portrait);
   pinch_active_frame = [self frameForResolved:snapped
                                       control:pinch_control
                                 keepAnchorsOf:&edit_pinch_initial_frame_];
-  const xe::hid::touch::IOSTouchRect committed_pinch_frame = pinch_active_frame;
+  const IOSTouchRect committed_pinch_frame = pinch_active_frame;
 
   UITouch* pinch_touch_a = edit_pinch_touch_a_;
   auto capture_it = std::find_if(
@@ -3855,12 +3474,12 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 
   const auto& controls = runtime_model_->layout().controls;
   for (NSUInteger left_index = 0; left_index < control_count; ++left_index) {
-    if (controls[left_index].type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
+    if (controls[left_index].type == IOSTouchControlType::kLookSwipeZone) {
       continue;
     }
     CGRect left_frame = CGRectFromTouchRect(resolved_control_frames_[left_index]);
     for (NSUInteger right_index = left_index + 1; right_index < control_count; ++right_index) {
-      if (controls[right_index].type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
+      if (controls[right_index].type == IOSTouchControlType::kLookSwipeZone) {
         continue;
       }
       CGRect right_frame = CGRectFromTouchRect(resolved_control_frames_[right_index]);
@@ -3949,10 +3568,6 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     XeniaTouchControlShellView* control_view = [control_views_ objectAtIndex:control_index];
     [control_view setBehaviorAnnotationsVisible:visible];
   }
-}
-
-- (BOOL)isEditingControlsEnabled {
-  return editing_controls_enabled_;
 }
 
 - (void)setEditingControlsEnabled:(BOOL)enabled animated:(BOOL)animated {
@@ -4056,30 +3671,28 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   }
 
   auto& control = controls[selected_control_index_];
-  xe::hid::touch::IOSTouchLayoutSpace position_space =
-      TouchControlPositionSpaceForControlType(self, control.type);
-  xe::hid::touch::IOSTouchLayoutSpace size_space =
-      TouchControlSizeSpaceForControlType(self, control.type);
+  IOSTouchLayoutSpace position_space = TouchControlPositionSpaceForControlType(self, control.type);
+  IOSTouchLayoutSpace size_space = TouchControlSizeSpaceForControlType(self, control.type);
   if (position_space.IsEmpty() || size_space.IsEmpty()) {
     return;
   }
 
   const bool size_adjust_is_portrait = TouchOverlayIsPortraitForView(self);
-  const xe::hid::touch::IOSTouchRect size_active_source =
-      xe::hid::touch::ActiveControlFrameForOrientation(control, size_adjust_is_portrait);
+  const IOSTouchRect size_active_source =
+      ActiveControlFrameForOrientation(control, size_adjust_is_portrait);
   const float center_x = size_active_source.x + size_active_source.width * 0.5f;
   const float center_y = size_active_source.y + size_active_source.height * 0.5f;
-  xe::hid::touch::IOSTouchRect candidate = size_active_source;
+  IOSTouchRect candidate = size_active_source;
   candidate.width *= scale;
   candidate.height *= scale;
   candidate.x = center_x - candidate.width * 0.5f;
   candidate.y = center_y - candidate.height * 0.5f;
   candidate = ClampNormalizedControlFrame(candidate, control.type);
   [self beginEditLayoutChangeIfNeeded];
-  xe::hid::touch::IOSTouchRect& size_active_frame =
-      xe::hid::touch::MutableActiveControlFrameForOrientation(control, size_adjust_is_portrait);
+  IOSTouchRect& size_active_frame =
+      MutableActiveControlFrameForOrientation(control, size_adjust_is_portrait);
   size_active_frame = candidate;
-  const xe::hid::touch::IOSTouchRect committed_size_frame = size_active_frame;
+  const IOSTouchRect committed_size_frame = size_active_frame;
 
   for (TouchCaptureState& capture : active_captures_) {
     if (capture.control_index == selected_control_index_) {
@@ -4104,15 +3717,15 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   }
 
   auto& layout = runtime_model_->mutable_layout();
-  if (layout.controls.size() >= xe::hid::touch::kMaxIOSTouchControls) {
+  if (layout.controls.size() >= kMaxIOSTouchControls) {
     return;
   }
 
   [self clearEditSnapGuides];
   [self beginEditLayoutChangeIfNeeded];
   std::string selected_identifier;
-  if (!xe::hid::touch::AddSuggestedActionButtonToIOSTouchLayout(
-          &layout, TouchOverlayIsPortraitForView(self), &selected_identifier)) {
+  if (!AddSuggestedActionButtonToIOSTouchLayout(&layout, TouchOverlayIsPortraitForView(self),
+                                                &selected_identifier)) {
     [self finishEditLayoutChangeIfNeeded];
     return;
   }
@@ -4123,19 +3736,14 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 }
 
 - (void)mirrorSelectedControlHorizontally {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+  if (![self selectedControlForEdit]) {
     return;
   }
-
-  [self clearEditSnapGuides];
   auto& layout = runtime_model_->mutable_layout();
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= layout.controls.size()) {
-    return;
-  }
 
   [self beginEditLayoutChangeIfNeeded];
-  if (!xe::hid::touch::MirrorIOSTouchLayoutControlHorizontally(
-          &layout, selected_control_index_, TouchOverlayIsPortraitForView(self))) {
+  if (!MirrorIOSTouchLayoutControlHorizontally(&layout, selected_control_index_,
+                                               TouchOverlayIsPortraitForView(self))) {
     [self finishEditLayoutChangeIfNeeded];
     return;
   }
@@ -4147,18 +3755,13 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 }
 
 - (void)toggleSelectedControlMoveDpadRing {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+  if (![self selectedControlForEdit]) {
     return;
   }
-
-  [self clearEditSnapGuides];
   auto& layout = runtime_model_->mutable_layout();
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= layout.controls.size()) {
-    return;
-  }
 
   auto& control = layout.controls[selected_control_index_];
-  if (control.type != xe::hid::touch::IOSTouchControlType::kMoveStick) {
+  if (control.type != IOSTouchControlType::kMoveStick) {
     return;
   }
 
@@ -4179,25 +3782,20 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 
   const auto& layout = runtime_model_->layout();
   if (selected_control_index_ == NSNotFound || selected_control_index_ >= layout.controls.size() ||
-      layout.controls.size() >= xe::hid::touch::kMaxIOSTouchControls) {
+      layout.controls.size() >= kMaxIOSTouchControls) {
     return NO;
   }
 
   const auto& control = layout.controls[selected_control_index_];
-  return control.type == xe::hid::touch::IOSTouchControlType::kActionButton;
+  return control.type == IOSTouchControlType::kActionButton;
 }
 
 - (void)duplicateSelectedControl {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+  if (![self selectedControlForEdit]) {
     return;
   }
-
-  [self clearEditSnapGuides];
   auto& layout = runtime_model_->mutable_layout();
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= layout.controls.size()) {
-    return;
-  }
-  if (layout.controls.size() >= xe::hid::touch::kMaxIOSTouchControls) {
+  if (layout.controls.size() >= kMaxIOSTouchControls) {
     return;
   }
 
@@ -4207,9 +3805,9 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 
   [self beginEditLayoutChangeIfNeeded];
   std::string selected_identifier;
-  if (!xe::hid::touch::DuplicateIOSTouchLayoutActionButton(&layout, selected_control_index_,
-                                                           TouchOverlayIsPortraitForView(self),
-                                                           &selected_identifier)) {
+  if (!DuplicateIOSTouchLayoutActionButton(&layout, selected_control_index_,
+                                           TouchOverlayIsPortraitForView(self),
+                                           &selected_identifier)) {
     [self finishEditLayoutChangeIfNeeded];
     return;
   }
@@ -4220,21 +3818,16 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 }
 
 - (void)deleteSelectedControl {
-  if (!editing_controls_enabled_ || !runtime_model_) {
+  if (![self selectedControlForEdit]) {
     return;
   }
-
-  [self clearEditSnapGuides];
   auto& layout = runtime_model_->mutable_layout();
-  if (selected_control_index_ == NSNotFound || selected_control_index_ >= layout.controls.size()) {
-    return;
-  }
   if (layout.controls.size() <= 1) {
     return;
   }
 
   [self beginEditLayoutChangeIfNeeded];
-  if (!xe::hid::touch::DeleteIOSTouchLayoutControl(&layout, selected_control_index_)) {
+  if (!DeleteIOSTouchLayoutControl(&layout, selected_control_index_)) {
     [self finishEditLayoutChangeIfNeeded];
     return;
   }
@@ -4253,19 +3846,18 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   if (capture.control_index >= controls.size()) {
     return;
   }
-  xe::hid::touch::IOSTouchControlDefinition& drag_control = controls[capture.control_index];
-  xe::hid::touch::IOSTouchLayoutSpace position_space =
+  IOSTouchControlDefinition& drag_control = controls[capture.control_index];
+  IOSTouchLayoutSpace position_space =
       TouchControlPositionSpaceForControlType(self, drag_control.type);
-  xe::hid::touch::IOSTouchLayoutSpace size_space =
-      TouchControlSizeSpaceForControlType(self, drag_control.type);
+  IOSTouchLayoutSpace size_space = TouchControlSizeSpaceForControlType(self, drag_control.type);
   if (position_space.IsEmpty() || size_space.IsEmpty()) {
     return;
   }
 
   [self beginEditLayoutChangeIfNeeded];
-  xe::hid::touch::IOSTouchRect next_frame = [self resolveFrame:capture.normalized_frame_at_capture
-                                                       control:drag_control];
-  const xe::hid::touch::IOSTouchRect captured_resolved = next_frame;
+  IOSTouchRect next_frame = [self resolveFrame:capture.normalized_frame_at_capture
+                                       control:drag_control];
+  const IOSTouchRect captured_resolved = next_frame;
   if (capture.edit_gesture_mode == TouchCaptureState::EditGestureMode::kResize) {
     next_frame.width += static_cast<float>(new_point.x - capture.anchor_point.x);
     next_frame.height += static_cast<float>(new_point.y - capture.anchor_point.y);
@@ -4273,21 +3865,19 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     next_frame.x += static_cast<float>(new_point.x - capture.anchor_point.x);
     next_frame.y += static_cast<float>(new_point.y - capture.anchor_point.y);
   }
-  xe::hid::touch::IOSTouchRect snapped =
-      [self snappedResolvedFrameForControlIndex:capture.control_index
-                                 candidateFrame:next_frame
-                                       safeArea:position_space
-                                    gestureMode:capture.edit_gesture_mode
-                            preserveAspectRatio:NO
-                                 preserveCenter:NO];
+  IOSTouchRect snapped = [self snappedResolvedFrameForControlIndex:capture.control_index
+                                                    candidateFrame:next_frame
+                                                          safeArea:position_space
+                                                       gestureMode:capture.edit_gesture_mode
+                                               preserveAspectRatio:NO
+                                                    preserveCenter:NO];
   // Drag math operates on the orientation-resolved baseline that was
   // captured at touchesBegan; route the commit back through the same
   // orientation choke point so portrait drags only mutate the portrait
   // override (and lazily promote it the very first time).
   const bool drag_commit_is_portrait = TouchOverlayIsPortraitForView(self);
-  xe::hid::touch::IOSTouchRect& drag_active_frame =
-      xe::hid::touch::MutableActiveControlFrameForOrientation(drag_control,
-                                                              drag_commit_is_portrait);
+  IOSTouchRect& drag_active_frame =
+      MutableActiveControlFrameForOrientation(drag_control, drag_commit_is_portrait);
   // A moved control anchors to the corner, edge or middle it is now nearest; the frame it was
   // picked up at is measured from there too, so the rest of the drag continues from it.
   drag_active_frame = [self
@@ -4366,8 +3956,8 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     return;
   }
 
-  const xe::hid::touch::IOSTouchRect& move_frame = resolved_control_frames_[move_control_index_];
-  const xe::hid::touch::IOSTouchControlDefinition& move_control = controls[move_control_index_];
+  const IOSTouchRect& move_frame = resolved_control_frames_[move_control_index_];
+  const IOSTouchControlDefinition& move_control = controls[move_control_index_];
   const CGFloat outer_radius =
       MIN(move_frame.width, move_frame.height) * MAX(move_control.activation_radius, 0.24f);
   CGPoint delta = CGPointMake(move_capture->current_point.x - move_capture->anchor_point.x,
@@ -4392,11 +3982,11 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     return;
   }
 
-  xe::hid::touch::IOSTouchResolvedState state = {};
+  IOSTouchResolvedState state = {};
   state.gameplay_enabled = gameplay_overlay_active_ && !editing_controls_enabled_;
 
   if (editing_controls_enabled_) {
-    if (!xe::hid::touch::TouchStatesEqualIgnoringPacket(state, last_published_state_)) {
+    if (!TouchStatesEqualIgnoringPacket(state, last_published_state_)) {
       state.packet_number = next_packet_number_++;
       if (next_packet_number_ == 0) {
         next_packet_number_ = 1;
@@ -4424,11 +4014,11 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
         capture.control_index >= resolved_control_frames_.size()) {
       continue;
     }
-    const xe::hid::touch::IOSTouchControlDefinition& control = controls[capture.control_index];
-    if (control.type != xe::hid::touch::IOSTouchControlType::kActionButton) {
+    const IOSTouchControlDefinition& control = controls[capture.control_index];
+    if (control.type != IOSTouchControlType::kActionButton) {
       continue;
     }
-    const xe::hid::touch::IOSTouchRect& frame = resolved_control_frames_[capture.control_index];
+    const IOSTouchRect& frame = resolved_control_frames_[capture.control_index];
     const TouchInteractionBehaviorState secondary_behavior_state =
         ResolveTouchInteractionBehaviorState(control.secondary_behavior, capture, current_time);
     const bool touch_active = control.hold_while_captured || secondary_behavior_state.active ||
@@ -4448,11 +4038,11 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
       continue;
     }
 
-    const xe::hid::touch::IOSTouchControlDefinition& control = controls[capture.control_index];
-    const xe::hid::touch::IOSTouchRect& frame = resolved_control_frames_[capture.control_index];
+    const IOSTouchControlDefinition& control = controls[capture.control_index];
+    const IOSTouchRect& frame = resolved_control_frames_[capture.control_index];
 
     switch (control.type) {
-      case xe::hid::touch::IOSTouchControlType::kMoveStick: {
+      case IOSTouchControlType::kMoveStick: {
         // Move + D-Pad combo: a touch that landed on one of the four arrow
         // zones drives the corresponding D-Pad bit (press-and-hold while the
         // finger remains on the arrow) instead of the analog stick. The
@@ -4465,7 +4055,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
           case TouchCaptureState::ComboSubzone::kDpadDown:
           case TouchCaptureState::ComboSubzone::kDpadLeft:
           case TouchCaptureState::ComboSubzone::kDpadRight:
-            state.buttons |= xe::hid::touch::TouchDpadButtons(capture.dpad_directions);
+            state.buttons |= TouchDpadButtons(capture.dpad_directions);
             continue;
           case TouchCaptureState::ComboSubzone::kStick:
           case TouchCaptureState::ComboSubzone::kNone:
@@ -4480,20 +4070,20 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
           // (movement). The visual + capture pipeline is identical; only the
           // output target changes. Per-axis analog_tuning was already applied
           // by MoveStickUnitVectorForCapture.
-          if (control.action == xe::hid::touch::IOSTouchAction::kLook) {
-            state.thumb_rx = xe::hid::touch::TouchAxisFromUnit(normalized_x * held_look_scale);
-            state.thumb_ry = xe::hid::touch::TouchAxisFromUnit(-normalized_y * held_look_scale);
+          if (control.action == IOSTouchAction::kLook) {
+            state.thumb_rx = TouchAxisFromUnit(normalized_x * held_look_scale);
+            state.thumb_ry = TouchAxisFromUnit(-normalized_y * held_look_scale);
           } else {
-            state.thumb_lx = xe::hid::touch::TouchAxisFromUnit(normalized_x * held_move_scale);
-            state.thumb_ly = xe::hid::touch::TouchAxisFromUnit(-normalized_y * held_move_scale);
+            state.thumb_lx = TouchAxisFromUnit(normalized_x * held_move_scale);
+            state.thumb_ly = TouchAxisFromUnit(-normalized_y * held_move_scale);
           }
         }
       } break;
 
-      case xe::hid::touch::IOSTouchControlType::kActionButton: {
+      case IOSTouchControlType::kActionButton: {
         if (capture.dpad_cross_capture) {
           // Directions go up as soon as the thumb leaves them; a quick tap gets its tail at release.
-          state.buttons |= xe::hid::touch::TouchDpadButtons(capture.dpad_directions);
+          state.buttons |= TouchDpadButtons(capture.dpad_directions);
           break;
         }
         const TouchInteractionBehaviorState secondary_behavior_state =
@@ -4504,30 +4094,29 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
             capture.control_index < recent_action_suppressed_until_times_.size() &&
             current_time < recent_action_suppressed_until_times_[capture.control_index];
         if (touch_active) {
-          if (!primary_suppressed && !xe::hid::touch::TouchControlUsesDeferredPrimaryTap(control)) {
-            xe::hid::touch::ApplyTouchActionMapping(control, &state);
+          if (!primary_suppressed && !TouchControlUsesDeferredPrimaryTap(control)) {
+            ApplyTouchActionMapping(control, &state);
           }
           if (capture.chord_control_index < control_count) {
-            xe::hid::touch::ApplyTouchActionMapping(controls[capture.chord_control_index], &state);
+            ApplyTouchActionMapping(controls[capture.chord_control_index], &state);
             if (capture.chord_control_index < recent_action_press_times_.size()) {
               recent_action_press_times_[capture.chord_control_index] = current_time;
             }
           }
           if (secondary_behavior_state.active &&
-              control.secondary_behavior.action != xe::hid::touch::IOSTouchAction::kNone) {
-            xe::hid::touch::ApplyTouchActionMappingForAction(control.secondary_behavior.action,
-                                                             &state);
+              control.secondary_behavior.action != IOSTouchAction::kNone) {
+            ApplyTouchActionMappingForAction(control.secondary_behavior.action, &state);
           }
           if (!control.hold_while_captured && !primary_suppressed &&
-              !xe::hid::touch::TouchControlUsesDeferredPrimaryTap(control) &&
+              !TouchControlUsesDeferredPrimaryTap(control) &&
               capture.control_index < recent_action_press_times_.size()) {
             recent_action_press_times_[capture.control_index] = current_time;
           }
         }
       } break;
 
-      case xe::hid::touch::IOSTouchControlType::kLookSwipeZone:
-      case xe::hid::touch::IOSTouchControlType::kPauseButton:
+      case IOSTouchControlType::kLookSwipeZone:
+      case IOSTouchControlType::kPauseButton:
       default:
         break;
     }
@@ -4535,9 +4124,9 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 
   const float button_tap_hold_seconds = TouchButtonTapHoldSeconds();
   for (NSUInteger control_index = 0; control_index < control_count; ++control_index) {
-    const xe::hid::touch::IOSTouchControlDefinition& control = controls[control_index];
-    if (control.type != xe::hid::touch::IOSTouchControlType::kActionButton ||
-        control.hold_while_captured || control_index >= recent_action_press_times_.size()) {
+    const IOSTouchControlDefinition& control = controls[control_index];
+    if (control.type != IOSTouchControlType::kActionButton || control.hold_while_captured ||
+        control_index >= recent_action_press_times_.size()) {
       continue;
     }
 
@@ -4546,19 +4135,19 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
           current_time < recent_action_suppressed_until_times_[control_index]) {
         continue;
       }
-      xe::hid::touch::ApplyTouchActionMapping(control, &state);
+      ApplyTouchActionMapping(control, &state);
     }
   }
 
   for (NSUInteger control_index = 0; control_index < control_count; ++control_index) {
-    const xe::hid::touch::IOSTouchControlDefinition& control = controls[control_index];
-    if (control.secondary_behavior.action == xe::hid::touch::IOSTouchAction::kNone ||
+    const IOSTouchControlDefinition& control = controls[control_index];
+    if (control.secondary_behavior.action == IOSTouchAction::kNone ||
         control_index >= recent_secondary_press_times_.size()) {
       continue;
     }
 
     if ((current_time - recent_secondary_press_times_[control_index]) < button_tap_hold_seconds) {
-      xe::hid::touch::ApplyTouchActionMappingForAction(control.secondary_behavior.action, &state);
+      ApplyTouchActionMappingForAction(control.secondary_behavior.action, &state);
     }
   }
 
@@ -4613,10 +4202,8 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   // Look output: max-magnitude blend swipe contribution with whatever the
   // per-capture loop above already wrote (e.g. a MoveStick configured with
   // action=kLook).
-  const int16_t swipe_rx =
-      xe::hid::touch::TouchAxisFromUnit(static_cast<float>(accumulated_right_thumb.x));
-  const int16_t swipe_ry =
-      xe::hid::touch::TouchAxisFromUnit(static_cast<float>(accumulated_right_thumb.y));
+  const int16_t swipe_rx = TouchAxisFromUnit(static_cast<float>(accumulated_right_thumb.x));
+  const int16_t swipe_ry = TouchAxisFromUnit(static_cast<float>(accumulated_right_thumb.y));
   if (std::abs(static_cast<int>(swipe_rx)) > std::abs(static_cast<int>(state.thumb_rx))) {
     state.thumb_rx = swipe_rx;
   }
@@ -4627,10 +4214,8 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   // override the per-capture left thumb if a swipe contribution actually
   // exists, so we don't stomp on a normal MoveStick capture.
   if (any_left_swipe) {
-    const int16_t swipe_lx =
-        xe::hid::touch::TouchAxisFromUnit(static_cast<float>(accumulated_left_thumb.x));
-    const int16_t swipe_ly =
-        xe::hid::touch::TouchAxisFromUnit(static_cast<float>(accumulated_left_thumb.y));
+    const int16_t swipe_lx = TouchAxisFromUnit(static_cast<float>(accumulated_left_thumb.x));
+    const int16_t swipe_ly = TouchAxisFromUnit(static_cast<float>(accumulated_left_thumb.y));
     if (std::abs(static_cast<int>(swipe_lx)) > std::abs(static_cast<int>(state.thumb_lx))) {
       state.thumb_lx = swipe_lx;
     }
@@ -4639,7 +4224,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     }
   }
 
-  if (!xe::hid::touch::TouchStatesEqualIgnoringPacket(state, last_published_state_)) {
+  if (!TouchStatesEqualIgnoringPacket(state, last_published_state_)) {
     state.packet_number = next_packet_number_++;
     if (next_packet_number_ == 0) {
       next_packet_number_ = 1;
@@ -4833,8 +4418,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
 }
 
 // The face buttons or D-pad arrows a thumb at `point` presses, leaving out those other touches hold.
-- (xe::hid::touch::IOSTouchSlideTarget)slideTargetAtPoint:(CGPoint)point
-                                           forCapture:(const TouchCaptureState*)own {
+- (IOSTouchSlideTarget)slideTargetAtPoint:(CGPoint)point forCapture:(const TouchCaptureState*)own {
   const auto& controls = runtime_model_->layout().controls;
   const NSUInteger control_count =
       MIN(MIN(control_views_.count, static_cast<NSUInteger>(controls.size())),
@@ -4845,9 +4429,8 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
       skip[capture.control_index] = true;
     }
   }
-  return xe::hid::touch::ResolveTouchSlideTarget(
-      controls, resolved_control_frames_,
-      xe::hid::touch::IOSTouchPoint{float(point.x), float(point.y)}, skip);
+  return ResolveTouchSlideTarget(controls, resolved_control_frames_,
+                                 IOSTouchPoint{float(point.x), float(point.y)}, skip);
 }
 
 // The control a gameplay touch landing on `point` takes, hit margins included, or -1.
@@ -4861,10 +4444,8 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     skip[control_index] =
         control_index == pause_control_index_ || [self isControlIndexCaptured:control_index];
   }
-  return xe::hid::touch::ResolveTouchControlAtPoint(controls, resolved_control_frames_,
-                                                    xe::hid::touch::IOSTouchPoint{
-                                                        float(point.x), float(point.y)},
-                                                    skip);
+  return ResolveTouchControlAtPoint(controls, resolved_control_frames_,
+                                    IOSTouchPoint{float(point.x), float(point.y)}, skip);
 }
 
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)__unused event {
@@ -4904,7 +4485,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
       capture.began_time = CACurrentMediaTime();
       capture.last_motion_time = capture.began_time;
       const bool resize_capture_is_portrait = TouchOverlayIsPortraitForView(self);
-      capture.normalized_frame_at_capture = xe::hid::touch::ActiveControlFrameForOrientation(
+      capture.normalized_frame_at_capture = ActiveControlFrameForOrientation(
           controls[capture.control_index], resize_capture_is_portrait);
       capture.edit_gesture_mode = TouchCaptureState::EditGestureMode::kResize;
       [self beginEditLayoutChangeIfNeeded];
@@ -4927,7 +4508,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
         continue;
       }
 
-      const xe::hid::touch::IOSTouchControlDefinition& control = controls[control_index];
+      const IOSTouchControlDefinition& control = controls[control_index];
       if (!TouchControlContainsPoint(control, resolved_control_frames_[control_index], point)) {
         continue;
       }
@@ -4945,7 +4526,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     if (editing_controls_enabled_ && edit_match_size_picker_active_) {
       const NSUInteger target_index = static_cast<NSUInteger>(best_control_index);
       if (target_index == selected_control_index_ ||
-          controls[target_index].type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
+          controls[target_index].type == IOSTouchControlType::kLookSwipeZone) {
         CGPoint anchor = point;
         [self setEditSnapFeedbackText:NSLocalizedString(
                                           @"Tap another button",
@@ -4964,11 +4545,9 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     TouchCaptureState capture;
     capture.touch = touch;
     capture.control_index = static_cast<NSUInteger>(best_control_index);
-    if (!editing_controls_enabled_ &&
-        xe::hid::touch::TouchControlSlides(controls[capture.control_index])) {
+    if (!editing_controls_enabled_ && TouchControlSlides(controls[capture.control_index])) {
       // Landing between two face buttons presses both.
-      const xe::hid::touch::IOSTouchSlideTarget target = [self slideTargetAtPoint:point
-                                                                       forCapture:nullptr];
+      const IOSTouchSlideTarget target = [self slideTargetAtPoint:point forCapture:nullptr];
       if (target.primary >= 0) {
         capture.control_index = static_cast<NSUInteger>(target.primary);
         capture.chord_control_index =
@@ -4985,8 +4564,8 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     // writes back through MutableActiveControlFrameForOrientation to
     // preserve the per-orientation split.
     const bool capture_is_portrait = TouchOverlayIsPortraitForView(self);
-    capture.normalized_frame_at_capture = xe::hid::touch::ActiveControlFrameForOrientation(
-        controls[capture.control_index], capture_is_portrait);
+    capture.normalized_frame_at_capture =
+        ActiveControlFrameForOrientation(controls[capture.control_index], capture_is_portrait);
     capture.edit_gesture_mode = TouchCaptureState::EditGestureMode::kMove;
     // For Move + D-Pad combos: pin the touch to one of {stick, up, down, left,
     // right} at touchesBegan and keep it there for the capture's lifetime. The
@@ -4996,36 +4575,33 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     capture.combo_subzone = TouchComboSubzoneForPoint(
         controls[capture.control_index], resolved_control_frames_[capture.control_index], point);
     if (!editing_controls_enabled_) {
-      const xe::hid::touch::IOSTouchPoint at{float(point.x), float(point.y)};
-      const xe::hid::touch::IOSTouchRect& frame = resolved_control_frames_[capture.control_index];
+      const IOSTouchPoint at{float(point.x), float(point.y)};
+      const IOSTouchRect& frame = resolved_control_frames_[capture.control_index];
       if (capture.combo_subzone != TouchCaptureState::ComboSubzone::kStick &&
           capture.combo_subzone != TouchCaptureState::ComboSubzone::kNone) {
         // On the Move + D-pad ring: eight ways, following the thumb.
-        capture.dpad_directions = xe::hid::touch::ResolveTouchDpadDirections(
+        capture.dpad_directions = ResolveTouchDpadDirections(
             {frame.x + frame.width * 0.5f, frame.y + frame.height * 0.5f}, at,
-            xe::hid::touch::TouchComboStickRadius(frame), 0);
+            TouchComboStickRadius(frame), 0);
       } else {
-        const xe::hid::touch::IOSTouchDpadCross cross =
-            xe::hid::touch::FindTouchDpadCross(controls, resolved_control_frames_);
+        const IOSTouchDpadCross cross = FindTouchDpadCross(controls, resolved_control_frames_);
         const int index = static_cast<int>(capture.control_index);
         if (cross.valid && (index == cross.arrows[0] || index == cross.arrows[1] ||
                             index == cross.arrows[2] || index == cross.arrows[3])) {
           // An arrow of a four-arrow D-pad: the arrows play as one eight-way D-pad.
           capture.dpad_cross_capture = true;
           capture.dpad_cross = cross;
-          const uint8_t own = index == cross.arrows[0]   ? xe::hid::touch::kIOSTouchDpadUp
-                              : index == cross.arrows[1] ? xe::hid::touch::kIOSTouchDpadDown
-                              : index == cross.arrows[2] ? xe::hid::touch::kIOSTouchDpadLeft
-                                                         : xe::hid::touch::kIOSTouchDpadRight;
-          capture.dpad_directions =
-              xe::hid::touch::ResolveTouchDpadCrossDirections(cross, at, own);
+          const uint8_t own = index == cross.arrows[0]   ? kIOSTouchDpadUp
+                              : index == cross.arrows[1] ? kIOSTouchDpadDown
+                              : index == cross.arrows[2] ? kIOSTouchDpadLeft
+                                                         : kIOSTouchDpadRight;
+          capture.dpad_directions = ResolveTouchDpadCrossDirections(cross, at, own);
           capture.chord_control_index = NSNotFound;
         }
       }
     }
     if (!editing_controls_enabled_ &&
-        controls[capture.control_index].type ==
-            xe::hid::touch::IOSTouchControlType::kActionButton &&
+        controls[capture.control_index].type == IOSTouchControlType::kActionButton &&
         capture.control_index < recent_action_press_times_.size()) {
       const CFTimeInterval tap_tail_age =
           capture.began_time - recent_action_press_times_[capture.control_index];
@@ -5046,11 +4622,11 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
       // selection haptic via setSelectedControlIndex above. Look swipe zones
       // are continuous and would buzz constantly, so they do not trigger.
       switch (controls[capture.control_index].type) {
-        case xe::hid::touch::IOSTouchControlType::kActionButton:
-        case xe::hid::touch::IOSTouchControlType::kPauseButton:
+        case IOSTouchControlType::kActionButton:
+        case IOSTouchControlType::kPauseButton:
           [self playPressHaptic];
           break;
-        case xe::hid::touch::IOSTouchControlType::kMoveStick:
+        case IOSTouchControlType::kMoveStick:
           // D-Pad arrow taps on a combo control feel like a button press,
           // not a stick engage. Use the medium press haptic for arrow zones
           // and reserve the lighter haptic for the analog stick centre.
@@ -5063,7 +4639,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
             [self playLightPressHaptic];
           }
           break;
-        case xe::hid::touch::IOSTouchControlType::kLookSwipeZone:
+        case IOSTouchControlType::kLookSwipeZone:
         default:
           break;
       }
@@ -5083,7 +4659,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   const CFTimeInterval current_time = CACurrentMediaTime();
   for (UITouch* touch in touches) {
     if (editing_controls_enabled_ && edit_chrome_drag_active_ && touch == edit_chrome_drag_touch_) {
-      xe::hid::touch::IOSTouchLayoutSpace safe_area = TouchSafeAreaSpaceForView(self);
+      IOSTouchLayoutSpace safe_area = TouchSafeAreaSpaceForView(self);
       if (!safe_area.IsEmpty()) {
         CGPoint new_point = [touch locationInView:self];
         edit_chrome_drag_frame_.origin =
@@ -5121,27 +4697,26 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
          capture_it->combo_subzone != TouchCaptureState::ComboSubzone::kNone &&
          capture_it->control_index < resolved_control_frames_.size())) {
       // An eight-way D-pad follows the thumb.
-      const xe::hid::touch::IOSTouchPoint at{float(new_point.x), float(new_point.y)};
+      const IOSTouchPoint at{float(new_point.x), float(new_point.y)};
       uint8_t directions;
       if (capture_it->dpad_cross_capture) {
-        directions = xe::hid::touch::ResolveTouchDpadCrossDirections(
-            capture_it->dpad_cross, at, capture_it->dpad_directions);
+        directions = ResolveTouchDpadCrossDirections(capture_it->dpad_cross, at,
+                                                     capture_it->dpad_directions);
       } else {
-        const xe::hid::touch::IOSTouchRect& frame =
-            resolved_control_frames_[capture_it->control_index];
-        directions = xe::hid::touch::ResolveTouchDpadDirections(
+        const IOSTouchRect& frame = resolved_control_frames_[capture_it->control_index];
+        directions = ResolveTouchDpadDirections(
             {frame.x + frame.width * 0.5f, frame.y + frame.height * 0.5f}, at,
-            xe::hid::touch::TouchComboStickRadius(frame), capture_it->dpad_directions);
+            TouchComboStickRadius(frame), capture_it->dpad_directions);
       }
       if (directions != capture_it->dpad_directions && directions) {
         [self playPressHaptic];
       }
       capture_it->dpad_directions = directions;
-    } else if (xe::hid::touch::TouchControlSlides(controls[capture_it->control_index])) {
+    } else if (TouchControlSlides(controls[capture_it->control_index])) {
       // A thumb sliding off a face button or D-pad arrow onto its neighbour presses that one
       // instead; resting between two face buttons presses both.
-      const xe::hid::touch::IOSTouchSlideTarget target = [self slideTargetAtPoint:new_point
-                                                                       forCapture:&*capture_it];
+      const IOSTouchSlideTarget target = [self slideTargetAtPoint:new_point
+                                                       forCapture:&*capture_it];
       const NSUInteger chord =
           target.chord >= 0 ? static_cast<NSUInteger>(target.chord) : NSNotFound;
       if (target.primary >= 0 &&
@@ -5162,12 +4737,11 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
       capture_it->chord_control_index = target.primary >= 0 ? chord : NSNotFound;
     }
 
-    const xe::hid::touch::IOSTouchControlDefinition& control = controls[capture_it->control_index];
+    const IOSTouchControlDefinition& control = controls[capture_it->control_index];
     TouchCaptureState behavior_capture = *capture_it;
     behavior_capture.current_point = new_point;
-    if (control.type == xe::hid::touch::IOSTouchControlType::kMoveStick &&
-        control.secondary_behavior.trigger ==
-            xe::hid::touch::IOSTouchInteractionTrigger::kDoubleTapForward &&
+    if (control.type == IOSTouchControlType::kMoveStick &&
+        control.secondary_behavior.trigger == IOSTouchInteractionTrigger::kDoubleTapForward &&
         capture_it->control_index < resolved_control_frames_.size() &&
         !capture_it->secondary_behavior_triggered &&
         [self hasPendingDoubleTapCandidateForControlIndex:capture_it->control_index
@@ -5190,8 +4764,8 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
         capture_it->last_touch_timestamp > 0.0 && touch_time > capture_it->last_touch_timestamp
             ? touch_time - capture_it->last_touch_timestamp
             : std::max(current_time - capture_it->last_motion_time, 1.0 / 240.0);
-    const xe::hid::touch::IOSTouchAnalogOutput primary_output = EffectiveControlDragOutput(control);
-    if (primary_output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
+    const IOSTouchAnalogOutput primary_output = EffectiveControlDragOutput(control);
+    if (primary_output != IOSTouchAnalogOutput::kNone) {
       [self
           storeAnalogMotion:TouchAnalogVectorForDelta(delta, elapsed_seconds, control.analog_tuning)
                      output:primary_output
@@ -5200,7 +4774,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
                      tuning:control.analog_tuning];
     }
     if (secondary_behavior_state.active &&
-        secondary_behavior_state.analog_output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
+        secondary_behavior_state.analog_output != IOSTouchAnalogOutput::kNone) {
       [self storeAnalogMotion:TouchAnalogVectorForDelta(delta, elapsed_seconds,
                                                         secondary_behavior_state.analog_tuning)
                        output:secondary_behavior_state.analog_output
@@ -5249,7 +4823,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   for (UITouch* touch in touches) {
     if (editing_controls_enabled_ && edit_chrome_drag_active_ && touch == edit_chrome_drag_touch_) {
       if (!cancelled) {
-        xe::hid::touch::IOSTouchLayoutSpace safe_area = TouchSafeAreaSpaceForView(self);
+        IOSTouchLayoutSpace safe_area = TouchSafeAreaSpaceForView(self);
         if (!safe_area.IsEmpty()) {
           edit_chrome_free_frame_ = [self clampedEditChromeFrame:edit_chrome_drag_frame_
                                                         safeArea:safe_area];
@@ -5275,10 +4849,10 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     if (!cancelled && !editing_controls_enabled_ && capture_it->control_index < controls.size() &&
         capture_it->control_index < resolved_control_frames_.size()) {
       const NSUInteger control_index = capture_it->control_index;
-      const xe::hid::touch::IOSTouchControlDefinition& control = controls[control_index];
-      const xe::hid::touch::IOSTouchRect& frame = resolved_control_frames_[control_index];
+      const IOSTouchControlDefinition& control = controls[control_index];
+      const IOSTouchRect& frame = resolved_control_frames_[control_index];
       switch (control.type) {
-        case xe::hid::touch::IOSTouchControlType::kActionButton: {
+        case IOSTouchControlType::kActionButton: {
           if (capture_it->dpad_cross_capture) {
             for (int slot = 0; slot < 4; ++slot) {
               const int arrow = capture_it->dpad_cross.arrows[slot];
@@ -5290,7 +4864,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
             break;
           }
           const bool ended_inside = TouchControlHitContainsPoint(control, frame, release_point);
-          if (xe::hid::touch::TouchControlUsesDeferredPrimaryTap(control) &&
+          if (TouchControlUsesDeferredPrimaryTap(control) &&
               control_index < recent_action_press_times_.size()) {
             const TouchInteractionBehaviorState secondary_behavior_state =
                 ResolveTouchInteractionBehaviorState(control.secondary_behavior, *capture_it,
@@ -5311,9 +4885,8 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
           const bool quick_tap = (current_time - capture_it->began_time) <=
                                  [self doubleTapWindowSecondsForControl:control];
           if (ended_inside && quick_tap &&
-              control.secondary_behavior.trigger ==
-                  xe::hid::touch::IOSTouchInteractionTrigger::kDoubleTap &&
-              xe::hid::touch::TouchInteractionBehaviorConfigured(control.secondary_behavior)) {
+              control.secondary_behavior.trigger == IOSTouchInteractionTrigger::kDoubleTap &&
+              TouchInteractionBehaviorConfigured(control.secondary_behavior)) {
             if (![self consumeDoubleTapCandidateForControlIndex:control_index
                                                          atTime:current_time]) {
               [self storeDoubleTapCandidateForControlIndex:control_index atTime:current_time];
@@ -5321,10 +4894,9 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
           }
         } break;
 
-        case xe::hid::touch::IOSTouchControlType::kMoveStick: {
-          if (control.secondary_behavior.trigger ==
-                  xe::hid::touch::IOSTouchInteractionTrigger::kDoubleTapForward &&
-              xe::hid::touch::TouchInteractionBehaviorConfigured(control.secondary_behavior) &&
+        case IOSTouchControlType::kMoveStick: {
+          if (control.secondary_behavior.trigger == IOSTouchInteractionTrigger::kDoubleTapForward &&
+              TouchInteractionBehaviorConfigured(control.secondary_behavior) &&
               !capture_it->secondary_behavior_triggered &&
               MoveStickCaptureQualifiesForDoubleTapForward(control, frame, *capture_it,
                                                            current_time)) {
@@ -5335,8 +4907,8 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
           }
         } break;
 
-        case xe::hid::touch::IOSTouchControlType::kLookSwipeZone:
-        case xe::hid::touch::IOSTouchControlType::kPauseButton:
+        case IOSTouchControlType::kLookSwipeZone:
+        case IOSTouchControlType::kPauseButton:
         default:
           break;
       }
@@ -5442,9 +5014,8 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   return runtime_model_ && runtime_model_->layout().anchored_placement;
 }
 
-- (xe::hid::touch::IOSTouchRect)resolveFrame:(const xe::hid::touch::IOSTouchRect&)frame
-                                     control:
-                                         (const xe::hid::touch::IOSTouchControlDefinition&)control {
+- (IOSTouchRect)resolveFrame:(const IOSTouchRect&)frame
+                     control:(const IOSTouchControlDefinition&)control {
   xe::ui::TouchAnchoredSpace anchored;
   if (xe::ui::TouchAnchoredSpaceForView(self, control.type, &anchored)) {
     return xe::ui::ResolveAnchoredControlFrame(frame, anchored);
@@ -5454,10 +5025,9 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
       TouchControlSizeSpaceForControlType(self, control.type), control.type);
 }
 
-- (xe::hid::touch::IOSTouchRect)
-    frameForResolved:(const xe::hid::touch::IOSTouchRect&)resolved
-             control:(const xe::hid::touch::IOSTouchControlDefinition&)control
-       keepAnchorsOf:(const xe::hid::touch::IOSTouchRect*)keep_anchors_of {
+- (IOSTouchRect)frameForResolved:(const IOSTouchRect&)resolved
+                         control:(const IOSTouchControlDefinition&)control
+                   keepAnchorsOf:(const IOSTouchRect*)keep_anchors_of {
   xe::ui::TouchAnchoredSpace anchored;
   if (xe::ui::TouchAnchoredSpaceForView(self, control.type, &anchored)) {
     return xe::ui::AnchoredControlFrameFromResolvedFrame(resolved, anchored, control.type,
@@ -5504,12 +5074,12 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     return;
   }
 
-  xe::hid::touch::IOSTouchLayoutSpace layout_space = TouchLayoutSpaceForView(self);
-  xe::hid::touch::IOSTouchLayoutSpace safe_area = TouchSafeAreaSpaceForView(self);
+  IOSTouchLayoutSpace layout_space = TouchLayoutSpaceForView(self);
+  IOSTouchLayoutSpace safe_area = TouchSafeAreaSpaceForView(self);
   edit_snap_guides_overlay_.frame = self.bounds;
-  edit_grid_overlay_.frame = CGRectIntegral(CGRectFromTouchRect(xe::hid::touch::IOSTouchRect{
+  edit_grid_overlay_.frame = CGRectIntegral(CGRectFromTouchRect(IOSTouchRect{
       layout_space.origin_x, layout_space.origin_y, layout_space.width, layout_space.height}));
-  edit_safe_area_guide_.frame = CGRectIntegral(CGRectFromTouchRect(xe::hid::touch::IOSTouchRect{
+  edit_safe_area_guide_.frame = CGRectIntegral(CGRectFromTouchRect(IOSTouchRect{
       layout_space.origin_x, layout_space.origin_y, layout_space.width, layout_space.height}));
   edit_snap_guides_layer_.frame = edit_snap_guides_overlay_.bounds;
   edit_grid_dots_layer_.frame = edit_grid_overlay_.bounds;
@@ -5553,16 +5123,15 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   last_layout_orientation_known_ = YES;
   for (NSUInteger control_index = 0; control_index < control_count; ++control_index) {
     XeniaTouchControlShellView* control_view = [control_views_ objectAtIndex:control_index];
-    const xe::hid::touch::IOSTouchControlDefinition& control = controls[control_index];
-    const xe::hid::touch::IOSTouchRect& active_frame =
-        xe::hid::touch::ActiveControlFrameForOrientation(control, layout_is_portrait);
-    xe::hid::touch::IOSTouchLayoutSpace position_space =
+    const IOSTouchControlDefinition& control = controls[control_index];
+    const IOSTouchRect& active_frame =
+        ActiveControlFrameForOrientation(control, layout_is_portrait);
+    IOSTouchLayoutSpace position_space =
         TouchControlPositionSpaceForControlType(self, control.type);
-    xe::hid::touch::IOSTouchLayoutSpace size_space =
-        TouchControlSizeSpaceForControlType(self, control.type);
+    IOSTouchLayoutSpace size_space = TouchControlSizeSpaceForControlType(self, control.type);
     static_cast<void>(position_space);
     static_cast<void>(size_space);
-    xe::hid::touch::IOSTouchRect frame = [self resolveFrame:active_frame control:control];
+    IOSTouchRect frame = [self resolveFrame:active_frame control:control];
     resolved_control_frames_[control_index] = frame;
     control_view.frame = CGRectIntegral(CGRectFromTouchRect(frame));
     if (!editing_controls_enabled_ && control_index == pause_control_index_) {
@@ -5574,9 +5143,8 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     // touches; only the visible chrome is suppressed. In edit mode the user
     // needs to be able to see the zone they're configuring, so keep it
     // visible there.
-    const bool is_fullscreen_look =
-        control.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone &&
-        active_frame.width >= 0.95f && active_frame.height >= 0.95f;
+    const bool is_fullscreen_look = control.type == IOSTouchControlType::kLookSwipeZone &&
+                                    active_frame.width >= 0.95f && active_frame.height >= 0.95f;
     [control_view setChromeSuppressed:(is_fullscreen_look && !editing_controls_enabled_)];
   }
 
@@ -5601,10 +5169,10 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
                                                                       width:command_bar_width
                                                                      height:command_bar_height];
   }
-  xe::hid::touch::IOSTouchLayoutSpace panel_space = safe_area;
+  IOSTouchLayoutSpace panel_space = safe_area;
 
   const BOOL spacious_chrome = safe_area.width >= 700.0f;
-  const BOOL inspector_expanded = [edit_chrome_ isInspectorExpanded];
+  const BOOL inspector_expanded = edit_chrome_.editPanel.expanded;
   const CGFloat expanded_chrome_width = showing_layout_library
                                             ? (spacious_chrome ? 520.0f : 430.0f)
                                             : (spacious_chrome ? 388.0f : 360.0f);
@@ -5677,34 +5245,14 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
   }
 }
 
-- (void)touchOverlayEditChromeDidRequestSmallerControl:(XeniaTouchOverlayEditChromeIOS*)__unused
-    chrome {
-  [self adjustSelectedControlSizeByScale:0.90f];
-}
-
-- (void)touchOverlayEditChromeDidRequestMatchNearestSize:(XeniaTouchOverlayEditChromeIOS*)__unused
-    chrome {
-  [self beginMatchSizePicker];
-}
-
-- (void)touchOverlayEditChromeDidRequestLargerControl:(XeniaTouchOverlayEditChromeIOS*)__unused
-    chrome {
-  [self adjustSelectedControlSizeByScale:1.10f];
-}
-
-- (void)touchOverlayEditChromeDidRequestRenameLabel:(XeniaTouchOverlayEditChromeIOS*)__unused
-    chrome {
-  [self presentLabelRenameAlert];
-}
-
-- (void)touchOverlayEditChromeDidRequestDuplicateControl:(XeniaTouchOverlayEditChromeIOS*)__unused
-    chrome {
-  [self duplicateSelectedControl];
+- (void)editPanelDidToggleExpansion {
+  [edit_chrome_ setNeedsLayout];
+  [self setNeedsLayout];
 }
 
 - (void)toggleEditGrid {
   const BOOL enable_snap = !edit_grid_enabled_;
-  xe::hid::touch::IOSTouchLayoutSpace safe_area = TouchSafeAreaSpaceForView(self);
+  IOSTouchLayoutSpace safe_area = TouchSafeAreaSpaceForView(self);
   if (!safe_area.IsEmpty()) {
     edit_chrome_free_frame_ = [self clampedEditChromeFrame:edit_chrome_.frame safeArea:safe_area];
     edit_chrome_has_free_frame_ = YES;
@@ -5722,182 +5270,6 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
       }];
   [self refreshEditChromeSelection];
   [self setNeedsLayout];
-}
-
-- (void)touchOverlayEditChromeDidRequestDeleteControl:(XeniaTouchOverlayEditChromeIOS*)__unused
-    chrome {
-  [self deleteSelectedControl];
-}
-
-- (void)touchOverlayEditChromeDidRequestLayoutLibrary:(XeniaTouchOverlayEditChromeIOS*)__unused
-    chrome {
-  if (layoutLibraryHandler_) {
-    layoutLibraryHandler_();
-  }
-}
-
-- (void)touchOverlayEditChromeDidRequestHideLayoutLibrary:(XeniaTouchOverlayEditChromeIOS*)__unused
-    chrome {
-  [self hideLayoutLibrary];
-}
-
-- (void)touchOverlayEditChromeDidRequestLayoutLibrarySaveCopy:
-    (XeniaTouchOverlayEditChromeIOS*)__unused chrome {
-  if (layoutLibrarySaveCopyHandler_) {
-    layoutLibrarySaveCopyHandler_();
-  }
-}
-
-- (void)touchOverlayEditChromeDidRequestLayoutLibraryImport:
-    (XeniaTouchOverlayEditChromeIOS*)__unused chrome {
-  if (layoutLibraryImportHandler_) {
-    layoutLibraryImportHandler_();
-  }
-}
-
-- (void)touchOverlayEditChromeDidRequestLayoutLibraryReset:(XeniaTouchOverlayEditChromeIOS*)__unused
-    chrome {
-  if (layoutLibraryResetHandler_) {
-    layoutLibraryResetHandler_();
-  }
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-    didRequestLayoutLibraryLoad:(NSString*)localID {
-  if (layoutLibraryLoadHandler_) {
-    layoutLibraryLoadHandler_(localID);
-  }
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-    didRequestLayoutLibraryRenameLocalID:(NSString*)localID {
-  if (layoutLibraryRenameLayoutHandler_) {
-    layoutLibraryRenameLayoutHandler_(localID);
-  } else if (layoutLibraryRenameHandler_) {
-    layoutLibraryRenameHandler_();
-  }
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-    didRequestLayoutLibraryDeleteLocalID:(NSString*)localID {
-  if (layoutLibraryDeleteLayoutHandler_) {
-    layoutLibraryDeleteLayoutHandler_(localID);
-  } else if (layoutLibraryDeleteHandler_) {
-    layoutLibraryDeleteHandler_();
-  }
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-    didRequestLayoutLibraryExportLocalID:(NSString*)localID {
-  if (layoutLibraryExportLayoutHandler_) {
-    layoutLibraryExportLayoutHandler_(localID);
-  } else if (layoutLibraryExportHandler_) {
-    layoutLibraryExportHandler_();
-  }
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-    didRequestLayoutLibrarySetTitleDefaultLocalID:(NSString*)localID {
-  if (layoutLibrarySetTitleDefaultHandler_) {
-    layoutLibrarySetTitleDefaultHandler_(localID);
-  }
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-    didRequestLayoutLibrarySetGlobalDefaultLocalID:(NSString*)localID {
-  if (layoutLibrarySetGlobalDefaultHandler_) {
-    layoutLibrarySetGlobalDefaultHandler_(localID);
-  }
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-    didRequestLayoutLibraryFavoriteLocalID:(NSString*)localID
-                                  favorite:(BOOL)favorite {
-  if (layoutLibraryFavoriteHandler_) {
-    layoutLibraryFavoriteHandler_(localID, favorite);
-  }
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-              didRequestAction:(xe::hid::touch::IOSTouchAction)action {
-  [self setSelectedControlAction:action];
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-         didRequestLabelHidden:(BOOL)hidden {
-  [self setSelectedControlLabelHidden:hidden];
-}
-
-- (void)touchOverlayEditChromeDidRequestResetLabel:(XeniaTouchOverlayEditChromeIOS*)__unused
-    chrome {
-  [self resetSelectedControlLabel];
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-     didRequestBehaviorTrigger:(xe::hid::touch::IOSTouchInteractionTrigger)trigger {
-  [self setSelectedControlBehaviorTrigger:trigger];
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-      didRequestBehaviorAction:(xe::hid::touch::IOSTouchAction)action {
-  [self setSelectedControlBehaviorAction:action];
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-          didRequestDragOutput:(xe::hid::touch::IOSTouchAnalogOutput)output {
-  [self setSelectedControlDragOutput:output];
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-    didRequestBehaviorAnalogOutput:(xe::hid::touch::IOSTouchAnalogOutput)output {
-  [self setSelectedControlBehaviorAnalogOutput:output];
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-     didRequestBehaviorTrigger:(xe::hid::touch::IOSTouchInteractionTrigger)trigger
-                        action:(xe::hid::touch::IOSTouchAction)action
-                  analogOutput:(xe::hid::touch::IOSTouchAnalogOutput)output {
-  [self setSelectedControlSecondaryBehaviorTrigger:trigger action:action analogOutput:output];
-}
-
-- (void)touchOverlayEditChromeDidRequestClearSelectedControlExtras:
-    (XeniaTouchOverlayEditChromeIOS*)__unused chrome {
-  [self clearSelectedControlExtras];
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-           didRequestTintStyle:(xe::hid::touch::IOSTouchTintStyle)tintStyle {
-  [self setSelectedControlTintStyle:tintStyle];
-}
-
-- (void)touchOverlayEditChromeDidRequestAnalogTuningPanel:(XeniaTouchOverlayEditChromeIOS*)__unused
-    chrome {
-  [self presentAnalogTuningPanel];
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-               didRequestShape:(xe::hid::touch::IOSTouchControlShape)shape {
-  [self setSelectedControlShape:shape];
-}
-
-- (void)touchOverlayEditChromeDidRequestMirrorControl:(XeniaTouchOverlayEditChromeIOS*)__unused
-    chrome {
-  [self mirrorSelectedControlHorizontally];
-}
-
-- (void)touchOverlayEditChromeDidRequestToggleMoveDpadRing:(XeniaTouchOverlayEditChromeIOS*)__unused
-    chrome {
-  [self toggleSelectedControlMoveDpadRing];
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-    didRequestAddControlOfType:(xe::hid::touch::IOSTouchControlType)type {
-  [self addControlOfType:type];
-}
-
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)__unused chrome
-    didRequestAddJoystickWithAction:(xe::hid::touch::IOSTouchAction)action {
-  [self addJoystickWithAction:action];
 }
 
 @end

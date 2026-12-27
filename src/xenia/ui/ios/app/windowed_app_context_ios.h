@@ -214,9 +214,6 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   using ControllerStateCallback = std::function<bool(uint32_t, hid::X_INPUT_STATE*)>;
   using InputDevicesCallback = std::function<std::vector<IOSInputDevice>()>;
   using SetInputDevicePlayerCallback = std::function<void(const IOSInputDevice&, int)>;
-  using MessageBoxPromptCallback =
-      std::function<bool(const std::string&, const std::string&, const std::vector<std::string>&,
-                         uint32_t, uint32_t*)>;
   // The text is at most max_length UTF-16 units, 0 for no limit.
   using KeyboardPromptCallback = std::function<bool(
       const std::string&, const std::string&, const std::string&, size_t, std::string*, bool*)>;
@@ -519,9 +516,6 @@ class IOSWindowedAppContext final : public WindowedAppContext {
     }
   }
 
-  void set_message_box_prompt_callback(MessageBoxPromptCallback callback) {
-    message_box_prompt_callback_ = std::move(callback);
-  }
   bool PromptMessageBoxUI(const std::string& title, const std::string& text,
                           const std::vector<std::string>& buttons, uint32_t default_button,
                           uint32_t* selected_button_out) const;
@@ -828,7 +822,6 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   mutable std::atomic<bool> profile_services_ready_{false};
   ProfileServicesReadyCallback profile_services_ready_callback_;
   ProfileServicesPrepareCallback profile_services_prepare_callback_;
-  MessageBoxPromptCallback message_box_prompt_callback_;
   KeyboardPromptCallback keyboard_prompt_callback_;
   GameplayInputBlockedCallback gameplay_input_blocked_callback_;
   GuestDisplayRefreshCapGetter guest_display_refresh_cap_getter_;

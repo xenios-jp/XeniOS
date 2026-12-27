@@ -47,8 +47,6 @@ void xe_ios_party_voice_set_party_chat(BOOL party_chat);
 // Mute Me: the party doesn't hear this device; it still hears them.
 BOOL xe_ios_party_voice_self_muted(void);
 void xe_ios_party_voice_set_self_muted(BOOL muted);
-// Party voice runs now.
-BOOL xe_ios_party_voice_active(void);
 XeniaPartyVoiceMemberState xe_ios_party_voice_member_state(uint64_t xuid);
 // "Ann is talking", "2 of 3 connected", ...; nil when party voice isn't on.
 NSString* xe_ios_party_voice_status_text(void);

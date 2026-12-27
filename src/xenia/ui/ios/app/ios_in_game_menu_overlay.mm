@@ -12,12 +12,13 @@
 #import <GameController/GameController.h>
 
 #import "xenia/ui/ios/app/ios_display_page.h"
+#import "xenia/ui/ios/app/ios_main_menu.h"
+#import "xenia/ui/ios/app/ios_main_view_controller_private.h"
 #import "xenia/ui/ios/app/ios_online_panel.h"
 #import "xenia/ui/ios/launcher/ios_game_art.h"
 #import "xenia/ui/ios/shared/ios_alert_actions.h"
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_live_social_bridge.h"
-#import "xenia/ui/ios/app/ios_main_menu.h"
 #import "xenia/ui/ios/shared/ios_microphone.h"
 #import "xenia/ui/ios/shared/ios_system_link.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
@@ -37,7 +38,6 @@ DECLARE_uint32(volume);
 @interface XeniaIOSInGameMenuOverlay ()
 - (UIStackView*)newRowWithButtons:(NSArray<UIButton*>*)buttons;
 - (void)applyMetricsCompact:(BOOL)compact;
-- (void)openDisplayPage;
 - (UIStackView*)newGridStack;
 - (UIStackView*)newPaneStack;
 - (NSArray<UIButton*>*)tileButtons;
@@ -94,6 +94,7 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
 }  // namespace
 
 @implementation XeniaIOSInGameMenuOverlay {
+  XeniaViewController* _host;  // Not retained: it owns this view.
   UIView* _panel;
   UIVisualEffectView* _panelBackdrop;
   UIImageView* _coverView;
@@ -142,8 +143,6 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   XeniaIOSDisplayPage* _displayPage;
   BOOL _displayPageVisible;
   NSLayoutConstraint* _displayPageMinHeightConstraint;
-  NSArray<XeniaIOSDisplayRow*>* _displayRows;
-  void (^_displayHandler)(void);
   UIButton* _pictureButton;
   BOOL _picturePageVisible;
   UIButton* _resumeButton;
@@ -173,8 +172,6 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   BOOL _appliedCompactLandscape;
   BOOL _controllerNavigationEnabled;
   XeniaIOSInGameMenuAction _focusedAction;
-  void (^_graphicsHandler)(void);
-  BOOL _emulatorPaused;
   uint32_t _coverTitleID;
   NSLayoutConstraint* _panelCenterXConstraint;
   XeniaIOSOnlinePanel* _onlinePanel;
@@ -186,10 +183,11 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   BOOL _onlinePanelHasController;
 }
 
-- (instancetype)initWithFrame:(CGRect)frame {
-  if (!(self = [super initWithFrame:frame])) {
+- (instancetype)initWithHost:(XeniaViewController*)host {
+  if (!(self = [super initWithFrame:host.view.bounds])) {
     return nil;
   }
+  _host = host;
 
   self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
   self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.5];
@@ -270,22 +268,25 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   _pictureButton = [self newButtonWithTitle:nil
                                   imageName:@"photo.tv"
                                  menuAction:XeniaIOSInGameMenuActionPicture
-                                     action:@selector(picturePressed:)];
+                                     target:self
+                                     action:@selector(showPicturePage)];
   _pictureButton.hidden = YES;
 
   _resumeButton = [self newButtonWithTitle:NSLocalizedString(@"Resume", @"In-game menu button")
                                  imageName:@"play.fill"
                                 menuAction:XeniaIOSInGameMenuActionResume
-                                    action:@selector(resumePressed:)];
+                                    target:_host
+                                    action:@selector(hideInGameMenuOverlay)];
   // The touch controls' editor; without a touch screen, which player plays with which
   // controller (Game ▸ Controllers).
   const BOOL touch = xe_host_has_touch_screen();
-  _editControlsButton = [self
-      newButtonWithTitle:touch ? NSLocalizedString(@"Controls", @"In-game menu button")
-                               : NSLocalizedString(@"Controllers", @"In-game menu button")
-               imageName:touch ? @"hand.raised" : @"gamecontroller"
-              menuAction:XeniaIOSInGameMenuActionEditControls
-                  action:@selector(editControlsPressed:)];
+  _editControlsButton =
+      [self newButtonWithTitle:touch ? NSLocalizedString(@"Controls", @"In-game menu button")
+                                     : NSLocalizedString(@"Controllers", @"In-game menu button")
+                     imageName:touch ? @"hand.raised" : @"gamecontroller"
+                    menuAction:XeniaIOSInGameMenuActionEditControls
+                        target:_host
+                        action:@selector(inGameEditControlsTapped)];
   if (!touch) {
     _editControlsButton.menu = [UIMenu menuWithChildren:@[ XeniaControllersMenuElement() ]];
     _editControlsButton.showsMenuAsPrimaryAction = YES;
@@ -293,51 +294,63 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   _settingsButton = [self newButtonWithTitle:NSLocalizedString(@"Settings", @"In-game menu button")
                                    imageName:@"slider.horizontal.3"
                                   menuAction:XeniaIOSInGameMenuActionSettings
-                                      action:@selector(settingsPressed:)];
+                                      target:_host
+                                      action:@selector(inGameSettingsTapped)];
   // Quit Game either way; in a game the dashboard started it opens a choice: back to the
   // dashboard, as the game's own exit does, or to the library.
   _exitButton = [self
       newButtonWithTitle:NSLocalizedString(@"Quit Game", @"In-game menu button, leaves the game")
                imageName:@"power"
               menuAction:XeniaIOSInGameMenuActionExit
-                  action:@selector(exitPressed:)];
+                  target:nil
+                  action:nil];
   [self updateExitMenu];
   _graphicsButton = [self newButtonWithTitle:NSLocalizedString(@"Graphics", @"In-game menu button")
                                    imageName:@"cpu"
                                   menuAction:XeniaIOSInGameMenuActionGraphics
-                                      action:@selector(graphicsPressed:)];
+                                      target:_host
+                                      action:@selector(presentQuickSettings)];
   _displayButton = [self newButtonWithTitle:NSLocalizedString(@"Display", @"In-game menu button")
                                   imageName:@"aspectratio"
                                  menuAction:XeniaIOSInGameMenuActionDisplay
-                                     action:@selector(displayPressed:)];
+                                     target:self
+                                     action:@selector(showDisplayPage)];
   _displayButton.showsMenuAsPrimaryAction = YES;
   _achievementsButton =
       [self newButtonWithTitle:NSLocalizedString(@"Achievements", @"In-game menu button")
                      imageName:@"trophy"
                     menuAction:XeniaIOSInGameMenuActionAchievements
-                        action:@selector(achievementsPressed:)];
+                        target:_host
+                        action:@selector(inGameAchievementsTapped)];
   // The menu leaves the game running, so a System Link game keeps going for the other
   // players. This pauses it until the user resumes it or closes the menu.
   _pauseEmulatorButton = [self newButtonWithTitle:[self pauseEmulatorTitle]
                                         imageName:@"pause.fill"
                                        menuAction:XeniaIOSInGameMenuActionPauseEmulator
-                                           action:@selector(pauseEmulatorPressed:)];
-  _liveLogButton = [self newButtonWithTitle:NSLocalizedString(@"Log", @"In-game menu button, opens the live emulator log")
-                                  imageName:@"doc.text"
-                                 menuAction:XeniaIOSInGameMenuActionLiveLog
-                                     action:@selector(liveLogPressed:)];
+                                           target:_host
+                                           action:@selector(inGamePauseTapped)];
+  _liveLogButton =
+      [self newButtonWithTitle:NSLocalizedString(
+                                   @"Log", @"In-game menu button, opens the live emulator log")
+                     imageName:@"doc.text"
+                    menuAction:XeniaIOSInGameMenuActionLiveLog
+                        target:_host
+                        action:@selector(inGameLiveLogTapped)];
 
-  _friendsButton = [self newButtonWithTitle:NSLocalizedString(@"Friends",
-                                                              @"In-game menu button, opens friends, party and invites")
-                                  imageName:@"person.2"
-                                 menuAction:XeniaIOSInGameMenuActionFriends
-                                     action:@selector(friendsPressed:)];
+  _friendsButton = [self
+      newButtonWithTitle:NSLocalizedString(@"Friends",
+                                           @"In-game menu button, opens friends, party and invites")
+               imageName:@"person.2"
+              menuAction:XeniaIOSInGameMenuActionFriends
+                  target:self
+                  action:@selector(toggleOnlinePanel)];
 
   // Voice chat's Microphone choice, the same one as in Settings: it applies at once.
   _microphoneButton =
       [self newButtonWithTitle:NSLocalizedString(@"Mic", @"In-game Microphone button")
                      imageName:@"mic.fill"
                     menuAction:XeniaIOSInGameMenuActionMicrophone
+                        target:nil
                         action:nil];
   _microphoneButton.showsMenuAsPrimaryAction = YES;
   // Off, This iPhone, Headset from the top, wherever the menu opens.
@@ -519,15 +532,6 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   [_sessionStartDate release];
   [_thermalLabel release];
   [_systemLinkLabel release];
-  [_resumeHandler release];
-  [_editControlsHandler release];
-  [_achievementsHandler release];
-  [_settingsHandler release];
-  [_liveLogHandler release];
-  [_exitHandler release];
-  [_exitToDashboardHandler release];
-  [_graphicsHandler release];
-  [_pauseEmulatorHandler release];
   [_panelWidthConstraint release];
   [_coverWidthConstraint release];
   [_resumeHeightConstraint release];
@@ -552,8 +556,6 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   [_tileHeightConstraints release];
   [_displayPage release];
   [_displayPageMinHeightConstraint release];
-  [_displayRows release];
-  [_displayHandler release];
   [_paddingConstraints release];
   [_contentStack release];
   [_headerStack release];
@@ -562,7 +564,6 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   [_subtitleLabel release];
   [_panel release];
   [_pictureButton release];
-  [_pictureHandler release];
   [_resumeButton release];
   [_editControlsButton release];
   [_achievementsButton release];
@@ -574,8 +575,6 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   [_microphoneButton release];
   [_volumeSlider release];
   [_volumeRow release];
-  [_onlineAcceptInviteHandler release];
-  [_onlineJoinFriendHandler release];
   [_panelCenterXConstraint release];
   [_onlinePanel release];
   [_onlineDismissArea release];
@@ -591,6 +590,7 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
 - (UIButton*)newButtonWithTitle:(NSString*)title
                       imageName:(NSString*)imageName
                      menuAction:(XeniaIOSInGameMenuAction)menuAction
+                         target:(id)target
                          action:(SEL)action {
   const BOOL resume = menuAction == XeniaIOSInGameMenuActionResume;
   const BOOL footer = menuAction == XeniaIOSInGameMenuActionPauseEmulator ||
@@ -718,7 +718,7 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
     button.accessibilityLabel = [self pauseEmulatorAccessibilityLabel];
   }
   if (action) {
-    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [button addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
   }
   return button;
 }
@@ -1377,10 +1377,6 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
             : nil;
 }
 
-- (BOOL)emulatorPaused {
-  return _emulatorPaused;
-}
-
 - (void)setEmulatorPaused:(BOOL)emulatorPaused {
   if (_emulatorPaused == emulatorPaused) {
     return;
@@ -1394,16 +1390,6 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   [self updateHeader];
   _pauseEmulatorButton.accessibilityLabel = [self pauseEmulatorAccessibilityLabel];
   _pauseEmulatorButton.accessibilityHint = [self pauseEmulatorHint];
-}
-
-- (void)setGraphicsHandler:(void (^)(void))handler {
-  if (_graphicsHandler == handler) return;
-  [_graphicsHandler release];
-  _graphicsHandler = [handler copy];
-}
-
-- (void (^)(void))graphicsHandler {
-  return _graphicsHandler;
 }
 
 - (BOOL)isOverlayVisible {
@@ -1494,26 +1480,17 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   // alerts: a button whose click opens a menu (Mic, Quit Game from the dashboard) shows its
   // choices as one. Display opens its page through its action, menu or not.
   if (button == _editControlsButton && !xe_host_has_touch_screen()) {
-    XeniaPresentMenuAsAlert(XeniaControllersMenu(), nil, [self presentingController], button);
+    XeniaPresentMenuAsAlert(XeniaControllersMenu(), nil, _host, button);
     return;
   }
   if (button.showsMenuAsPrimaryAction && button.menu) {
     NSString* title = button == _exitButton
                           ? NSLocalizedString(@"Quit Game", @"In-game menu: exit choice title")
                           : button.accessibilityLabel;
-    XeniaPresentMenuAsAlert(button.menu, title, [self presentingController], button);
+    XeniaPresentMenuAsAlert(button.menu, title, _host, button);
     return;
   }
   [button sendActionsForControlEvents:UIControlEventTouchUpInside];
-}
-
-// The view controller the menu is shown in.
-- (UIViewController*)presentingController {
-  UIResponder* responder = self;
-  while (responder && ![responder isKindOfClass:[UIViewController class]]) {
-    responder = responder.nextResponder;
-  }
-  return (UIViewController*)responder;
 }
 
 - (void)setButton:(UIButton*)button controllerFocused:(BOOL)focused {
@@ -1845,14 +1822,12 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
     [self addSubview:_onlineDismissArea];
     _onlinePanel = [[XeniaIOSOnlinePanel alloc] initWithFrame:CGRectZero];
     _onlinePanel.acceptInviteHandler = ^(XeniaLiveInvite* invite) {
-      if (unsafe_self->_onlineAcceptInviteHandler) {
-        unsafe_self->_onlineAcceptInviteHandler(invite);
-      }
+      [unsafe_self->_host hideInGameMenuOverlay];
+      [unsafe_self->_host acceptLiveInvite:invite];
     };
     _onlinePanel.joinFriendHandler = ^(XeniaLiveFriend* peer) {
-      if (unsafe_self->_onlineJoinFriendHandler) {
-        unsafe_self->_onlineJoinFriendHandler(peer);
-      }
+      [unsafe_self->_host hideInGameMenuOverlay];
+      [unsafe_self->_host joinLiveFriend:peer];
     };
     [self addSubview:_onlinePanel];
   }
@@ -1883,10 +1858,6 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
                    }
                    completion:nil];
   UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, _onlinePanel);
-}
-
-- (void)hideOnlinePanel {
-  [self hideOnlinePanelAnimated:YES];
 }
 
 - (void)hideOnlinePanelAnimated:(BOOL)animated {
@@ -1921,51 +1892,6 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
                    completion:finish];
 }
 
-- (void)resumePressed:(UIButton*)__unused sender {
-  if (_resumeHandler) {
-    _resumeHandler();
-  }
-}
-
-- (void)editControlsPressed:(UIButton*)__unused sender {
-  if (_editControlsHandler) {
-    _editControlsHandler();
-  }
-}
-
-- (void)achievementsPressed:(UIButton*)__unused sender {
-  if (_achievementsHandler) {
-    _achievementsHandler();
-  }
-}
-
-- (void)settingsPressed:(UIButton*)__unused sender {
-  if (_settingsHandler) {
-    _settingsHandler();
-  }
-}
-
-- (void)liveLogPressed:(UIButton*)__unused sender {
-  if (_liveLogHandler) {
-    _liveLogHandler();
-  }
-}
-
-- (void)graphicsPressed:(UIButton*)__unused sender {
-  if (_graphicsHandler) {
-    _graphicsHandler();
-  }
-}
-
-// Display opens its own page in the menu: every display option is a row there.
-- (void)displayPressed:(UIButton*)__unused sender {
-  [self showDisplayPage];
-}
-
-- (void)picturePressed:(UIButton*)__unused sender {
-  [self showPicturePage];
-}
-
 - (void)setPictureTitle:(NSString*)title subtitle:(NSString*)subtitle {
   _pictureButton.hidden = title.length == 0;
   UIButtonConfiguration* config = [[_pictureButton.configuration copy] autorelease];
@@ -1984,54 +1910,26 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
 }
 
 - (void)showPicturePage {
-  if (_displayPageVisible) {
-    return;
-  }
-  _picturePageVisible = YES;
-  _displayPage.pageTitle = NSLocalizedString(@"Picture", @"Title of the Picture page");
-  if (_pictureHandler) {
-    _pictureHandler();
-  }
-  [self openDisplayPage];
-}
-
-- (NSArray<XeniaIOSDisplayRow*>*)displayRows {
-  return _displayRows;
-}
-
-- (void)setDisplayRows:(NSArray<XeniaIOSDisplayRow*>*)rows {
-  [_displayRows autorelease];
-  _displayRows = [rows copy];
-  _displayPage.rows = _displayRows;
-}
-
-- (void (^)(void))displayHandler {
-  return _displayHandler;
-}
-
-- (void)setDisplayHandler:(void (^)(void))handler {
-  [_displayHandler autorelease];
-  _displayHandler = [handler copy];
-}
-
-- (BOOL)displayPageVisible {
-  return _displayPageVisible;
+  [self openPage:YES];
 }
 
 - (void)showDisplayPage {
+  [self openPage:NO];
+}
+
+- (void)setDisplayRows:(NSArray<XeniaIOSDisplayRow*>*)rows {
+  _displayPage.rows = rows;
+}
+
+- (void)openPage:(BOOL)picture {
   if (_displayPageVisible) {
     return;
   }
-  _picturePageVisible = NO;
-  _displayPage.pageTitle = NSLocalizedString(@"Display", @"Title of the Display page");
-  if (_displayHandler) {
-    // The rows are built as the page opens, so they show what is set now.
-    _displayHandler();
-  }
-  [self openDisplayPage];
-}
-
-- (void)openDisplayPage {
+  _picturePageVisible = picture;
+  _displayPage.pageTitle = picture ? NSLocalizedString(@"Picture", @"Title of the Picture page")
+                                   : NSLocalizedString(@"Display", @"Title of the Display page");
+  // The rows are built as the page opens, so they show what is set now.
+  [_host refreshInGameDisplayMenu];
   _displayPageVisible = YES;
   _displayPage.hidden = NO;
   _scroll.alpha = 0.0;
@@ -2059,10 +1957,6 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
   UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,
                                   _picturePageVisible ? _pictureButton : _displayButton);
   _picturePageVisible = NO;
-}
-
-- (void)handleDisplayPageInput:(XeniaIOSDisplayPageInput)input {
-  [_displayPage handleInput:input];
 }
 
 - (BOOL)controllerPageActive {
@@ -2109,17 +2003,6 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
   [self setControllerNavigationEnabled:_controllerNavigationEnabled focusedAction:_focusedAction];
 }
 
-- (void)friendsPressed:(UIButton*)__unused sender {
-  // The same Online panel as the pill; signed out, it says why and how to go online.
-  [self toggleOnlinePanel];
-}
-
-- (void)pauseEmulatorPressed:(UIButton*)__unused sender {
-  if (_pauseEmulatorHandler) {
-    _pauseEmulatorHandler();
-  }
-}
-
 - (NSString*)exitAccessibilityHint {
   return _exitsToDashboard
              ? NSLocalizedString(@"Stops the game. Choose the Xbox 360 Dashboard or the library.",
@@ -2132,14 +2015,14 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
 - (void)updateExitMenu {
   _exitButton.accessibilityHint = [self exitAccessibilityHint];
   // One or the other: a tap quits to the library, or opens the choice.
-  [_exitButton removeTarget:self
-                     action:@selector(exitPressed:)
+  [_exitButton removeTarget:_host
+                     action:@selector(exitGameTapped:)
            forControlEvents:UIControlEventTouchUpInside];
   if (!_exitsToDashboard) {
     _exitButton.showsMenuAsPrimaryAction = NO;
     _exitButton.menu = nil;
-    [_exitButton addTarget:self
-                    action:@selector(exitPressed:)
+    [_exitButton addTarget:_host
+                    action:@selector(exitGameTapped:)
           forControlEvents:UIControlEventTouchUpInside];
     return;
   }
@@ -2151,9 +2034,7 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
                 image:[UIImage systemImageNamed:@"arrow.uturn.backward"]
            identifier:nil
               handler:^(__kindof UIAction* __unused action) {
-                if (unsafe_self->_exitToDashboardHandler) {
-                  unsafe_self->_exitToDashboardHandler();
-                }
+                [unsafe_self->_host exitGameToDashboard];
               }];
   dashboard.attributes = UIMenuElementAttributesDestructive;
   UIAction* library = [UIAction
@@ -2163,7 +2044,7 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
                 image:[UIImage systemImageNamed:@"square.grid.2x2"]
            identifier:nil
               handler:^(__kindof UIAction* __unused action) {
-                [unsafe_self exitPressed:nil];
+                [unsafe_self->_host exitGameTapped:nil];
               }];
   library.attributes = UIMenuElementAttributesDestructive;
   _exitButton.menu = [UIMenu menuWithTitle:@"" children:@[ dashboard, library ]];
@@ -2176,12 +2057,6 @@ static NSString* const kOnlinePanelClosedKey = @"XeniaOnlinePanelClosedByPlayer"
   }
   _exitsToDashboard = exitsToDashboard;
   [self updateExitMenu];
-}
-
-- (void)exitPressed:(UIButton*)__unused sender {
-  if (_exitHandler) {
-    _exitHandler();
-  }
 }
 
 @end

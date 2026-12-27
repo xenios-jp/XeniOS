@@ -15,11 +15,8 @@
 
 #include "xenia/ui/ios/settings/ios_config_models.h"
 
-std::vector<IOSConfigSection> BuildIOSConfigSections(void);
 std::vector<IOSConfigSection> BuildIOSConfigSectionsForKind(
     IOSConfigCatalogKind kind);
-std::vector<IOSConfigSection> BuildAllCvarSections(void);
-std::vector<IOSConfigSection> BuildDebugSettingsSections(void);
 // The row that picks the Xbox emulator build one original Xbox game starts
 // through, in a section of its own. Without the Xbox emulator installed it
 // opens System Software instead. Reads the folder, which is quick.
@@ -59,8 +56,7 @@ struct IOSConfigSearchEntry {
   std::string page;     // "Graphics"
   std::string section;  // "Shader & Pipeline"
   std::string value_text;
-  IOSConfigCatalogKind kind =
-      IOSConfigCatalogKind::kMain;  // The page that edits it.
+  IOSConfigCatalogKind kind{};  // The page that edits it.
   bool per_game = false;
   bool advanced = false;
   bool value_searchable =

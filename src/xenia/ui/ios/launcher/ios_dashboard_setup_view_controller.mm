@@ -57,7 +57,7 @@ constexpr CGFloat kContentWidth = 440.0;
   if (self) {
     start_handler_ = [start_handler copy];
     stage_ = xe::ui::IsIOSDashboardInstalled() ? SetupStage::kInstalled : SetupStage::kGetUpdate;
-    self.title = NSLocalizedString(@"Xbox 360 Dashboard", @"dashboard setup: title");
+    self.title = NSLocalizedString(@"Xbox 360 Dashboard", nil);
   }
   return self;
 }
@@ -274,16 +274,14 @@ constexpr CGFloat kContentWidth = 440.0;
   switch (stage_) {
     case SetupStage::kGetUpdate:
       hero_view_.image = [UIImage systemImageNamed:@"square.grid.2x2.fill"];
-      title_label_.text =
-          NSLocalizedString(@"Set Up the Xbox 360 Dashboard", @"dashboard setup: title");
+      title_label_.text = NSLocalizedString(@"Set Up the Xbox 360 Dashboard", nil);
       body_label_.text = NSLocalizedString(
           @"The dashboard comes with Microsoft's free Xbox 360 system update. XeniOS downloads "
           @"it from Microsoft and installs it.",
-          @"dashboard setup: message");
-      [self
-          setButton:primary_button_
-              title:NSLocalizedString(@"Download & Install", @"dashboard setup: button")
-             symbol:@"arrow.down.circle.fill"];
+          nil);
+      [self setButton:primary_button_
+                title:NSLocalizedString(@"Download & Install", nil)
+               symbol:@"arrow.down.circle.fill"];
       [self setButton:secondary_button_
                 title:NSLocalizedString(@"Choose a Downloaded Update",
                                         @"dashboard setup: button, picks the update in Files")
@@ -293,10 +291,8 @@ constexpr CGFloat kContentWidth = 440.0;
       break;
     case SetupStage::kInstalling:
       hero_view_.image = [UIImage systemImageNamed:@"arrow.down.circle.dotted"];
-      title_label_.text =
-          NSLocalizedString(@"Installing the System Software", @"dashboard setup: title");
-      body_label_.text =
-          NSLocalizedString(@"Keep XeniOS open until it finishes.", @"dashboard setup: message");
+      title_label_.text = NSLocalizedString(@"Installing the System Software", nil);
+      body_label_.text = NSLocalizedString(@"Keep XeniOS open until it finishes.", nil);
       [self setButton:primary_button_ title:nil symbol:nil];
       [self setButton:secondary_button_
                 title:NSLocalizedString(@"Cancel", @"Alert button: cancel")
@@ -305,11 +301,11 @@ constexpr CGFloat kContentWidth = 440.0;
       break;
     case SetupStage::kInstalled:
       hero_view_.image = [UIImage systemImageNamed:@"checkmark.circle.fill"];
-      title_label_.text = NSLocalizedString(@"The Dashboard Is Ready", @"dashboard setup: title");
-      body_label_.text = NSLocalizedString(@"Start it now, or later from its tile in the library.",
-                                           @"dashboard setup: message");
+      title_label_.text = NSLocalizedString(@"The Dashboard Is Ready", nil);
+      body_label_.text =
+          NSLocalizedString(@"Start it now, or later from its tile in the library.", nil);
       [self setButton:primary_button_
-                title:NSLocalizedString(@"Start Dashboard", @"dashboard setup: button")
+                title:NSLocalizedString(@"Start Dashboard", nil)
                symbol:@"play.fill"];
       [self setButton:secondary_button_ title:nil symbol:nil];
       footnote_label_.text = nil;
@@ -394,8 +390,7 @@ constexpr CGFloat kContentWidth = 440.0;
   stage_ = SetupStage::kInstalling;
   progress_view_.progress = 0.0f;
   [self showStage];
-  title_label_.text =
-      NSLocalizedString(@"Downloading the System Update", @"dashboard setup: title");
+  title_label_.text = NSLocalizedString(@"Downloading the System Update", nil);
   [self setProgressPercent:0];
 
   auto cancel = std::make_shared<std::atomic<bool>>(false);
@@ -408,8 +403,7 @@ constexpr CGFloat kContentWidth = 440.0;
           return;
         }
         if (installing) {
-          title_label_.text =
-              NSLocalizedString(@"Installing the System Software", @"dashboard setup: title");
+          title_label_.text = NSLocalizedString(@"Installing the System Software", nil);
         }
         [self setProgressPercent:percent];
       },

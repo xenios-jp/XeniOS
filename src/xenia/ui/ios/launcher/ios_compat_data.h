@@ -42,7 +42,6 @@ NSDictionary* xe_dictionary_from_object(id value);
 UIColor* xe_compat_status_color(NSString* status);
 NSString* xe_compat_status_label(NSString* status);
 UIColor* xe_compat_perf_color(NSString* perf);
-NSString* xe_compat_perf_label(NSString* perf);
 NSArray<NSString*>* xe_compat_statuses(void);
 NSArray<NSString*>* xe_compat_status_labels(void);
 NSArray<NSString*>* xe_compat_perfs(void);
@@ -66,9 +65,6 @@ NSDictionary* xe_current_compat_report_build_info(void);
 // Date / platform formatting.
 NSString* xe_format_iso_date(NSString* iso);
 NSString* xe_platform_display_text(NSString* platform, NSString* os_version);
-
-// Layout helper for the compatibility hero card.
-CGFloat xe_compat_hero_height_for_width(CGFloat width, UIImage* background_art);
 
 // Summary derivation – one verdict from every iOS report, as xenios.jp does.
 NSDictionary* xe_preferred_summary_from_compat_info(NSDictionary* compat_info);

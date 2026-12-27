@@ -37,48 +37,27 @@ typedef NS_ENUM(NSInteger, XeniaIOSInGameMenuAction) {
 };
 
 @class XeniaIOSDisplayRow;
-@class XeniaLiveFriend;
-@class XeniaLiveInvite;
+@class XeniaViewController;
 
 @interface XeniaIOSInGameMenuOverlay : UIView
 
-@property(nonatomic, copy) void (^resumeHandler)(void);
-@property(nonatomic, copy) void (^editControlsHandler)(void);
-@property(nonatomic, copy) void (^achievementsHandler)(void);
-@property(nonatomic, copy) void (^settingsHandler)(void);
-@property(nonatomic, copy) void (^liveLogHandler)(void);
-// Leaves the game for the library.
-@property(nonatomic, copy) void (^exitHandler)(void);
-// Leaves a game the dashboard started for the dashboard (see exitsToDashboard).
-@property(nonatomic, copy) void (^exitToDashboardHandler)(void);
-@property(nonatomic, copy) void (^graphicsHandler)(void);
-// The Display page's rows, built by the game's view controller. The page opens from the Display
-// tile; displayHandler runs first, so the rows show what is set now.
-@property(nonatomic, copy) NSArray<XeniaIOSDisplayRow*>* displayRows;
-@property(nonatomic, copy) void (^displayHandler)(void);
-@property(nonatomic, readonly) BOOL displayPageVisible;
-- (void)showDisplayPage;
-- (void)hideDisplayPage;
-// A controller's input while the Display page is open.
-- (void)handleDisplayPageInput:(XeniaIOSDisplayPageInput)input;
+// The main screen, which acts on the buttons; not retained.
+- (instancetype)initWithHost:(XeniaViewController*)host;
+// The rows of the Display page, or of the Picture page while picturePageVisible. The main
+// screen's refreshInGameDisplayMenu sets them as a page opens and at each change.
+- (void)setDisplayRows:(NSArray<XeniaIOSDisplayRow*>*)rows;
 // A page in the menu has the controller: the Display page, or the Online panel the controller
 // went into. Its input goes to handleControllerPageInput:; B in the panel goes back a page, then
 // closes it.
 @property(nonatomic, readonly) BOOL controllerPageActive;
 - (void)handleControllerPageInput:(XeniaIOSDisplayPageInput)input;
 // The row at the top for the game's Picture setting: what is chosen and one plain line of what
-// it gives and costs. No title hides it. The page opens with the rows of pictureHandler, which
-// sets displayRows while picturePageVisible.
+// it gives and costs. No title hides it.
 - (void)setPictureTitle:(NSString*)title subtitle:(NSString*)subtitle;
-@property(nonatomic, copy) void (^pictureHandler)(void);
 @property(nonatomic, readonly) BOOL picturePageVisible;
 - (void)showPicturePage;
-@property(nonatomic, copy) void (^pauseEmulatorHandler)(void);
 // Game invites and friend requests waiting; shown beside "Friends".
 @property(nonatomic) NSInteger friendsAttentionCount;
-// The Online panel's Join on a game invite, and Join Game on a friend's card.
-@property(nonatomic, copy) void (^onlineAcceptInviteHandler)(XeniaLiveInvite* invite);
-@property(nonatomic, copy) void (^onlineJoinFriendHandler)(XeniaLiveFriend* peer);
 // Whether the user paused the game from the menu: the pause button then offers to resume.
 @property(nonatomic, assign) BOOL emulatorPaused;
 // A game the Xbox 360 Dashboard started: its Quit tile asks where to go, the dashboard or the
@@ -106,7 +85,6 @@ typedef NS_ENUM(NSInteger, XeniaIOSInGameMenuAction) {
 // The Online panel beside the menu (or dropped down under the Online pill when there's no room
 // beside it): opened and closed by the pill.
 - (void)toggleOnlinePanel;
-- (void)hideOnlinePanel;
 
 @end
 

@@ -10,19 +10,13 @@
 #import "xenia/ui/ios/touch/touch_edit_panel_ios.h"
 
 #include <cmath>
-#include <vector>
 
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
 #include "xenia/ui/ios/touch/touch_controls_overlay_helpers_ios.h"
 #include "xenia/ui/ios/touch/touch_overlay_style_ios.h"
 
-using xe::hid::touch::IOSTouchAction;
-using xe::hid::touch::IOSTouchAnalogOutput;
-using xe::hid::touch::IOSTouchControlShape;
-using xe::hid::touch::IOSTouchControlType;
-using xe::hid::touch::IOSTouchInteractionTrigger;
-using xe::hid::touch::IOSTouchTintStyle;
+using namespace xe::hid::touch;
 
 namespace {
 
@@ -45,6 +39,38 @@ UIColor* PrimaryText() { return [[UIColor whiteColor] colorWithAlphaComponent:0.
 UIColor* SecondaryText() { return [[UIColor whiteColor] colorWithAlphaComponent:0.55f]; }
 UIColor* ChipFill() { return [[UIColor whiteColor] colorWithAlphaComponent:0.12f]; }
 UIColor* DestructiveText() { return [UIColor colorWithRed:1.0f green:0.22f blue:0.20f alpha:1.0f]; }
+
+UILabel* AddLabel(UIView* parent, UIFontTextStyle style, CGFloat size, UIFontWeight weight,
+                  UIColor* color) {
+  UILabel* label = [[UILabel alloc] initWithFrame:CGRectZero];
+  xe_apply_label_font(label, style, size, weight);
+  label.adjustsFontSizeToFitWidth = YES;
+  label.minimumScaleFactor = 0.72f;
+  label.textColor = color;
+  [parent addSubview:label];
+  return label;
+}
+
+NSString* MenuTitle(const char* title) { return [NSString stringWithUTF8String:title]; }
+NSString* MenuTitle(NSString* title) { return title; }
+
+// One menu action for each of |choices|, a mark on |current|.
+template <typename Choices, typename Value, typename DisplayName>
+NSMutableArray<UIMenuElement*>* ChoiceActions(const Choices& choices, Value current,
+                                              DisplayName display_name, void (^choose)(Value)) {
+  NSMutableArray<UIMenuElement*>* items = [NSMutableArray array];
+  for (const Value choice : choices) {
+    UIAction* item = [UIAction actionWithTitle:MenuTitle(display_name(choice))
+                                         image:nil
+                                    identifier:nil
+                                       handler:^(__unused UIAction* action) {
+                                         choose(choice);
+                                       }];
+    item.state = choice == current ? UIMenuElementStateOn : UIMenuElementStateOff;
+    [items addObject:item];
+  }
+  return items;
+}
 
 UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label, UIColor* tint,
                                 id target, SEL action) {
@@ -100,12 +126,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
 - (instancetype)initWithFrame:(CGRect)frame {
   self = [super initWithFrame:frame];
   if (self) {
-    label_ = [[UILabel alloc] initWithFrame:CGRectZero];
-    xe_apply_label_font(label_, UIFontTextStyleCaption1, 12.0, UIFontWeightSemibold);
-    label_.adjustsFontSizeToFitWidth = YES;
-    label_.minimumScaleFactor = 0.72f;
-    label_.textColor = SecondaryText();
-    [self addSubview:label_];
+    label_ = AddLabel(self, UIFontTextStyleCaption1, 12.0, UIFontWeightSemibold, SecondaryText());
   }
   return self;
 }
@@ -158,19 +179,9 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
 - (instancetype)initWithFrame:(CGRect)frame {
   self = [super initWithFrame:frame];
   if (self) {
-    title_label_ = [[UILabel alloc] initWithFrame:CGRectZero];
-    xe_apply_label_font(title_label_, UIFontTextStyleBody, 15.0, UIFontWeightSemibold);
-    title_label_.adjustsFontSizeToFitWidth = YES;
-    title_label_.minimumScaleFactor = 0.72f;
-    title_label_.textColor = PrimaryText();
-    [self addSubview:title_label_];
-    value_label_ = [[UILabel alloc] initWithFrame:CGRectZero];
-    xe_apply_label_font(value_label_, UIFontTextStyleBody, 15.0, UIFontWeightRegular);
-    value_label_.adjustsFontSizeToFitWidth = YES;
-    value_label_.minimumScaleFactor = 0.72f;
-    value_label_.textColor = SecondaryText();
+    title_label_ = AddLabel(self, UIFontTextStyleBody, 15.0, UIFontWeightSemibold, PrimaryText());
+    value_label_ = AddLabel(self, UIFontTextStyleBody, 15.0, UIFontWeightRegular, SecondaryText());
     value_label_.textAlignment = NSTextAlignmentRight;
-    [self addSubview:value_label_];
     slider_ = [[XeTEPWideSlider alloc] initWithFrame:CGRectZero];
     slider_.continuous = YES;
     slider_.exclusiveTouch = YES;
@@ -270,12 +281,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
 - (instancetype)initWithFrame:(CGRect)frame {
   self = [super initWithFrame:frame];
   if (self) {
-    title_label_ = [[UILabel alloc] initWithFrame:CGRectZero];
-    xe_apply_label_font(title_label_, UIFontTextStyleBody, 15.0, UIFontWeightSemibold);
-    title_label_.adjustsFontSizeToFitWidth = YES;
-    title_label_.minimumScaleFactor = 0.72f;
-    title_label_.textColor = PrimaryText();
-    [self addSubview:title_label_];
+    title_label_ = AddLabel(self, UIFontTextStyleBody, 15.0, UIFontWeightSemibold, PrimaryText());
     swatches_ = [[NSMutableArray alloc] init];
   }
   return self;
@@ -348,18 +354,9 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
 - (instancetype)initWithFrame:(CGRect)frame {
   self = [super initWithFrame:frame];
   if (self) {
-    title_label_ = [[UILabel alloc] initWithFrame:CGRectZero];
-    xe_apply_label_font(title_label_, UIFontTextStyleBody, 15.0, UIFontWeightSemibold);
-    title_label_.adjustsFontSizeToFitWidth = YES;
-    title_label_.minimumScaleFactor = 0.72f;
-    title_label_.textColor = PrimaryText();
-    [self addSubview:title_label_];
-    subtitle_label_ = [[UILabel alloc] initWithFrame:CGRectZero];
-    xe_apply_label_font(subtitle_label_, UIFontTextStyleCaption1, 12.0, UIFontWeightRegular);
-    subtitle_label_.adjustsFontSizeToFitWidth = YES;
-    subtitle_label_.minimumScaleFactor = 0.72f;
-    subtitle_label_.textColor = SecondaryText();
-    [self addSubview:subtitle_label_];
+    title_label_ = AddLabel(self, UIFontTextStyleBody, 15.0, UIFontWeightSemibold, PrimaryText());
+    subtitle_label_ =
+        AddLabel(self, UIFontTextStyleCaption1, 12.0, UIFontWeightRegular, SecondaryText());
     chip_button_ = [xe_make_custom_button_of_type(UIButtonTypeSystem) retain];
     chip_button_.backgroundColor = ChipFill();
     chip_button_.layer.cornerRadius = 9.0f;
@@ -413,11 +410,10 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
 #pragma mark - Panel
 
 @implementation XeniaTouchEditPanel {
-  id<XeniaTouchEditPanelDelegate> delegate_;  // assign (unowned)
+  id<XeniaTouchEditActions> actions_;
   UIView* header_;
   UILabel* header_title_;
   UIButton* primary_binding_button_;
-  UILabel* header_subtitle_;
   UIButton* assignment_badge_;
   UIButton* collapse_button_;
   UIView* size_stepper_;
@@ -434,21 +430,18 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
   NSMutableArray<XeTEPRowBase*>* rows_;
   BOOL expanded_;
   BOOL has_control_;
-  xe::hid::touch::IOSTouchControlDefinition control_;
+  IOSTouchControlDefinition control_;
 }
 
-@synthesize delegate = delegate_;
+@synthesize actions = actions_;
 @synthesize expanded = expanded_;
 
-+ (CGFloat)collapsedHeight {
-  return kHeaderHeight;
-}
-
-- (instancetype)initWithFrame:(CGRect)frame {
-  self = [super initWithFrame:frame];
+- (instancetype)initWithActions:(id<XeniaTouchEditActions>)actions {
+  self = [super initWithFrame:CGRectZero];
   if (!self) {
     return nil;
   }
+  actions_ = actions;
   self.backgroundColor = PanelFill();
   self.layer.cornerRadius = 26.0f;
   self.layer.borderWidth = 1.0f;
@@ -457,12 +450,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
 
   header_ = [[UIView alloc] initWithFrame:CGRectZero];
   [self addSubview:header_];
-  header_title_ = [[UILabel alloc] initWithFrame:CGRectZero];
-  xe_apply_label_font(header_title_, UIFontTextStyleBody, 15.0, UIFontWeightBold);
-  header_title_.adjustsFontSizeToFitWidth = YES;
-  header_title_.minimumScaleFactor = 0.72f;
-  header_title_.textColor = PrimaryText();
-  [header_ addSubview:header_title_];
+  header_title_ = AddLabel(header_, UIFontTextStyleBody, 15.0, UIFontWeightBold, PrimaryText());
   primary_binding_button_ = [xe_make_custom_button_of_type(UIButtonTypeSystem) retain];
   // What the control presses: a gray capsule like the app's secondary buttons.
   primary_binding_button_.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
@@ -477,12 +465,6 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
   primary_binding_button_.accessibilityTraits = UIAccessibilityTraitButton;
   primary_binding_button_.hidden = YES;
   [header_ addSubview:primary_binding_button_];
-  header_subtitle_ = [[UILabel alloc] initWithFrame:CGRectZero];
-  xe_apply_label_font(header_subtitle_, UIFontTextStyleCaption2, 10.5, UIFontWeightRegular);
-  header_subtitle_.textColor = SecondaryText();
-  header_subtitle_.adjustsFontSizeToFitWidth = YES;
-  header_subtitle_.minimumScaleFactor = 0.72f;
-  [header_ addSubview:header_subtitle_];
   assignment_badge_ = [xe_make_custom_button_of_type(UIButtonTypeSystem) retain];
   // Extra gestures, in words ("D-Pad Ring · Double Tap Forward: LS"), quieter than the binding.
   assignment_badge_.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
@@ -536,7 +518,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
   layout_button_ = CreateQuickIconButton(
       @"arrow.up.left.and.arrow.down.right",
       NSLocalizedString(@"Match size", @"VoiceOver label of a touch control edit button"),
-      PrimaryText(), self, @selector(layoutTapped:));
+      PrimaryText(), actions, @selector(beginMatchSizePicker));
   layout_button_.menu = [self layoutQuickMenu];
   layout_button_.showsMenuAsPrimaryAction = NO;
   [header_ addSubview:layout_button_];
@@ -549,16 +531,16 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
   tune_button_ = CreateQuickIconButton(
       @"speedometer",
       NSLocalizedString(@"Tune response", @"VoiceOver label of a touch control edit button"),
-      PrimaryText(), self, @selector(tuneTapped:));
+      PrimaryText(), actions, @selector(presentAnalogTuningPanel));
   [header_ addSubview:tune_button_];
   duplicate_button_ = CreateQuickIconButton(
       @"square.on.square",
       NSLocalizedString(@"Duplicate", @"VoiceOver label of a touch control edit button"),
-      PrimaryText(), self, @selector(duplicateTapped:));
+      PrimaryText(), actions, @selector(duplicateSelectedControl));
   [header_ addSubview:duplicate_button_];
   delete_button_ = CreateQuickIconButton(
       @"trash", NSLocalizedString(@"Delete", @"VoiceOver label of a touch control edit button"),
-      DestructiveText(), self, @selector(deleteTapped:));
+      DestructiveText(), actions, @selector(deleteSelectedControl));
   [header_ addSubview:delete_button_];
 
   scroll_ = [[XeTEPScrollView alloc] initWithFrame:CGRectZero];
@@ -582,7 +564,6 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
 - (void)dealloc {
   [header_title_ release];
   [primary_binding_button_ release];
-  [header_subtitle_ release];
   [assignment_badge_ release];
   [collapse_button_ release];
   [size_separator_ release];
@@ -603,7 +584,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
 
 #pragma mark - Public
 
-- (void)applyControl:(const xe::hid::touch::IOSTouchControlDefinition&)control {
+- (void)applyControl:(const IOSTouchControlDefinition&)control {
   control_ = control;
   has_control_ = YES;
   layout_button_.menu = [self layoutQuickMenu];
@@ -641,7 +622,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
   [self setNeedsLayout];
 }
 
-- (void)setExpanded:(BOOL)expanded animated:(BOOL)__unused animated {
+- (void)setExpanded:(BOOL)expanded {
   expanded_ = expanded;
   [collapse_button_
       setImage:[UIImage systemImageNamed:(expanded ? @"chevron.down" : @"chevron.right")]
@@ -705,8 +686,6 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
   } else {
     assignment_badge_.frame = CGRectZero;
   }
-  header_subtitle_.hidden = YES;
-  header_subtitle_.frame = CGRectZero;
 
   CGFloat available = MAX(0.0f, width - kRowInset * 2.0f);
   CGFloat button_side = kQuickButtonHeight;
@@ -792,32 +771,25 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
   }
 }
 
-- (XeTEPSectionHeader*)addSection:(NSString*)title {
-  XeTEPSectionHeader* header = [[[XeTEPSectionHeader alloc] initWithFrame:CGRectZero] autorelease];
-  [header setTitle:title];
-  [content_ addSubview:header];
-  [rows_ addObject:header];
-  return header;
-}
-
-- (XeTEPSliderRow*)addSliderRow {
-  XeTEPSliderRow* row = [[[XeTEPSliderRow alloc] initWithFrame:CGRectZero] autorelease];
+- (id)addRow:(Class)row_class {
+  XeTEPRowBase* row = [[[row_class alloc] initWithFrame:CGRectZero] autorelease];
   [content_ addSubview:row];
   [rows_ addObject:row];
   return row;
 }
 
-- (XeTEPSwatchRow*)addSwatchRow {
-  XeTEPSwatchRow* row = [[[XeTEPSwatchRow alloc] initWithFrame:CGRectZero] autorelease];
-  [content_ addSubview:row];
-  [rows_ addObject:row];
-  return row;
+- (void)addSection:(NSString*)title {
+  [[self addRow:[XeTEPSectionHeader class]] setTitle:title];
 }
 
-- (XeTEPChipRow*)addChipRow {
-  XeTEPChipRow* row = [[[XeTEPChipRow alloc] initWithFrame:CGRectZero] autorelease];
-  [content_ addSubview:row];
-  [rows_ addObject:row];
+- (XeTEPChipRow*)addChipRowWithTitle:(NSString*)title
+                            subtitle:(NSString*)subtitle
+                               value:(NSString*)value
+                                menu:(UIMenu*)menu {
+  XeTEPChipRow* row = [self addRow:[XeTEPChipRow class]];
+  [row configureWithTitle:title subtitle:subtitle value:value];
+  row.chipButton.menu = menu;
+  row.chipButton.showsMenuAsPrimaryAction = menu != nil;
   return row;
 }
 
@@ -835,14 +807,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
   primary_binding_button_.menu = [self primaryBindingMenu];
   primary_binding_button_.showsMenuAsPrimaryAction = primary_binding_button_.menu != nil;
   primary_binding_button_.hidden = primary_binding_button_.menu == nil;
-  const CGFloat width_units = MAX(1.0f, MIN(99.0f, control_.normalized_frame.width * 100.0f));
-  NSString* base = [NSString
-      stringWithFormat:NSLocalizedString(@"%1$@, %2$.0fu, %3$.0f%%",
-                                         @"Touch control summary; %1$@ is the control type, %2$.0f "
-                                         @"its width in units, %3$.0f its opacity percentage"),
-                       [self typeName], width_units, control_.visual_opacity * 100.0f];
   NSString* assignment = [self assignmentSummary];
-  header_subtitle_.text = base;
   UIMenu* assignment_menu = [self assignmentQuickMenu];
   if (assignment.length == 0 && assignment_menu) {
     assignment = [self emptyAssignmentTitle];
@@ -860,31 +825,16 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
           : nil;
 }
 
-- (NSString*)typeName {
-  switch (control_.type) {
-    case IOSTouchControlType::kActionButton:
-      return NSLocalizedString(@"Face Button", @"Touch control type");
-    case IOSTouchControlType::kMoveStick:
-      return NSLocalizedString(@"Analog Stick", @"Touch control type");
-    case IOSTouchControlType::kLookSwipeZone:
-      return NSLocalizedString(@"Look Zone", @"Touch control type");
-    case IOSTouchControlType::kPauseButton:
-      return NSLocalizedString(@"Menu Button", @"Touch control type");
-  }
-  return NSLocalizedString(@"Control", @"Touch control type");
-}
-
 - (NSString*)displayForAction:(IOSTouchAction)action {
-  return [NSString stringWithUTF8String:xe::hid::touch::IOSTouchActionDisplayName(action)];
+  return [NSString stringWithUTF8String:IOSTouchActionDisplayName(action)];
 }
 
 - (NSString*)displayForOutput:(IOSTouchAnalogOutput)output {
-  return [NSString stringWithUTF8String:xe::hid::touch::IOSTouchAnalogOutputDisplayName(output)];
+  return [NSString stringWithUTF8String:IOSTouchAnalogOutputDisplayName(output)];
 }
 
 - (NSString*)displayForTrigger:(IOSTouchInteractionTrigger)trigger {
-  return [NSString
-      stringWithUTF8String:xe::hid::touch::IOSTouchInteractionTriggerDisplayName(trigger)];
+  return [NSString stringWithUTF8String:IOSTouchInteractionTriggerDisplayName(trigger)];
 }
 
 - (NSString*)primaryBindingTitle {
@@ -1037,7 +987,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
   [self addSection:NSLocalizedString(@"Appearance",
                                      @"Section header in the touch control edit panel")];
 
-  XeTEPSliderRow* opacity = [self addSliderRow];
+  XeTEPSliderRow* opacity = [self addRow:[XeTEPSliderRow class]];
   [opacity
       configureWithTitle:NSLocalizedString(@"Opacity", @"Row title in the touch control edit panel")
                    value:control_.visual_opacity
@@ -1045,20 +995,20 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
                      max:1.0f
                  percent:YES];
   opacity.onBegin = ^{
-    [unsafe_self->delegate_ touchEditPanelDidBeginOpacityChange:unsafe_self];
+    [unsafe_self->actions_ beginSelectedControlOpacityChange];
   };
   opacity.onChange = ^(float value) {
-    [unsafe_self->delegate_ touchEditPanel:unsafe_self didChangeOpacity:value];
+    [unsafe_self->actions_ setSelectedControlOpacity:value];
   };
   opacity.onEnd = ^{
-    [unsafe_self->delegate_ touchEditPanelDidEndOpacityChange:unsafe_self];
+    [unsafe_self->actions_ endSelectedControlOpacityChange];
   };
 
-  XeTEPSwatchRow* tint = [self addSwatchRow];
+  XeTEPSwatchRow* tint = [self addRow:[XeTEPSwatchRow class]];
   NSMutableArray<UIColor*>* colors = [NSMutableArray array];
   NSInteger selected = 0;
   NSInteger tint_index = 0;
-  for (IOSTouchTintStyle style : xe::hid::touch::kIOSTouchEditableTintStyles) {
+  for (IOSTouchTintStyle style : kIOSTouchEditableTintStyles) {
     UIColor* color = xe::ui::XeniaTouchOverlayAccentColor(style, control_.type);
     [colors addObject:(color ? color : [UIColor grayColor])];
     if (style == control_.tint_style) {
@@ -1071,9 +1021,9 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
              selectedIndex:selected];
   tint.onSelect = ^(NSInteger index) {
     NSInteger i = 0;
-    for (IOSTouchTintStyle style : xe::hid::touch::kIOSTouchEditableTintStyles) {
+    for (IOSTouchTintStyle style : kIOSTouchEditableTintStyles) {
       if (i == index) {
-        [unsafe_self->delegate_ touchEditPanel:unsafe_self didSelectTint:style];
+        [unsafe_self->actions_ setSelectedControlTintStyle:style];
         return;
       }
       ++i;
@@ -1081,17 +1031,14 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
   };
 
   if (control_.type == IOSTouchControlType::kActionButton) {
-    XeTEPChipRow* shape = [self addChipRow];
-    [shape
-        configureWithTitle:NSLocalizedString(@"Shape", @"Row title in the touch control edit panel")
-                  subtitle:nil
-                     value:xe::ui::ios::touch_overlay::TouchControlShapeDisplayText(
-                               control_.shape)];
-    shape.chipButton.menu = [self shapeMenu];
-    shape.chipButton.showsMenuAsPrimaryAction = YES;
+    [self
+        addChipRowWithTitle:NSLocalizedString(@"Shape",
+                                              @"Row title in the touch control edit panel")
+                   subtitle:nil
+                      value:xe::ui::ios::touch_overlay::TouchControlShapeDisplayText(control_.shape)
+                       menu:[UIMenu menuWithTitle:@"" children:[self shapeActions]]];
   }
 
-  XeTEPChipRow* label = [self addChipRow];
   NSString* label_text = xe::ui::XeniaTouchConfiguredControlLabelText(control_, YES);
   NSString* label_value =
       control_.label_hidden
@@ -1102,66 +1049,55 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
                  : NSLocalizedString(
                        @"Default",
                        @"Value shown in the Label row of the touch control edit panel"));
-  [label
-      configureWithTitle:NSLocalizedString(@"Label", @"Row title in the touch control edit panel")
-                subtitle:nil
-                   value:label_value];
-  label.chipButton.menu = [self labelMenu];
-  label.chipButton.showsMenuAsPrimaryAction = YES;
+  [self
+      addChipRowWithTitle:NSLocalizedString(@"Label", @"Row title in the touch control edit panel")
+                 subtitle:nil
+                    value:label_value
+                     menu:[self labelMenu]];
 
   // BEHAVIOR ---------------------------------------------------------------
   if (control_.type == IOSTouchControlType::kActionButton) {
     [self addSection:NSLocalizedString(@"Behavior",
                                        @"Section header in the touch control edit panel")];
 
-    XeTEPChipRow* tap = [self addChipRow];
-    [tap configureWithTitle:NSLocalizedString(@"Tap", @"Row title in the touch control edit panel")
+    [self
+        addChipRowWithTitle:NSLocalizedString(@"Tap", @"Row title in the touch control edit panel")
                    subtitle:NSLocalizedString(@"Press & release",
                                               @"Row subtitle in the touch control edit panel")
-                      value:[self displayForAction:control_.action]];
-    tap.chipButton.menu = [self tapActionMenu];
-    tap.chipButton.showsMenuAsPrimaryAction = YES;
+                      value:[self displayForAction:control_.action]
+                       menu:[self tapActionMenu]];
 
-    XeTEPChipRow* drag = [self addChipRow];
     IOSTouchAnalogOutput drag_output = [self effectiveDragOutput:control_.drag_output
                                                     relativeLook:control_.enables_relative_look];
-    [drag configureWithTitle:NSLocalizedString(@"Held Slide",
-                                               @"Row title in the touch control edit panel")
-                    subtitle:NSLocalizedString(@"Slide while holding",
-                                               @"Row subtitle in the touch control edit panel")
-                       value:[self displayForOutput:drag_output]];
-    drag.chipButton.menu = [self dragOutputMenu];
-    drag.chipButton.showsMenuAsPrimaryAction = YES;
+    [self addChipRowWithTitle:NSLocalizedString(@"Held Slide",
+                                                @"Row title in the touch control edit panel")
+                     subtitle:NSLocalizedString(@"Slide while holding",
+                                                @"Row subtitle in the touch control edit panel")
+                        value:[self displayForOutput:drag_output]
+                         menu:[self dragOutputMenu]];
 
-    XeTEPChipRow* gesture = [self addChipRow];
-    [gesture configureWithTitle:NSLocalizedString(@"Extra gesture",
-                                                  @"Row title in the touch control edit panel")
-                       subtitle:NSLocalizedString(@"Flick for a 2nd input",
-                                                  @"Row subtitle in the touch control edit panel")
-                          value:[self displayForTrigger:control_.secondary_behavior.trigger]];
-    gesture.chipButton.menu = [self gestureTriggerMenu];
-    gesture.chipButton.showsMenuAsPrimaryAction = YES;
+    [self addChipRowWithTitle:NSLocalizedString(@"Extra gesture",
+                                                @"Row title in the touch control edit panel")
+                     subtitle:NSLocalizedString(@"Flick for a 2nd input",
+                                                @"Row subtitle in the touch control edit panel")
+                        value:[self displayForTrigger:control_.secondary_behavior.trigger]
+                         menu:[self gestureTriggerMenu]];
 
     if (control_.secondary_behavior.trigger != IOSTouchInteractionTrigger::kNone) {
-      XeTEPChipRow* then_button = [self addChipRow];
-      [then_button
-          configureWithTitle:NSLocalizedString(@"Then button",
-                                               @"Row title in the touch control edit panel")
-                    subtitle:nil
-                       value:[self displayForAction:control_.secondary_behavior.action]];
-      then_button.chipButton.menu = [self gestureActionMenu];
-      then_button.chipButton.showsMenuAsPrimaryAction = YES;
+      [self addChipRowWithTitle:NSLocalizedString(@"Then button",
+                                                  @"Row title in the touch control edit panel")
+                       subtitle:nil
+                          value:[self displayForAction:control_.secondary_behavior.action]
+                           menu:[self gestureActionMenu]];
 
-      XeTEPChipRow* then_drag = [self addChipRow];
       IOSTouchAnalogOutput secondary_output =
           [self effectiveDragOutput:control_.secondary_behavior.analog_output
                        relativeLook:control_.secondary_behavior.enables_relative_look];
-      [then_drag configureWithTitle:NSLocalizedString(@"Then drag",
-                                                      @"Row title in the touch control edit panel")
-                           subtitle:nil
-                              value:[self displayForOutput:secondary_output]];
-      then_drag.chipButton.menu = [self gestureDragMenu];
-      then_drag.chipButton.showsMenuAsPrimaryAction = YES;
+      [self addChipRowWithTitle:NSLocalizedString(@"Then drag",
+                                                  @"Row title in the touch control edit panel")
+                       subtitle:nil
+                          value:[self displayForOutput:secondary_output]
+                           menu:[self gestureDragMenu]];
     }
 
     if ([self selectedControlHasTunableAnalogOutput]) {
@@ -1173,13 +1109,11 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
              control_.type == IOSTouchControlType::kLookSwipeZone) {
     [self addSection:NSLocalizedString(@"Behavior",
                                        @"Section header in the touch control edit panel")];
-    XeTEPChipRow* binding = [self addChipRow];
-    [binding configureWithTitle:NSLocalizedString(@"Binding",
-                                                  @"Row title in the touch control edit panel")
-                       subtitle:nil
-                          value:[self displayForAction:control_.action]];
-    binding.chipButton.menu = [self bindingMoveLookMenu];
-    binding.chipButton.showsMenuAsPrimaryAction = YES;
+    [self addChipRowWithTitle:NSLocalizedString(@"Binding",
+                                                @"Row title in the touch control edit panel")
+                     subtitle:nil
+                        value:[self displayForAction:control_.action]
+                         menu:[self bindingMoveLookMenu]];
 
     [self addSection:NSLocalizedString(@"Feel", @"Section header in the touch control edit panel")];
     [self addTuneRow];
@@ -1187,137 +1121,87 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
 }
 
 - (void)addTuneRow {
-  __unsafe_unretained XeniaTouchEditPanel* unsafe_self = self;
-  XeTEPChipRow* tune = [self addChipRow];
-  [tune configureWithTitle:NSLocalizedString(@"Tune response",
-                                             @"Row title in the touch control edit panel")
-                  subtitle:NSLocalizedString(@"Deadzone, curve, smoothing",
-                                             @"Row subtitle in the touch control edit panel")
-                     value:NSLocalizedString(@"Adjust", @"Value shown in the Tune response row")];
-  [tune.chipButton addAction:[UIAction actionWithHandler:^(__unused UIAction* action) {
-                     [unsafe_self->delegate_ touchEditPanelDidRequestTune:unsafe_self];
-                   }]
+  XeTEPChipRow* tune = [self
+      addChipRowWithTitle:NSLocalizedString(@"Tune response",
+                                            @"Row title in the touch control edit panel")
+                 subtitle:NSLocalizedString(@"Deadzone, curve, smoothing",
+                                            @"Row subtitle in the touch control edit panel")
+                    value:NSLocalizedString(@"Adjust", @"Value shown in the Tune response row")
+                     menu:nil];
+  [tune.chipButton addTarget:actions_
+                      action:@selector(presentAnalogTuningPanel)
             forControlEvents:UIControlEventTouchUpInside];
 }
 
-#pragma mark - Pickers (reuse the UIMenu pattern; call existing-style delegate)
+#pragma mark - Menus
 
 - (UIMenu*)tapActionMenu {
   __unsafe_unretained XeniaTouchEditPanel* unsafe_self = self;
-  IOSTouchAction current = control_.action;
-  NSMutableArray<UIMenuElement*>* items = [NSMutableArray array];
-  for (IOSTouchAction action : xe::hid::touch::kIOSTouchEditableActions) {
-    UIAction* item = [UIAction actionWithTitle:[self displayForAction:action]
-                                         image:nil
-                                    identifier:nil
-                                       handler:^(__unused UIAction* a) {
-                                         [unsafe_self->delegate_ touchEditPanel:unsafe_self
-                                                             didSelectTapAction:action];
-                                       }];
-    item.state = (action == current) ? UIMenuElementStateOn : UIMenuElementStateOff;
-    [items addObject:item];
-  }
-  return [UIMenu menuWithTitle:@"" children:items];
+  return
+      [UIMenu menuWithTitle:@""
+                   children:ChoiceActions(kIOSTouchEditableActions, control_.action,
+                                          IOSTouchActionDisplayName, ^(IOSTouchAction action) {
+                                            [unsafe_self->actions_ setSelectedControlAction:action];
+                                          })];
 }
 
 - (UIMenu*)dragOutputMenu {
   __unsafe_unretained XeniaTouchEditPanel* unsafe_self = self;
-  IOSTouchAnalogOutput current = [self effectiveDragOutput:control_.drag_output
-                                              relativeLook:control_.enables_relative_look];
-  NSMutableArray<UIMenuElement*>* items = [NSMutableArray array];
-  for (IOSTouchAnalogOutput output : xe::hid::touch::kIOSTouchEditableAnalogOutputs) {
-    UIAction* item = [UIAction actionWithTitle:[self displayForOutput:output]
-                                         image:nil
-                                    identifier:nil
-                                       handler:^(__unused UIAction* a) {
-                                         [unsafe_self->delegate_ touchEditPanel:unsafe_self
-                                                            didSelectDragOutput:output];
-                                       }];
-    item.state = (output == current) ? UIMenuElementStateOn : UIMenuElementStateOff;
-    [items addObject:item];
-  }
-  return [UIMenu menuWithTitle:@"" children:items];
+  return [UIMenu
+      menuWithTitle:@""
+           children:ChoiceActions(kIOSTouchEditableAnalogOutputs,
+                                  [self effectiveDragOutput:control_.drag_output
+                                               relativeLook:control_.enables_relative_look],
+                                  IOSTouchAnalogOutputDisplayName, ^(IOSTouchAnalogOutput output) {
+                                    [unsafe_self->actions_ setSelectedControlDragOutput:output];
+                                  })];
 }
 
 - (UIMenu*)gestureTriggerMenu {
   __unsafe_unretained XeniaTouchEditPanel* unsafe_self = self;
-  IOSTouchInteractionTrigger current = control_.secondary_behavior.trigger;
-  std::vector<IOSTouchInteractionTrigger> triggers;
-  if (control_.type == IOSTouchControlType::kMoveStick) {
-    triggers = {IOSTouchInteractionTrigger::kNone, IOSTouchInteractionTrigger::kDoubleTapForward};
-  } else {
-    triggers = {IOSTouchInteractionTrigger::kNone, IOSTouchInteractionTrigger::kHold,
-                IOSTouchInteractionTrigger::kHoldDrag, IOSTouchInteractionTrigger::kDoubleTap};
-  }
-  NSMutableArray<UIMenuElement*>* items = [NSMutableArray array];
-  for (IOSTouchInteractionTrigger trigger : triggers) {
-    UIAction* item = [UIAction actionWithTitle:[self displayForTrigger:trigger]
-                                         image:nil
-                                    identifier:nil
-                                       handler:^(__unused UIAction* a) {
-                                         [unsafe_self->delegate_ touchEditPanel:unsafe_self
-                                                        didSelectGestureTrigger:trigger];
-                                       }];
-    item.state = (trigger == current) ? UIMenuElementStateOn : UIMenuElementStateOff;
-    [items addObject:item];
-  }
-  return [UIMenu menuWithTitle:@"" children:items];
+  constexpr IOSTouchInteractionTrigger kTriggers[] = {
+      IOSTouchInteractionTrigger::kNone, IOSTouchInteractionTrigger::kHold,
+      IOSTouchInteractionTrigger::kHoldDrag, IOSTouchInteractionTrigger::kDoubleTap};
+  return [UIMenu menuWithTitle:@""
+                      children:ChoiceActions(kTriggers, control_.secondary_behavior.trigger,
+                                             IOSTouchInteractionTriggerDisplayName,
+                                             ^(IOSTouchInteractionTrigger trigger) {
+                                               [unsafe_self->actions_
+                                                   setSelectedControlBehaviorTrigger:trigger];
+                                             })];
 }
 
 - (UIMenu*)gestureActionMenu {
   __unsafe_unretained XeniaTouchEditPanel* unsafe_self = self;
-  IOSTouchAction current = control_.secondary_behavior.action;
-  NSMutableArray<UIMenuElement*>* items = [NSMutableArray array];
-  for (IOSTouchAction action : xe::hid::touch::kIOSTouchEditableActions) {
-    UIAction* item = [UIAction actionWithTitle:[self displayForAction:action]
-                                         image:nil
-                                    identifier:nil
-                                       handler:^(__unused UIAction* a) {
-                                         [unsafe_self->delegate_ touchEditPanel:unsafe_self
-                                                         didSelectGestureAction:action];
-                                       }];
-    item.state = (action == current) ? UIMenuElementStateOn : UIMenuElementStateOff;
-    [items addObject:item];
-  }
-  return [UIMenu menuWithTitle:@"" children:items];
+  return [UIMenu
+      menuWithTitle:@""
+           children:ChoiceActions(kIOSTouchEditableActions, control_.secondary_behavior.action,
+                                  IOSTouchActionDisplayName, ^(IOSTouchAction action) {
+                                    [unsafe_self->actions_ setSelectedControlBehaviorAction:action];
+                                  })];
 }
 
 - (UIMenu*)gestureDragMenu {
   __unsafe_unretained XeniaTouchEditPanel* unsafe_self = self;
-  IOSTouchAnalogOutput current =
-      [self effectiveDragOutput:control_.secondary_behavior.analog_output
-                   relativeLook:control_.secondary_behavior.enables_relative_look];
-  NSMutableArray<UIMenuElement*>* items = [NSMutableArray array];
-  for (IOSTouchAnalogOutput output : xe::hid::touch::kIOSTouchEditableAnalogOutputs) {
-    UIAction* item = [UIAction actionWithTitle:[self displayForOutput:output]
-                                         image:nil
-                                    identifier:nil
-                                       handler:^(__unused UIAction* a) {
-                                         [unsafe_self->delegate_ touchEditPanel:unsafe_self
-                                                     didSelectGestureDragOutput:output];
-                                       }];
-    item.state = (output == current) ? UIMenuElementStateOn : UIMenuElementStateOff;
-    [items addObject:item];
-  }
-  return [UIMenu menuWithTitle:@"" children:items];
+  const auto& secondary = control_.secondary_behavior;
+  return [UIMenu
+      menuWithTitle:@""
+           children:ChoiceActions(kIOSTouchEditableAnalogOutputs,
+                                  [self effectiveDragOutput:secondary.analog_output
+                                               relativeLook:secondary.enables_relative_look],
+                                  IOSTouchAnalogOutputDisplayName, ^(IOSTouchAnalogOutput output) {
+                                    [unsafe_self->actions_
+                                        setSelectedControlBehaviorAnalogOutput:output];
+                                  })];
 }
 
 - (UIMenu*)bindingMoveLookMenu {
   __unsafe_unretained XeniaTouchEditPanel* unsafe_self = self;
-  IOSTouchAction current = control_.action;
-  IOSTouchAction choices[] = {IOSTouchAction::kMove, IOSTouchAction::kLook};
-  NSMutableArray<UIMenuElement*>* items = [NSMutableArray array];
-  for (IOSTouchAction action : choices) {
-    UIAction* item = [UIAction actionWithTitle:[self displayForAction:action]
-                                         image:nil
-                                    identifier:nil
-                                       handler:^(__unused UIAction* a) {
-                                         [unsafe_self->delegate_ touchEditPanel:unsafe_self
-                                                             didSelectTapAction:action];
-                                       }];
-    item.state = (action == current) ? UIMenuElementStateOn : UIMenuElementStateOff;
-    [items addObject:item];
-  }
+  constexpr IOSTouchAction kChoices[] = {IOSTouchAction::kMove, IOSTouchAction::kLook};
+  NSMutableArray<UIMenuElement*>* items =
+      ChoiceActions(kChoices, control_.action, IOSTouchActionDisplayName, ^(IOSTouchAction action) {
+        [unsafe_self->actions_ setSelectedControlAction:action];
+      });
   if (control_.type == IOSTouchControlType::kMoveStick) {
     [items addObject:[self dpadRingAction]];
   }
@@ -1330,32 +1214,16 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
   }
 
   __unsafe_unretained XeniaTouchEditPanel* unsafe_self = self;
-  IOSTouchControlShape current_shape = control_.shape;
-  NSMutableArray<UIMenuElement*>* items =
-      [NSMutableArray arrayWithCapacity:sizeof(xe::ui::ios::touch_overlay::kEditShapeChoices) /
-                                        sizeof(xe::ui::ios::touch_overlay::kEditShapeChoices[0])];
-  for (IOSTouchControlShape shape : xe::ui::ios::touch_overlay::kEditShapeChoices) {
-    UIAction* item = [UIAction
-        actionWithTitle:xe::ui::ios::touch_overlay::TouchControlShapeDisplayText(shape)
-                  image:nil
-             identifier:nil
-                handler:^(__unused UIAction* action) {
-                  [unsafe_self->delegate_ touchEditPanel:unsafe_self didSelectShape:shape];
-                }];
-    item.state = shape == current_shape ? UIMenuElementStateOn : UIMenuElementStateOff;
-    [items addObject:item];
-  }
-  return items;
-}
-
-- (UIMenu*)shapeMenu {
-  NSArray<UIMenuElement*>* items = [self shapeActions];
-  return [UIMenu menuWithTitle:@"" children:items];
+  return ChoiceActions(xe::ui::ios::touch_overlay::kEditShapeChoices, control_.shape,
+                       xe::ui::ios::touch_overlay::TouchControlShapeDisplayText,
+                       ^(IOSTouchControlShape shape) {
+                         [unsafe_self->actions_ setSelectedControlShape:shape];
+                       });
 }
 
 - (UIMenu*)labelMenu {
   __unsafe_unretained XeniaTouchEditPanel* unsafe_self = self;
-  const bool has_custom_label = xe::hid::touch::IOSTouchControlHasCustomLabel(control_);
+  const bool has_custom_label = IOSTouchControlHasCustomLabel(control_);
   NSMutableArray<UIMenuElement*>* children = [NSMutableArray arrayWithCapacity:3];
 
   UIAction* rename = [UIAction
@@ -1363,7 +1231,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
                 image:[UIImage systemImageNamed:@"text.cursor"]
            identifier:nil
               handler:^(__unused UIAction* action) {
-                [unsafe_self->delegate_ touchEditPanelDidRequestRenameLabel:unsafe_self];
+                [unsafe_self->actions_ presentLabelRenameAlert];
               }];
   [children addObject:rename];
 
@@ -1377,8 +1245,8 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
                                                                        : @"text.badge.xmark")]
            identifier:nil
               handler:^(__unused UIAction* action) {
-                [unsafe_self->delegate_ touchEditPanel:unsafe_self
-                                  didSelectLabelHidden:!unsafe_self->control_.label_hidden];
+                [unsafe_self->actions_
+                    setSelectedControlLabelHidden:!unsafe_self->control_.label_hidden];
               }];
   [children addObject:visibility];
 
@@ -1388,7 +1256,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
                           image:nil
                      identifier:nil
                         handler:^(__unused UIAction* action) {
-                          [unsafe_self->delegate_ touchEditPanelDidRequestResetLabel:unsafe_self];
+                          [unsafe_self->actions_ resetSelectedControlLabel];
                         }];
   if (!has_custom_label) {
     reset.attributes = UIMenuElementAttributesDisabled;
@@ -1406,13 +1274,12 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
       control_.move_with_dpad_ring
           ? NSLocalizedString(@"D-Pad Ring On", @"Menu item toggling the D-pad ring")
           : NSLocalizedString(@"D-Pad Ring Off", @"Menu item toggling the D-pad ring");
-  UIAction* item = [UIAction
-      actionWithTitle:title
-                image:[UIImage systemImageNamed:@"dpad"]
-           identifier:nil
-              handler:^(__unused UIAction* action) {
-                [unsafe_self->delegate_ touchEditPanelDidRequestToggleMoveDpadRing:unsafe_self];
-              }];
+  UIAction* item = [UIAction actionWithTitle:title
+                                       image:[UIImage systemImageNamed:@"dpad"]
+                                  identifier:nil
+                                     handler:^(__unused UIAction* action) {
+                                       [unsafe_self->actions_ toggleSelectedControlMoveDpadRing];
+                                     }];
   item.state = control_.move_with_dpad_ring ? UIMenuElementStateOn : UIMenuElementStateOff;
   return item;
 }
@@ -1425,7 +1292,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
                 image:[UIImage systemImageNamed:@"arrow.left.and.right"]
            identifier:nil
               handler:^(__unused UIAction* action) {
-                [unsafe_self->delegate_ touchEditPanelDidRequestMirror:unsafe_self];
+                [unsafe_self->actions_ mirrorSelectedControlHorizontally];
               }];
   [children addObject:mirror];
   UIAction* match_size =
@@ -1434,7 +1301,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
                           image:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"]
                      identifier:nil
                         handler:^(__unused UIAction* action) {
-                          [unsafe_self->delegate_ touchEditPanelDidRequestMatchSize:unsafe_self];
+                          [unsafe_self->actions_ beginMatchSizePicker];
                         }];
   [children addObject:match_size];
 
@@ -1463,22 +1330,22 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
                 image:[UIImage systemImageNamed:@"xmark.circle"]
            identifier:nil
               handler:^(__unused UIAction* action) {
-                [unsafe_self->delegate_ touchEditPanelDidRequestClearExtras:unsafe_self];
+                [unsafe_self->actions_ clearSelectedControlExtras];
               }];
   off.state = [self hasAnyExtraAssignment] ? UIMenuElementStateOff : UIMenuElementStateOn;
 
   UIAction* (^buttonPreset)(NSString*, IOSTouchInteractionTrigger, IOSTouchAction) =
       ^UIAction*(NSString* title, IOSTouchInteractionTrigger trigger, IOSTouchAction action) {
-        UIAction* preset =
-            [UIAction actionWithTitle:title
-                                image:nil
-                           identifier:nil
-                              handler:^(__unused UIAction* selected) {
-                                [unsafe_self->delegate_ touchEditPanel:unsafe_self
-                                          didSelectQuickGestureTrigger:trigger
-                                                                action:action
-                                                            dragOutput:IOSTouchAnalogOutput::kNone];
-                              }];
+        UIAction* preset = [UIAction
+            actionWithTitle:title
+                      image:nil
+                 identifier:nil
+                    handler:^(__unused UIAction* selected) {
+                      [unsafe_self->actions_
+                          setSelectedControlSecondaryBehaviorTrigger:trigger
+                                                              action:action
+                                                        analogOutput:IOSTouchAnalogOutput::kNone];
+                    }];
         preset.state = current.trigger == trigger && current.action == action &&
                                current_output == IOSTouchAnalogOutput::kNone
                            ? UIMenuElementStateOn
@@ -1488,7 +1355,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
 
   if (control_.type == IOSTouchControlType::kMoveStick) {
     NSMutableArray<UIMenuElement*>* double_tap_forward = [NSMutableArray array];
-    for (IOSTouchAction action : xe::hid::touch::kIOSTouchEditableActions) {
+    for (IOSTouchAction action : kIOSTouchEditableActions) {
       if (action == IOSTouchAction::kNone) {
         continue;
       }
@@ -1514,16 +1381,17 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
 
   UIAction* (^dragPreset)(NSString*, IOSTouchAnalogOutput) =
       ^UIAction*(NSString* title, IOSTouchAnalogOutput output) {
-        UIAction* preset = [UIAction
-            actionWithTitle:title
-                      image:nil
-                 identifier:nil
-                    handler:^(__unused UIAction* selected) {
-                      [unsafe_self->delegate_ touchEditPanel:unsafe_self
-                                didSelectQuickGestureTrigger:IOSTouchInteractionTrigger::kHoldDrag
-                                                      action:IOSTouchAction::kNone
-                                                  dragOutput:output];
-                    }];
+        UIAction* preset =
+            [UIAction actionWithTitle:title
+                                image:nil
+                           identifier:nil
+                              handler:^(__unused UIAction* selected) {
+                                [unsafe_self->actions_
+                                    setSelectedControlSecondaryBehaviorTrigger:
+                                        IOSTouchInteractionTrigger::kHoldDrag
+                                                                        action:IOSTouchAction::kNone
+                                                                  analogOutput:output];
+                              }];
         preset.state = current.trigger == IOSTouchInteractionTrigger::kHoldDrag &&
                                current.action == IOSTouchAction::kNone && current_output == output
                            ? UIMenuElementStateOn
@@ -1533,7 +1401,7 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
 
   NSMutableArray<UIMenuElement*>* hold = [NSMutableArray array];
   NSMutableArray<UIMenuElement*>* double_tap = [NSMutableArray array];
-  for (IOSTouchAction action : xe::hid::touch::kIOSTouchEditableActions) {
+  for (IOSTouchAction action : kIOSTouchEditableActions) {
     if (action == IOSTouchAction::kNone) {
       continue;
     }
@@ -1581,32 +1449,16 @@ UIButton* CreateQuickIconButton(NSString* symbol, NSString* accessibility_label,
 #pragma mark - Actions
 
 - (void)collapseTapped:(UIButton*)__unused sender {
-  [self setExpanded:!expanded_ animated:YES];
-  [delegate_ touchEditPanelDidToggleExpansion:self];
+  [self setExpanded:!expanded_];
+  [actions_ editPanelDidToggleExpansion];
 }
 
 - (void)smallerTapped:(UIButton*)__unused sender {
-  [delegate_ touchEditPanelDidRequestSmaller:self];
+  [actions_ adjustSelectedControlSizeByScale:0.90f];
 }
 
 - (void)largerTapped:(UIButton*)__unused sender {
-  [delegate_ touchEditPanelDidRequestLarger:self];
-}
-
-- (void)layoutTapped:(UIButton*)__unused sender {
-  [delegate_ touchEditPanelDidRequestMatchSize:self];
-}
-
-- (void)tuneTapped:(UIButton*)__unused sender {
-  [delegate_ touchEditPanelDidRequestTune:self];
-}
-
-- (void)duplicateTapped:(UIButton*)__unused sender {
-  [delegate_ touchEditPanelDidRequestDuplicate:self];
-}
-
-- (void)deleteTapped:(UIButton*)__unused sender {
-  [delegate_ touchEditPanelDidRequestDelete:self];
+  [actions_ adjustSelectedControlSizeByScale:1.10f];
 }
 
 @end

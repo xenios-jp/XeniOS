@@ -38,7 +38,6 @@ constexpr CGFloat kXEMacContentInset = 20.0;
 constexpr CGFloat kXEMacButtonSpacing = 12.0;
 constexpr CGFloat kXEMacSheetWidthNarrow = 420.0;
 constexpr CGFloat kXEMacSheetWidthRegular = 520.0;
-constexpr CGFloat kXEMacSheetWidthWide = 640.0;
 
 // Title ID → 8-digit hex NSString (zero-padded), uppercase or lowercase.
 NSString* XEFormatTitleIDHexUpper(uint32_t title_id);
@@ -65,14 +64,8 @@ void XEConfigureTaskSheet(UINavigationController* navigation_controller, UIView*
 // such as Settings and Profile. Unlike XEConfigureTaskSheet, this never uses a
 // medium detent: compact/iPhone presentations are fullscreen, while iPad
 // presentations use a large-only page sheet.
-void XEConfigureDestinationControllerPresentation(UIViewController* view_controller,
-                                                  UIView* host_view, CGSize preferred_size,
-                                                  BOOL prevent_interactive_dismissal);
-
-// Convenience wrapper for navigation-controller-backed destinations.
-void XEConfigureDestinationPresentation(UINavigationController* navigation_controller,
-                                        UIView* host_view, CGSize preferred_size,
-                                        BOOL prevent_interactive_dismissal);
+void XEConfigureDestinationPresentation(UIViewController* view_controller, UIView* host_view,
+                                        CGSize preferred_size, BOOL prevent_interactive_dismissal);
 
 // Returns an autoreleased UIVisualEffect suitable as the backdrop for a
 // floating chrome surface (in-game menu, touch overlay editor, status toast,
@@ -150,11 +143,16 @@ UIImage* XERowSymbolImage(NSString* symbol, UIColor* state_color);
 UIViewController* XETopPresenterAbove(UIViewController* root);
 BOOL XEPresentationIsIdle(UIViewController* presenter);
 
+UIAlertController* XEAlert(NSString* title, NSString* message);
+// A choice or confirmation: an action sheet on iPhone and iPad, an alert on a Mac, which has no
+// action sheets.
+UIAlertController* XEActionSheet(NSString* title, NSString* message);
+// Adds a button to |alert|; |handler|, if any, runs when it is chosen.
+void XEAddAlertButton(UIAlertController* alert, NSString* title, UIAlertActionStyle style,
+                      void (^handler)(void) = nil);
+void XEAddCancelButton(UIAlertController* alert, void (^handler)(void) = nil);
 // Presents a one-button "OK" alert. No-ops when `presenter` is nil.
 void XEPresentOKAlert(UIViewController* presenter, NSString* title, NSString* message);
-// The style for a choice or confirmation that is an action sheet on iPhone and iPad. A Mac has no
-// action sheets: it asks with an alert, the buttons stacked when there are more than two.
-UIAlertControllerStyle XEActionSheetStyle(void);
 
 // On a Mac none of this goes in the bar: a sheet closes with push buttons at its bottom right
 // (Done, the default button, or Cancel beside a form's commit), Esc and Command-W.

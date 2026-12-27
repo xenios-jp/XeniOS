@@ -62,13 +62,10 @@ class IOSTouchRuntimeModel;
 
 - (instancetype)initWithHost:(id<XeniaIOSTouchLayoutUICoordinatorHost>)host;
 - (BOOL)hasPendingInstall;
-- (void)applyDefaultLayoutModel;
 - (void)applyLayoutModelForTitleID:(uint32_t)titleID;
 - (void)saveCurrentLayoutForTitleID:(uint32_t)titleID;
 - (void)presentLibrary;
 - (void)applyLayoutWithLocalID:(NSString*)localID;
-- (void)presentRenameSheet;
-- (void)presentDeleteSheet;
 - (void)renameLayoutWithLocalID:(NSString*)localID;
 - (void)deleteLayoutWithLocalID:(NSString*)localID;
 - (void)saveCurrentLayoutCopy;

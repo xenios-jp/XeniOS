@@ -43,13 +43,6 @@ XeniaPatchKind XeniaPatchKindOf(const xe::ui::IOSPatchEntrySummary& patch);
 NSString* XeniaPatchKindTitle(XeniaPatchKind kind);
 UIColor* XeniaPatchKindColor(XeniaPatchKind kind);
 
-// Whether a patch is for the game's version, decided as the patcher decides it when the game
-// loads (patcher.cc, CheckPatch): a patch that names builds is for those builds only, so it is not
-// for a version the file doesn't know, nor for one not known yet (|module_hash| 0: the game hasn't
-// run). A patch that names none is for every version, unless the patcher found it doesn't apply.
-enum class XeniaPatchVersionMatch { kApplies, kOtherVersion, kVersionUnknown };
-XeniaPatchVersionMatch XeniaPatchMatchVersion(const xe::ui::IOSPatchEntrySummary& patch,
-                                              uint64_t module_hash, const std::string& build);
 // What applies to this copy, for the Patches tab and the cover chips alike: the files' patches in
 // the files' order (|entries_out|, the layout's indices), sorted as ios_patch_layout.h says. The
 // copy's version is XeniaPatchFilesVersion's; before the game's first run, the versions it can be

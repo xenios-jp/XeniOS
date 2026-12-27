@@ -12,6 +12,8 @@
 #include <cmath>
 #include <utility>
 
+using namespace xe::hid::touch;
+
 namespace xe::ui::ios::touch_overlay {
 namespace {
 
@@ -19,39 +21,38 @@ constexpr size_t kTouchEditHistoryLimit = 64;
 
 bool TouchFloatNear(float left, float right) { return std::abs(left - right) < 0.0005f; }
 
-bool TouchRectsEqual(const xe::hid::touch::IOSTouchRect& left,
-                     const xe::hid::touch::IOSTouchRect& right) {
+bool TouchRectsEqual(const IOSTouchRect& left, const IOSTouchRect& right) {
   return TouchFloatNear(left.x, right.x) && TouchFloatNear(left.y, right.y) &&
          TouchFloatNear(left.width, right.width) && TouchFloatNear(left.height, right.height) &&
          left.anchor_x == right.anchor_x && left.anchor_y == right.anchor_y;
 }
 
-bool TouchInteractionBehaviorsEqual(const xe::hid::touch::IOSTouchInteractionBehavior& left,
-                                    const xe::hid::touch::IOSTouchInteractionBehavior& right) {
+bool TouchAnalogTuningsEqual(const IOSTouchAnalogTuning& left, const IOSTouchAnalogTuning& right) {
+  return TouchFloatNear(left.deadzone, right.deadzone) &&
+         TouchFloatNear(left.activation_radius, right.activation_radius) &&
+         TouchFloatNear(left.horizontal_scale, right.horizontal_scale) &&
+         TouchFloatNear(left.vertical_scale, right.vertical_scale) &&
+         TouchFloatNear(left.diagonal_scale, right.diagonal_scale) &&
+         TouchFloatNear(left.response_curve, right.response_curve) &&
+         TouchFloatNear(left.acceleration_scale, right.acceleration_scale) &&
+         TouchFloatNear(left.smoothing, right.smoothing) &&
+         TouchFloatNear(left.max_output, right.max_output) && left.invert_x == right.invert_x &&
+         left.invert_y == right.invert_y;
+}
+
+bool TouchInteractionBehaviorsEqual(const IOSTouchInteractionBehavior& left,
+                                    const IOSTouchInteractionBehavior& right) {
   return left.trigger == right.trigger && left.action == right.action &&
          left.analog_output == right.analog_output &&
-         TouchFloatNear(left.analog_tuning.deadzone, right.analog_tuning.deadzone) &&
-         TouchFloatNear(left.analog_tuning.activation_radius,
-                        right.analog_tuning.activation_radius) &&
-         TouchFloatNear(left.analog_tuning.horizontal_scale,
-                        right.analog_tuning.horizontal_scale) &&
-         TouchFloatNear(left.analog_tuning.vertical_scale, right.analog_tuning.vertical_scale) &&
-         TouchFloatNear(left.analog_tuning.diagonal_scale, right.analog_tuning.diagonal_scale) &&
-         TouchFloatNear(left.analog_tuning.response_curve, right.analog_tuning.response_curve) &&
-         TouchFloatNear(left.analog_tuning.acceleration_scale,
-                        right.analog_tuning.acceleration_scale) &&
-         TouchFloatNear(left.analog_tuning.smoothing, right.analog_tuning.smoothing) &&
-         TouchFloatNear(left.analog_tuning.max_output, right.analog_tuning.max_output) &&
-         left.analog_tuning.invert_x == right.analog_tuning.invert_x &&
-         left.analog_tuning.invert_y == right.analog_tuning.invert_y &&
+         TouchAnalogTuningsEqual(left.analog_tuning, right.analog_tuning) &&
          left.enables_relative_look == right.enables_relative_look &&
          TouchFloatNear(left.relative_look_scale, right.relative_look_scale) &&
          TouchFloatNear(left.hold_seconds, right.hold_seconds) &&
          TouchFloatNear(left.drag_threshold_points, right.drag_threshold_points);
 }
 
-bool TouchControlDefinitionsEqual(const xe::hid::touch::IOSTouchControlDefinition& left,
-                                  const xe::hid::touch::IOSTouchControlDefinition& right) {
+bool TouchControlDefinitionsEqual(const IOSTouchControlDefinition& left,
+                                  const IOSTouchControlDefinition& right) {
   return left.identifier == right.identifier && left.label == right.label &&
          left.label_uses_default == right.label_uses_default &&
          left.label_hidden == right.label_hidden && left.type == right.type &&
@@ -67,20 +68,7 @@ bool TouchControlDefinitionsEqual(const xe::hid::touch::IOSTouchControlDefinitio
          left.hold_while_captured == right.hold_while_captured &&
          left.enables_relative_look == right.enables_relative_look &&
          left.drag_output == right.drag_output &&
-         TouchFloatNear(left.analog_tuning.deadzone, right.analog_tuning.deadzone) &&
-         TouchFloatNear(left.analog_tuning.activation_radius,
-                        right.analog_tuning.activation_radius) &&
-         TouchFloatNear(left.analog_tuning.horizontal_scale,
-                        right.analog_tuning.horizontal_scale) &&
-         TouchFloatNear(left.analog_tuning.vertical_scale, right.analog_tuning.vertical_scale) &&
-         TouchFloatNear(left.analog_tuning.diagonal_scale, right.analog_tuning.diagonal_scale) &&
-         TouchFloatNear(left.analog_tuning.response_curve, right.analog_tuning.response_curve) &&
-         TouchFloatNear(left.analog_tuning.acceleration_scale,
-                        right.analog_tuning.acceleration_scale) &&
-         TouchFloatNear(left.analog_tuning.smoothing, right.analog_tuning.smoothing) &&
-         TouchFloatNear(left.analog_tuning.max_output, right.analog_tuning.max_output) &&
-         left.analog_tuning.invert_x == right.analog_tuning.invert_x &&
-         left.analog_tuning.invert_y == right.analog_tuning.invert_y &&
+         TouchAnalogTuningsEqual(left.analog_tuning, right.analog_tuning) &&
          TouchFloatNear(left.relative_look_scale, right.relative_look_scale) &&
          TouchFloatNear(left.held_look_scale, right.held_look_scale) &&
          TouchFloatNear(left.held_move_scale, right.held_move_scale) &&
@@ -91,8 +79,7 @@ bool TouchControlDefinitionsEqual(const xe::hid::touch::IOSTouchControlDefinitio
          left.mapped_right_trigger == right.mapped_right_trigger;
 }
 
-bool TouchLayoutModelsEqual(const xe::hid::touch::IOSTouchLayoutModel& left,
-                            const xe::hid::touch::IOSTouchLayoutModel& right) {
+bool TouchLayoutModelsEqual(const IOSTouchLayoutModel& left, const IOSTouchLayoutModel& right) {
   if (left.layout_id != right.layout_id || left.display_name != right.display_name ||
       left.author != right.author || left.base_template != right.base_template ||
       left.anchored_placement != right.anchored_placement ||
@@ -116,7 +103,7 @@ void TouchOverlayEditHistoryIOS::Reset() {
   redo_history_.clear();
 }
 
-void TouchOverlayEditHistoryIOS::SeedIfNeeded(const xe::hid::touch::IOSTouchLayoutModel& layout,
+void TouchOverlayEditHistoryIOS::SeedIfNeeded(const IOSTouchLayoutModel& layout,
                                               std::string selected_control_identifier) {
   if (!undo_history_.empty()) {
     return;
@@ -124,7 +111,7 @@ void TouchOverlayEditHistoryIOS::SeedIfNeeded(const xe::hid::touch::IOSTouchLayo
   undo_history_.push_back(Entry{layout, std::move(selected_control_identifier)});
 }
 
-void TouchOverlayEditHistoryIOS::BeginChange(const xe::hid::touch::IOSTouchLayoutModel& layout,
+void TouchOverlayEditHistoryIOS::BeginChange(const IOSTouchLayoutModel& layout,
                                              std::string selected_control_identifier) {
   if (change_active_) {
     return;
@@ -133,7 +120,7 @@ void TouchOverlayEditHistoryIOS::BeginChange(const xe::hid::touch::IOSTouchLayou
   change_active_ = true;
 }
 
-bool TouchOverlayEditHistoryIOS::FinishChange(const xe::hid::touch::IOSTouchLayoutModel& layout,
+bool TouchOverlayEditHistoryIOS::FinishChange(const IOSTouchLayoutModel& layout,
                                               std::string selected_control_identifier) {
   if (!change_active_) {
     return false;
@@ -170,7 +157,7 @@ bool TouchOverlayEditHistoryIOS::CanUndo() const { return undo_history_.size() >
 
 bool TouchOverlayEditHistoryIOS::CanRedo() const { return !redo_history_.empty(); }
 
-bool TouchOverlayEditHistoryIOS::Undo(xe::hid::touch::IOSTouchLayoutModel* layout,
+bool TouchOverlayEditHistoryIOS::Undo(IOSTouchLayoutModel* layout,
                                       std::string* selected_control_identifier) {
   if (!CanUndo() || !layout || !selected_control_identifier) {
     return false;
@@ -184,7 +171,7 @@ bool TouchOverlayEditHistoryIOS::Undo(xe::hid::touch::IOSTouchLayoutModel* layou
   return true;
 }
 
-bool TouchOverlayEditHistoryIOS::Redo(xe::hid::touch::IOSTouchLayoutModel* layout,
+bool TouchOverlayEditHistoryIOS::Redo(IOSTouchLayoutModel* layout,
                                       std::string* selected_control_identifier) {
   if (!CanRedo() || !layout || !selected_control_identifier) {
     return false;

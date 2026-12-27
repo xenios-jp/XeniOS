@@ -16,35 +16,33 @@
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
 #include "xenia/ui/ios/touch/touch_overlay_style_ios.h"
 
+using namespace xe::hid::touch;
+
 namespace {
 
-xe::hid::touch::IOSTouchAnalogOutput EffectiveShellDragOutput(
-    const xe::hid::touch::IOSTouchControlDefinition& control) {
-  if (control.drag_output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
+IOSTouchAnalogOutput EffectiveShellDragOutput(const IOSTouchControlDefinition& control) {
+  if (control.drag_output != IOSTouchAnalogOutput::kNone) {
     return control.drag_output;
   }
   if (control.enables_relative_look) {
-    return xe::hid::touch::IOSTouchAnalogOutput::kLook;
+    return IOSTouchAnalogOutput::kLook;
   }
-  if (control.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
-    return control.action == xe::hid::touch::IOSTouchAction::kMove
-               ? xe::hid::touch::IOSTouchAnalogOutput::kMove
-               : xe::hid::touch::IOSTouchAnalogOutput::kLook;
+  if (control.type == IOSTouchControlType::kLookSwipeZone) {
+    return control.action == IOSTouchAction::kMove ? IOSTouchAnalogOutput::kMove
+                                                   : IOSTouchAnalogOutput::kLook;
   }
-  return xe::hid::touch::IOSTouchAnalogOutput::kNone;
+  return IOSTouchAnalogOutput::kNone;
 }
 
-xe::hid::touch::IOSTouchAnalogOutput EffectiveShellBehaviorAnalogOutput(
-    const xe::hid::touch::IOSTouchInteractionBehavior& behavior) {
-  if (behavior.analog_output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
+IOSTouchAnalogOutput EffectiveShellBehaviorAnalogOutput(
+    const IOSTouchInteractionBehavior& behavior) {
+  if (behavior.analog_output != IOSTouchAnalogOutput::kNone) {
     return behavior.analog_output;
   }
-  return behavior.enables_relative_look ? xe::hid::touch::IOSTouchAnalogOutput::kLook
-                                        : xe::hid::touch::IOSTouchAnalogOutput::kNone;
+  return behavior.enables_relative_look ? IOSTouchAnalogOutput::kLook : IOSTouchAnalogOutput::kNone;
 }
 
-NSString* XeniaTouchShortActionName(xe::hid::touch::IOSTouchAction action) {
-  using xe::hid::touch::IOSTouchAction;
+NSString* XeniaTouchShortActionName(IOSTouchAction action) {
   switch (action) {
     case IOSTouchAction::kNone:
       return NSLocalizedString(@"Off", @"Very short badge on a touch control: action is off");
@@ -91,9 +89,7 @@ NSString* XeniaTouchShortActionName(xe::hid::touch::IOSTouchAction action) {
                            @"Very short badge on a touch control: generic controller input");
 }
 
-NSString* XeniaTouchShortAnalogOutputName(
-    xe::hid::touch::IOSTouchAnalogOutput output) {
-  using xe::hid::touch::IOSTouchAnalogOutput;
+NSString* XeniaTouchShortAnalogOutputName(IOSTouchAnalogOutput output) {
   switch (output) {
     case IOSTouchAnalogOutput::kNone:
       return NSLocalizedString(@"Off",
@@ -106,53 +102,49 @@ NSString* XeniaTouchShortAnalogOutputName(
   return NSLocalizedString(@"Off", @"Very short badge on a touch control: analog output is off");
 }
 
-NSString* XeniaTouchBehaviorBadgeText(
-    const xe::hid::touch::IOSTouchControlDefinition& control) {
+NSString* XeniaTouchBehaviorBadgeText(const IOSTouchControlDefinition& control) {
   NSMutableArray<NSString*>* chips = [NSMutableArray arrayWithCapacity:3];
-  const xe::hid::touch::IOSTouchAnalogOutput primary_output =
-      EffectiveShellDragOutput(control);
-  if (primary_output != xe::hid::touch::IOSTouchAnalogOutput::kNone &&
-      control.type != xe::hid::touch::IOSTouchControlType::kMoveStick) {
+  const IOSTouchAnalogOutput primary_output = EffectiveShellDragOutput(control);
+  if (primary_output != IOSTouchAnalogOutput::kNone &&
+      control.type != IOSTouchControlType::kMoveStick) {
     [chips addObject:[NSString stringWithFormat:@"D:%@",
                                                 XeniaTouchShortAnalogOutputName(primary_output)]];
   }
   // The D-pad ring is visible on the stick itself; show hidden sprint-style
   // behavior first so the badge explains what users cannot otherwise see.
   const auto& behavior = control.secondary_behavior;
-  if (behavior.trigger != xe::hid::touch::IOSTouchInteractionTrigger::kNone) {
+  if (behavior.trigger != IOSTouchInteractionTrigger::kNone) {
     NSString* trigger = @"G";
     switch (behavior.trigger) {
-      case xe::hid::touch::IOSTouchInteractionTrigger::kHold:
+      case IOSTouchInteractionTrigger::kHold:
         trigger = @"H";
         break;
-      case xe::hid::touch::IOSTouchInteractionTrigger::kHoldDrag:
+      case IOSTouchInteractionTrigger::kHoldDrag:
         trigger = @"HD";
         break;
-      case xe::hid::touch::IOSTouchInteractionTrigger::kDoubleTap:
+      case IOSTouchInteractionTrigger::kDoubleTap:
         trigger = @"2x";
         break;
-      case xe::hid::touch::IOSTouchInteractionTrigger::kDoubleTapForward:
+      case IOSTouchInteractionTrigger::kDoubleTapForward:
         trigger = @"2xF";
         break;
-      case xe::hid::touch::IOSTouchInteractionTrigger::kNone:
+      case IOSTouchInteractionTrigger::kNone:
         trigger = @"";
         break;
     }
-    if (behavior.action != xe::hid::touch::IOSTouchAction::kNone) {
+    if (behavior.action != IOSTouchAction::kNone) {
       [chips addObject:[NSString stringWithFormat:@"%@:%@", trigger,
                                                   XeniaTouchShortActionName(behavior.action)]];
     }
-    const xe::hid::touch::IOSTouchAnalogOutput secondary_output =
-        EffectiveShellBehaviorAnalogOutput(behavior);
-    if (secondary_output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
+    const IOSTouchAnalogOutput secondary_output = EffectiveShellBehaviorAnalogOutput(behavior);
+    if (secondary_output != IOSTouchAnalogOutput::kNone) {
       [chips addObject:[NSString stringWithFormat:@"%@:%@", trigger,
                                                   XeniaTouchShortAnalogOutputName(
                                                       secondary_output)]];
     }
   }
 
-  if (control.type == xe::hid::touch::IOSTouchControlType::kMoveStick &&
-      control.move_with_dpad_ring) {
+  if (control.type == IOSTouchControlType::kMoveStick && control.move_with_dpad_ring) {
     [chips
         addObject:NSLocalizedString(@"DPad", @"Very short badge on a touch control: D-pad ring")];
   }
@@ -171,30 +163,30 @@ NSString* XeniaTouchBehaviorBadgeText(
 // triggers, an amber Pause) round a piece of glass, a white word or letter in it, and the colour
 // filling the piece under a finger. The glass is the system's live glass, which bends and shines
 // with the game behind it; switched off, a painted piece stands in.
-bool ShellUsesGlassLook(const xe::hid::touch::IOSTouchControlDefinition& control) {
-  return control.type != xe::hid::touch::IOSTouchControlType::kLookSwipeZone;
+bool ShellUsesGlassLook(const IOSTouchControlDefinition& control) {
+  return control.type != IOSTouchControlType::kLookSwipeZone;
 }
 
 BOOL g_shell_live_glass = YES;
 
 // D-pad buttons read as arrows while the player has not named them (the built-in D-pads name
 // theirs Up, Down, Left and Right).
-NSString* ShellSymbolName(const xe::hid::touch::IOSTouchControlDefinition& control) {
+NSString* ShellSymbolName(const IOSTouchControlDefinition& control) {
   const std::string& label = control.label;
   const bool direction_word =
       label == "Up" || label == "Down" || label == "Left" || label == "Right";
   if ((!control.label_uses_default && !direction_word) || control.label_hidden ||
-      control.type != xe::hid::touch::IOSTouchControlType::kActionButton) {
+      control.type != IOSTouchControlType::kActionButton) {
     return nil;
   }
   switch (control.action) {
-    case xe::hid::touch::IOSTouchAction::kDpadUp:
+    case IOSTouchAction::kDpadUp:
       return @"chevron.up";
-    case xe::hid::touch::IOSTouchAction::kDpadDown:
+    case IOSTouchAction::kDpadDown:
       return @"chevron.down";
-    case xe::hid::touch::IOSTouchAction::kDpadLeft:
+    case IOSTouchAction::kDpadLeft:
       return @"chevron.left";
-    case xe::hid::touch::IOSTouchAction::kDpadRight:
+    case IOSTouchAction::kDpadRight:
       return @"chevron.right";
     default:
       return nil;
@@ -202,24 +194,24 @@ NSString* ShellSymbolName(const xe::hid::touch::IOSTouchControlDefinition& contr
 }
 
 // The control's own colour, or nil for plain white.
-UIColor* ShellTint(const xe::hid::touch::IOSTouchControlDefinition& control) {
-  if (control.tint_style == xe::hid::touch::IOSTouchTintStyle::kAuto &&
-      control.type != xe::hid::touch::IOSTouchControlType::kPauseButton) {
+UIColor* ShellTint(const IOSTouchControlDefinition& control) {
+  if (control.tint_style == IOSTouchTintStyle::kAuto &&
+      control.type != IOSTouchControlType::kPauseButton) {
     return nil;
   }
   return xe::ui::XeniaTouchOverlayAccentColor(control.tint_style, control.type);
 }
 
-bool ShellIsDpadKey(const xe::hid::touch::IOSTouchControlDefinition& control) {
-  if (control.type != xe::hid::touch::IOSTouchControlType::kActionButton ||
-      control.shape != xe::hid::touch::IOSTouchControlShape::kRoundedRect) {
+bool ShellIsDpadKey(const IOSTouchControlDefinition& control) {
+  if (control.type != IOSTouchControlType::kActionButton ||
+      control.shape != IOSTouchControlShape::kRoundedRect) {
     return false;
   }
   switch (control.action) {
-    case xe::hid::touch::IOSTouchAction::kDpadUp:
-    case xe::hid::touch::IOSTouchAction::kDpadDown:
-    case xe::hid::touch::IOSTouchAction::kDpadLeft:
-    case xe::hid::touch::IOSTouchAction::kDpadRight:
+    case IOSTouchAction::kDpadUp:
+    case IOSTouchAction::kDpadDown:
+    case IOSTouchAction::kDpadLeft:
+    case IOSTouchAction::kDpadRight:
       return true;
     default:
       return false;
@@ -257,7 +249,7 @@ UIColor* ShellMix(UIColor* color, UIColor* with, CGFloat amount) {
   UIVisualEffectView* glass_view_;
   UILabel* label_;
   UILabel* behavior_badge_;
-  xe::hid::touch::IOSTouchControlDefinition control_;
+  IOSTouchControlDefinition control_;
   BOOL touch_active_;
   BOOL conflict_highlighted_;
   CGFloat glass_radius_;
@@ -271,8 +263,7 @@ UIColor* ShellMix(UIColor* color, UIColor* with, CGFloat amount) {
   UIImageView* dpad_arrow_right_;
 }
 
-- (instancetype)initWithControl:
-    (const xe::hid::touch::IOSTouchControlDefinition&)control {
+- (instancetype)initWithControl:(const IOSTouchControlDefinition&)control {
   if (!(self = [super initWithFrame:CGRectZero])) {
     return nil;
   }
@@ -387,12 +378,10 @@ UIColor* ShellMix(UIColor* color, UIColor* with, CGFloat amount) {
 }
 
 - (BOOL)isMoveDpadComboControl {
-  return control_.type == xe::hid::touch::IOSTouchControlType::kMoveStick &&
-         control_.move_with_dpad_ring;
+  return control_.type == IOSTouchControlType::kMoveStick && control_.move_with_dpad_ring;
 }
 
-- (void)applyControlDefinition:
-    (const xe::hid::touch::IOSTouchControlDefinition&)control {
+- (void)applyControlDefinition:(const IOSTouchControlDefinition&)control {
   control_ = control;
 
   NSString* label_text = xe::ui::XeniaTouchVisibleControlLabelText(control_, NO);
@@ -406,7 +395,7 @@ UIColor* ShellMix(UIColor* color, UIColor* with, CGFloat amount) {
   label_.hidden = chrome_suppressed_ || label_text.length == 0;
   // A control that also does something on hold, double tap or drag carries one small mark; the
   // inspector says what. Coded chips like "2xF:LS+1" meant nothing to players.
-  if (control_.type != xe::hid::touch::IOSTouchControlType::kLookSwipeZone &&
+  if (control_.type != IOSTouchControlType::kLookSwipeZone &&
       XeniaTouchBehaviorBadgeText(control_).length) {
     UIImage* glyph = [UIImage
         systemImageNamed:@"hand.tap.fill"
@@ -504,7 +493,7 @@ UIColor* ShellMix(UIColor* color, UIColor* with, CGFloat amount) {
   const CGFloat scale =
       self.bounds.size.width > 0.0 ? rect->size.width / self.bounds.size.width : 1.0;
   *radius = glass_radius_ * scale;
-  *shade = control_.type == xe::hid::touch::IOSTouchControlType::kMoveStick ? 0.04 : 0.12;
+  *shade = control_.type == IOSTouchControlType::kMoveStick ? 0.04 : 0.12;
   return YES;
 }
 
@@ -512,7 +501,7 @@ UIColor* ShellMix(UIColor* color, UIColor* with, CGFloat amount) {
 // shade for a white one, so its word reads over a bright picture). Sticks have none: a lens
 // that size over the picture is too much, and their ring is enough.
 - (void)updateLiveGlass {
-  const BOOL stick = control_.type == xe::hid::touch::IOSTouchControlType::kMoveStick;
+  const BOOL stick = control_.type == IOSTouchControlType::kMoveStick;
   const BOOL live = g_shell_live_glass && !drawn_glass_ && ShellUsesGlassLook(control_);
   if (!live) {
     glass_view_.hidden = YES;
@@ -550,10 +539,9 @@ UIColor* ShellMix(UIColor* color, UIColor* with, CGFloat amount) {
 }
 
 - (CGFloat)baseVisualAlpha {
-  return static_cast<CGFloat>(
-      control_.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone
-          ? 1.0f
-          : std::clamp(control_.visual_opacity, 0.0f, 1.0f));
+  return static_cast<CGFloat>(control_.type == IOSTouchControlType::kLookSwipeZone
+                                  ? 1.0f
+                                  : std::clamp(control_.visual_opacity, 0.0f, 1.0f));
 }
 
 - (void)refreshVisualState {
@@ -589,7 +577,7 @@ UIColor* ShellMix(UIColor* color, UIColor* with, CGFloat amount) {
   const CGFloat active_alpha = MIN(base_alpha + 0.18f, 1.0f);
   const CGFloat target_alpha = touch_active_ ? active_alpha : base_alpha;
   CGFloat fill_alpha = touch_active_ ? MIN(base_alpha + 0.45f, 1.0f) : base_alpha;
-  if (control_.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
+  if (control_.type == IOSTouchControlType::kLookSwipeZone) {
     fill_alpha = touch_active_ ? 0.55f : 0.18f;
   }
   UIColor* target_fill =
@@ -600,16 +588,13 @@ UIColor* ShellMix(UIColor* color, UIColor* with, CGFloat amount) {
     target_border = [[XeniaTheme statusError] colorWithAlphaComponent:0.95];
   }
   if (touch_active_) {
-    target_border =
-        control_.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone
-            ? xe::ui::XeniaTouchOverlayAccentColor(control_.tint_style,
-                                                   control_.type)
-            : [[UIColor whiteColor] colorWithAlphaComponent:0.78];
+    target_border = control_.type == IOSTouchControlType::kLookSwipeZone
+                        ? xe::ui::XeniaTouchOverlayAccentColor(control_.tint_style, control_.type)
+                        : [[UIColor whiteColor] colorWithAlphaComponent:0.78];
   }
-  const CGFloat target_border_width =
-      control_.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone
-          ? (touch_active_ ? 1.8f : 1.0f)
-          : (touch_active_ ? 2.0f : 1.5f);
+  const CGFloat target_border_width = control_.type == IOSTouchControlType::kLookSwipeZone
+                                          ? (touch_active_ ? 1.8f : 1.0f)
+                                          : (touch_active_ ? 2.0f : 1.5f);
   const CGAffineTransform target_transform =
       touch_active_ ? CGAffineTransformMakeScale(1.03f, 1.03f)
                     : CGAffineTransformIdentity;
@@ -640,7 +625,7 @@ UIColor* ShellMix(UIColor* color, UIColor* with, CGFloat amount) {
   UIColor* tint = ShellTint(control_);
   UIColor* white = [UIColor whiteColor];
   const BOOL held = touch_active_;
-  const BOOL stick = control_.type == xe::hid::touch::IOSTouchControlType::kMoveStick;
+  const BOOL stick = control_.type == IOSTouchControlType::kMoveStick;
   // Glass under it, the system's or the one drawn into the game's picture.
   const BOOL live = (glass_view_ && !glass_view_.hidden) ||
                     (g_shell_live_glass && drawn_glass_ && !chrome_suppressed_);
@@ -732,10 +717,10 @@ UIColor* ShellMix(UIColor* color, UIColor* with, CGFloat amount) {
   }
   const CGRect bounds = self.bounds;
   const CGFloat side = MIN(bounds.size.width, bounds.size.height);
-  const BOOL stick = control_.type == xe::hid::touch::IOSTouchControlType::kMoveStick;
-  const BOOL round = control_.shape == xe::hid::touch::IOSTouchControlShape::kCircle || stick ||
-                     control_.type == xe::hid::touch::IOSTouchControlType::kPauseButton ||
-                     (control_.shape == xe::hid::touch::IOSTouchControlShape::kRoundedRect &&
+  const BOOL stick = control_.type == IOSTouchControlType::kMoveStick;
+  const BOOL round = control_.shape == IOSTouchControlShape::kCircle || stick ||
+                     control_.type == IOSTouchControlType::kPauseButton ||
+                     (control_.shape == IOSTouchControlShape::kRoundedRect &&
                       MAX(bounds.size.width, bounds.size.height) < side * 1.1);
   // Round controls and wide ones (bumpers, Back, Start) are capsules; tall pedals and the D-pad's
   // keys keep squarer corners.
@@ -826,11 +811,10 @@ UIColor* ShellMix(UIColor* color, UIColor* with, CGFloat amount) {
   [super layoutSubviews];
 
   CGFloat corner_radius = 16.0f;
-  if (control_.shape == xe::hid::touch::IOSTouchControlShape::kCircle) {
+  if (control_.shape == IOSTouchControlShape::kCircle) {
     corner_radius =
         MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds)) * 0.5f;
-  } else if (control_.type ==
-             xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
+  } else if (control_.type == IOSTouchControlType::kLookSwipeZone) {
     corner_radius = 22.0f;
   }
   self.layer.cornerRadius = corner_radius;
@@ -839,7 +823,7 @@ UIColor* ShellMix(UIColor* color, UIColor* with, CGFloat amount) {
   if (ShellUsesGlassLook(control_)) {
     [self layoutGlass];
     corner_radius = self.layer.cornerRadius;
-  } else if (control_.type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
+  } else if (control_.type == IOSTouchControlType::kLookSwipeZone) {
     xe_apply_label_font(label_, UIFontTextStyleCaption2, 11.0,
                         UIFontWeightMedium);
     label_.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.30];

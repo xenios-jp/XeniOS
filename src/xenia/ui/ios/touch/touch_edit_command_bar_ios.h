@@ -14,27 +14,15 @@
 
 #import <UIKit/UIKit.h>
 
-// Compact global chrome for the redesigned touch-overlay editor. The host
-// docks this strip where it collides least with authored controls; per-control
-// edits live in XeniaTouchEditPanel.
-//
-// MRC module: callers retain via property setters; this view owns its subviews
-// and releases them in -dealloc. The delegate is assign (unowned).
+#import "xenia/ui/ios/touch/touch_edit_panel_ios.h"
 
-@class XeniaTouchEditCommandBar;
+@class XeniaIOSTouchLayoutUICoordinator;
 
-@protocol XeniaTouchEditCommandBarDelegate <NSObject>
-- (void)touchEditCommandBarDidRequestLayouts:(XeniaTouchEditCommandBar*)bar;
-- (void)touchEditCommandBarDidRequestUndo:(XeniaTouchEditCommandBar*)bar;
-- (void)touchEditCommandBarDidRequestRedo:(XeniaTouchEditCommandBar*)bar;
-- (void)touchEditCommandBarDidToggleGrid:(XeniaTouchEditCommandBar*)bar;
-- (void)touchEditCommandBarDidRequestAdd:(XeniaTouchEditCommandBar*)bar;
-- (void)touchEditCommandBarDidRequestDone:(XeniaTouchEditCommandBar*)bar;
-@end
-
+// The editor's bar: layouts, undo and redo, the grid, adding a control and Done.
 @interface XeniaTouchEditCommandBar : UIView
 
-@property(nonatomic, assign) id<XeniaTouchEditCommandBarDelegate> delegate;
+- (instancetype)initWithActions:(id<XeniaTouchEditActions>)actions
+              layoutCoordinator:(XeniaIOSTouchLayoutUICoordinator*)coordinator;
 
 // Suggested fixed height for a manual-frame host.
 + (CGFloat)preferredHeight;
@@ -43,8 +31,8 @@
 // State the host pushes in from the active overlay/editor model.
 - (void)setLayoutName:(NSString*)name;
 - (void)setCanUndo:(BOOL)canUndo canRedo:(BOOL)canRedo;
-- (void)setGridActive:(BOOL)active;  // grid-snap on/off
-- (void)setAddMenu:(UIMenu*)menu;    // nil falls back to delegate callback
+- (void)setGridActive:(BOOL)active;
+- (void)setAddMenu:(UIMenu*)menu;
 
 @end
 

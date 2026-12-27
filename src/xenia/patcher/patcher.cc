@@ -200,13 +200,6 @@ void Patcher::SetDelegate(Delegate* delegate) {
   delegate_ = delegate;
 }
 
-bool Patcher::HasPictureSizes() {
-  std::lock_guard lock(mutex_);
-  return std::ranges::any_of(fills_, [](const Fill& fill) {
-    return fill.patch.size_request && fill.written != 0.0;
-  });
-}
-
 void Patcher::UpdatePictureSize() {
   std::lock_guard lock(mutex_);
   SendPictureSize();

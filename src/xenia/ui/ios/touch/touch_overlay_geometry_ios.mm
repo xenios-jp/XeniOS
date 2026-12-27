@@ -12,24 +12,25 @@
 #include <algorithm>
 #include <cmath>
 
+using namespace xe::hid::touch;
+
 namespace xe {
 namespace ui {
 namespace {
 
-float MaxNormalizedControlSizeForType(xe::hid::touch::IOSTouchControlType control_type) {
-  return control_type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone ? 1.0f : 0.98f;
+float MaxNormalizedControlSizeForType(IOSTouchControlType control_type) {
+  return control_type == IOSTouchControlType::kLookSwipeZone ? 1.0f : 0.98f;
 }
 
-xe::hid::touch::IOSTouchRect ClampNormalizedControlFrameForSpaces(
-    const xe::hid::touch::IOSTouchRect& rect,
-    const xe::hid::touch::IOSTouchLayoutSpace& position_space,
-    const xe::hid::touch::IOSTouchLayoutSpace& size_space,
-    xe::hid::touch::IOSTouchControlType control_type) {
+IOSTouchRect ClampNormalizedControlFrameForSpaces(const IOSTouchRect& rect,
+                                                  const IOSTouchLayoutSpace& position_space,
+                                                  const IOSTouchLayoutSpace& size_space,
+                                                  IOSTouchControlType control_type) {
   if (position_space.IsEmpty() || size_space.IsEmpty()) {
     return {};
   }
 
-  xe::hid::touch::IOSTouchRect result = rect;
+  IOSTouchRect result = rect;
   const float max_control_size = MaxNormalizedControlSizeForType(control_type);
   result.width = std::clamp(result.width, 0.05f, max_control_size);
   result.height = std::clamp(result.height, 0.05f, max_control_size);
@@ -50,7 +51,7 @@ float SoftSnapBlend(float distance, float threshold) {
 
 }  // namespace
 
-CGRect CGRectFromTouchRect(const xe::hid::touch::IOSTouchRect& rect) {
+CGRect CGRectFromTouchRect(const IOSTouchRect& rect) {
   return CGRectMake(rect.x, rect.y, rect.width, rect.height);
 }
 
@@ -62,13 +63,13 @@ bool TouchOverlayIsPortraitForView(UIView* view) {
   return size.height >= size.width;
 }
 
-xe::hid::touch::IOSTouchLayoutSpace TouchLayoutSpaceForView(UIView* view) {
+IOSTouchLayoutSpace TouchLayoutSpaceForView(UIView* view) {
   if (!view) {
     return {};
   }
 
   CGRect bounds = view.bounds;
-  return xe::hid::touch::IOSTouchLayoutSpace{
+  return IOSTouchLayoutSpace{
       0.0f,
       0.0f,
       static_cast<float>(MAX(bounds.size.width, 0.0)),
@@ -85,14 +86,14 @@ static UIEdgeInsets EvenSideInsets(UIEdgeInsets insets) {
   return insets;
 }
 
-xe::hid::touch::IOSTouchLayoutSpace TouchSafeAreaSpaceForView(UIView* view) {
+IOSTouchLayoutSpace TouchSafeAreaSpaceForView(UIView* view) {
   if (!view) {
     return {};
   }
 
   UIEdgeInsets insets = EvenSideInsets(view.safeAreaInsets);
   CGRect bounds = view.bounds;
-  return xe::hid::touch::IOSTouchLayoutSpace{
+  return IOSTouchLayoutSpace{
       static_cast<float>(insets.left),
       static_cast<float>(insets.top),
       static_cast<float>(MAX(bounds.size.width - insets.left - insets.right, 0.0)),
@@ -178,9 +179,9 @@ TouchAnchoredSpace TouchAnchoredSpaceFor(CGRect bounds, UIEdgeInsets safe_insets
   return space;
 }
 
-bool TouchAnchoredSpaceForView(UIView* view, xe::hid::touch::IOSTouchControlType control_type,
+bool TouchAnchoredSpaceForView(UIView* view, IOSTouchControlType control_type,
                                TouchAnchoredSpace* space) {
-  if (!view || control_type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone ||
+  if (!view || control_type == IOSTouchControlType::kLookSwipeZone ||
       ![view conformsToProtocol:@protocol(XeniaTouchUprightAreaProvider)]) {
     return false;
   }
@@ -196,8 +197,8 @@ bool TouchAnchoredSpaceForView(UIView* view, xe::hid::touch::IOSTouchControlType
   return true;
 }
 
-xe::hid::touch::IOSTouchRect ResolveAnchoredControlFrame(const xe::hid::touch::IOSTouchRect& frame,
-                                                         const TouchAnchoredSpace& space) {
+IOSTouchRect ResolveAnchoredControlFrame(const IOSTouchRect& frame,
+                                         const TouchAnchoredSpace& space) {
   if (CGRectIsEmpty(space.area) || space.unit <= 0.0) {
     return {};
   }
@@ -216,7 +217,7 @@ xe::hid::touch::IOSTouchRect ResolveAnchoredControlFrame(const xe::hid::touch::I
                            MAX(CGRectGetMaxX(b) - width * 0.5, CGRectGetMidX(b)));
   cy = std::clamp<CGFloat>(cy, CGRectGetMinY(b) + MIN(height, b.size.height) * 0.5,
                            MAX(CGRectGetMaxY(b) - height * 0.5, CGRectGetMidY(b)));
-  xe::hid::touch::IOSTouchRect result;
+  IOSTouchRect result;
   result.x = static_cast<float>(cx - width * 0.5);
   result.y = static_cast<float>(cy - height * 0.5);
   result.width = static_cast<float>(width);
@@ -224,17 +225,17 @@ xe::hid::touch::IOSTouchRect ResolveAnchoredControlFrame(const xe::hid::touch::I
   return result;
 }
 
-xe::hid::touch::IOSTouchRect AnchoredControlFrameFromResolvedFrame(
-    const xe::hid::touch::IOSTouchRect& resolved, const TouchAnchoredSpace& space,
-    xe::hid::touch::IOSTouchControlType control_type,
-    const xe::hid::touch::IOSTouchRect* keep_anchors_of) {
+IOSTouchRect AnchoredControlFrameFromResolvedFrame(const IOSTouchRect& resolved,
+                                                   const TouchAnchoredSpace& space,
+                                                   IOSTouchControlType control_type,
+                                                   const IOSTouchRect* keep_anchors_of) {
   if (CGRectIsEmpty(space.area) || space.unit <= 0.0) {
     return {};
   }
   const CGFloat s = space.scale();
   const CGFloat cx = resolved.x + resolved.width * 0.5;
   const CGFloat cy = resolved.y + resolved.height * 0.5;
-  xe::hid::touch::IOSTouchRect frame;
+  IOSTouchRect frame;
   frame.anchor_x = static_cast<int8_t>(
       keep_anchors_of ? keep_anchors_of->anchor_x
                       : AnchorForCentre(cx, CGRectGetMinX(space.area), space.area.size.width));
@@ -254,16 +255,15 @@ xe::hid::touch::IOSTouchRect AnchoredControlFrameFromResolvedFrame(
   return ClampNormalizedControlFrame(frame, control_type);
 }
 
-xe::hid::touch::IOSTouchRect TouchAnchoredReferenceFrame(bool portrait, int anchor_x, int anchor_y,
-                                                         float x, float y, float width,
-                                                         float height) {
+IOSTouchRect TouchAnchoredReferenceFrame(bool portrait, int anchor_x, int anchor_y, float x,
+                                         float y, float width, float height) {
   const CGFloat ref_width = portrait ? kTouchUprightRefWidth : kTouchSidewaysRefWidth;
   const CGFloat ref_height = portrait ? kTouchUprightRefHeight : kTouchSidewaysRefHeight;
   const CGFloat unit =
       portrait ? UprightUnit(ref_width, ref_height) : SidewaysUnit(ref_width, ref_height);
   const CGFloat cx = AnchorPoint(0.0, ref_width, anchor_x) + x * unit;
   const CGFloat cy = AnchorPoint(0.0, ref_height, anchor_y) + y * unit;
-  xe::hid::touch::IOSTouchRect frame;
+  IOSTouchRect frame;
   frame.width = static_cast<float>(width * unit / ref_width);
   frame.height = static_cast<float>(height * unit / ref_height);
   frame.x = static_cast<float>(cx / ref_width) - frame.width * 0.5f;
@@ -273,28 +273,27 @@ xe::hid::touch::IOSTouchRect TouchAnchoredReferenceFrame(bool portrait, int anch
   return frame;
 }
 
-xe::hid::touch::IOSTouchLayoutSpace TouchControlPositionSpaceForControlType(
-    UIView* view, xe::hid::touch::IOSTouchControlType control_type) {
+IOSTouchLayoutSpace TouchControlPositionSpaceForControlType(UIView* view,
+                                                            IOSTouchControlType control_type) {
   static_cast<void>(control_type);
   return TouchLayoutSpaceForView(view);
 }
 
 // Anchored layouts size every control in the screen's unit: the reference area at this screen's
 // scale. The position space stays the whole view (edit snapping and clamping work there).
-xe::hid::touch::IOSTouchLayoutSpace TouchControlSizeSpaceForControlType(
-    UIView* view, xe::hid::touch::IOSTouchControlType control_type) {
+IOSTouchLayoutSpace TouchControlSizeSpaceForControlType(UIView* view,
+                                                        IOSTouchControlType control_type) {
   TouchAnchoredSpace space;
   if (TouchAnchoredSpaceForView(view, control_type, &space) && space.unit > 0.0) {
-    return xe::hid::touch::IOSTouchLayoutSpace{
-        0.0f, 0.0f, static_cast<float>(space.ref_width * space.scale()),
-        static_cast<float>(space.ref_height * space.scale())};
+    return IOSTouchLayoutSpace{0.0f, 0.0f, static_cast<float>(space.ref_width * space.scale()),
+                               static_cast<float>(space.ref_height * space.scale())};
   }
   return TouchLayoutSpaceForView(view);
 }
 
-xe::hid::touch::IOSTouchRect ClampNormalizedControlFrame(
-    const xe::hid::touch::IOSTouchRect& rect, xe::hid::touch::IOSTouchControlType control_type) {
-  xe::hid::touch::IOSTouchRect result = rect;
+IOSTouchRect ClampNormalizedControlFrame(const IOSTouchRect& rect,
+                                         IOSTouchControlType control_type) {
+  IOSTouchRect result = rect;
   const float max_control_size = MaxNormalizedControlSizeForType(control_type);
   result.width = std::clamp(result.width, 0.05f, max_control_size);
   result.height = std::clamp(result.height, 0.05f, max_control_size);
@@ -303,17 +302,16 @@ xe::hid::touch::IOSTouchRect ClampNormalizedControlFrame(
   return result;
 }
 
-xe::hid::touch::IOSTouchRect ResolveNormalizedControlFrame(
-    const xe::hid::touch::IOSTouchRect& normalized_frame,
-    const xe::hid::touch::IOSTouchLayoutSpace& position_space,
-    const xe::hid::touch::IOSTouchLayoutSpace& size_space,
-    xe::hid::touch::IOSTouchControlType control_type) {
-  xe::hid::touch::IOSTouchRect clamped_frame = ClampNormalizedControlFrameForSpaces(
+IOSTouchRect ResolveNormalizedControlFrame(const IOSTouchRect& normalized_frame,
+                                           const IOSTouchLayoutSpace& position_space,
+                                           const IOSTouchLayoutSpace& size_space,
+                                           IOSTouchControlType control_type) {
+  IOSTouchRect clamped_frame = ClampNormalizedControlFrameForSpaces(
       normalized_frame, position_space, size_space, control_type);
   if (position_space.IsEmpty() || size_space.IsEmpty()) {
     return {};
   }
-  return xe::hid::touch::IOSTouchRect{
+  return IOSTouchRect{
       position_space.origin_x + clamped_frame.x * position_space.width,
       position_space.origin_y + clamped_frame.y * position_space.height,
       clamped_frame.width * size_space.width,
@@ -321,25 +319,23 @@ xe::hid::touch::IOSTouchRect ResolveNormalizedControlFrame(
   };
 }
 
-xe::hid::touch::IOSTouchRect ResolveNormalizedControlFrame(
-    const xe::hid::touch::IOSTouchRect& normalized_frame,
-    const xe::hid::touch::IOSTouchLayoutSpace& safe_area,
-    xe::hid::touch::IOSTouchControlType control_type) {
-  return xe::hid::touch::ResolveIOSTouchRect(
-      ClampNormalizedControlFrame(normalized_frame, control_type), safe_area);
+IOSTouchRect ResolveNormalizedControlFrame(const IOSTouchRect& normalized_frame,
+                                           const IOSTouchLayoutSpace& safe_area,
+                                           IOSTouchControlType control_type) {
+  return ResolveIOSTouchRect(ClampNormalizedControlFrame(normalized_frame, control_type),
+                             safe_area);
 }
 
-xe::hid::touch::IOSTouchRect NormalizedControlFrameFromResolvedFrame(
-    const xe::hid::touch::IOSTouchRect& resolved_frame,
-    const xe::hid::touch::IOSTouchLayoutSpace& position_space,
-    const xe::hid::touch::IOSTouchLayoutSpace& size_space,
-    xe::hid::touch::IOSTouchControlType control_type) {
+IOSTouchRect NormalizedControlFrameFromResolvedFrame(const IOSTouchRect& resolved_frame,
+                                                     const IOSTouchLayoutSpace& position_space,
+                                                     const IOSTouchLayoutSpace& size_space,
+                                                     IOSTouchControlType control_type) {
   if (position_space.IsEmpty() || size_space.IsEmpty()) {
     return {};
   }
 
   return ClampNormalizedControlFrameForSpaces(
-      xe::hid::touch::IOSTouchRect{
+      IOSTouchRect{
           (resolved_frame.x - position_space.origin_x) / position_space.width,
           (resolved_frame.y - position_space.origin_y) / position_space.height,
           resolved_frame.width / size_space.width,
@@ -348,16 +344,15 @@ xe::hid::touch::IOSTouchRect NormalizedControlFrameFromResolvedFrame(
       position_space, size_space, control_type);
 }
 
-xe::hid::touch::IOSTouchRect NormalizedControlFrameFromResolvedFrame(
-    const xe::hid::touch::IOSTouchRect& resolved_frame,
-    const xe::hid::touch::IOSTouchLayoutSpace& safe_area,
-    xe::hid::touch::IOSTouchControlType control_type) {
+IOSTouchRect NormalizedControlFrameFromResolvedFrame(const IOSTouchRect& resolved_frame,
+                                                     const IOSTouchLayoutSpace& safe_area,
+                                                     IOSTouchControlType control_type) {
   if (safe_area.width <= 0.0f || safe_area.height <= 0.0f) {
     return {};
   }
 
   return ClampNormalizedControlFrame(
-      xe::hid::touch::IOSTouchRect{
+      IOSTouchRect{
           (resolved_frame.x - safe_area.origin_x) / safe_area.width,
           (resolved_frame.y - safe_area.origin_y) / safe_area.height,
           resolved_frame.width / safe_area.width,
@@ -440,17 +435,16 @@ void AppendUniqueGuidePosition(std::vector<CGFloat>& guides, CGFloat guide) {
 
 namespace {
 
-bool TouchEditShouldSkipPeerControl(
-    const std::vector<xe::hid::touch::IOSTouchControlDefinition>& controls, size_t candidate_index,
-    size_t control_index) {
+bool TouchEditShouldSkipPeerControl(const std::vector<IOSTouchControlDefinition>& controls,
+                                    size_t candidate_index, size_t control_index) {
   return candidate_index == control_index ||
-         controls[candidate_index].type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone;
+         controls[candidate_index].type == IOSTouchControlType::kLookSwipeZone;
 }
 
 std::vector<float> TouchEditVerticalAlignmentTargets(
-    size_t control_index, const std::vector<xe::hid::touch::IOSTouchControlDefinition>& controls,
-    const std::vector<xe::hid::touch::IOSTouchRect>& resolved_control_frames,
-    const xe::hid::touch::IOSTouchLayoutSpace& safe_area, const TouchEditSnapOptions& options) {
+    size_t control_index, const std::vector<IOSTouchControlDefinition>& controls,
+    const std::vector<IOSTouchRect>& resolved_control_frames, const IOSTouchLayoutSpace& safe_area,
+    const TouchEditSnapOptions& options) {
   std::vector<float> targets = {safe_area.origin_x, safe_area.origin_x + safe_area.width * 0.5f,
                                 safe_area.origin_x + safe_area.width};
   if (options.grid_enabled && options.grid_spacing > 0.0f) {
@@ -465,7 +459,7 @@ std::vector<float> TouchEditVerticalAlignmentTargets(
     if (TouchEditShouldSkipPeerControl(controls, index, control_index)) {
       continue;
     }
-    const xe::hid::touch::IOSTouchRect& frame = resolved_control_frames[index];
+    const IOSTouchRect& frame = resolved_control_frames[index];
     targets.push_back(frame.x);
     targets.push_back(frame.x + frame.width * 0.5f);
     targets.push_back(frame.x + frame.width);
@@ -474,9 +468,9 @@ std::vector<float> TouchEditVerticalAlignmentTargets(
 }
 
 std::vector<float> TouchEditHorizontalAlignmentTargets(
-    size_t control_index, const std::vector<xe::hid::touch::IOSTouchControlDefinition>& controls,
-    const std::vector<xe::hid::touch::IOSTouchRect>& resolved_control_frames,
-    const xe::hid::touch::IOSTouchLayoutSpace& safe_area, const TouchEditSnapOptions& options) {
+    size_t control_index, const std::vector<IOSTouchControlDefinition>& controls,
+    const std::vector<IOSTouchRect>& resolved_control_frames, const IOSTouchLayoutSpace& safe_area,
+    const TouchEditSnapOptions& options) {
   std::vector<float> targets = {safe_area.origin_y, safe_area.origin_y + safe_area.height * 0.5f,
                                 safe_area.origin_y + safe_area.height};
   if (options.grid_enabled && options.grid_spacing > 0.0f) {
@@ -491,7 +485,7 @@ std::vector<float> TouchEditHorizontalAlignmentTargets(
     if (TouchEditShouldSkipPeerControl(controls, index, control_index)) {
       continue;
     }
-    const xe::hid::touch::IOSTouchRect& frame = resolved_control_frames[index];
+    const IOSTouchRect& frame = resolved_control_frames[index];
     targets.push_back(frame.y);
     targets.push_back(frame.y + frame.height * 0.5f);
     targets.push_back(frame.y + frame.height);
@@ -500,9 +494,9 @@ std::vector<float> TouchEditHorizontalAlignmentTargets(
 }
 
 std::vector<float> TouchEditWidthSnapTargets(
-    size_t control_index, const std::vector<xe::hid::touch::IOSTouchControlDefinition>& controls,
-    const std::vector<xe::hid::touch::IOSTouchRect>& resolved_control_frames,
-    const xe::hid::touch::IOSTouchLayoutSpace& size_space, const TouchEditSnapOptions& options) {
+    size_t control_index, const std::vector<IOSTouchControlDefinition>& controls,
+    const std::vector<IOSTouchRect>& resolved_control_frames, const IOSTouchLayoutSpace& size_space,
+    const TouchEditSnapOptions& options) {
   std::vector<float> targets;
   const size_t grid_target_count =
       options.grid_spacing > 0.0f ? static_cast<size_t>(size_space.width / options.grid_spacing) + 1
@@ -520,7 +514,7 @@ std::vector<float> TouchEditWidthSnapTargets(
   }
 
   if (control_index < controls.size() &&
-      controls[control_index].type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
+      controls[control_index].type == IOSTouchControlType::kLookSwipeZone) {
     targets.push_back(size_space.width);
   }
   const size_t control_count = std::min(resolved_control_frames.size(), controls.size());
@@ -534,9 +528,9 @@ std::vector<float> TouchEditWidthSnapTargets(
 }
 
 std::vector<float> TouchEditHeightSnapTargets(
-    size_t control_index, const std::vector<xe::hid::touch::IOSTouchControlDefinition>& controls,
-    const std::vector<xe::hid::touch::IOSTouchRect>& resolved_control_frames,
-    const xe::hid::touch::IOSTouchLayoutSpace& size_space, const TouchEditSnapOptions& options) {
+    size_t control_index, const std::vector<IOSTouchControlDefinition>& controls,
+    const std::vector<IOSTouchRect>& resolved_control_frames, const IOSTouchLayoutSpace& size_space,
+    const TouchEditSnapOptions& options) {
   std::vector<float> targets;
   const size_t grid_target_count =
       options.grid_spacing > 0.0f
@@ -555,7 +549,7 @@ std::vector<float> TouchEditHeightSnapTargets(
   }
 
   if (control_index < controls.size() &&
-      controls[control_index].type == xe::hid::touch::IOSTouchControlType::kLookSwipeZone) {
+      controls[control_index].type == IOSTouchControlType::kLookSwipeZone) {
     targets.push_back(size_space.height);
   }
   const size_t control_count = std::min(resolved_control_frames.size(), controls.size());
@@ -571,12 +565,11 @@ std::vector<float> TouchEditHeightSnapTargets(
 }  // namespace
 
 TouchEditSnapResult SnapTouchEditResolvedFrame(
-    size_t control_index, const std::vector<xe::hid::touch::IOSTouchControlDefinition>& controls,
-    const std::vector<xe::hid::touch::IOSTouchRect>& resolved_control_frames,
-    const xe::hid::touch::IOSTouchRect& candidate_frame,
-    const xe::hid::touch::IOSTouchLayoutSpace& position_space,
-    const xe::hid::touch::IOSTouchLayoutSpace& size_space, TouchEditGestureMode gesture_mode,
-    bool preserve_aspect_ratio, bool preserve_center, const TouchEditSnapOptions& options) {
+    size_t control_index, const std::vector<IOSTouchControlDefinition>& controls,
+    const std::vector<IOSTouchRect>& resolved_control_frames, const IOSTouchRect& candidate_frame,
+    const IOSTouchLayoutSpace& position_space, const IOSTouchLayoutSpace& size_space,
+    TouchEditGestureMode gesture_mode, bool preserve_aspect_ratio, bool preserve_center,
+    const TouchEditSnapOptions& options) {
   TouchEditSnapResult result;
   result.frame = candidate_frame;
   if (control_index >= controls.size() || position_space.IsEmpty() || size_space.IsEmpty()) {
@@ -584,7 +577,7 @@ TouchEditSnapResult SnapTouchEditResolvedFrame(
   }
 
   const auto& control = controls[control_index];
-  xe::hid::touch::IOSTouchRect frame =
+  IOSTouchRect frame =
       ResolveNormalizedControlFrame(NormalizedControlFrameFromResolvedFrame(
                                         candidate_frame, position_space, size_space, control.type),
                                     position_space, size_space, control.type);

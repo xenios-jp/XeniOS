@@ -124,9 +124,6 @@ class Patcher {
   // its place.
   void ForgetFillPatches(uint32_t address, uint32_t length);
 
-  // Whether the running title's picture size can change while it runs.
-  bool HasPictureSizes();
-
   // Follows a change of the picture size (cvar screen_fill_detail). A running
   // title whose patch can take it live (PatchInfoEntry::size_request) draws its
   // next frame at the new size, others from their next start.

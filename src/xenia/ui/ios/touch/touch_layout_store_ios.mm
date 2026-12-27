@@ -25,6 +25,8 @@
 #import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
 
+using namespace xe::hid::touch;
+
 namespace xe {
 namespace ui {
 
@@ -127,12 +129,11 @@ bool WriteTextFileAtomically(const std::filesystem::path& path, const std::strin
   return true;
 }
 
-bool LoadIOSTouchLayoutModelAtPathInternal(
-    const std::filesystem::path& layout_path,
-    xe::hid::touch::IOSTouchLayoutModel* layout_out, NSString** error_out) {
+bool LoadIOSTouchLayoutModelAtPathInternal(const std::filesystem::path& layout_path,
+                                           IOSTouchLayoutModel* layout_out, NSString** error_out) {
   toml::table table = toml::parse_file(xe::path_to_utf8(layout_path));
-  xe::hid::touch::IOSTouchLayoutModel layout = MakeTouchLayoutSeedModelForTable(table);
-  if (!xe::hid::touch::ApplyIOSTouchLayoutModel(table, &layout)) {
+  IOSTouchLayoutModel layout = MakeTouchLayoutSeedModelForTable(table);
+  if (!ApplyIOSTouchLayoutModel(table, &layout)) {
     if (error_out) {
       *error_out = NSLocalizedString(@"Touch layout file could not be applied.",
                                      @"Error shown when loading a touch layout");
@@ -171,9 +172,8 @@ bool EnsureIOSTouchLayoutsDirectory(NSString** error_out) {
   return true;
 }
 
-bool WriteIOSTouchLayoutModel(
-    const xe::hid::touch::IOSTouchLayoutModel& layout,
-    const std::filesystem::path& layout_path, NSString** error_out) {
+bool WriteIOSTouchLayoutModel(const IOSTouchLayoutModel& layout,
+                              const std::filesystem::path& layout_path, NSString** error_out) {
   std::error_code ec;
   std::filesystem::create_directories(layout_path.parent_path(), ec);
   if (ec) {
@@ -189,7 +189,7 @@ bool WriteIOSTouchLayoutModel(
 
   std::ostringstream payload_stream;
   payload_stream << "# XeniOS touch layout\n\n";
-  payload_stream << xe::hid::touch::EncodeIOSTouchLayoutModel(layout) << "\n";
+  payload_stream << EncodeIOSTouchLayoutModel(layout) << "\n";
   if (!WriteTextFileAtomically(layout_path, payload_stream.str(), error_out)) {
     XELOGE("iOS: failed to write touch layout {}",
            xe::strip_pii(xe::path_to_utf8(layout_path)));
@@ -198,9 +198,8 @@ bool WriteIOSTouchLayoutModel(
   return true;
 }
 
-bool LoadIOSTouchLayoutModelAtPath(
-    const std::filesystem::path& layout_path,
-    xe::hid::touch::IOSTouchLayoutModel* layout_out, NSString** error_out) {
+bool LoadIOSTouchLayoutModelAtPath(const std::filesystem::path& layout_path,
+                                   IOSTouchLayoutModel* layout_out, NSString** error_out) {
   if (!layout_out) {
     return false;
   }
@@ -295,7 +294,7 @@ std::vector<IOSTouchLocalLayoutInfo> AvailableLocalIOSTouchLayouts() {
       continue;
     }
 
-    xe::hid::touch::IOSTouchLayoutModel layout;
+    IOSTouchLayoutModel layout;
     NSString* error_message = nil;
     if (!LoadIOSTouchLayoutModelAtPath(entry.path(), &layout, &error_message)) {
       continue;

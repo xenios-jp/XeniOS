@@ -184,21 +184,6 @@ void FocusGraph::AddOrUpdateNode(const FocusNode& node) {
   }
 }
 
-bool FocusGraph::HasNode(FocusNodeId id) const {
-  return nodes_.find(id) != nodes_.end();
-}
-
-void FocusGraph::SetNodeEnabled(FocusNodeId id, bool enabled) {
-  auto it = nodes_.find(id);
-  if (it == nodes_.end()) {
-    return;
-  }
-  it->second.enabled = enabled;
-  if (id == current_ && !enabled) {
-    current_ = FirstEnabledNode();
-  }
-}
-
 bool FocusGraph::SetCurrent(FocusNodeId id) {
   auto it = nodes_.find(id);
   if (it == nodes_.end() || !it->second.enabled) {

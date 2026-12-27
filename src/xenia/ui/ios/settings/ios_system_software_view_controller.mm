@@ -21,6 +21,7 @@
 #include "xenia/ui/ios/launcher/ios_xefu.h"
 #import "xenia/ui/ios/settings/ios_choice_list_view_controller.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 namespace {
 
@@ -78,7 +79,7 @@ enum InstallRow : NSInteger {
     // On the wash like every page (rule 1), its rows in glass groups.
     self.glassStyle = YES;
     // Short enough for a large title; the Settings row says what it is for.
-    self.title = NSLocalizedString(@"System Software", @"system software view controller: title");
+    self.title = NSLocalizedString(@"System Software", nil);
   }
   return self;
 }
@@ -180,13 +181,11 @@ enum InstallRow : NSInteger {
     return;
   }
   if (!loaded_) {
-    header_.titleLabel.text =
-        NSLocalizedString(@"Checking…", @"system software view controller: status");
+    header_.titleLabel.text = NSLocalizedString(@"Checking…", nil);
     header_.dot.backgroundColor = [XeniaTheme textMuted];
     header_.detailLabel.text = nil;
   } else if (info_.versions.size() > 1) {
-    header_.titleLabel.text =
-        NSLocalizedString(@"Installed", @"system software view controller: status");
+    header_.titleLabel.text = NSLocalizedString(@"Installed", nil);
     header_.dot.backgroundColor = [XeniaTheme accent];
     uint64_t size = 0;
     for (const auto& version : info_.versions) {
@@ -203,8 +202,7 @@ enum InstallRow : NSInteger {
   } else if (info_.versions.size() == 1 && !info_.installed) {
     // One version, which games don't use.
     const auto& version = info_.versions[0];
-    header_.titleLabel.text =
-        NSLocalizedString(@"Installed", @"system software view controller: status");
+    header_.titleLabel.text = NSLocalizedString(@"Installed", nil);
     header_.dot.backgroundColor = [XeniaTheme accent];
     header_.detailLabel.text =
         [NSString stringWithFormat:@"%@ · %@", [self nameOfVersion:version],
@@ -212,8 +210,7 @@ enum InstallRow : NSInteger {
                                        stringFromByteCount:static_cast<long long>(version.size)
                                                 countStyle:NSByteCountFormatterCountStyleFile]];
   } else if (info_.installed) {
-    header_.titleLabel.text =
-        NSLocalizedString(@"Installed", @"system software view controller: status");
+    header_.titleLabel.text = NSLocalizedString(@"Installed", nil);
     header_.dot.backgroundColor = [XeniaTheme accent];
     NSMutableArray<NSString*>* parts = [NSMutableArray array];
     if (!info_.version.empty()) {
@@ -231,13 +228,12 @@ enum InstallRow : NSInteger {
     }
     header_.detailLabel.text = [parts componentsJoinedByString:@" · "];
   } else {
-    header_.titleLabel.text =
-        NSLocalizedString(@"Not Installed", @"system software view controller: status");
+    header_.titleLabel.text = NSLocalizedString(@"Not Installed", nil);
     header_.dot.backgroundColor = [XeniaTheme statusWarning];
     header_.detailLabel.text = NSLocalizedString(
         @"The Xbox 360 Dashboard comes with the system software. XeniOS keeps it in its system "
         @"folder in Files.",
-        @"system software view controller: footer");
+        nil);
   }
   [self.view setNeedsLayout];
 }
@@ -321,37 +317,35 @@ enum InstallRow : NSInteger {
     case kSectionVersions:
       if (game_running_) {
         return NSLocalizedString(
-            @"Quit the game to change the version games use, or to remove one.",
-            @"system software view controller: footer");
+            @"Quit the game to change the version games use, or to remove one.", nil);
       }
       return info_.installed
                  ? NSLocalizedString(
                        @"Games use the checked version. Each version has its own Dashboard in the "
                        @"Library, and any one of them can open when XeniOS starts.",
-                       @"system software view controller: footer")
+                       nil)
                  : NSLocalizedString(
                        @"Games use none of these yet. Tap a version to use it for games. Each "
                        @"version has its own Dashboard in the Library.",
-                       @"system software view controller: footer");
+                       nil);
     case kSectionStatus:
       if (info_.has_unrestored_files) {
         return NSLocalizedString(
             @"A failed install left the previous system software in the \"unrestored\" folder in "
             @"XeniOS's system folder in Files. Move it back or delete it to install again.",
-            @"system software view controller: footer");
+            nil);
       }
       return nil;
     case kSectionInstall:
       if (game_running_) {
-        return NSLocalizedString(@"Quit the game to install the system software.",
-                                 @"system software view controller: footer");
+        return NSLocalizedString(@"Quit the game to install the system software.", nil);
       }
       if (info_.versions.empty()) {
         return NSLocalizedString(
             @"XeniOS downloads the system update from Microsoft and installs it. Or "
             @"install a USB system update you have in Files: the zip, or the folder "
             @"Files expands it to. A folder with a Dashboard's dash.xex installs too.",
-            @"system software view controller: footer");
+            nil);
       }
       return [self hasDownloadedVersion]
                  ? NSLocalizedString(
@@ -360,27 +354,25 @@ enum InstallRow : NSInteger {
                        @"Files (the zip, or the folder Files expands it to) or a folder with its "
                        @"Dashboard's dash.xex. Each version gets its own Dashboard in the "
                        @"Library.",
-                       @"system software view controller: footer")
+                       nil)
                  : NSLocalizedString(
                        @"Download & Install adds the latest system update from Microsoft. To add "
                        @"another version, install its USB system update from Files (the zip, or "
                        @"the folder Files expands it to) or a folder with its Dashboard's "
                        @"dash.xex. Each version gets its own Dashboard in the Library.",
-                       @"system software view controller: footer");
+                       nil);
     case kSectionRemove:
-      return game_running_ ? NSLocalizedString(@"Quit the game to remove the system software.",
-                                                @"system software view controller: footer")
+      return game_running_ ? NSLocalizedString(@"Quit the game to remove the system software.", nil)
                            : nil;
     case kSectionXeFu: {
       NSString* about = NSLocalizedString(
           @"Original Xbox games run through the Xbox 360's own Xbox emulator. XeniOS doesn't "
           @"include it. Install the Compatibility folder from an Xbox 360's hard drive: xbox.xex "
           @"and the xefu*.xex files.",
-          @"system software view controller: footer");
+          nil);
       return game_running_
                  ? [NSLocalizedString(@"Quit the game to install or remove the Xbox emulator. ",
-                                      @"system software view controller: footer")
-                       stringByAppendingString:about]
+                                      nil) stringByAppendingString:about]
                  : about;
     }
   }
@@ -418,7 +410,7 @@ enum InstallRow : NSInteger {
   cell.accessibilityHint =
       NSLocalizedString(@"Offers to use this version for games, to open its Dashboard when "
                         @"XeniOS starts, or to remove it.",
-                        @"system software view controller: accessibility hint");
+                        nil);
   return cell;
 }
 
@@ -429,18 +421,16 @@ enum InstallRow : NSInteger {
   cell.textLabel.textColor = [XeniaTheme textPrimary];
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
   if (!loaded_) {
-    cell.textLabel.text = NSLocalizedString(@"Checking…", @"system software view controller: status");
+    cell.textLabel.text = NSLocalizedString(@"Checking…", nil);
   } else if (!info_.installed) {
-    cell.textLabel.text =
-        NSLocalizedString(@"Not Installed", @"system software view controller: status");
+    cell.textLabel.text = NSLocalizedString(@"Not Installed", nil);
   } else if (row == 0) {
-    cell.textLabel.text = NSLocalizedString(@"Version", @"system software view controller: label");
-    cell.detailTextLabel.text =
-        info_.version.empty()
-            ? NSLocalizedString(@"Installed", @"system software view controller: status")
-            : [NSString stringWithUTF8String:info_.version.c_str()];
+    cell.textLabel.text = NSLocalizedString(@"Version", nil);
+    cell.detailTextLabel.text = info_.version.empty()
+                                    ? NSLocalizedString(@"Installed", nil)
+                                    : [NSString stringWithUTF8String:info_.version.c_str()];
   } else {
-    cell.textLabel.text = NSLocalizedString(@"Size", @"system software view controller: label");
+    cell.textLabel.text = NSLocalizedString(@"Size", nil);
     cell.detailTextLabel.text =
         [NSByteCountFormatter stringFromByteCount:static_cast<long long>(info_.size)
                                        countStyle:NSByteCountFormatterCountStyleFile];
@@ -488,11 +478,9 @@ enum InstallRow : NSInteger {
       cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
       cell.accessibilityTraits = UIAccessibilityTraitStaticText;
       if (!loaded_) {
-        cell.textLabel.text =
-            NSLocalizedString(@"Checking…", @"system software view controller: status");
+        cell.textLabel.text = NSLocalizedString(@"Checking…", nil);
       } else if (!xefu_info_.installed) {
-        cell.textLabel.text =
-            NSLocalizedString(@"Not Installed", @"system software view controller: status");
+        cell.textLabel.text = NSLocalizedString(@"Not Installed", nil);
       } else {
         const size_t builds = xefu_info_.launchers.size();
         NSString* builds_text =
@@ -506,8 +494,7 @@ enum InstallRow : NSInteger {
                                                  @"system software view controller: the number of "
                                                  @"Xbox emulator builds installed"),
                                              static_cast<unsigned long>(builds)];
-        cell.textLabel.text =
-            NSLocalizedString(@"Installed", @"system software view controller: status");
+        cell.textLabel.text = NSLocalizedString(@"Installed", nil);
         cell.detailTextLabel.text = [NSString
             stringWithFormat:@"%@ · %@", builds_text,
                              [NSByteCountFormatter
@@ -530,30 +517,25 @@ enum InstallRow : NSInteger {
       cell.userInteractionEnabled = enabled;
       cell.accessibilityTraits =
           UIAccessibilityTraitButton | (enabled ? UIAccessibilityTraitNone : UIAccessibilityTraitNotEnabled);
-      cell.accessibilityHint = NSLocalizedString(
-          @"Opens the list of builds original Xbox games can start with.",
-          @"system software view controller: accessibility hint");
+      cell.accessibilityHint =
+          NSLocalizedString(@"Opens the list of builds original Xbox games can start with.", nil);
       return cell;
     }
     case kXeFuRowInstall:
       return [self
-          actionCellWithTitle:NSLocalizedString(@"Install from Files",
-                                                @"system software view controller: action")
+          actionCellWithTitle:NSLocalizedString(@"Install from Files", nil)
                    symbolName:@"square.and.arrow.down"
                          hint:NSLocalizedString(
                                   @"Opens Files to pick the Compatibility folder from an Xbox "
                                   @"360's hard drive. Asks first when it is installed already.",
-                                  @"system software view controller: accessibility hint")
+                                  nil)
                       enabled:can_change
                   destructive:NO];
     case kXeFuRowRemove:
       return [self
-          actionCellWithTitle:NSLocalizedString(@"Remove Xbox Emulator",
-                                                @"system software view controller: action")
+          actionCellWithTitle:NSLocalizedString(@"Remove Xbox Emulator", nil)
                    symbolName:@"trash.fill"
-                         hint:NSLocalizedString(@"Removes the Xbox emulator. Asks first.",
-                                                @"system software view controller: accessibility "
-                                                @"hint")
+                         hint:NSLocalizedString(@"Removes the Xbox emulator. Asks first.", nil)
                       enabled:can_change
                   destructive:YES];
   }
@@ -580,42 +562,34 @@ enum InstallRow : NSInteger {
                                   ? NSLocalizedString(@"Reinstall",
                                                       @"system software view controller: action; "
                                                       @"downloads and installs again")
-                                  : NSLocalizedString(@"Download & Install",
-                                                      @"system software view controller: action")
+                                  : NSLocalizedString(@"Download & Install", nil)
                    symbolName:reinstalls ? @"arrow.clockwise" : @"arrow.down"
-                         hint:NSLocalizedString(
-                                  @"Downloads the system update from Microsoft and "
-                                  @"installs it.",
-                                  @"system software view controller: accessibility hint")
+                         hint:NSLocalizedString(@"Downloads the system update from Microsoft and "
+                                                @"installs it.",
+                                                nil)
                       enabled:[self canChangeSystemSoftware]
                   destructive:NO];
     }
     return [self
         actionCellWithTitle:!info_.versions.empty()
-                                ? NSLocalizedString(@"Install Another Version from Files",
-                                                    @"system software view controller: action")
-                                : NSLocalizedString(@"Install from Files",
-                                                    @"system software view controller: action")
+                                ? NSLocalizedString(@"Install Another Version from Files", nil)
+                                : NSLocalizedString(@"Install from Files", nil)
                  symbolName:@"square.and.arrow.down"
                        hint:NSLocalizedString(
-                                @"Opens Files to pick the system update zip or its folder.",
-                                @"system software view controller: accessibility hint")
+                                @"Opens Files to pick the system update zip or its folder.", nil)
                     enabled:[self canChangeSystemSoftware]
                 destructive:NO];
   }
-  return [self actionCellWithTitle:NSLocalizedString(@"Remove System Software",
-                                                     @"system software view controller: action")
-                        symbolName:@"trash.fill"
-                              hint:info_.has_unrestored_files
-                                       ? NSLocalizedString(
-                                             @"Removes the system software and the unrestored "
-                                             @"copy a failed install left. Asks first.",
-                                             @"system software view controller: accessibility hint")
-                                       : NSLocalizedString(
-                                             @"Removes the system software. Asks first.",
-                                             @"system software view controller: accessibility hint")
-                           enabled:[self canChangeSystemSoftware]
-                       destructive:YES];
+  return [self
+      actionCellWithTitle:NSLocalizedString(@"Remove System Software", nil)
+               symbolName:@"trash.fill"
+                     hint:info_.has_unrestored_files
+                              ? NSLocalizedString(@"Removes the system software and the unrestored "
+                                                  @"copy a failed install left. Asks first.",
+                                                  nil)
+                              : NSLocalizedString(@"Removes the system software. Asks first.", nil)
+                  enabled:[self canChangeSystemSoftware]
+              destructive:YES];
 }
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -655,27 +629,14 @@ enum InstallRow : NSInteger {
   [self.tableView reloadData];
 
   auto cancel = std::make_shared<std::atomic<bool>>(false);
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Downloading the System Update",
-                                                 @"system software view controller: title")
-                       message:@" "
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                            style:UIAlertActionStyleCancel
-                                          handler:^(UIAlertAction* __unused action) {
-                                            cancel->store(true);
-                                          }]];
-  [progress_alert_ release];
-  progress_alert_ = [alert retain];
-  [self setProgressPercent:0];
-  [self presentViewController:alert animated:YES completion:nil];
+  [self presentProgressWithTitle:NSLocalizedString(@"Downloading the System Update", nil)
+                          cancel:cancel];
 
   xe::ui::DownloadAndInstallIOSSystemUpdateAsync(
       cancel,
       ^(int percent, BOOL installing) {
         if (installing) {
-          progress_alert_.title = NSLocalizedString(@"Installing System Software",
-                                                    @"system software view controller: title");
+          progress_alert_.title = NSLocalizedString(@"Installing System Software", nil);
         }
         [self setProgressPercent:percent];
       },
@@ -689,20 +650,11 @@ enum InstallRow : NSInteger {
         NSString* message = xe::ui::IOSSystemUpdateDownloadFailureMessage(download);
         void (^report)(void) = ^{
           if (message) {
-            XEPresentOKAlert(self,
-                             NSLocalizedString(@"Couldn't Download the System Update",
-                                               @"system software view controller: title"),
+            XEPresentOKAlert(self, NSLocalizedString(@"Couldn't Download the System Update", nil),
                              message);
           }
         };
-        // Cancel has already closed it.
-        UIAlertController* progress = [progress_alert_ autorelease];
-        progress_alert_ = nil;
-        if (progress.presentingViewController) {
-          [progress dismissViewControllerAnimated:YES completion:report];
-        } else {
-          report();
-        }
+        [self closeProgressThen:report];
       });
 }
 
@@ -728,11 +680,32 @@ enum InstallRow : NSInteger {
   if (NSURL* url = xe::ui::IOSSystemSoftwareSourceForPickedURLs(urls)) {
     [self installFromURL:url];
   } else {
-    XEPresentOKAlert(self,
-                     NSLocalizedString(@"Couldn't Install the System Software",
-                                       @"system software view controller: title"),
-                     xe::ui::IOSSystemSoftwareInstallFailureMessage(
-                         xe::ui::SystemFilesResult::kReadFailed));
+    XEPresentOKAlert(
+        self, NSLocalizedString(@"Couldn't Install the System Software", nil),
+        xe::ui::IOSSystemSoftwareInstallFailureMessage(xe::ui::SystemFilesResult::kReadFailed));
+  }
+}
+
+- (void)presentProgressWithTitle:(NSString*)title
+                          cancel:(std::shared_ptr<std::atomic<bool>>)cancel {
+  UIAlertController* alert = XEAlert(title, @" ");
+  XEAddCancelButton(alert, ^{
+    cancel->store(true);
+  });
+  [progress_alert_ release];
+  progress_alert_ = [alert retain];
+  [self setProgressPercent:0];
+  [self presentViewController:alert animated:YES completion:nil];
+}
+
+// Closes the progress, if Cancel hasn't already, and then goes on with |next|.
+- (void)closeProgressThen:(void (^)(void))next {
+  UIAlertController* progress = [progress_alert_ autorelease];
+  progress_alert_ = nil;
+  if (progress.presentingViewController) {
+    [progress dismissViewControllerAnimated:YES completion:next];
+  } else {
+    next();
   }
 }
 
@@ -748,20 +721,8 @@ enum InstallRow : NSInteger {
   [self.tableView reloadData];
 
   auto cancel = std::make_shared<std::atomic<bool>>(false);
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Installing System Software",
-                                                 @"system software view controller: title")
-                       message:@" "
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                            style:UIAlertActionStyleCancel
-                                          handler:^(UIAlertAction* __unused action) {
-                                            cancel->store(true);
-                                          }]];
-  [progress_alert_ release];
-  progress_alert_ = [alert retain];
-  [self setProgressPercent:0];
-  [self presentViewController:alert animated:YES completion:nil];
+  [self presentProgressWithTitle:NSLocalizedString(@"Installing System Software", nil)
+                          cancel:cancel];
 
   xe::ui::InstallIOSSystemSoftwareAsync(
       url, cancel,
@@ -784,42 +745,24 @@ enum InstallRow : NSInteger {
 // The update picked is a version that is installed already: it only replaces that one once
 // the user says so. Until then nothing installed has changed.
 - (void)confirmReplacingVersion:(NSString*)version answer:(void (^)(BOOL replace))answer {
-  UIAlertController* confirm = [UIAlertController
-      alertControllerWithTitle:[NSString
-                                   stringWithFormat:NSLocalizedString(
-                                                        @"Replace Version %@?",
-                                                        @"system software view controller: title; "
-                                                        @"%@ is like 2.0.17559.0"),
-                                                    version]
-                       message:NSLocalizedString(
-                                   @"This version is already installed. Installing it again "
-                                   @"replaces it.",
-                                   @"system software view controller: message")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [confirm
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:^(UIAlertAction* __unused action) {
-                                         answer(NO);
-                                       }]];
-  [confirm addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(
-                                             @"Replace", @"system software view controller: action")
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(UIAlertAction* __unused action) {
-                                   answer(YES);
-                                 }]];
+  UIAlertController* confirm = XEAlert(
+      [NSString stringWithFormat:NSLocalizedString(@"Replace Version %@?",
+                                                   @"system software view controller: title; "
+                                                   @"%@ is like 2.0.17559.0"),
+                                 version],
+      NSLocalizedString(@"This version is already installed. Installing it again "
+                        @"replaces it.",
+                        nil));
+  XEAddCancelButton(confirm, ^{
+    answer(NO);
+  });
+  XEAddAlertButton(confirm, NSLocalizedString(@"Replace", nil), UIAlertActionStyleDefault, ^{
+    answer(YES);
+  });
   // In place of the progress, which is done.
-  UIAlertController* progress = [progress_alert_ autorelease];
-  progress_alert_ = nil;
-  if (progress.presentingViewController) {
-    [progress dismissViewControllerAnimated:YES
-                                 completion:^{
-                                   [self presentViewController:confirm animated:YES completion:nil];
-                                 }];
-  } else {
+  [self closeProgressThen:^{
     [self presentViewController:confirm animated:YES completion:nil];
-  }
+  }];
 }
 
 - (void)finishInstallWithResult:(xe::ui::SystemFilesResult)result pickedURL:(NSURL*)picked_url {
@@ -836,25 +779,14 @@ enum InstallRow : NSInteger {
 
   void (^report)(void) = ^{
     if (result == xe::ui::SystemFilesResult::kSuccess) {
-      XEPresentOKAlert(self,
-                       NSLocalizedString(@"System Software Installed",
-                                         @"system software view controller: title"),
-                       NSLocalizedString(@"Start the Xbox 360 Dashboard from the Library.",
-                                         @"system software view controller: message"));
+      XEPresentOKAlert(self, NSLocalizedString(@"System Software Installed", nil),
+                       NSLocalizedString(@"Start the Xbox 360 Dashboard from the Library.", nil));
     } else if (NSString* message = xe::ui::IOSSystemSoftwareInstallFailureMessage(result)) {
-      XEPresentOKAlert(self,
-                       NSLocalizedString(@"Couldn't Install the System Software",
-                                         @"system software view controller: title"),
+      XEPresentOKAlert(self, NSLocalizedString(@"Couldn't Install the System Software", nil),
                        message);
     }
   };
-  UIAlertController* alert = [progress_alert_ autorelease];
-  progress_alert_ = nil;
-  if (alert.presentingViewController) {
-    [alert dismissViewControllerAnimated:YES completion:report];
-  } else {
-    report();
-  }
+  [self closeProgressThen:report];
 }
 
 #pragma mark - Versions
@@ -867,62 +799,45 @@ enum InstallRow : NSInteger {
   }
   const xe::ui::IOSSystemVersion version = info_.versions[static_cast<size_t>(row)];
   NSString* name = [self nameOfVersion:version];
-  UIAlertController* actions = [UIAlertController
-      alertControllerWithTitle:name
-                       message:[NSByteCountFormatter
-                                   stringFromByteCount:static_cast<long long>(version.size)
-                                            countStyle:NSByteCountFormatterCountStyleFile]
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* actions =
+      XEAlert(name, [NSByteCountFormatter stringFromByteCount:static_cast<long long>(version.size)
+                                                   countStyle:NSByteCountFormatterCountStyleFile]);
   if (!version.is_default) {
-    [actions addAction:[UIAlertAction
-                           actionWithTitle:NSLocalizedString(
-                                               @"Use for Games",
-                                               @"system software view controller: action; makes "
-                                               @"this the version every game runs on")
-                                     style:UIAlertActionStyleDefault
-                                   handler:^(UIAlertAction* __unused action) {
-                                     [self useVersionForGames:version];
-                                   }]];
+    XEAddAlertButton(
+        actions,
+        NSLocalizedString(@"Use for Games", @"system software view controller: action; makes "
+                                            @"this the version every game runs on"),
+        UIAlertActionStyleDefault, ^{
+          [self useVersionForGames:version];
+        });
   }
   // By its number, so the choice stays with this version when another becomes the one games
   // use. One whose number can't be read can only be the home dashboard as the one games use.
   if (version.has_dashboard && (!version.version.empty() || version.is_default)) {
     const BOOL opens_at_startup = [self opensAtStartup:version];
     const std::string home_version = version.version;
-    [actions
-        addAction:[UIAlertAction
-                      actionWithTitle:opens_at_startup
-                                          ? NSLocalizedString(
-                                                @"Don't Open at Startup",
-                                                @"system software view controller: action; XeniOS "
-                                                @"starts with the library again")
-                                          : NSLocalizedString(
-                                                @"Open at Startup",
-                                                @"system software view controller: action; XeniOS "
-                                                @"starts with this version's Dashboard")
-                                style:UIAlertActionStyleDefault
-                              handler:^(UIAlertAction* __unused action) {
-                                if (opens_at_startup) {
-                                  xe::ui::SetIOSHomeDashboard(false,
-                                                              xe::ui::IOSHomeDashboardVersion());
-                                } else {
-                                  xe::ui::SetIOSHomeDashboard(true, home_version);
-                                }
-                                [self readHomeDashboard];
-                                [self.tableView reloadData];
-                              }]];
+    XEAddAlertButton(actions,
+                     opens_at_startup
+                         ? NSLocalizedString(@"Don't Open at Startup",
+                                             @"system software view controller: action; XeniOS "
+                                             @"starts with the library again")
+                         : NSLocalizedString(@"Open at Startup",
+                                             @"system software view controller: action; XeniOS "
+                                             @"starts with this version's Dashboard"),
+                     UIAlertActionStyleDefault, ^{
+                       if (opens_at_startup) {
+                         xe::ui::SetIOSHomeDashboard(false, xe::ui::IOSHomeDashboardVersion());
+                       } else {
+                         xe::ui::SetIOSHomeDashboard(true, home_version);
+                       }
+                       [self readHomeDashboard];
+                       [self.tableView reloadData];
+                     });
   }
-  [actions addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(
-                                             @"Remove", @"system software view controller: action")
-                                   style:UIAlertActionStyleDestructive
-                                 handler:^(UIAlertAction* __unused action) {
-                                   [self confirmRemoveVersion:version];
-                                 }]];
-  [actions
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:nil]];
+  XEAddAlertButton(actions, NSLocalizedString(@"Remove", nil), UIAlertActionStyleDestructive, ^{
+    [self confirmRemoveVersion:version];
+  });
+  XEAddCancelButton(actions);
   [self presentViewController:actions animated:YES completion:nil];
 }
 
@@ -943,14 +858,11 @@ enum InstallRow : NSInteger {
                         object:nil];
       [self reloadInfo];
       if (!changed) {
-        XEPresentOKAlert(self,
-                         NSLocalizedString(@"Couldn't Change the Version",
-                                           @"system software view controller: title"),
+        XEPresentOKAlert(self, NSLocalizedString(@"Couldn't Change the Version", nil),
                          has_unrestored_files
                              ? xe::ui::IOSSystemSoftwareInstallFailureMessage(
                                    xe::ui::SystemFilesResult::kRestoreFailed)
-                             : NSLocalizedString(@"Games still use the version they did.",
-                                                 @"system software view controller: message"));
+                             : NSLocalizedString(@"Games still use the version they did.", nil));
       }
     });
   });
@@ -959,42 +871,31 @@ enum InstallRow : NSInteger {
 - (void)confirmRemoveVersion:(const xe::ui::IOSSystemVersion&)version {
   NSString* message = nil;
   if (!version.is_default) {
-    message =
-        NSLocalizedString(@"Its Dashboard leaves the Library. Your games, profiles and saves stay.",
-                          @"system software view controller: message");
+    message = NSLocalizedString(
+        @"Its Dashboard leaves the Library. Your games, profiles and saves stay.", nil);
   } else if (info_.has_unrestored_files) {
     message = NSLocalizedString(
         @"This also deletes the \"unrestored\" copy of the previous system software that a "
         @"failed install left. Games have no system software until you choose another version "
         @"for them. Your games, profiles and saves stay.",
-        @"system software view controller: message");
+        nil);
   } else {
     message = NSLocalizedString(
         @"Games have no system software until you choose another version for them. Your "
         @"games, profiles and saves stay.",
-        @"system software view controller: message");
+        nil);
   }
-  UIAlertController* confirm = [UIAlertController
-      alertControllerWithTitle:[NSString
-                                   stringWithFormat:NSLocalizedString(
-                                                        @"Remove %@?",
-                                                        @"system software view controller: title; "
-                                                        @"%@ is a version like 2.0.17559.0"),
-                                                    [self nameOfVersion:version]]
-                       message:message
-                preferredStyle:UIAlertControllerStyleAlert];
-  [confirm
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:nil]];
+  UIAlertController* confirm = XEAlert(
+      [NSString stringWithFormat:NSLocalizedString(@"Remove %@?",
+                                                   @"system software view controller: title; "
+                                                   @"%@ is a version like 2.0.17559.0"),
+                                 [self nameOfVersion:version]],
+      message);
+  XEAddCancelButton(confirm);
   const xe::ui::IOSSystemVersion removed = version;
-  [confirm addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(
-                                             @"Remove", @"system software view controller: action")
-                                   style:UIAlertActionStyleDestructive
-                                 handler:^(UIAlertAction* __unused action) {
-                                   [self removeVersion:removed];
-                                 }]];
+  XEAddAlertButton(confirm, NSLocalizedString(@"Remove", nil), UIAlertActionStyleDestructive, ^{
+    [self removeVersion:removed];
+  });
   [self presentViewController:confirm animated:YES completion:nil];
 }
 
@@ -1014,12 +915,10 @@ enum InstallRow : NSInteger {
                         object:nil];
       [self reloadInfo];
       if (!removed) {
-        XEPresentOKAlert(self,
-                         NSLocalizedString(@"Couldn't Remove the Version",
-                                           @"system software view controller: title"),
+        XEPresentOKAlert(self, NSLocalizedString(@"Couldn't Remove the Version", nil),
                          NSLocalizedString(@"Delete its folder in XeniOS's system-versions folder "
                                            @"in Files instead.",
-                                           @"system software view controller: message"));
+                                           nil));
       }
     });
   });
@@ -1028,33 +927,23 @@ enum InstallRow : NSInteger {
 #pragma mark - Remove
 
 - (void)confirmRemove {
-  UIAlertController* confirm = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Remove System Software?",
-                                                 @"system software view controller: title")
-                       message:info_.has_unrestored_files
-                                   ? NSLocalizedString(
-                                         @"This also deletes the \"unrestored\" copy of the "
-                                         @"previous system software that a failed install left. "
-                                         @"The Xbox 360 Dashboard won't start until you install "
-                                         @"the system update again. Your games, profiles and "
-                                         @"saves stay.",
-                                         @"system software view controller: message")
-                                   : NSLocalizedString(
-                                         @"The Xbox 360 Dashboard won't start until you install "
-                                         @"the system update again. Your games, profiles and "
-                                         @"saves stay.",
-                                         @"system software view controller: message")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [confirm addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                              style:UIAlertActionStyleCancel
-                                            handler:nil]];
-  [confirm addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(@"Remove",
-                                                           @"system software view controller: action")
-                                   style:UIAlertActionStyleDestructive
-                                 handler:^(UIAlertAction* __unused action) {
-                                   [self remove];
-                                 }]];
+  UIAlertController* confirm =
+      XEAlert(NSLocalizedString(@"Remove System Software?", nil),
+              info_.has_unrestored_files
+                  ? NSLocalizedString(@"This also deletes the \"unrestored\" copy of the "
+                                      @"previous system software that a failed install left. "
+                                      @"The Xbox 360 Dashboard won't start until you install "
+                                      @"the system update again. Your games, profiles and "
+                                      @"saves stay.",
+                                      nil)
+                  : NSLocalizedString(@"The Xbox 360 Dashboard won't start until you install "
+                                      @"the system update again. Your games, profiles and "
+                                      @"saves stay.",
+                                      nil));
+  XEAddCancelButton(confirm);
+  XEAddAlertButton(confirm, NSLocalizedString(@"Remove", nil), UIAlertActionStyleDestructive, ^{
+    [self remove];
+  });
   [self presentViewController:confirm animated:YES completion:nil];
 }
 
@@ -1070,11 +959,9 @@ enum InstallRow : NSInteger {
                         object:nil];
       [self reloadInfo];
       if (!removed) {
-        XEPresentOKAlert(self,
-                         NSLocalizedString(@"Couldn't Remove the System Software",
-                                           @"system software view controller: title"),
-                         NSLocalizedString(@"Delete XeniOS's system folder in Files instead.",
-                                           @"system software view controller: message"));
+        XEPresentOKAlert(
+            self, NSLocalizedString(@"Couldn't Remove the System Software", nil),
+            NSLocalizedString(@"Delete XeniOS's system folder in Files instead.", nil));
       }
     });
   });
@@ -1125,8 +1012,7 @@ enum InstallRow : NSInteger {
     }
   }
   XeniaChoiceListViewController* list = [[[XeniaChoiceListViewController alloc]
-      initWithTitle:NSLocalizedString(@"Start Games With",
-                                      @"system software view controller: title")
+      initWithTitle:NSLocalizedString(@"Start Games With", nil)
            subtitle:NSLocalizedString(@"The build original Xbox games start through.",
                                       @"system software view controller: build choices")
             choices:choices
@@ -1142,29 +1028,13 @@ enum InstallRow : NSInteger {
   [self.navigationController pushViewController:list animated:YES];
 }
 
-- (void)presentXeFuProgressWithCancel:(std::shared_ptr<std::atomic<bool>>)cancel {
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Installing the Xbox Emulator",
-                                                 @"system software view controller: title")
-                       message:@" "
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                            style:UIAlertActionStyleCancel
-                                          handler:^(UIAlertAction* __unused action) {
-                                            cancel->store(true);
-                                          }]];
-  [progress_alert_ release];
-  progress_alert_ = [alert retain];
-  [self setProgressPercent:0];
-  [self presentViewController:alert animated:YES completion:nil];
-}
-
 - (void)installXeFuFromURLs:(NSArray<NSURL*>*)urls {
   busy_ = YES;
   [self.tableView reloadData];
 
   auto cancel = std::make_shared<std::atomic<bool>>(false);
-  [self presentXeFuProgressWithCancel:cancel];
+  [self presentProgressWithTitle:NSLocalizedString(@"Installing the Xbox Emulator", nil)
+                          cancel:cancel];
   xe::ui::InstallIOSXeFuAsync(
       urls, cancel,
       ^(int percent) {
@@ -1187,38 +1057,21 @@ enum InstallRow : NSInteger {
 // nothing installed has changed.
 - (void)confirmReplacingXeFuWithCancel:(std::shared_ptr<std::atomic<bool>>)cancel
                                 answer:(void (^)(BOOL replace))answer {
-  UIAlertController* confirm = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Replace the Xbox Emulator?",
-                                                 @"system software view controller: title")
-                       message:NSLocalizedString(
-                                   @"It is installed already. Installing it again replaces it.",
-                                   @"system software view controller: message")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [confirm
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:^(UIAlertAction* __unused action) {
-                                         answer(NO);
-                                       }]];
-  [confirm addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(
-                                             @"Replace", @"system software view controller: action")
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(UIAlertAction* __unused action) {
-                                   [self presentXeFuProgressWithCancel:cancel];
-                                   answer(YES);
-                                 }]];
+  UIAlertController* confirm =
+      XEAlert(NSLocalizedString(@"Replace the Xbox Emulator?", nil),
+              NSLocalizedString(@"It is installed already. Installing it again replaces it.", nil));
+  XEAddCancelButton(confirm, ^{
+    answer(NO);
+  });
+  XEAddAlertButton(confirm, NSLocalizedString(@"Replace", nil), UIAlertActionStyleDefault, ^{
+    [self presentProgressWithTitle:NSLocalizedString(@"Installing the Xbox Emulator", nil)
+                            cancel:cancel];
+    answer(YES);
+  });
   // In place of the progress.
-  UIAlertController* progress = [progress_alert_ autorelease];
-  progress_alert_ = nil;
-  if (progress.presentingViewController) {
-    [progress dismissViewControllerAnimated:YES
-                                 completion:^{
-                                   [self presentViewController:confirm animated:YES completion:nil];
-                                 }];
-  } else {
+  [self closeProgressThen:^{
     [self presentViewController:confirm animated:YES completion:nil];
-  }
+  }];
 }
 
 - (void)finishXeFuInstallWithResult:(xe::ui::IOSXeFuResult)result {
@@ -1226,47 +1079,26 @@ enum InstallRow : NSInteger {
   [self reloadInfo];
   void (^report)(void) = ^{
     if (result == xe::ui::IOSXeFuResult::kSuccess) {
-      XEPresentOKAlert(self,
-                       NSLocalizedString(@"Xbox Emulator Installed",
-                                         @"system software view controller: title"),
-                       NSLocalizedString(@"Original Xbox games can start now.",
-                                         @"system software view controller: message"));
+      XEPresentOKAlert(self, NSLocalizedString(@"Xbox Emulator Installed", nil),
+                       NSLocalizedString(@"Original Xbox games can start now.", nil));
     } else if (NSString* message = xe::ui::IOSXeFuInstallFailureMessage(result)) {
-      XEPresentOKAlert(self,
-                       NSLocalizedString(@"Couldn't Install the Xbox Emulator",
-                                         @"system software view controller: title"),
+      XEPresentOKAlert(self, NSLocalizedString(@"Couldn't Install the Xbox Emulator", nil),
                        message);
     }
   };
-  UIAlertController* alert = [progress_alert_ autorelease];
-  progress_alert_ = nil;
-  if (alert.presentingViewController) {
-    [alert dismissViewControllerAnimated:YES completion:report];
-  } else {
-    report();
-  }
+  [self closeProgressThen:report];
 }
 
 - (void)confirmRemoveXeFu {
-  UIAlertController* confirm = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Remove the Xbox Emulator?",
-                                                 @"system software view controller: title")
-                       message:NSLocalizedString(
-                                   @"Original Xbox games won't start until you install it "
-                                   @"again. Your games and saves stay.",
-                                   @"system software view controller: message")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [confirm
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:nil]];
-  [confirm addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(
-                                             @"Remove", @"system software view controller: action")
-                                   style:UIAlertActionStyleDestructive
-                                 handler:^(UIAlertAction* __unused action) {
-                                   [self removeXeFu];
-                                 }]];
+  UIAlertController* confirm =
+      XEAlert(NSLocalizedString(@"Remove the Xbox Emulator?", nil),
+              NSLocalizedString(@"Original Xbox games won't start until you install it "
+                                @"again. Your games and saves stay.",
+                                nil));
+  XEAddCancelButton(confirm);
+  XEAddAlertButton(confirm, NSLocalizedString(@"Remove", nil), UIAlertActionStyleDestructive, ^{
+    [self removeXeFu];
+  });
   [self presentViewController:confirm animated:YES completion:nil];
 }
 
@@ -1282,12 +1114,10 @@ enum InstallRow : NSInteger {
       busy_ = NO;
       [self reloadInfo];
       if (!removed) {
-        XEPresentOKAlert(self,
-                         NSLocalizedString(@"Couldn't Remove the Xbox Emulator",
-                                           @"system software view controller: title"),
+        XEPresentOKAlert(self, NSLocalizedString(@"Couldn't Remove the Xbox Emulator", nil),
                          NSLocalizedString(@"Delete the xefu folder in XeniOS's folder in Files "
                                            @"instead.",
-                                           @"system software view controller: message"));
+                                           nil));
       }
     });
   });

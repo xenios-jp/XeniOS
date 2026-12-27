@@ -956,8 +956,7 @@ class TraceViewer::Impl : public MetalPassObserver {
     }
   }
 
-  // Draws texture into target, fitted; the same for the screen and for the
-  // bench's read-back.
+  // Draws texture into target, fitted.
   void EncodeView(MTL::CommandBuffer* cb, MTL::Texture* target,
                   MTL::Texture* texture, int attachment) {
     bool ms =
@@ -1013,43 +1012,6 @@ class TraceViewer::Impl : public MetalPassObserver {
       }
     }
     encoder->endEncoding();
-  }
-
-  // The image on show at the size of its attachment, for the bench.
-  bool ReadShown(uint32_t* width, uint32_t* height,
-                 std::vector<uint8_t>* rgba) {
-    NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
-    int attachment;
-    uint32_t mask;
-    MTL::Texture* texture = ShownTexture(&attachment, &mask);
-    bool ok = false;
-    if (texture) {
-      uint32_t w, h;
-      ShownSize(texture, attachment, &w, &h);
-      auto* desc = MTL::TextureDescriptor::texture2DDescriptor(
-          MTL::PixelFormatBGRA8Unorm, w, h, false);
-      desc->setUsage(MTL::TextureUsageRenderTarget);
-      desc->setStorageMode(MTL::StorageModeShared);
-      MTL::Texture* target = device_->newTexture(desc);
-      if (target) {
-        MTL::CommandBuffer* cb = queue_->commandBuffer();
-        EncodeView(cb, target, texture, attachment);
-        cb->commit();
-        cb->waitUntilCompleted();
-        rgba->resize(size_t(w) * h * 4);
-        target->getBytes(rgba->data(), size_t(w) * 4, MTL::Region(0, 0, w, h),
-                         0);
-        for (size_t i = 0; i < rgba->size(); i += 4) {
-          std::swap((*rgba)[i], (*rgba)[i + 2]);
-        }
-        *width = w;
-        *height = h;
-        target->release();
-        ok = true;
-      }
-    }
-    pool->release();
-    return ok;
   }
 
   void Display() {
@@ -1317,42 +1279,6 @@ void TraceViewer::ShowAttachment(int attachment) {
     impl->attachment_ = attachment;
     impl->Show();
   });
-}
-
-std::string TraceViewer::DescribeMeasurement() {
-  Impl* impl = impl_.get();
-  std::lock_guard<std::mutex> lock(impl->observer_mutex_);
-  auto list = [](const std::deque<double>& values) {
-    std::string text;
-    for (double ms : values) {
-      text += fmt::format("{}{:.3f}", text.empty() ? "" : ", ", ms);
-    }
-    return text;
-  };
-  if (size_t(impl->frame_) >= impl->measured_.size()) {
-    return "{}";
-  }
-  const Impl::Measured& m = impl->measured_[impl->frame_];
-  return fmt::format(
-      "{{\"frame_runs_ms\": [{}], \"breakdown_frame_runs_ms\": [{}]}}",
-      list(m.frame_runs), list(m.breakdown_frame_runs));
-}
-
-bool TraceViewer::ReadView(uint32_t* width, uint32_t* height,
-                           std::vector<uint8_t>* rgba) {
-  Impl* impl = impl_.get();
-  std::mutex done_mutex;
-  std::condition_variable done_cv;
-  bool done = false, ok = false;
-  impl->Request([&]() {
-    ok = impl->ReadShown(width, height, rgba);
-    std::lock_guard<std::mutex> lock(done_mutex);
-    done = true;
-    done_cv.notify_all();
-  });
-  std::unique_lock<std::mutex> lock(done_mutex);
-  done_cv.wait(lock, [&]() { return done; });
-  return ok;
 }
 
 void TraceViewer::Redraw() {

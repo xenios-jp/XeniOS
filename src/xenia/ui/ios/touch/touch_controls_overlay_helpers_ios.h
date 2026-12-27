@@ -31,7 +31,6 @@ inline constexpr CGFloat kEditResizeSnapThresholdPoints = 18.0f;
 inline constexpr CGFloat kEditGridMoveSnapThresholdPoints = 38.0f;
 inline constexpr CGFloat kEditGridResizeSnapThresholdPoints = 30.0f;
 inline constexpr CGFloat kEditSnapGuideLineWidth = 1.75f;
-inline constexpr CGFloat kEditChromeHeaderHeight = 44.0f;
 inline constexpr NSInteger kEditChromeDockCount = 8;
 
 extern const float kEditCanonicalControlSizes[9];
@@ -88,9 +87,7 @@ float TouchLookPointsPerFullScale();
 float TouchLookVerticalScale();
 float TouchLookHoldSeconds();
 float TouchButtonTapHoldSeconds();
-CGPoint ClampLookVector(CGPoint value);
 CGPoint SwipeLookVectorForDelta(CGPoint delta, float look_scale);
-CGPoint ApplyTouchAnalogTuning(CGPoint value, const xe::hid::touch::IOSTouchAnalogTuning& tuning);
 CGPoint ApplyTouchAnalogTuningWithVelocity(CGPoint value,
                                            const xe::hid::touch::IOSTouchAnalogTuning& tuning,
                                            float velocity_full_scales_per_second);
@@ -110,8 +107,6 @@ bool TouchControlContainsPoint(const xe::hid::touch::IOSTouchControlDefinition& 
 TouchInteractionBehaviorState ResolveTouchInteractionBehaviorState(
     const xe::hid::touch::IOSTouchInteractionBehavior& behavior, const TouchCaptureState& capture,
     CFTimeInterval current_time);
-NSString* TouchInteractionBehaviorSummaryText(
-    const xe::hid::touch::IOSTouchInteractionBehavior& behavior);
 CGPoint MoveStickUnitVectorForCapture(const xe::hid::touch::IOSTouchControlDefinition& control,
                                       const xe::hid::touch::IOSTouchRect& frame,
                                       const TouchCaptureState& capture);
@@ -119,9 +114,7 @@ bool MoveStickCaptureQualifiesForDoubleTapForward(
     const xe::hid::touch::IOSTouchControlDefinition& control,
     const xe::hid::touch::IOSTouchRect& frame, const TouchCaptureState& capture,
     CFTimeInterval current_time);
-NSString* TouchButtonMaskPreviewText(uint16_t buttons);
 NSString* TouchControlShapeDisplayText(xe::hid::touch::IOSTouchControlShape shape);
-CGFloat TouchEditPreviewHeightForLabel(UILabel* label, CGFloat width);
 CGFloat LayoutVisibleButtonsRow(CGFloat y, CGFloat x, CGFloat width, CGFloat height, CGFloat gap,
                                 NSArray<UIButton*>* buttons);
 

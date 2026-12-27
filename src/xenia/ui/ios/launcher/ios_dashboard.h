@@ -107,10 +107,6 @@ std::vector<std::filesystem::path> IOSLibraryDiscPaths(uint32_t title_id);
 std::filesystem::path PickIOSDashboardDisc();
 
 #ifdef __OBJC__
-// Starts access to every linked library folder, which the dashboard's games
-// are in, for as long as the dashboard runs.
-NSArray<XeniaIOSExternalLibraryAccess*>* StartIOSDashboardLibraryAccess();
-
 // What an install that didn't succeed says. Nil for a finished or cancelled
 // one.
 NSString* IOSSystemSoftwareInstallFailureMessage(SystemFilesResult result);

@@ -816,7 +816,7 @@ static std::string ReadableTitleForKey(const std::string& key) {
 
 static std::vector<IOSConfigSection> BuildDebugSettingsSectionsRaw();
 
-std::vector<IOSConfigSection> BuildDebugSettingsSections() {
+static std::vector<IOSConfigSection> BuildDebugSettingsSections() {
   std::vector<IOSConfigSection> sections = BuildDebugSettingsSectionsRaw();
   for (IOSConfigSection& section : sections) {
     for (IOSConfigItem& item : section.items) {
@@ -983,7 +983,7 @@ bool IOSConfigIsKeyboardDriverSetting(const cvar::IConfigVar& var) {
          name == "input_script_offset" || name == "input_script_keystrokes";
 }
 
-std::vector<IOSConfigSection> BuildAllCvarSections() {
+static std::vector<IOSConfigSection> BuildAllCvarSections() {
   std::map<std::string, std::vector<IOSConfigItem>> category_items;
   const bool has_hardware_keyboard = xe_host_has_hardware_keyboard();
   // Touch controls are settings only a touch screen has.
@@ -1158,7 +1158,6 @@ std::string IOSConfigCatalogTitle(IOSConfigCatalogKind kind) {
       return "Performance";
     case IOSConfigCatalogKind::kCompatibility:
       return "Compatibility";
-    case IOSConfigCatalogKind::kAdvanced:
     case IOSConfigCatalogKind::kDebugSettings:
       return "Advanced Debug";
     case IOSConfigCatalogKind::kDiagnostics:
@@ -1175,9 +1174,6 @@ std::string IOSConfigCatalogTitle(IOSConfigCatalogKind kind) {
       return "All Config";
     case IOSConfigCatalogKind::kAllSettings:
       return "All Settings";
-    case IOSConfigCatalogKind::kMain:
-    default:
-      return "Settings";
   }
 }
 
@@ -1289,7 +1285,6 @@ std::vector<IOSConfigSection> BuildIOSConfigSectionsForKind(IOSConfigCatalogKind
     case IOSConfigCatalogKind::kOnline:
       return BuildCuratedPageSections(kind);
 
-    case IOSConfigCatalogKind::kAdvanced:
     case IOSConfigCatalogKind::kDebugSettings:
       return BuildDebugSettingsSections();
 
@@ -1333,22 +1328,7 @@ std::vector<IOSConfigSection> BuildIOSConfigSectionsForKind(IOSConfigCatalogKind
 
     case IOSConfigCatalogKind::kAllSettings:
       return BuildAllSettingsSections();
-
-    case IOSConfigCatalogKind::kMain:
-    default: {
-      std::vector<IOSConfigSection> all_sections = BuildAllIOSConfigSections();
-      PushFilteredSection(
-          sections, all_sections, "Display",
-          {"present_letterbox", "framerate_limit", "screen_fill_detail",
-           "metal_presenter_use_metalfx", "patch_metalfx", "guest_display_refresh_cap"});
-      PushWholeSection(sections, all_sections, "JIT");
-      return sections;
-    }
   }
-}
-
-std::vector<IOSConfigSection> BuildIOSConfigSections() {
-  return BuildIOSConfigSectionsForKind(IOSConfigCatalogKind::kMain);
 }
 
 bool IOSConfigKeyAllowsPerGame(const std::string& key) {

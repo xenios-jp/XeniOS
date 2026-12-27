@@ -11,33 +11,50 @@
 
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
+#import "xenia/ui/ios/touch/touch_layout_ui_coordinator_ios.h"
 
-@interface XeniaTouchLayoutLibraryTableController ()
-- (XeniaTouchLayoutLibraryItem*)layoutItemAtIndexPath:(NSIndexPath*)indexPath;
-@end
+namespace {
+
+UIContextualAction* SwipeAction(NSString* title, UIColor* color, dispatch_block_t handler,
+                                UIContextualActionStyle style = UIContextualActionStyleNormal) {
+  UIContextualAction* action = [UIContextualAction
+      contextualActionWithStyle:style
+                          title:title
+                        handler:^(__unused UIContextualAction* swipe, __unused UIView* source_view,
+                                  void (^completion_handler)(BOOL)) {
+                          handler();
+                          completion_handler(YES);
+                        }];
+  action.backgroundColor = color;
+  return action;
+}
+
+UIAction* MenuAction(NSString* title, NSString* symbol, dispatch_block_t handler) {
+  return [UIAction actionWithTitle:title
+                             image:[UIImage systemImageNamed:symbol]
+                        identifier:nil
+                           handler:^(__unused UIAction* action) {
+                             handler();
+                           }];
+}
+
+}  // namespace
 
 @implementation XeniaTouchLayoutLibraryTableController {
   NSArray<XeniaTouchLayoutLibraryItem*>* items_;
   NSString* current_layout_local_id_;
   XeniaTouchLayoutLibraryFilter filter_;
+  XeniaIOSTouchLayoutUICoordinator* coordinator_;
 }
 
-@synthesize loadHandler = loadHandler_;
-@synthesize renameLayoutHandler = renameLayoutHandler_;
-@synthesize deleteLayoutHandler = deleteLayoutHandler_;
-@synthesize exportLayoutHandler = exportLayoutHandler_;
-@synthesize setTitleDefaultHandler = setTitleDefaultHandler_;
-@synthesize setGlobalDefaultHandler = setGlobalDefaultHandler_;
-@synthesize favoriteLayoutHandler = favoriteLayoutHandler_;
+- (instancetype)initWithCoordinator:(XeniaIOSTouchLayoutUICoordinator*)coordinator {
+  if ((self = [super init])) {
+    coordinator_ = coordinator;
+  }
+  return self;
+}
 
 - (void)dealloc {
-  [favoriteLayoutHandler_ release];
-  [setGlobalDefaultHandler_ release];
-  [setTitleDefaultHandler_ release];
-  [exportLayoutHandler_ release];
-  [deleteLayoutHandler_ release];
-  [renameLayoutHandler_ release];
-  [loadHandler_ release];
   [current_layout_local_id_ release];
   [items_ release];
   [super dealloc];
@@ -93,26 +110,10 @@
   return filtered;
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView* __unused)tableView {
-  return 1;
-}
-
-- (NSInteger)tableView:(UITableView* __unused)tableView numberOfRowsInSection:(NSInteger)section {
-  if (section != 0) {
-    return 0;
-  }
+- (NSInteger)tableView:(UITableView* __unused)tableView
+    numberOfRowsInSection:(NSInteger)__unused section {
   return static_cast<NSInteger>(([self currentLayoutItem] ? 1 : 0) +
                                 [self filteredLayoutItems].count);
-}
-
-- (NSString*)tableView:(UITableView* __unused)tableView titleForHeaderInSection:(NSInteger)section {
-  (void)section;
-  return nil;
-}
-
-- (NSString*)tableView:(UITableView* __unused)tableView titleForFooterInSection:(NSInteger)section {
-  (void)section;
-  return nil;
 }
 
 - (CGFloat)tableView:(UITableView* __unused)tableView
@@ -123,12 +124,6 @@
 - (CGFloat)tableView:(UITableView* __unused)tableView
     heightForFooterInSection:(NSInteger)__unused section {
   return 0.01f;
-}
-
-- (UIView*)tableView:(UITableView*)tableView viewForHeaderInSection:(NSInteger)section {
-  (void)tableView;
-  (void)section;
-  return nil;
 }
 
 - (void)configureCell:(XeniaTouchLayoutLibraryRowCell*)cell
@@ -200,22 +195,16 @@
   [tableView deselectRowAtIndexPath:indexPath animated:YES];
 
   XeniaTouchLayoutLibraryItem* item = [self layoutItemAtIndexPath:indexPath];
-  if (!item || !loadHandler_) {
+  if (!item) {
     return;
   }
   [current_layout_local_id_ release];
   current_layout_local_id_ = [item.localID copy];
-  loadHandler_(item.localID);
+  [coordinator_ applyLayoutWithLocalID:item.localID];
   [tableView reloadData];
 }
 
 - (XeniaTouchLayoutLibraryItem*)layoutItemAtIndexPath:(NSIndexPath*)indexPath {
-  if (indexPath.row < 0) {
-    return nil;
-  }
-  if (indexPath.section != 0) {
-    return nil;
-  }
   NSInteger filtered_row = indexPath.row;
   XeniaTouchLayoutLibraryItem* active_item = [self currentLayoutItem];
   if (active_item) {
@@ -238,53 +227,27 @@
     return nil;
   }
 
-  NSString* local_id = [[item.localID copy] autorelease];
-  const BOOL official = item.official;
-  XeniaTouchLayoutLibraryTableController* controller = self;
+  NSString* local_id = item.localID;
+  XeniaIOSTouchLayoutUICoordinator* coordinator = coordinator_;
   NSMutableArray<UIContextualAction*>* actions = [NSMutableArray array];
-  UIContextualAction* export_action = [UIContextualAction
-      contextualActionWithStyle:UIContextualActionStyleNormal
-                          title:NSLocalizedString(@"Export", @"Swipe action in the layout library")
-                        handler:^(__unused UIContextualAction* action, __unused UIView* source_view,
-                                  void (^completion_handler)(BOOL)) {
-                          if (controller->exportLayoutHandler_) {
-                            controller->exportLayoutHandler_(local_id);
-                          }
-                          completion_handler(YES);
-                        }];
-  export_action.backgroundColor = [XeniaTheme touchTintSky];
-  [actions addObject:export_action];
-
-  if (!official) {
-    UIContextualAction* rename_action = [UIContextualAction
-        contextualActionWithStyle:UIContextualActionStyleNormal
-                            title:NSLocalizedString(@"Rename",
-                                                    @"Swipe action in the layout library")
-                          handler:^(__unused UIContextualAction* action,
-                                    __unused UIView* source_view,
-                                    void (^completion_handler)(BOOL)) {
-                            if (controller->renameLayoutHandler_) {
-                              controller->renameLayoutHandler_(local_id);
-                            }
-                            completion_handler(YES);
-                          }];
-    rename_action.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.32];
-    [actions addObject:rename_action];
-
-    UIContextualAction* delete_action = [UIContextualAction
-        contextualActionWithStyle:UIContextualActionStyleDestructive
-                            title:NSLocalizedString(@"Delete",
-                                                    @"Swipe action in the layout library")
-                          handler:^(__unused UIContextualAction* action,
-                                    __unused UIView* source_view,
-                                    void (^completion_handler)(BOOL)) {
-                            if (controller->deleteLayoutHandler_) {
-                              controller->deleteLayoutHandler_(local_id);
-                            }
-                            completion_handler(YES);
-                          }];
-    delete_action.backgroundColor = [XeniaTheme statusError];
-    [actions addObject:delete_action];
+  [actions
+      addObject:SwipeAction(NSLocalizedString(@"Export", @"Swipe action in the layout library"),
+                            [XeniaTheme touchTintSky], ^{
+                              [coordinator exportLayoutWithLocalID:local_id];
+                            })];
+  if (!item.official) {
+    [actions
+        addObject:SwipeAction(NSLocalizedString(@"Rename", @"Swipe action in the layout library"),
+                              [[UIColor whiteColor] colorWithAlphaComponent:0.32], ^{
+                                [coordinator renameLayoutWithLocalID:local_id];
+                              })];
+    [actions addObject:SwipeAction(
+                           NSLocalizedString(@"Delete", @"Swipe action in the layout library"),
+                           [XeniaTheme statusError],
+                           ^{
+                             [coordinator deleteLayoutWithLocalID:local_id];
+                           },
+                           UIContextualActionStyleDestructive)];
   }
 
   UISwipeActionsConfiguration* configuration =
@@ -300,42 +263,25 @@
     return nil;
   }
 
-  NSString* local_id = [[item.localID copy] autorelease];
+  NSString* local_id = item.localID;
   const BOOL favorite = item.isFavorite;
-  XeniaTouchLayoutLibraryTableController* controller = self;
-  UIContextualAction* favorite_action = [UIContextualAction
-      contextualActionWithStyle:UIContextualActionStyleNormal
-                          title:(favorite ? NSLocalizedString(@"Unfavorite",
-                                                              @"Swipe action in the layout library")
-                                          : NSLocalizedString(
-                                                @"Favorite",
-                                                @"Swipe action in the layout library"))handler
-                               :^(__unused UIContextualAction* action, __unused UIView* source_view,
-                                  void (^completion_handler)(BOOL)) {
-                                 if (controller->favoriteLayoutHandler_) {
-                                   controller->favoriteLayoutHandler_(local_id, !favorite);
-                                 }
-                                 completion_handler(YES);
-                               }];
-  favorite_action.backgroundColor =
-      favorite ? [[UIColor whiteColor] colorWithAlphaComponent:0.32] : [XeniaTheme accent];
-
-  UIContextualAction* default_action = [UIContextualAction
-      contextualActionWithStyle:UIContextualActionStyleNormal
-                          title:NSLocalizedString(
-                                    @"All Games",
-                                    @"Swipe action in the layout library: use for all games")
-                        handler:^(__unused UIContextualAction* action, __unused UIView* source_view,
-                                  void (^completion_handler)(BOOL)) {
-                          if (controller->setGlobalDefaultHandler_) {
-                            controller->setGlobalDefaultHandler_(local_id);
-                          }
-                          completion_handler(YES);
-                        }];
-  default_action.backgroundColor = [XeniaTheme touchTintMint];
-
+  XeniaIOSTouchLayoutUICoordinator* coordinator = coordinator_;
   UISwipeActionsConfiguration* configuration =
-      [UISwipeActionsConfiguration configurationWithActions:@[ favorite_action, default_action ]];
+      [UISwipeActionsConfiguration configurationWithActions:@[
+        SwipeAction(
+            favorite ? NSLocalizedString(@"Unfavorite", @"Swipe action in the layout library")
+                     : NSLocalizedString(@"Favorite", @"Swipe action in the layout library"),
+            favorite ? [[UIColor whiteColor] colorWithAlphaComponent:0.32] : [XeniaTheme accent],
+            ^{
+              [coordinator setLayoutFavoriteWithLocalID:local_id favorite:!favorite];
+            }),
+        SwipeAction(NSLocalizedString(@"All Games",
+                                      @"Swipe action in the layout library: use for all games"),
+                    [XeniaTheme touchTintMint],
+                    ^{
+                      [coordinator setLayoutDefaultForAllGamesWithLocalID:local_id];
+                    }),
+      ]];
   configuration.performsFirstActionWithFullSwipe = NO;
   return configuration;
 }
@@ -348,104 +294,68 @@
     return nil;
   }
 
-  NSString* local_id = [[item.localID copy] autorelease];
+  NSString* local_id = item.localID;
   const BOOL official = item.official;
   const BOOL favorite = item.isFavorite;
-  XeniaTouchLayoutLibraryTableController* controller = self;
+  XeniaIOSTouchLayoutUICoordinator* coordinator = coordinator_;
   return [UIContextMenuConfiguration
       configurationWithIdentifier:nil
-                   previewProvider:nil
-                    actionProvider:^UIMenu*(
-                        __unused NSArray<UIMenuElement*>* suggested_actions) {
-                      NSMutableArray<UIMenuElement*>* actions = [NSMutableArray array];
-                      [actions
-                          addObject:
-                              [UIAction
-                                  actionWithTitle:NSLocalizedString(
-                                                      @"Use for This Game",
-                                                      @"Context menu item in the layout library")
-                                            image:[UIImage systemImageNamed:@"checkmark.circle"]
-                                       identifier:nil
-                                          handler:^(__unused UIAction* action) {
-                                            if (controller->setTitleDefaultHandler_) {
-                                              controller->setTitleDefaultHandler_(local_id);
-                                            }
-                                          }]];
-                      [actions
-                          addObject:
-                              [UIAction
-                                  actionWithTitle:NSLocalizedString(
-                                                      @"Use for All Games",
-                                                      @"Context menu item in the layout library")
-                                            image:[UIImage systemImageNamed:@"star.circle"]
-                                       identifier:nil
-                                          handler:^(__unused UIAction* action) {
-                                            if (controller->setGlobalDefaultHandler_) {
-                                              controller->setGlobalDefaultHandler_(local_id);
-                                            }
-                                          }]];
-                      [actions
-                          addObject:
-                              [UIAction
-                                  actionWithTitle:
-                                      (favorite ? NSLocalizedString(
+                  previewProvider:nil
+                   actionProvider:^UIMenu*(__unused NSArray<UIMenuElement*>* suggested_actions) {
+                     NSMutableArray<UIMenuElement*>* actions = [NSMutableArray array];
+                     [actions
+                         addObject:MenuAction(
+                                       NSLocalizedString(
+                                           @"Use for This Game",
+                                           @"Context menu item in the layout library"),
+                                       @"checkmark.circle", ^{
+                                         [coordinator
+                                             setLayoutDefaultForCurrentTitleWithLocalID:local_id];
+                                       })];
+                     [actions addObject:MenuAction(
+                                            NSLocalizedString(
+                                                @"Use for All Games",
+                                                @"Context menu item in the layout library"),
+                                            @"star.circle", ^{
+                                              [coordinator
+                                                  setLayoutDefaultForAllGamesWithLocalID:local_id];
+                                            })];
+                     [actions
+                         addObject:MenuAction(
+                                       favorite ? NSLocalizedString(
                                                       @"Unfavorite",
                                                       @"Context menu item in the layout library")
                                                 : NSLocalizedString(
                                                       @"Favorite",
-                                                      @"Context menu item in the layout library"))
-                                            image:[UIImage systemImageNamed:@"star"]
-                                       identifier:nil
-                                          handler:^(__unused UIAction* action) {
-                                            if (controller->favoriteLayoutHandler_) {
-                                              controller->favoriteLayoutHandler_(local_id,
-                                                                                 !favorite);
-                                            }
-                                          }]];
-                      [actions
-                          addObject:
-                              [UIAction
-                                  actionWithTitle:NSLocalizedString(
-                                                      @"Export",
-                                                      @"Context menu item in the layout library")
-                                            image:[UIImage
-                                                      systemImageNamed:@"square.and.arrow.up"]
-                                       identifier:nil
-                                          handler:^(__unused UIAction* action) {
-                                            if (controller->exportLayoutHandler_) {
-                                              controller->exportLayoutHandler_(local_id);
-                                            }
-                                          }]];
-                      if (!official) {
-                        [actions
-                            addObject:[UIAction
-                                          actionWithTitle:
-                                              NSLocalizedString(
-                                                  @"Rename",
-                                                  @"Context menu item in the layout library")
-                                                    image:[UIImage systemImageNamed:@"pencil"]
-                                               identifier:nil
-                                                  handler:^(__unused UIAction* action) {
-                                                    if (controller->renameLayoutHandler_) {
-                                                      controller->renameLayoutHandler_(local_id);
-                                                    }
-                                                  }]];
-                        UIAction* delete_action = [UIAction
-                            actionWithTitle:NSLocalizedString(
-                                                @"Delete",
-                                                @"Context menu item in the layout library")
-                                      image:[UIImage systemImageNamed:@"trash"]
-                                 identifier:nil
-                                    handler:^(__unused UIAction* action) {
-                                      if (controller->deleteLayoutHandler_) {
-                                        controller->deleteLayoutHandler_(local_id);
-                                      }
-                                    }];
-                        delete_action.attributes = UIMenuElementAttributesDestructive;
-                        [actions addObject:delete_action];
-                      }
-                      return [UIMenu menuWithTitle:@"" children:actions];
-                    }];
+                                                      @"Context menu item in the layout library"),
+                                       @"star", ^{
+                                         [coordinator setLayoutFavoriteWithLocalID:local_id
+                                                                          favorite:!favorite];
+                                       })];
+                     [actions addObject:MenuAction(NSLocalizedString(
+                                                       @"Export",
+                                                       @"Context menu item in the layout library"),
+                                                   @"square.and.arrow.up", ^{
+                                                     [coordinator exportLayoutWithLocalID:local_id];
+                                                   })];
+                     if (!official) {
+                       [actions
+                           addObject:MenuAction(
+                                         NSLocalizedString(
+                                             @"Rename", @"Context menu item in the layout library"),
+                                         @"pencil", ^{
+                                           [coordinator renameLayoutWithLocalID:local_id];
+                                         })];
+                       UIAction* delete_action = MenuAction(
+                           NSLocalizedString(@"Delete", @"Context menu item in the layout library"),
+                           @"trash", ^{
+                             [coordinator deleteLayoutWithLocalID:local_id];
+                           });
+                       delete_action.attributes = UIMenuElementAttributesDestructive;
+                       [actions addObject:delete_action];
+                     }
+                     return [UIMenu menuWithTitle:@"" children:actions];
+                   }];
 }
 
 @end

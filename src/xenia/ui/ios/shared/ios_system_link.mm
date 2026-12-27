@@ -928,54 +928,8 @@ void xe_ios_system_link_use_relay(void) {
   xe::kernel::xam::SystemLinkAllowedChanged();
 }
 
-XeniaIOSNatType xe_ios_system_link_nat(void) {
-  if (auto nat = NatOverride()) {
-    return ToIOS(*nat);
-  }
-  return ToIOS(xe::net::relay::RememberedNat(xe::net::relay::NetworkKey()));
-}
-
 BOOL xe_ios_nat_blocks_direct(XeniaIOSNatType nat) {
   return nat == XeniaIOSNatType::kStrict || nat == XeniaIOSNatType::kBlocked;
-}
-
-NSString* xe_ios_nat_type_name(XeniaIOSNatType nat) {
-  switch (nat) {
-    case XeniaIOSNatType::kOpen:
-      return NSLocalizedString(@"Open", @"NAT type: no NAT in the way of other players");
-    case XeniaIOSNatType::kModerate:
-      return NSLocalizedString(@"Moderate", @"NAT type: a router most players get through");
-    case XeniaIOSNatType::kStrict:
-      return NSLocalizedString(@"Strict", @"NAT type: a router that keeps most players out");
-    case XeniaIOSNatType::kBlocked:
-      return NSLocalizedString(@"Blocked", @"NAT type: the network lets no System Link traffic "
-                                           @"out");
-    case XeniaIOSNatType::kUnknown:
-      break;
-  }
-  return nil;
-}
-
-NSString* xe_ios_nat_type_explanation(XeniaIOSNatType nat) {
-  switch (nat) {
-    case XeniaIOSNatType::kOpen:
-      return NSLocalizedString(@"Other players can connect to you directly.",
-                               @"NAT type explanation: open");
-    case XeniaIOSNatType::kModerate:
-      return NSLocalizedString(@"Most players can connect to you directly.",
-                               @"NAT type explanation: moderate");
-    case XeniaIOSNatType::kStrict:
-      return NSLocalizedString(@"Your network blocks most direct connections, so some players "
-                               @"can't connect to you.",
-                               @"NAT type explanation: strict");
-    case XeniaIOSNatType::kBlocked:
-      return NSLocalizedString(@"Your network blocks System Link, so you can't play with anyone "
-                               @"on it.",
-                               @"NAT type explanation: blocked");
-    case XeniaIOSNatType::kUnknown:
-      break;
-  }
-  return nil;
 }
 
 BOOL xe_ios_system_link_lobby_has_turn(void) {
@@ -1701,18 +1655,12 @@ NSDictionary<NSNumber*, NSNumber*>* xe_ios_system_link_online_titles(void) {
 
 NSInteger xe_ios_system_link_online_here(void) { return g_online ? g_here : -1; }
 
-NSInteger xe_ios_system_link_online_private(void) { return g_online ? g_private : -1; }
-
 NSDictionary<NSNumber*, NSNumber*>* xe_ios_system_link_online_playing(void) {
   return g_online ? WithoutSelf(g_playing, false) : nil;
 }
 
 NSDictionary<NSNumber*, NSNumber*>* xe_ios_system_link_online_sessions(void) {
   return g_online ? g_sessions : nil;
-}
-
-NSInteger xe_ios_system_link_online_playing_count(uint32_t title_id) {
-  return title_id && g_online ? [WithoutSelf(g_playing, false)[@(title_id)] integerValue] : 0;
 }
 
 void xe_ios_system_link_set_playing(uint32_t title_id) {
@@ -1805,15 +1753,6 @@ void xe_ios_system_link_show_online_label(UIView* row, uint32_t title_id) {
 }
 
 BOOL xe_ios_system_link_online_connected(void) { return g_online != nil; }
-
-NSInteger xe_ios_system_link_online_total(void) {
-  NSInteger total = 0;
-  NSDictionary<NSNumber*, NSNumber*>* others = xe_ios_system_link_online_titles();
-  for (NSNumber* title_id in others) {
-    total += others[title_id].integerValue;
-  }
-  return total;
-}
 
 namespace {
 void (^g_online_menu)(void) = nil;
@@ -2129,99 +2068,6 @@ UIButton* xe_ios_new_system_link_globe_button(void) {
   [button setContentCompressionResistancePriority:UILayoutPriorityRequired
                                           forAxis:UILayoutConstraintAxisHorizontal];
   return button;
-}
-
-// A Mac toolbar's Friends or Public Games item: the button's action and its badge, kept current.
-@interface XeniaIOSSystemLinkBarItem : UIBarButtonItem
-@property(nonatomic, assign) BOOL globe;
-@end
-
-@implementation XeniaIOSSystemLinkBarItem
-
-- (void)observeCounts {
-  for (NSNotificationName name : @[ XeniaIOSSystemLinkOnlineDidChangeNotification,
-                                    XeniaLiveSocialDidChangeNotification ]) {
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(countsChanged:)
-                                                 name:name
-                                               object:nil];
-  }
-  [self countsChanged:nil];
-}
-
-- (void)dealloc {
-  [[NSNotificationCenter defaultCenter] removeObserver:self];
-  [super dealloc];
-}
-
-- (void)pressed:(id)__unused sender {
-  void (^open)(void) = _globe ? g_globe_action : g_online_menu;
-  if (open) {
-    open();
-  }
-}
-
-- (void)countsChanged:(NSNotification* __unused)note {
-  UIBarButtonItemBadge* badge = nil;
-  if (_globe) {
-    const NSInteger count = xe_ios_system_link_players_elsewhere();
-    if (count > 0) {
-      badge = [UIBarButtonItemBadge badgeWithString:xe_ios_system_link_players_text(count)];
-    }
-    self.accessibilityValue =
-        count > 0 ? [NSString localizedStringWithFormat:NSLocalizedString(
-                                                            @"%ld players on XeniOS",
-                                                            @"Game library, VoiceOver: Public "
-                                                            @"Games button value; %ld is how many "
-                                                            @"other players are online"),
-                                                        long(count)]
-                  : nil;
-  } else {
-    // Invites waiting (blue), or friends online (mint), as the iPad's capsule shows them.
-    const BOOL attention = g_social_attention > 0;
-    const NSInteger count = attention ? g_social_attention : g_friends_online;
-    if (count > 0) {
-      badge = [UIBarButtonItemBadge badgeWithCount:(NSUInteger)std::min<NSInteger>(count, 99)];
-      badge.backgroundColor =
-          attention ? [UIColor colorWithRed:10.0 / 255.0 green:132.0 / 255.0 blue:1.0 alpha:1.0]
-                    : [XeniaTheme accent];
-      badge.foregroundColor = attention ? UIColor.whiteColor : [XeniaTheme accentFg];
-    }
-  }
-  self.badge = badge;
-}
-
-@end
-
-namespace {
-UIBarButtonItem* XENewSystemLinkBarItem(BOOL globe) {
-  NSString* title = globe ? NSLocalizedString(@"Public Games", @"Game library: globe button")
-                          : NSLocalizedString(@"Friends", @"Game library: Friends button");
-  XeniaIOSSystemLinkBarItem* item = [[[XeniaIOSSystemLinkBarItem alloc]
-      initWithImage:[UIImage systemImageNamed:globe ? @"globe" : @"person.2"]
-              style:UIBarButtonItemStylePlain
-             target:nil
-             action:@selector(pressed:)] autorelease];
-  item.target = item;
-  item.globe = globe;
-  item.title = title;
-  item.accessibilityLabel = title;
-  item.accessibilityHint =
-      globe ? NSLocalizedString(@"Shows the games people are playing on XeniOS.",
-                                @"Game library, VoiceOver: globe button hint")
-            : NSLocalizedString(@"Shows your friends, invites and your party.",
-                                @"Game library, VoiceOver: Friends button hint");
-  [item observeCounts];
-  return item;
-}
-}  // namespace
-
-UIBarButtonItem* xe_ios_new_system_link_friends_bar_item(void) {
-  return XENewSystemLinkBarItem(NO);
-}
-
-UIBarButtonItem* xe_ios_new_system_link_globe_bar_item(void) {
-  return XENewSystemLinkBarItem(YES);
 }
 
 NSString* const XeniaIOSSystemLinkLiveGameDidChangeNotification =

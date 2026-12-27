@@ -113,9 +113,6 @@ class FocusGraph {
  public:
   void Clear();
   void AddOrUpdateNode(const FocusNode& node);
-  bool HasNode(FocusNodeId id) const;
-
-  void SetNodeEnabled(FocusNodeId id, bool enabled);
 
   FocusNodeId current() const { return current_; }
   bool SetCurrent(FocusNodeId id);

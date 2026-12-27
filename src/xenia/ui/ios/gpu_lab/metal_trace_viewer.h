@@ -146,12 +146,6 @@ class TraceViewer {
   // When the replay stopped before Run, with the dumper's exit status.
   void ReportFailure(int exit_code);
 
-  // For the Mac bench: what the current frame's timing is made of, as JSON,
-  // and the image the viewer shows, as RGBA8 at the size of the attachment
-  // (false if there is none).
-  std::string DescribeMeasurement();
-  bool ReadView(uint32_t* width, uint32_t* height, std::vector<uint8_t>* rgba);
-
   // The replay thread, from the trace dumper once the trace is loaded.
   // Returns when Quit is called.
   int Run(MetalCommandProcessor* command_processor, TracePlayer* player,

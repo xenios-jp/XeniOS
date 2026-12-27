@@ -328,9 +328,7 @@ void ResetIOSTouchControlLabel(IOSTouchControlDefinition* control);
 bool ConfigureIOSTouchControlAction(IOSTouchAction action,
                                     IOSTouchControlDefinition* control);
 bool IsValidIOSTouchLayoutModel(const IOSTouchLayoutModel& layout);
-IOSTouchAction NextEditableIOSTouchAction(IOSTouchAction action);
 const char* IOSTouchTintStyleDisplayName(IOSTouchTintStyle tint_style);
-IOSTouchTintStyle NextIOSTouchTintStyle(IOSTouchTintStyle tint_style);
 IOSTouchRect ResolveIOSTouchRect(const IOSTouchRect& normalized_rect,
                                  const IOSTouchLayoutSpace& safe_area);
 bool IOSTouchRectContainsPoint(const IOSTouchRect& rect,

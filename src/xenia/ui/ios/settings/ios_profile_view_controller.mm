@@ -87,15 +87,14 @@ static UIImage* PlaceholderAvatarImage(CGFloat diameter, UIColor* color) {
   if (![self isPushed]) {
     XESetSheetClose(self, self, @selector(closeTapped:));
   }
-  create_button_ = XESetFormCommit(
-      self, NSLocalizedString(@"Create Profile", @"profile view controller: button"), self,
-      @selector(doneTapped:));
+  create_button_ = XESetFormCommit(self, NSLocalizedString(@"Create Profile", nil), self,
+                                   @selector(doneTapped:));
   if (xe_host_is_mac() && [self isPushed]) {
     // Cancel goes back to the list, beside Create Profile.
     XESetFormCancel(self, nil, self, @selector(cancelPushed:));
   }
   field_ = [[UITextField alloc] init];
-  field_.placeholder = NSLocalizedString(@"Gamertag", @"profile view controller: placeholder");
+  field_.placeholder = NSLocalizedString(@"Gamertag", nil);
   field_.font = xe_text_style_font(UIFontTextStyleBody);
   field_.adjustsFontForContentSizeCategory = YES;
   field_.textColor = [XeniaTheme textPrimary];
@@ -269,7 +268,7 @@ static UTType* ProfileFileType(void) {
     app_context_ = app_context;
     on_status_ = [on_status copy];
     shows_dismiss_button_ = YES;
-    self.title = NSLocalizedString(@"Profiles", @"profile view controller: title");
+    self.title = NSLocalizedString(@"Profiles", nil);
   }
   return self;
 }
@@ -286,9 +285,8 @@ static UTType* ProfileFileType(void) {
   self.tableView.backgroundColor = [UIColor clearColor];
   if (shows_dismiss_button_ && xe_host_is_mac()) {
     // A Mac sheet's Done is its default push button, at the bottom right.
-    XESetFormCommit(self, NSLocalizedString(@"Done", @"profile view controller: button (Mac)"),
-                    self, @selector(doneTapped:))
-        .enabled = YES;
+    XESetFormCommit(self, NSLocalizedString(@"Done", nil), self, @selector(doneTapped:)).enabled =
+        YES;
   } else if (shows_dismiss_button_) {
     XESetSheetClose(self, self, @selector(doneTapped:));
   }
@@ -312,7 +310,7 @@ static UTType* ProfileFileType(void) {
                                              target:self
                                              action:@selector(addTapped:)] autorelease];
     }
-    add.accessibilityLabel = NSLocalizedString(@"Add Profile", @"profile view controller: button");
+    add.accessibilityLabel = NSLocalizedString(@"Add Profile", nil);
     XESetSheetActions(self, @[ add ]);
   }
   [[NSNotificationCenter defaultCenter] addObserver:self
@@ -432,24 +430,16 @@ static UTType* ProfileFileType(void) {
     [self presentCreateProfileAlert];
     return;
   }
-  UIAlertController* sheet = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Add a Profile",
-                                                 @"profile view controller: choices title")
-                       message:nil
-                preferredStyle:XEActionSheetStyle()];
+  UIAlertController* sheet = XEActionSheet(
+      NSLocalizedString(@"Add a Profile", @"profile view controller: choices title"), nil);
   __unsafe_unretained XeniaProfileViewController* unsafe_self = self;
   for (NSNumber* number in choices) {
     const XEAddProfileChoice choice = (XEAddProfileChoice)number.integerValue;
-    [sheet addAction:[UIAlertAction actionWithTitle:[self titleForAddChoice:choice]
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(__unused UIAlertAction* action) {
-                                              [unsafe_self performAddChoice:choice];
-                                            }]];
+    XEAddAlertButton(sheet, [self titleForAddChoice:choice], UIAlertActionStyleDefault, ^{
+      [unsafe_self performAddChoice:choice];
+    });
   }
-  [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedString(
-                                                      @"Cancel", @"profile view controller: button")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
+  XEAddCancelButton(sheet);
   UIView* anchor = source ?: self.view;
   sheet.popoverPresentationController.sourceView = anchor;
   sheet.popoverPresentationController.sourceRect = anchor.bounds;
@@ -475,23 +465,18 @@ static UTType* ProfileFileType(void) {
 
 // How a profile comes over from another device, on a Mac: the long text out of the page.
 - (void)helpTapped:(UIButton* __unused)sender {
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Bring a Profile From Another Device",
-                                                 @"profile view controller: help title (Mac)")
-                       message:NSLocalizedString(
-                                   @"Sign In From Another Device… brings your gamertag and "
-                                   @"friends, with a code or an approval from a device signed in "
-                                   @"to it. It needs Online Features.\n\nTo bring saves and "
-                                   @"achievements, open the profile’s page in XeniOS on the other "
-                                   @"device, choose Copy Profile…, and AirDrop or save the file. "
-                                   @"Then choose Import Profile File…, open the file in Finder, or "
-                                   @"drag it onto this list.",
-                                   @"profile view controller: help text (Mac)")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"OK", @"profile view controller: button")
-                                 style:UIAlertActionStyleDefault
-                               handler:nil]];
+  UIAlertController* alert =
+      XEAlert(NSLocalizedString(@"Bring a Profile From Another Device",
+                                @"profile view controller: help title (Mac)"),
+              NSLocalizedString(@"Sign In From Another Device… brings your gamertag and "
+                                @"friends, with a code or an approval from a device signed in "
+                                @"to it. It needs Online Features.\n\nTo bring saves and "
+                                @"achievements, open the profile’s page in XeniOS on the other "
+                                @"device, choose Copy Profile…, and AirDrop or save the file. "
+                                @"Then choose Import Profile File…, open the file in Finder, or "
+                                @"drag it onto this list.",
+                                @"profile view controller: help text (Mac)"));
+  XEAddAlertButton(alert, NSLocalizedString(@"OK", nil), UIAlertActionStyleDefault);
   [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -684,8 +669,7 @@ static UTType* ProfileFileType(void) {
   config.image = [UIImage systemImageNamed:@"person.crop.circle"];
   config.text = NSLocalizedString(@"No Profiles", @"profile view controller: empty state title");
   config.secondaryText =
-      NSLocalizedString(@"Games save progress and achievements to the signed-in profile.",
-                        @"profile view controller: footer");
+      NSLocalizedString(@"Games save progress and achievements to the signed-in profile.", nil);
   UIButtonConfiguration* button = [UIButtonConfiguration filledButtonConfiguration];
   button.title = NSLocalizedString(@"Add Profile", @"profile view controller: empty state button");
   button.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
@@ -706,16 +690,6 @@ static UTType* ProfileFileType(void) {
                                                   : nil];
   }];
   self.contentUnavailableConfiguration = config;
-}
-
-// The signed-in profile's name, or nil.
-- (NSString*)activeGamertag {
-  for (const auto& profile : profiles_) {
-    if (profile.signed_in) {
-      return ToNSString(profile.gamertag);
-    }
-  }
-  return nil;
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView* __unused)tableView {
@@ -745,11 +719,11 @@ static UTType* ProfileFileType(void) {
     return nil;
   }
   if (xe_host_is_mac()) {
-    return NSLocalizedString(@"On This Mac", @"profile view controller: section");
+    return NSLocalizedString(@"On This Mac", nil);
   }
   return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad
-             ? NSLocalizedString(@"On this iPad", @"profile view controller: section")
-             : NSLocalizedString(@"On this iPhone", @"profile view controller: section");
+             ? NSLocalizedString(@"On this iPad", nil)
+             : NSLocalizedString(@"On this iPhone", nil);
 }
 
 // The footer closes the card, under its last group.
@@ -758,11 +732,9 @@ static UTType* ProfileFileType(void) {
     return nil;
   }
   if (profiles_.empty() && app_context_ && !app_context_->ProfileServicesReady()) {
-    return NSLocalizedString(@"Loading profiles...",
-                             @"profile view controller: user-visible text");
+    return NSLocalizedString(@"Loading profiles...", nil);
   }
-  return NSLocalizedString(@"Games save progress and achievements to the signed-in profile.",
-                           @"profile view controller: footer");
+  return NSLocalizedString(@"Games save progress and achievements to the signed-in profile.", nil);
 }
 
 - (UITableViewCell*)macPlaceholderCell {
@@ -806,24 +778,20 @@ static UTType* ProfileFileType(void) {
   if (profile.signed_in) {
     NSString* signed_in =
         profile.signed_in_slot
-            ? [NSString stringWithFormat:NSLocalizedString(@"Signed In as Player %u",
-                                                           @"profile view controller: detail text"),
+            ? [NSString stringWithFormat:NSLocalizedString(@"Signed In as Player %u", nil),
                                          profile.signed_in_slot + 1]
-            : NSLocalizedString(@"Signed In", @"profile view controller: detail text");
+            : NSLocalizedString(@"Signed In", nil);
     cell.detailTextLabel.text =
         live ? [NSString stringWithFormat:@"%@ · %@", signed_in,
-                                          online ? NSLocalizedString(@"Online", @"profile view controller: detail text")
-                                                 : NSLocalizedString(@"Offline", @"profile view controller: detail text")]
+                                          online ? NSLocalizedString(@"Online", nil)
+                                                 : NSLocalizedString(@"Offline", nil)]
              : signed_in;
     cell.accessoryType = UITableViewCellAccessoryCheckmark;
   } else {
     cell.detailTextLabel.text =
-        live ? (online ? NSLocalizedString(@"Online", @"profile view controller: detail text")
-                       : NSLocalizedString(@"Offline", @"profile view controller: detail text"))
-             : xe_host_is_mac()
-                 ? NSLocalizedString(@"Click to sign in",
-                                     @"profile view controller: detail text (Mac)")
-                 : NSLocalizedString(@"Tap to sign in", @"profile view controller: detail text");
+        live ? (online ? NSLocalizedString(@"Online", nil) : NSLocalizedString(@"Offline", nil))
+        : xe_host_is_mac() ? NSLocalizedString(@"Click to sign in", nil)
+                           : NSLocalizedString(@"Tap to sign in", nil);
   }
   if (live) {
     // Tap the row to switch to it; ⓘ opens its page (account, devices and data), as Wi-Fi does.
@@ -857,8 +825,7 @@ static UTType* ProfileFileType(void) {
   if (!app_context_->ProfileServicesReady()) {
     app_context_->PrepareProfileServices();
     if (on_status_) {
-      on_status_(NSLocalizedString(@"Initializing profile services...",
-                                   @"profile view controller: user-visible text"));
+      on_status_(NSLocalizedString(@"Initializing profile services...", nil));
     }
     [self scheduleProfileServicesReload];
     return;
@@ -893,16 +860,12 @@ static UTType* ProfileFileType(void) {
   uint64_t xuid = app_context_->CreateProfile(std::string([gamertag UTF8String]));
   if (!xuid || !app_context_->SignInProfile(xuid)) {
     if (on_status_) {
-      on_status_(NSLocalizedString(@"Failed to create profile.",
-                                   @"profile view controller: user-visible text"));
+      on_status_(NSLocalizedString(@"Failed to create profile.", nil));
     }
     return;
   }
   if (on_status_) {
-    on_status_([NSString
-        stringWithFormat:NSLocalizedString(@"Signed in as %@.",
-                                           @"profile view controller: user-visible text"),
-                         gamertag]);
+    on_status_([NSString stringWithFormat:NSLocalizedString(@"Signed in as %@.", nil), gamertag]);
   }
   [self reloadProfiles];
 }
@@ -958,10 +921,7 @@ static UTType* ProfileFileType(void) {
 }
 
 - (void)showDeleteFailure:(NSString*)message from:(UIViewController*)presenter {
-  XEPresentOKAlert(presenter,
-                   NSLocalizedString(@"Couldn’t Delete Profile",
-                                     @"profile view controller: alert title"),
-                   message);
+  XEPresentOKAlert(presenter, NSLocalizedString(@"Couldn’t Delete Profile", nil), message);
 }
 
 - (void)confirmDeleteXuid:(uint64_t)xuid from:(UIViewController*)presenter {
@@ -975,9 +935,7 @@ static UTType* ProfileFileType(void) {
     return;
   }
   if (app_context_->IsTitleOpen()) {
-    [self showDeleteFailure:NSLocalizedString(@"Close the game first.",
-                                              @"profile view controller: alert message")
-                       from:presenter];
+    [self showDeleteFailure:NSLocalizedString(@"Close the game first.", nil) from:presenter];
     return;
   }
   NSString* gamertag = ToNSString(found->gamertag);
@@ -1026,41 +984,25 @@ static UTType* ProfileFileType(void) {
                           device]];
   }
   // An alert: this much text doesn't fit an action sheet.
-  UIAlertController* confirm = [UIAlertController
-      alertControllerWithTitle:[NSString stringWithFormat:NSLocalizedString(
-                                                              @"Delete %@?",
-                                                              @"Delete profile: title; %@ is the "
-                                                              @"gamertag"),
-                                                          gamertag]
-                       message:message
-                preferredStyle:UIAlertControllerStyleAlert];
-  [confirm addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel",
-                                                                      @"Delete profile: button")
-                                              style:UIAlertActionStyleCancel
-                                            handler:nil]];
+  UIAlertController* confirm =
+      XEAlert([NSString stringWithFormat:NSLocalizedString(@"Delete %@?",
+                                                           @"Delete profile: title; %@ is the "
+                                                           @"gamertag"),
+                                         gamertag],
+              message);
+  XEAddCancelButton(confirm);
   // The handlers below hold self: these run once, and a delete can outlive the settings sheet.
-  [confirm addAction:[UIAlertAction
-                         actionWithTitle:online
-                                             ? NSLocalizedString(@"Delete from This Device",
-                                                                 @"Delete profile: button")
-                                             : NSLocalizedString(@"Delete Profile",
-                                                                 @"Delete profile: button")
-                                   style:UIAlertActionStyleDestructive
-                                 handler:^(UIAlertAction* __unused action) {
-                                   [self deleteXuid:xuid
-                                           gamertag:gamertag
-                                            account:NO
-                                                      from:presenter];
-                                 }]];
+  XEAddAlertButton(confirm,
+                   online ? NSLocalizedString(@"Delete from This Device", @"Delete profile: button")
+                          : NSLocalizedString(@"Delete Profile", @"Delete profile: button"),
+                   UIAlertActionStyleDestructive, ^{
+                     [self deleteXuid:xuid gamertag:gamertag account:NO from:presenter];
+                   });
   if (online) {
-    [confirm addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Delete Account…",
-                                                                        @"Delete profile: button")
-                                                style:UIAlertActionStyleDestructive
-                                              handler:^(UIAlertAction* __unused action) {
-                                                [self confirmDeleteAccountOfXuid:xuid
-                                                                        gamertag:gamertag
-                                                                            from:presenter];
-                                              }]];
+    XEAddAlertButton(confirm, NSLocalizedString(@"Delete Account…", @"Delete profile: button"),
+                     UIAlertActionStyleDestructive, ^{
+                       [self confirmDeleteAccountOfXuid:xuid gamertag:gamertag from:presenter];
+                     });
   }
   [presenter presentViewController:confirm animated:YES completion:nil];
 }
@@ -1069,37 +1011,25 @@ static UTType* ProfileFileType(void) {
 - (void)confirmDeleteAccountOfXuid:(uint64_t)xuid
                           gamertag:(NSString*)gamertag
                               from:(UIViewController*)presenter {
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:[NSString stringWithFormat:NSLocalizedString(
-                                                              @"Delete the Account of %@?",
-                                                              @"Delete account: title; %@ is the "
-                                                              @"gamertag"),
-                                                          gamertag]
-                       message:[NSString
-                                   stringWithFormat:
-                                       NSLocalizedString(
-                                           @"The gamertag is released for anyone to take, friends "
-                                           @"lose it, every other device is signed out, and the "
-                                           @"profile is deleted from this %@. This can’t be "
-                                           @"undone.\n\nXeniOS keeps a permanent record of the "
-                                           @"account’s gamertag and its device and network "
-                                           @"identifiers, so a deleted account can still be banned.",
-                                           @"Delete account: message; %@ is the device's kind"),
-                                       xe_host_device_noun()]
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel",
-                                                                    @"Delete account: button")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Delete Account",
-                                                                    @"Delete account: button")
-                                            style:UIAlertActionStyleDestructive
-                                          handler:^(UIAlertAction* __unused action) {
-                                            [self deleteXuid:xuid
-                                                    gamertag:gamertag
-                                                     account:YES
-                                                               from:presenter];
-                                          }]];
+  UIAlertController* alert = XEAlert(
+      [NSString stringWithFormat:NSLocalizedString(@"Delete the Account of %@?",
+                                                   @"Delete account: title; %@ is the "
+                                                   @"gamertag"),
+                                 gamertag],
+      [NSString stringWithFormat:NSLocalizedString(
+                                     @"The gamertag is released for anyone to take, friends "
+                                     @"lose it, every other device is signed out, and the "
+                                     @"profile is deleted from this %@. This can’t be "
+                                     @"undone.\n\nXeniOS keeps a permanent record of the "
+                                     @"account’s gamertag and its device and network "
+                                     @"identifiers, so a deleted account can still be banned.",
+                                     @"Delete account: message; %@ is the device's kind"),
+                                 xe_host_device_noun()]);
+  XEAddCancelButton(alert);
+  XEAddAlertButton(alert, NSLocalizedString(@"Delete Account", @"Delete account: button"),
+                   UIAlertActionStyleDestructive, ^{
+                     [self deleteXuid:xuid gamertag:gamertag account:YES from:presenter];
+                   });
   [presenter presentViewController:alert animated:YES completion:nil];
 }
 
@@ -1141,15 +1071,12 @@ static UTType* ProfileFileType(void) {
   if (signed_in_xuid != xuid && !app_context_->SignInProfile(xuid)) {
     [self showDeleteFailure:NSLocalizedString(@"The profile couldn’t be signed in to delete its "
                                               @"online account.",
-                                              @"profile view controller: alert message")
+                                              nil)
                        from:presenter];
     return;
   }
   UIAlertController* busy =
-      [UIAlertController alertControllerWithTitle:NSLocalizedString(@"Deleting the Account…",
-                                                                    @"Delete profile: progress")
-                                          message:nil
-                                   preferredStyle:UIAlertControllerStyleAlert];
+      XEAlert(NSLocalizedString(@"Deleting the Account…", @"Delete profile: progress"), nil);
   void (^finished)(NSError*) = ^(NSError* error) {
     [busy dismissViewControllerAnimated:YES
                              completion:^{
@@ -1168,12 +1095,12 @@ static UTType* ProfileFileType(void) {
                                              @"The online service didn’t answer, so the delete "
                                              @"couldn’t be confirmed. The profile is still here. "
                                              @"Try again when you’re online.",
-                                             @"profile view controller: alert message")
+                                             nil)
                                        : xe_ios_connection_failure_text(NSLocalizedString(
                                              @"You have to be online to delete the account, and "
                                              @"the online service didn’t answer. The profile was "
                                              @"kept.",
-                                             @"profile view controller: alert message"));
+                                             nil));
                                [self showDeleteFailure:failure from:presenter];
                                [self restoreSignIn:restore_xuid];
                              }];
@@ -1203,9 +1130,8 @@ static UTType* ProfileFileType(void) {
                                 ? NSLocalizedString(@"The online account was deleted, but the "
                                                     @"profile’s files couldn’t be removed. Delete "
                                                     @"the profile again to remove them.",
-                                                    @"profile view controller: alert message")
-                                : NSLocalizedString(@"Its files couldn’t be removed.",
-                                                    @"profile view controller: alert message")
+                                                    nil)
+                                : NSLocalizedString(@"Its files couldn’t be removed.", nil)
                        from:presenter];
     [self restoreSignIn:restore_xuid];
     return;
@@ -1216,10 +1142,7 @@ static UTType* ProfileFileType(void) {
     xe_ios_live_social_refresh_now();  // no profile is signed in now
   }
   if (on_status_) {
-    on_status_([NSString stringWithFormat:NSLocalizedString(
-                                              @"Deleted %@.",
-                                              @"profile view controller: user-visible text"),
-                                          gamertag]);
+    on_status_([NSString stringWithFormat:NSLocalizedString(@"Deleted %@.", nil), gamertag]);
   }
 }
 
@@ -1271,16 +1194,12 @@ static UTType* ProfileFileType(void) {
 - (BOOL)signInXuid:(uint64_t)xuid gamertag:(NSString*)gamertag {
   if (!app_context_ || !app_context_->SignInProfile(xuid)) {
     if (on_status_) {
-      on_status_(NSLocalizedString(@"Failed to sign in profile.",
-                                   @"profile view controller: user-visible text"));
+      on_status_(NSLocalizedString(@"Failed to sign in profile.", nil));
     }
     return NO;
   }
   if (on_status_) {
-    on_status_([NSString
-        stringWithFormat:NSLocalizedString(@"Signed in as %@.",
-                                           @"profile view controller: user-visible text"),
-                         gamertag]);
+    on_status_([NSString stringWithFormat:NSLocalizedString(@"Signed in as %@.", nil), gamertag]);
   }
   [self reloadProfiles];
   return YES;
@@ -1299,15 +1218,12 @@ static UTType* ProfileFileType(void) {
   const auto& profile = profiles_[indexPath.row];
   if (app_context_->SignInProfile(profile.xuid)) {
     if (on_status_) {
-      on_status_([NSString
-          stringWithFormat:NSLocalizedString(@"Signed in as %@.",
-                                             @"profile view controller: user-visible text"),
-                           ToNSString(profile.gamertag)]);
+      on_status_([NSString stringWithFormat:NSLocalizedString(@"Signed in as %@.", nil),
+                                            ToNSString(profile.gamertag)]);
     }
     [self reloadProfiles];
   } else if (on_status_) {
-    on_status_(NSLocalizedString(@"Failed to sign in profile.",
-                                 @"profile view controller: user-visible text"));
+    on_status_(NSLocalizedString(@"Failed to sign in profile.", nil));
   }
 }
 

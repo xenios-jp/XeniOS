@@ -746,9 +746,5 @@ std::filesystem::path PickIOSDashboardDisc() {
   return path;
 }
 
-NSArray<XeniaIOSExternalLibraryAccess*>* StartIOSDashboardLibraryAccess() {
-  return StartIOSExternalLibraryAccessForAllLocations();
-}
-
 }  // namespace ui
 }  // namespace xe

@@ -44,6 +44,5 @@ extern NSNotificationName const XeniaShaderPlayNowNotification;
 
 // Settings > Display > Shader Compile Status. On by default.
 BOOL xe_ios_shader_compile_status_enabled(void);
-void xe_ios_set_shader_compile_status_enabled(BOOL enabled);
 
 #endif  // XENIA_UI_IOS_GAME_IOS_SHADER_COMPILE_INDICATOR_H_

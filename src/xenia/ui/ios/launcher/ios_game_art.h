@@ -48,7 +48,6 @@ BOOL xe_has_cached_game_background_art(uint32_t title_id);
 UIImage* _Nullable xe_cached_game_art_thumbnail(uint32_t title_id);
 void xe_load_game_art_thumbnail(uint32_t title_id, CGFloat max_pixels,
                                 void (^completion)(UIImage* _Nullable image));
-void xe_purge_game_art_cache(void);
 
 // Deletes cached covers and backgrounds for titles not in `keep_title_ids` (NSNumber uint32)
 // that have not been shown for 30 days. Runs off the main thread.

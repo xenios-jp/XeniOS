@@ -25,20 +25,14 @@
 BOOL xe_is_cs_debugged(void);
 BOOL xe_can_mmap_exec_page(void);
 BOOL xe_check_jit_available(void);
-uint32_t xe_ios_code_sign_flags(void);
 
 // Runtime signing entitlement readiness.
 BOOL xe_has_increased_memory_limit_entitlement(void);
 // Whether this install can be debugged, which every way of turning JIT on needs.
 BOOL xe_has_get_task_allow_entitlement(void);
 
-// iOS major-version reporting (returns -1 if unavailable, e.g. tvOS).
-int xe_ios_product_major_version(void);
-BOOL xe_ios_requires_debugger_broker(void);
-
 // User-visible JIT status copy.
 NSString* xe_jit_waiting_status_message(void);
-NSString* xe_jit_not_detected_guidance_message(void);
 NSString* xe_memory_entitlement_missing_status_message(void);
 NSString* xe_memory_entitlement_not_detected_guidance_message(void);
 

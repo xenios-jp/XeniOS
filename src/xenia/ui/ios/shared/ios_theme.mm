@@ -168,11 +168,6 @@ XeniaTextStyle XeniaTextStyleTitle2(void) {
     return c.border;
   });
 }
-+ (UIColor*)borderHover {
-  return XEDynamicTokenColor(^(const xe::ui::apple::ThemeColorTokens& c) {
-    return c.border_hover;
-  });
-}
 + (UIColor*)overlay {
   return XEDynamicTokenColor(^(const xe::ui::apple::ThemeColorTokens& c) {
     return c.overlay;
@@ -218,7 +213,6 @@ XeniaTextStyle XeniaTextStyleTitle2(void) {
 static UIColor* XEGlassColor(xe::ui::apple::ColorRGBA8 c) {
   return [UIColor colorWithRed:c.Rf() green:c.Gf() blue:c.Bf() alpha:c.Af()];
 }
-+ (UIColor*)glassSheet { return XEGlassColor(xe::ui::apple::GetDarkThemeTokens().glass.sheet); }
 + (UIColor*)glassCardTint {
   return XEGlassColor(xe::ui::apple::GetDarkThemeTokens().glass.card_tint);
 }
@@ -228,25 +222,14 @@ static UIColor* XEGlassColor(xe::ui::apple::ColorRGBA8 c) {
 + (UIColor*)glassHairline {
   return XEGlassColor(xe::ui::apple::GetDarkThemeTokens().glass.hairline);
 }
-+ (UIColor*)glassCardEdge {
-  return XEGlassColor(xe::ui::apple::GetDarkThemeTokens().glass.card_edge);
-}
 + (UIColor*)glassDim { return XEGlassColor(xe::ui::apple::GetDarkThemeTokens().glass.dim); }
 + (CGFloat)glassCardRadius { return xe::ui::apple::GetDarkThemeTokens().glass.card_radius; }
 + (CGFloat)glassGroupRadius { return xe::ui::apple::GetDarkThemeTokens().glass.group_radius; }
 + (CGFloat)glassControlSize { return xe::ui::apple::GetDarkThemeTokens().glass.control_size; }
-+ (CGFloat)glassTileSize { return xe::ui::apple::GetDarkThemeTokens().glass.tile_size; }
 + (CGFloat)glassRowMinHeight { return xe::ui::apple::GetDarkThemeTokens().glass.row_min_height; }
 + (CGFloat)glassCardInset { return xe::ui::apple::GetDarkThemeTokens().glass.card_inset; }
-+ (CGFloat)spacingXs { return xe::ui::apple::GetDarkThemeTokens().spacing.xs; }
-+ (CGFloat)spacingSm { return xe::ui::apple::GetDarkThemeTokens().spacing.sm; }
-+ (CGFloat)spacingMd { return xe::ui::apple::GetDarkThemeTokens().spacing.md; }
-+ (CGFloat)spacingLg { return xe::ui::apple::GetDarkThemeTokens().spacing.lg; }
-+ (CGFloat)spacingXl { return xe::ui::apple::GetDarkThemeTokens().spacing.xl; }
-+ (CGFloat)spacingXxl { return xe::ui::apple::GetDarkThemeTokens().spacing.xxl; }
 + (CGFloat)opacitySubtle { return xe::ui::apple::GetDarkThemeTokens().opacity.subtle; }
 + (CGFloat)opacitySoft { return xe::ui::apple::GetDarkThemeTokens().opacity.soft; }
-+ (CGFloat)opacityMedium { return xe::ui::apple::GetDarkThemeTokens().opacity.medium; }
 + (CGFloat)opacityStrong { return xe::ui::apple::GetDarkThemeTokens().opacity.strong; }
 + (CGFloat)opacityHeavy { return xe::ui::apple::GetDarkThemeTokens().opacity.heavy; }
 @end

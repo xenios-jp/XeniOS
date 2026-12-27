@@ -43,8 +43,6 @@ struct IOSTouchInteractionBehaviorState {
 };
 
 IOSTouchPoint ClampTouchLookVector(IOSTouchPoint value);
-IOSTouchPoint ApplyTouchAnalogTuning(IOSTouchPoint value,
-                                     const IOSTouchAnalogTuning& tuning);
 IOSTouchPoint ApplyTouchAnalogTuningWithVelocity(
     IOSTouchPoint value, const IOSTouchAnalogTuning& tuning,
     float velocity_full_scales_per_second);

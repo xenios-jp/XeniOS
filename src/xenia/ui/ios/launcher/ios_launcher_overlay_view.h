@@ -14,7 +14,7 @@
 
 #import <UIKit/UIKit.h>
 
-@class XeniaPatchChips;
+@class XeniaViewController;
 
 // Lightweight snapshot the root controller builds from its IOSDiscoveredGame
 // vector. The launcher view never imports files or launches games directly.
@@ -41,7 +41,7 @@ typedef NS_ENUM(NSInteger, XeniaIOSLauncherFocusTarget) {
 // The build in the version, which picks the art's colours. 0 when it can't be read.
 @property(nonatomic, assign) uint32_t build;
 @end
-// The game menu's Play and Game Page items (gameMenuProvider), which a Mac's banner has as
+// The game menu's Play and Game Page items (libraryTileMenuForIndex:), which a Mac's banner has as
 // buttons of their own.
 extern UIActionIdentifier const XeniaLibraryTileMenuPlayIdentifier;
 extern UIActionIdentifier const XeniaLibraryTileMenuGamePageIdentifier;
@@ -78,45 +78,16 @@ NSDate* XeniaIOSLastPlayedDate(uint32_t title_id);
 
 // Replaces the launcher overlay previously constructed inline in
 // XeniaViewController. Owns the nav bar, JIT status card,
-// game collection view, and the (detached) status label. Communicates with the root
-// controller exclusively through callback blocks and typed data snapshots.
+// game collection view, and the (detached) status label. Tells the root
+// controller what was tapped and gets its data as snapshots.
 @interface XeniaIOSLauncherOverlayView : UIView
 
-#pragma mark - Callbacks (set by the root controller)
-
-@property(nonatomic, copy) void (^settingsHandler)(void);
-@property(nonatomic, copy) void (^profileHandler)(void);
-@property(nonatomic, copy) void (^importHandler)(void);
-// Back the Xbox 360 Dashboard's tiles, one for each installed system software
-// version, which lead the library while it has games (an empty library offers
-// the dashboard beside Import instead). A tile starts its dashboard, given by
-// its path, or sets the dashboard up when there is none (nil); its menu also
-// opens the system software page.
-@property(nonatomic, copy) void (^dashboardHandler)(NSString* dashboardPath);
-@property(nonatomic, copy) void (^dashboardSystemSoftwareHandler)(void);
+// The root controller, which acts on every tap; not retained.
+@property(nonatomic, assign) XeniaViewController* host;
 // The pull-down menu behind +: ways to add games, and converting the library to ZAR.
 @property(nonatomic, retain) UIMenu* addMenu;
-// Backs the "Open StikDebug" button on the JIT card. The button is hidden
-// while this is nil.
-@property(nonatomic, copy) void (^openStikDebugHandler)(void);
-// Whether the header sits over the hero art (the status bar's text is light there), and a
-// handler called when that changes.
+// Whether the header sits over the hero art (the status bar's text is light there).
 @property(nonatomic, readonly) BOOL headerOverArt;
-@property(nonatomic, copy) void (^headerOverArtChangedHandler)(void);
-@property(nonatomic, copy) void (^gameLaunchedHandler)(NSUInteger gameIndex);
-@property(nonatomic, copy) void (^gameSettingsHandler)(NSUInteger gameIndex);
-@property(nonatomic, copy) void (^touchLayoutHandler)(NSUInteger gameIndex);
-@property(nonatomic, copy) void (^compatibilityHandler)(NSUInteger gameIndex);
-// The notice suggesting the library be converted to ZAR: Convert, and its close button.
-@property(nonatomic, copy) void (^zarSuggestionHandler)(void);
-@property(nonatomic, copy) void (^zarSuggestionDismissHandler)(void);
-// The ⋯ beside Play on Continue Playing: the game's actions.
-@property(nonatomic, copy) void (^gameActionsHandler)(NSUInteger gameIndex);
-// What a right-click or Control-click on a game's tile offers (Play, the game's page, Show in
-// Finder, Remove from Library…). Touch keeps holding a tile for its page.
-@property(nonatomic, copy) UIMenu* (^gameMenuProvider)(NSUInteger gameIndex);
-// A tile (grid item, the Dashboard's included) clicked or right-clicked: focus moves to it.
-@property(nonatomic, copy) void (^tilePickedHandler)(NSInteger item);
 
 #pragma mark - Data ingestion
 
@@ -193,16 +164,6 @@ NSDate* XeniaIOSLastPlayedDate(uint32_t title_id);
 #pragma mark - A Mac's game panel
 
 // Beside the grid, the selected game's panel (ios_library_inspector_view.h) replaces the banner.
-// The root puts the tab's page in |container| (gameIndex NSNotFound: none, take it out).
-@property(nonatomic, copy) void (^inspectorContentHandler)
-    (NSUInteger gameIndex, NSInteger tab, UIView* container);
-// The panel's ⋯ menu for a game.
-@property(nonatomic, copy) UIMenu* (^inspectorMenuProvider)(NSUInteger gameIndex);
-// A game on more than one disc: the menu of the panel's Disc pop-up, an item per disc.
-@property(nonatomic, copy) UIMenu* (^inspectorDiscMenuProvider)(NSUInteger gameIndex);
-// A game's cover chips (ios_patch_kinds.h), called off the main thread; nil while they can't be
-// read yet (they are asked for again).
-@property(nonatomic, copy) XeniaPatchChips* (^patchChipsLoader)(uint32_t titleId);
 @property(nonatomic, readonly) BOOL inspectorShown;
 @property(nonatomic, readonly) NSInteger inspectorTab;
 - (void)setInspectorShown:(BOOL)shown animated:(BOOL)animated;
@@ -222,8 +183,6 @@ NSDate* XeniaIOSLastPlayedDate(uint32_t title_id);
 // gains touch layout and settings beside it, and the game's rows take the grid's place.
 @property(nonatomic, readonly) BOOL canShowGameDetailInPlace;
 @property(nonatomic, readonly) BOOL showsGameDetail;
-// Runs once the rows have left, so their owner can let them go.
-@property(nonatomic, copy) void (^gameDetailClosedHandler)(void);
 - (void)showGameDetailForGameIndex:(NSUInteger)gameIndex
                           rowsView:(UIView*)rowsView
                           moreMenu:(UIMenu*)moreMenu;

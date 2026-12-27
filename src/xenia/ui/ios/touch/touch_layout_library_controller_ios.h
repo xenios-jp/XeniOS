@@ -14,6 +14,8 @@
 
 #import "xenia/ui/ios/touch/touch_layout_library_view_ios.h"
 
+@class XeniaIOSTouchLayoutUICoordinator;
+
 typedef NS_ENUM(NSInteger, XeniaTouchLayoutLibraryFilter) {
   XeniaTouchLayoutLibraryFilterOfficial = 0,
   XeniaTouchLayoutLibraryFilterSaved,
@@ -23,14 +25,7 @@ typedef NS_ENUM(NSInteger, XeniaTouchLayoutLibraryFilter) {
 @interface XeniaTouchLayoutLibraryTableController
     : NSObject <UITableViewDataSource, UITableViewDelegate>
 
-@property(nonatomic, copy) void (^loadHandler)(NSString* localID);
-@property(nonatomic, copy) void (^renameLayoutHandler)(NSString* localID);
-@property(nonatomic, copy) void (^deleteLayoutHandler)(NSString* localID);
-@property(nonatomic, copy) void (^exportLayoutHandler)(NSString* localID);
-@property(nonatomic, copy) void (^setTitleDefaultHandler)(NSString* localID);
-@property(nonatomic, copy) void (^setGlobalDefaultHandler)(NSString* localID);
-@property(nonatomic, copy) void (^favoriteLayoutHandler)(NSString* localID, BOOL favorite);
-
+- (instancetype)initWithCoordinator:(XeniaIOSTouchLayoutUICoordinator*)coordinator;
 - (void)setItems:(NSArray<XeniaTouchLayoutLibraryItem*>*)items
     currentLayoutLocalID:(NSString*)currentLayoutLocalID;
 - (void)setFilter:(XeniaTouchLayoutLibraryFilter)filter;

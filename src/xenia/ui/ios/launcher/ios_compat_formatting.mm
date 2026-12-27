@@ -98,19 +98,12 @@ UIColor* xe_compat_status_color(NSString* status) {
 
 NSString* xe_compat_status_label(NSString* status) {
   const CompatTaxonomyEntry* entry = FindCompatStatus(status);
-  return entry ? entry->label
-               : NSLocalizedString(@"Unknown", @"compat formatting: user-visible text");
+  return entry ? entry->label : NSLocalizedString(@"Unknown", nil);
 }
 
 UIColor* xe_compat_perf_color(NSString* perf) {
   const CompatTaxonomyEntry* entry = FindCompatPerf(perf);
   return entry ? ColorFromTaxonomy(*entry) : [XeniaTheme textMuted];
-}
-
-NSString* xe_compat_perf_label(NSString* perf) {
-  const CompatTaxonomyEntry* entry = FindCompatPerf(perf);
-  return entry ? entry->label
-               : NSLocalizedString(@"Unknown", @"compat formatting: user-visible text");
 }
 
 UIButton* xe_new_compat_capsule(void) {
@@ -262,9 +255,7 @@ static NSString* xe_build_version_label(NSDictionary* build_info) {
     return app_version;
   }
   if (build_number.length > 0) {
-    return [NSString
-        stringWithFormat:NSLocalizedString(@"Build %@", @"compat formatting: user-visible text"),
-                         build_number];
+    return [NSString stringWithFormat:NSLocalizedString(@"Build %@", nil), build_number];
   }
   return nil;
 }
@@ -274,8 +265,7 @@ NSString* xe_compat_build_label(NSDictionary* build_info) {
 }
 
 NSString* xe_user_facing_build_label(NSDictionary* build_info) {
-  return xe_compat_build_label(build_info)
-             ?: NSLocalizedString(@"Unknown Build", @"compat formatting: user-visible text");
+  return xe_compat_build_label(build_info) ?: NSLocalizedString(@"Unknown Build", nil);
 }
 
 NSDictionary* xe_compat_build_info_from_entry(NSDictionary* entry) {
@@ -360,27 +350,11 @@ NSArray<NSString*>* xe_compat_perfs(void) {
   return codes;
 }
 
-// Picker labels keep "OK" (vs. xe_compat_perf_label's "Okay") so the report
-// submission buttons show the short form the website also uses.
+// "OK" where kCompatPerfs has "Okay": the report's buttons show the short form
+// the website also uses.
 NSArray<NSString*>* xe_compat_perf_labels(void) {
   return @[
-    NSLocalizedString(@"Great", @"compat formatting: user-visible text"),
-    NSLocalizedString(@"OK", @"compat formatting: user-visible text"),
-    NSLocalizedString(@"Poor", @"compat formatting: user-visible text"), @"N/A"
+    NSLocalizedString(@"Great", nil), NSLocalizedString(@"OK", nil),
+    NSLocalizedString(@"Poor", nil), @"N/A"
   ];
-}
-
-CGFloat xe_compat_hero_height_for_width(CGFloat width, UIImage* background_art) {
-  CGFloat hero_width = MAX(width, 0.0);
-  if (hero_width <= 0.0) {
-    return 286.0;
-  }
-  // When background art is available, derive height from the image aspect
-  // ratio so the hero card shows more of the artwork.
-  if (background_art && background_art.size.width > 0.0 && background_art.size.height > 0.0) {
-    CGFloat image_aspect = background_art.size.width / background_art.size.height;
-    CGFloat derived = floor(hero_width / image_aspect);
-    return MIN(360.0, MAX(240.0, derived));
-  }
-  return MIN(360.0, MAX(286.0, floor(hero_width * 0.74)));
 }

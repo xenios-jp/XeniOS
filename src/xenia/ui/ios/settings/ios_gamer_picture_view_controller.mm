@@ -10,6 +10,7 @@
 #import "xenia/ui/ios/settings/ios_gamer_picture_view_controller.h"
 
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 @implementation XeniaGamerPicture
 - (void)dealloc {
@@ -116,15 +117,11 @@ constexpr CGFloat kTileSize = 76.0;
     [self.navigationController popViewControllerAnimated:YES];
     return;
   }
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Couldn't Change the Picture",
-                                                 @"Gamer picture chooser: error title")
-                       message:NSLocalizedString(@"Sign in to this profile, then try again.",
-                                                 @"Gamer picture chooser: error message")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"alert button")
-                                            style:UIAlertActionStyleDefault
-                                          handler:nil]];
+  UIAlertController* alert = XEAlert(
+      NSLocalizedString(@"Couldn't Change the Picture", @"Gamer picture chooser: error title"),
+      NSLocalizedString(@"Sign in to this profile, then try again.",
+                        @"Gamer picture chooser: error message"));
+  XEAddAlertButton(alert, NSLocalizedString(@"OK", @"alert button"), UIAlertActionStyleDefault);
   [self presentViewController:alert animated:YES completion:nil];
 }
 

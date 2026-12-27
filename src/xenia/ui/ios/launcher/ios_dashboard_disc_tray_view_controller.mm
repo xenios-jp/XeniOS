@@ -79,7 +79,7 @@ UIImage* DrawCover(UIImage* cover, UIGraphicsImageRendererFormat* format) {
     covers_ = [[NSMutableDictionary alloc] init];
     loading_covers_ = [[NSMutableSet alloc] init];
     completion_ = [completion copy];
-    self.title = NSLocalizedString(@"Insert Disc", @"dashboard disc tray: title");
+    self.title = NSLocalizedString(@"Insert Disc", nil);
   }
   return self;
 }

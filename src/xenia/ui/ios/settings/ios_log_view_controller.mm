@@ -290,7 +290,7 @@ NSAttributedString* BuildConsoleText(NSString* log, LogFilter filter, BOOL detai
 
 - (void)viewDidLoad {
   [super viewDidLoad];
-  self.title = NSLocalizedString(@"Live Log", @"log view controller: title");
+  self.title = NSLocalizedString(@"Live Log", nil);
   readQueue_ = dispatch_queue_create("xenia.log-view.read", DISPATCH_QUEUE_SERIAL);
   lastSize_ = -1;
   showDetail_ = [[NSUserDefaults standardUserDefaults] boolForKey:kShowLogDetailDefaultsKey];
@@ -445,27 +445,25 @@ NSAttributedString* BuildConsoleText(NSString* log, LogFilter filter, BOOL detai
 
 - (UIMenu*)buildActionsMenu {
   __unsafe_unretained XeniaLogViewController* weak_self = self;
-  UIAction* copy_action =
-      [UIAction actionWithTitle:NSLocalizedString(@"Copy", @"log view controller: title")
-                          image:[UIImage systemImageNamed:@"doc.on.doc"]
-                     identifier:nil
-                        handler:^(__unused UIAction* action) {
-                          [weak_self copyLog];
-                        }];
+  UIAction* copy_action = [UIAction actionWithTitle:NSLocalizedString(@"Copy", nil)
+                                              image:[UIImage systemImageNamed:@"doc.on.doc"]
+                                         identifier:nil
+                                            handler:^(__unused UIAction* action) {
+                                              [weak_self copyLog];
+                                            }];
   UIAction* share_action =
-      [UIAction actionWithTitle:NSLocalizedString(@"Share", @"log view controller: title")
+      [UIAction actionWithTitle:NSLocalizedString(@"Share", nil)
                           image:[UIImage systemImageNamed:@"square.and.arrow.up"]
                      identifier:nil
                         handler:^(__unused UIAction* action) {
                           [weak_self shareLogTapped:nil];
                         }];
-  UIAction* refresh_action =
-      [UIAction actionWithTitle:NSLocalizedString(@"Refresh", @"log view controller: title")
-                          image:[UIImage systemImageNamed:@"arrow.clockwise"]
-                     identifier:nil
-                        handler:^(__unused UIAction* action) {
-                          [weak_self reloadLogForced:YES];
-                        }];
+  UIAction* refresh_action = [UIAction actionWithTitle:NSLocalizedString(@"Refresh", nil)
+                                                 image:[UIImage systemImageNamed:@"arrow.clockwise"]
+                                            identifier:nil
+                                               handler:^(__unused UIAction* action) {
+                                                 [weak_self reloadLogForced:YES];
+                                               }];
   UIAction* detail_action = [UIAction
       actionWithTitle:NSLocalizedString(@"Show Frame and Thread", @"log view controller: option")
                 image:[UIImage systemImageNamed:@"number"]
@@ -509,9 +507,8 @@ NSAttributedString* BuildConsoleText(NSString* log, LogFilter filter, BOOL detai
 
 - (void)updatePauseButton {
   pauseButton_.image = [UIImage systemImageNamed:(paused_ ? @"play.fill" : @"pause.fill")];
-  pauseButton_.accessibilityLabel =
-      paused_ ? NSLocalizedString(@"Resume live log", @"log view controller: accessibility label")
-              : NSLocalizedString(@"Pause live log", @"log view controller: accessibility label");
+  pauseButton_.accessibilityLabel = paused_ ? NSLocalizedString(@"Resume live log", nil)
+                                            : NSLocalizedString(@"Pause live log", nil);
 }
 
 // "Live" or "Paused", what the tail holds, and how much of the file it is.
@@ -521,8 +518,8 @@ NSAttributedString* BuildConsoleText(NSString* log, LogFilter filter, BOOL detai
       stringWithFormat:NSLocalizedString(@"%1$@ · Warnings %2$lu · Errors %3$lu · last %4$zu KB "
                                          @"of xenia.log",
                                          @"log view controller: footer; %1$@ is Live or Paused"),
-                       paused_ ? NSLocalizedString(@"Paused", @"log view controller: state")
-                               : NSLocalizedString(@"Live", @"log view controller: state"),
+                       paused_ ? NSLocalizedString(@"Paused", nil)
+                               : NSLocalizedString(@"Live", nil),
                        (unsigned long)counts_.warnings, (unsigned long)counts_.errors,
                        kMaxLogBytes / 1024];
 }

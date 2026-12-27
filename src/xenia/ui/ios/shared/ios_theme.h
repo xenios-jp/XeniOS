@@ -84,7 +84,6 @@ XeniaTextStyle XeniaTextStyleTitle2(void);
 
 // Strokes / overlays.
 + (UIColor*)border;        // white 6%
-+ (UIColor*)borderHover;   // white 10%
 + (UIColor*)overlay;       // black 85%
 + (UIColor*)overlayLight;  // black 58%
 
@@ -101,16 +100,13 @@ XeniaTextStyle XeniaTextStyleTitle2(void);
 
 // Glass: the app's own chrome (the Online card, Profile, Friends, Settings sheets). Always dark;
 // see docs/ios_design_language.md.
-+ (UIColor*)glassSheet;        // charcoal sheet page
 + (UIColor*)glassCardTint;     // floating card, over the thick dark material
 + (UIColor*)glassGroupFill;    // white 9%
 + (UIColor*)glassHairline;     // white 14%
-+ (UIColor*)glassCardEdge;     // white 14%
 + (UIColor*)glassDim;          // black 42%
 + (CGFloat)glassCardRadius;    // 34
 + (CGFloat)glassGroupRadius;   // 22
 + (CGFloat)glassControlSize;   // 44
-+ (CGFloat)glassTileSize;      // 36
 + (CGFloat)glassRowMinHeight;  // 52
 + (CGFloat)glassCardInset;     // 12
 
@@ -119,26 +115,14 @@ XeniaTextStyle XeniaTextStyleTitle2(void);
 // than light mode). Pair with shadowOpacity = 1.0 on the layer.
 + (UIColor*)shadowColorForElevation:(XeniaShadowElevation)elevation;
 
-// Spacing scale — replaces the 6/8/10/12/14/16/18/24/32 magic numbers seen
-// throughout the iOS UI. Use the closest semantic step rather than picking
-// an arbitrary number.
-+ (CGFloat)spacingXs;
-+ (CGFloat)spacingSm;
-+ (CGFloat)spacingMd;
-+ (CGFloat)spacingLg;
-+ (CGFloat)spacingXl;
-+ (CGFloat)spacingXxl;
-
 // Recurring opacity values for overlays, tints and chips.
 + (CGFloat)opacitySubtle;
 + (CGFloat)opacitySoft;
-+ (CGFloat)opacityMedium;
 + (CGFloat)opacityStrong;
 + (CGFloat)opacityHeavy;
 
 @end
 
-#import "xenia/ui/ios/shared/ios_hero_glow_palette.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
 
 #endif  // XENIA_UI_IOS_THEME_H_

@@ -184,7 +184,7 @@ bool IsXboxShared(const IOSStorageTitle& title) {
 
 NSString* TitleName(const IOSStorageTitle& title) {
   if (IsXboxShared(title)) {
-    return NSLocalizedString(@"Shared by Original Xbox Games", @"storage: row");
+    return NSLocalizedString(@"Shared by Original Xbox Games", nil);
   }
   if (!title.name.empty()) {
     if (NSString* name = [NSString stringWithUTF8String:title.name.c_str()]; name.length) {
@@ -588,10 +588,9 @@ enum class TitleAction {
   }
   const bool to_trash = XeniaGameFilesGoToTrash(std::filesystem::path(disc->path));
   NSString* where =
-      to_trash ? NSLocalizedString(@"The file is moved to the Trash.", @"storage: alert message")
+      to_trash ? NSLocalizedString(@"The file is moved to the Trash.", nil)
       : disc->linked
-          ? NSLocalizedString(@"The file is deleted from its linked folder.",
-                              @"storage: alert message")
+          ? NSLocalizedString(@"The file is deleted from its linked folder.", nil)
           : [NSString stringWithFormat:NSLocalizedString(@"The file is deleted from this %@.",
                                                          @"storage: alert message; %@ is the "
                                                          @"device's kind"),
@@ -600,37 +599,28 @@ enum class TitleAction {
       stringWithFormat:@"%@. %@ %@", what, where,
                        to_trash ? NSLocalizedString(@"The game’s other discs, updates, add-ons "
                                                     @"and saves stay.",
-                                                    @"storage: alert message")
+                                                    nil)
                                 : NSLocalizedString(@"The game’s other discs, updates, add-ons "
                                                     @"and saves stay. This can’t be undone.",
-                                                    @"storage: alert message")];
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:[NSString
-                                   stringWithFormat:NSLocalizedString(@"Delete “%@”?",
-                                                                      @"storage: alert title; "
-                                                                      @"%@ is a disc's file name"),
-                                                    DiscFileName(*disc)]
-                       message:message
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Cancel", @"storage: alert button")
-                                 style:UIAlertActionStyleCancel
-                               handler:nil]];
+                                                    nil)];
+  UIAlertController* alert = XEAlert(
+      [NSString stringWithFormat:NSLocalizedString(@"Delete “%@”?", @"storage: alert title; "
+                                                                    @"%@ is a disc's file name"),
+                                 DiscFileName(*disc)],
+      message);
+  XEAddCancelButton(alert);
   // The game and the disc by ID and path: the page can change under the alert.
   NSDictionary* request = @{
     XeniaStorageTitleIdKey : @(title_.title_id),
     XeniaStorageGamePathKey : [NSString stringWithUTF8String:title_.game_path.c_str()] ?: @"",
     XeniaStorageDiscPathKey : path,
   };
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Delete Disc", @"storage: alert button")
-                                 style:UIAlertActionStyleDestructive
-                               handler:^(UIAlertAction* __unused action) {
-                                 [[NSNotificationCenter defaultCenter]
-                                     postNotificationName:XeniaStorageDeleteDiscRequestNotification
-                                                   object:nil
-                                                 userInfo:request];
-                               }]];
+  XEAddAlertButton(alert, NSLocalizedString(@"Delete Disc", nil), UIAlertActionStyleDestructive, ^{
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:XeniaStorageDeleteDiscRequestNotification
+                      object:nil
+                    userInfo:request];
+  });
   [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -797,8 +787,8 @@ enum class TitleAction {
                                                       name]
                    message:NSLocalizedString(@"They rebuild as you play, with short pauses the "
                                              @"first time.",
-                                             @"storage: alert message")
-                    button:NSLocalizedString(@"Clear", @"storage: alert button")
+                                             nil)
+                    button:NSLocalizedString(@"Clear", nil)
                       from:self
                       work:^BOOL(std::string* error) {
                         std::error_code ec;
@@ -814,8 +804,8 @@ enum class TitleAction {
                                                       name]
                    message:NSLocalizedString(@"Add them again from Manage Content to use them. "
                                              @"This can’t be undone.",
-                                             @"storage: alert message")
-                    button:NSLocalizedString(@"Delete", @"storage: alert button")
+                                             nil)
+                    button:NSLocalizedString(@"Delete", nil)
                       from:self
                       work:^BOOL(std::string* error) {
                         return xe_remove_title_content(title_id, error);
@@ -828,8 +818,8 @@ enum class TitleAction {
                                                       name]
                    message:NSLocalizedString(@"Every profile’s saves for this game are deleted. "
                                              @"This can’t be undone.",
-                                             @"storage: alert message")
-                    button:NSLocalizedString(@"Delete Saves", @"storage: alert button")
+                                             nil)
+                    button:NSLocalizedString(@"Delete Saves", nil)
                       from:self
                       work:^BOOL(std::string* error) {
                         return xe_remove_title_saves(title_id, error);
@@ -855,11 +845,11 @@ enum class TitleAction {
                                ? NSLocalizedString(@"The saves and shaders of every original "
                                                    @"Xbox game are deleted. This can’t be "
                                                    @"undone.",
-                                                   @"storage: alert message")
+                                                   nil)
                                : NSLocalizedString(@"Its updates, add-ons, saves and shaders "
                                                    @"are deleted. This can’t be undone.",
-                                                   @"storage: alert message")
-                    button:NSLocalizedString(@"Delete", @"storage: alert button")
+                                                   nil)
+                    button:NSLocalizedString(@"Delete", nil)
                       from:self
                       work:^BOOL(std::string* error) {
                         return xe_ios_remove_title_data(title_id, error);
@@ -928,7 +918,7 @@ enum class FreeAction { kLeftovers, kGameData, kShaders };
 
 - (void)viewDidLoad {
   [super viewDidLoad];
-  self.title = NSLocalizedString(@"Storage", @"storage: title");
+  self.title = NSLocalizedString(@"Storage", nil);
   self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
   self.tableView.rowHeight = UITableViewAutomaticDimension;
   self.tableView.estimatedRowHeight = 52.0;
@@ -1342,10 +1332,7 @@ static uint64_t XeniaStorageFreeBytes() {
           : [NSString stringWithFormat:NSLocalizedString(@"Delete %lu Items?",
                                                          @"storage: delete selected; title"),
                                        (unsigned long)entries.count];
-  UIAlertController* confirm =
-      [UIAlertController alertControllerWithTitle:title
-                                          message:[lines componentsJoinedByString:@" "]
-                                   preferredStyle:XEActionSheetStyle()];
+  UIAlertController* confirm = XEActionSheet(title, [lines componentsJoinedByString:@" "]);
   // Reached from the button at the bottom: on iPad the sheet sits mid-screen.
   confirm.popoverPresentationController.sourceView = self.view;
   confirm.popoverPresentationController.sourceRect =
@@ -1353,24 +1340,18 @@ static uint64_t XeniaStorageFreeBytes() {
   confirm.popoverPresentationController.permittedArrowDirections = 0;
   void (^add)(NSString*, BOOL, BOOL, BOOL) =
       ^(NSString* action_title, BOOL content, BOOL saves, BOOL linked_files) {
-        [confirm addAction:[UIAlertAction
-                               actionWithTitle:action_title
-                                         style:UIAlertActionStyleDestructive
-                                       handler:^(UIAlertAction* __unused action) {
-                                         [self setSelecting:NO];
-                                         [[NSNotificationCenter defaultCenter]
-                                             postNotificationName:
-                                                 XeniaStorageDeleteEntriesRequestNotification
-                                                           object:nil
-                                                         userInfo:@{
-                                                           XeniaStorageEntriesKey : entries,
-                                                           XeniaStorageDeleteContentKey :
-                                                               @(content),
-                                                           XeniaStorageDeleteSavesKey : @(saves),
-                                                           XeniaStorageDeleteLinkedFilesKey :
-                                                               @(linked_files),
-                                                         }];
-                                       }]];
+        XEAddAlertButton(confirm, action_title, UIAlertActionStyleDestructive, ^{
+          [self setSelecting:NO];
+          [[NSNotificationCenter defaultCenter]
+              postNotificationName:XeniaStorageDeleteEntriesRequestNotification
+                            object:nil
+                          userInfo:@{
+                            XeniaStorageEntriesKey : entries,
+                            XeniaStorageDeleteContentKey : @(content),
+                            XeniaStorageDeleteSavesKey : @(saves),
+                            XeniaStorageDeleteLinkedFilesKey : @(linked_files),
+                          }];
+        });
       };
   add(deletes ? NSLocalizedString(@"Delete", @"storage: delete selected; button")
               : NSLocalizedString(@"Remove from Library", @"Delete game: button"),
@@ -1391,10 +1372,7 @@ static uint64_t XeniaStorageFreeBytes() {
             : NSLocalizedString(@"Also Delete Saves", @"Delete game: button"),
         any_content, YES, NO);
   }
-  [confirm addAction:[UIAlertAction
-                         actionWithTitle:NSLocalizedString(@"Cancel", @"storage: alert button")
-                                   style:UIAlertActionStyleCancel
-                                 handler:nil]];
+  XEAddCancelButton(confirm);
   [self presentViewController:confirm animated:YES completion:nil];
 }
 
@@ -1404,7 +1382,7 @@ static uint64_t XeniaStorageFreeBytes() {
     return;
   }
   if (!loaded_) {
-    header_.titleLabel.text = NSLocalizedString(@"Measuring…", @"storage: status");
+    header_.titleLabel.text = NSLocalizedString(@"Measuring…", nil);
     header_.dot.backgroundColor = [XeniaTheme textMuted];
     header_.detailLabel.text = nil;
   } else {
@@ -1431,25 +1409,17 @@ static uint64_t XeniaStorageFreeBytes() {
                 from:(UIViewController*)presenter
                 work:(BOOL (^)(std::string* error))work {
   if (game_running_) {
-    XEPresentOKAlert(presenter, title,
-                     NSLocalizedString(@"Close the game first. Its files are in use while it runs.",
-                                       @"storage: alert message"));
+    XEPresentOKAlert(
+        presenter, title,
+        NSLocalizedString(@"Close the game first. Its files are in use while it runs.", nil));
     return;
   }
-  UIAlertController* alert =
-      [UIAlertController alertControllerWithTitle:title
-                                          message:message
-                                   preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Cancel", @"storage: alert button")
-                                 style:UIAlertActionStyleCancel
-                               handler:nil]];
+  UIAlertController* alert = XEAlert(title, message);
+  XEAddCancelButton(alert);
   BOOL (^work_copy)(std::string*) = [[work copy] autorelease];
-  [alert addAction:[UIAlertAction actionWithTitle:button
-                                            style:UIAlertActionStyleDestructive
-                                          handler:^(UIAlertAction* __unused action) {
-                                            [self runWork:work_copy title:title from:presenter];
-                                          }]];
+  XEAddAlertButton(alert, button, UIAlertActionStyleDestructive, ^{
+    [self runWork:work_copy title:title from:presenter];
+  });
   [presenter presentViewController:alert animated:YES completion:nil];
 }
 
@@ -1465,8 +1435,7 @@ static uint64_t XeniaStorageFreeBytes() {
     dispatch_async(dispatch_get_main_queue(), ^{
       if (!ok) {
         XELOGW("Storage: {} failed: {}", title.UTF8String, *error);
-        XEPresentOKAlert(presenter,
-                         NSLocalizedString(@"Couldn’t Free the Space", @"storage: alert title"),
+        XEPresentOKAlert(presenter, NSLocalizedString(@"Couldn’t Free the Space", nil),
                          error->empty() ? nil : [NSString stringWithUTF8String:error->c_str()]);
       }
       [self measure];
@@ -1506,15 +1475,15 @@ static uint64_t XeniaStorageFreeBytes() {
     case Section::kOptions:
       return nil;
     case Section::kFree:
-      return NSLocalizedString(@"Free Up Space", @"storage: section");
+      return NSLocalizedString(@"Free Up Space", nil);
     case Section::kLibrary:
       // Named for the console only when there are games of both.
-      return xbox_titles_.empty() ? NSLocalizedString(@"Games", @"storage: section")
-                                  : NSLocalizedString(@"Xbox 360 Games", @"storage: section");
+      return xbox_titles_.empty() ? NSLocalizedString(@"Games", nil)
+                                  : NSLocalizedString(@"Xbox 360 Games", nil);
     case Section::kXbox:
-      return NSLocalizedString(@"Original Xbox Games", @"storage: section");
+      return NSLocalizedString(@"Original Xbox Games", nil);
     case Section::kNotInLibrary:
-      return NSLocalizedString(@"Not in Your Library", @"storage: section");
+      return NSLocalizedString(@"Not in Your Library", nil);
   }
   return nil;
 }
@@ -1539,7 +1508,7 @@ static uint64_t XeniaStorageFreeBytes() {
       return NSLocalizedString(@"Game data is what games install to the console’s cache "
                                @"drive; they install it again when they need it. Shaders "
                                @"rebuild as you play.",
-                               @"storage: footer");
+                               nil);
     case Section::kLibrary:
       // One footer for the games, under the last of their sections.
       if (!xbox_titles_.empty()) {
@@ -1553,20 +1522,19 @@ static uint64_t XeniaStorageFreeBytes() {
                    ? NSLocalizedString(@"A game in a linked folder shows its size there. "
                                        @"Linked folders on this Mac count in the total above. "
                                        @"Control-click a game to delete it.",
-                                       @"storage: footer (Mac)")
-                   : NSLocalizedString(@"Control-click a game to delete it.",
-                                       @"storage: footer (Mac)");
+                                       nil)
+                   : NSLocalizedString(@"Control-click a game to delete it.", nil);
       }
       return has_linked_games_
                  ? NSLocalizedString(@"A game in a linked folder shows its size there. "
                                      @"Linked folders on this device count in the total "
                                      @"above. Swipe a game to delete it.",
-                                     @"storage: footer")
-                 : NSLocalizedString(@"Swipe a game to delete it.", @"storage: footer");
+                                     nil)
+                 : NSLocalizedString(@"Swipe a game to delete it.", nil);
     case Section::kNotInLibrary:
       return NSLocalizedString(@"Updates, saves and shaders of games that aren’t in your "
                                @"library.",
-                               @"storage: footer");
+                               nil);
     default:
       return nil;
   }
@@ -1645,12 +1613,12 @@ static uint64_t XeniaStorageFreeBytes() {
         // Says what selecting is for; while selecting, what to do next.
         UIColor* color = selecting_ ? [XeniaTheme textSecondary] : [XeniaTheme accent];
         cell.textLabel.text =
-            selecting_ ? (xe_host_is_mac()
-                              ? NSLocalizedString(@"Click the items to delete, then Delete",
-                                                  @"storage: row while selecting (Mac)")
-                              : NSLocalizedString(@"Tap the items to delete, then Delete",
-                                                  @"storage: row while selecting"))
-                       : NSLocalizedString(@"Select Items to Delete", @"storage: action");
+            selecting_
+                ? (xe_host_is_mac() ? NSLocalizedString(@"Click the items to delete, then Delete",
+                                                        @"storage: row while selecting (Mac)")
+                                    : NSLocalizedString(@"Tap the items to delete, then Delete",
+                                                        @"storage: row while selecting"))
+                : NSLocalizedString(@"Select Items to Delete", nil);
         cell.textLabel.textColor = color;
         cell.imageView.image = XERowSymbolImage(@"checkmark.circle", color);
         if (selecting_) {
@@ -1664,8 +1632,7 @@ static uint64_t XeniaStorageFreeBytes() {
           cell.accessibilityTraits = UIAccessibilityTraitStaticText;
           __unsafe_unretained XeniaStorageViewController* unsafe_self = self;
           cell.accessoryView = XEMacRowButtonAccessory(
-              nil, xe_mac_push_button(NSLocalizedString(@"Select…", @"storage: button (Mac)"),
-                                      XEMacButtonRoleNormal,
+              nil, xe_mac_push_button(NSLocalizedString(@"Select…", nil), XEMacButtonRoleNormal,
                                       [UIAction actionWithHandler:^(__unused UIAction* a) {
                                         [unsafe_self setSelecting:YES];
                                       }]));
@@ -1673,7 +1640,7 @@ static uint64_t XeniaStorageFreeBytes() {
         }
         break;
       }
-      cell.textLabel.text = NSLocalizedString(@"Sort By", @"storage: row");
+      cell.textLabel.text = NSLocalizedString(@"Sort By", nil);
       cell.imageView.image = XERowSymbolImage(@"arrow.up.arrow.down", nil);
       cell.selectionStyle = UITableViewCellSelectionStyleNone;
       if (xe_host_is_mac()) {
@@ -1719,9 +1686,8 @@ static uint64_t XeniaStorageFreeBytes() {
             measured
                 ? NSLocalizedString(@"Linked on Other Drives", @"storage: row; not in the total")
                 : KindName(IOSStorageKind::kLinked);
-        cell.detailTextLabel.text = measured
-                                        ? ByteText(linked_bytes_)
-                                        : NSLocalizedString(@"Measuring…", @"storage: status");
+        cell.detailTextLabel.text =
+            measured ? ByteText(linked_bytes_) : NSLocalizedString(@"Measuring…", nil);
         cell.imageView.image = XERowSymbolImage(@"link", nil);
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.accessibilityTraits = UIAccessibilityTraitStaticText;
@@ -1749,17 +1715,17 @@ static uint64_t XeniaStorageFreeBytes() {
       NSString* symbol = @"sparkles";
       switch (action) {
         case FreeAction::kLeftovers:
-          cell.textLabel.text = NSLocalizedString(@"Clean Up Leftover Files", @"storage: action");
+          cell.textLabel.text = NSLocalizedString(@"Clean Up Leftover Files", nil);
           break;
         case FreeAction::kGameData:
           kind = IOSStorageKind::kGameData;
           symbol = @"internaldrive";
-          cell.textLabel.text = NSLocalizedString(@"Clear Game Data", @"storage: action");
+          cell.textLabel.text = NSLocalizedString(@"Clear Game Data", nil);
           break;
         case FreeAction::kShaders:
           kind = IOSStorageKind::kShaders;
           symbol = @"cube.transparent";
-          cell.textLabel.text = NSLocalizedString(@"Clear All Shaders", @"storage: action");
+          cell.textLabel.text = NSLocalizedString(@"Clear All Shaders", nil);
           break;
       }
       if (xe_host_is_mac()) {
@@ -1772,9 +1738,8 @@ static uint64_t XeniaStorageFreeBytes() {
         __unsafe_unretained XeniaStorageViewController* unsafe_self = self;
         __unsafe_unretained UITableViewCell* unsafe_cell = cell;
         UIButton* button = xe_mac_push_button(
-            action == FreeAction::kLeftovers
-                ? NSLocalizedString(@"Clean Up…", @"storage: button (Mac)")
-                : NSLocalizedString(@"Clear…", @"storage: button (Mac)"),
+            action == FreeAction::kLeftovers ? NSLocalizedString(@"Clean Up…", nil)
+                                             : NSLocalizedString(@"Clear…", nil),
             XEMacButtonRoleNormal, [UIAction actionWithHandler:^(__unused UIAction* a) {
               PressRow(unsafe_self, unsafe_cell, -1);
             }]);
@@ -1800,11 +1765,10 @@ static uint64_t XeniaStorageFreeBytes() {
       const std::vector<size_t>& rows = *[self titlesOfSection:section];
       const IOSStorageTitle& title = report.titles[rows[size_t(indexPath.row)]];
       cell.textLabel.text = TitleName(title);
-      cell.detailTextLabel.text =
-          !report.linked_measured && title.has_linked_copy
-              ? NSLocalizedString(@"Measuring…", @"storage: status")
-              : ByteText(title.Total() + title.linked_bytes -
-                         KindBytes(title.bytes, IOSStorageKind::kLinked));
+      cell.detailTextLabel.text = !report.linked_measured && title.has_linked_copy
+                                      ? NSLocalizedString(@"Measuring…", nil)
+                                      : ByteText(title.Total() + title.linked_bytes -
+                                                 KindBytes(title.bytes, IOSStorageKind::kLinked));
       if (selecting_) {
         // A mark to tick in place of the row's symbol and chevron.
         [self applySelected:selected_.count(SelectionKey(title)) != 0 toCell:cell];
@@ -1906,7 +1870,7 @@ static uint64_t XeniaStorageFreeBytes() {
   switch (free_actions_[size_t(indexPath.row)]) {
     case FreeAction::kLeftovers:
       [self
-          confirmTitle:NSLocalizedString(@"Clean Up Leftover Files?", @"storage: alert title")
+          confirmTitle:NSLocalizedString(@"Clean Up Leftover Files?", nil)
                message:[NSString stringWithFormat:
                                      xe_host_is_mac()
                                          // A Mac has no Files app and its Recently Deleted.
@@ -1923,7 +1887,7 @@ static uint64_t XeniaStorageFreeBytes() {
                                                @"deleted files can no longer be recovered.",
                                                @"storage: alert message; %@ is a size"),
                                      ByteText(KindBytes(report.bytes, IOSStorageKind::kLeftovers))]
-                button:NSLocalizedString(@"Clean Up", @"storage: alert button")
+                button:NSLocalizedString(@"Clean Up", nil)
                   from:self
                   work:^BOOL(std::string* __unused error) {
                     xe_ios_remove_storage_leftovers();
@@ -1931,23 +1895,23 @@ static uint64_t XeniaStorageFreeBytes() {
                   }];
       break;
     case FreeAction::kGameData:
-      [self confirmTitle:NSLocalizedString(@"Clear Game Data?", @"storage: alert title")
+      [self confirmTitle:NSLocalizedString(@"Clear Game Data?", nil)
                  message:NSLocalizedString(@"Games that installed data to the console’s cache "
                                            @"drive install it again, which can take a few "
                                            @"minutes. Saves stay.",
-                                           @"storage: alert message")
-                  button:NSLocalizedString(@"Clear", @"storage: alert button")
+                                           nil)
+                  button:NSLocalizedString(@"Clear", nil)
                     from:self
                     work:^BOOL(std::string* error) {
                       return xe_ios_clear_game_data_drives(error);
                     }];
       break;
     case FreeAction::kShaders:
-      [self confirmTitle:NSLocalizedString(@"Clear All Shaders?", @"storage: alert title")
+      [self confirmTitle:NSLocalizedString(@"Clear All Shaders?", nil)
                  message:NSLocalizedString(@"They rebuild as you play, with short pauses the "
                                            @"first time in each game.",
-                                           @"storage: alert message")
-                  button:NSLocalizedString(@"Clear", @"storage: alert button")
+                                           nil)
+                  button:NSLocalizedString(@"Clear", nil)
                     from:self
                     work:^BOOL(std::string* error) {
                       std::error_code ec;

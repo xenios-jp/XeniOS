@@ -42,14 +42,12 @@ enum class IOSConfigStorage {
 };
 
 enum class IOSConfigCatalogKind {
-  kMain,
   kDisplay,
   kGraphics,
   kAudio,
   kControls,
   kPerformance,
   kCompatibility,
-  kAdvanced,
   kDebugSettings,
   kDiagnostics,
   kSystem,
@@ -65,13 +63,10 @@ enum class IOSConfigCatalogKind {
 
 enum class IOSConfigAction {
   kNone,
-  kOpenAdvancedSettings,
-  kOpenDiagnosticsSettings,
   kOpenAllConfigSettings,
   kViewRecentLog,
   kResetGameSettings,
   kResetAllSettings,
-  kManageExternalFolders,
   // Settings → Audio → Microphone, the voice chat choice.
   kOpenMicrophone,
   // Settings → System Software → Original Xbox Games, where the Xbox emulator

@@ -94,19 +94,6 @@ UIFont* xe_scaled_system_font(UIFontTextStyle text_style, CGFloat point_size, UI
   return [[UIFontMetrics metricsForTextStyle:text_style] scaledFontForFont:base_font];
 }
 
-UIFont* xe_system_font(CGFloat point_size, UIFontWeight weight) {
-  if (!xe_host_is_mac()) {
-    return [UIFont systemFontOfSize:point_size weight:weight];
-  }
-  UIFontTextStyle style = point_size >= 20.0   ? UIFontTextStyleTitle3
-                          : point_size >= 16.0 ? UIFontTextStyleBody
-                          : point_size >= 14.0 ? UIFontTextStyleSubheadline
-                          : point_size >= 13.0 ? UIFontTextStyleFootnote
-                          : point_size >= 12.0 ? UIFontTextStyleCaption1
-                                               : UIFontTextStyleCaption2;
-  return xe_scaled_system_font(style, point_size, weight);
-}
-
 UIFont* xe_form_font(UIFontTextStyle text_style, CGFloat point_size, UIFontWeight weight) {
   return xe_scaled_system_font(text_style, point_size, weight);
 }
@@ -374,23 +361,6 @@ UIListContentConfiguration* xe_style_sidebar_list_content(UIListContentConfigura
 
 UIView* xe_table_footer_view(UITableView* table_view, NSString* text) {
   return XEMacFormFooterView(table_view, text, nil);
-}
-
-XeniaPaddedLabel* xe_make_tag_pill(NSString* text, UIColor* text_color) {
-  XeniaPaddedLabel* pill = [[[XeniaPaddedLabel alloc] init] autorelease];
-  pill.translatesAutoresizingMaskIntoConstraints = NO;
-  pill.padding = UIEdgeInsetsMake(1, 6, 1, 6);
-  xe_apply_label_font(pill, UIFontTextStyleCaption2, 10.0, UIFontWeightMedium);
-  pill.text = text ?: @"";
-  pill.textColor = text_color ?: [XeniaTheme textMuted];
-  pill.backgroundColor = [(text_color ?: [XeniaTheme textMuted]) colorWithAlphaComponent:0.1];
-  pill.layer.cornerRadius = 6.0;
-  pill.clipsToBounds = YES;
-  [pill setContentHuggingPriority:UILayoutPriorityRequired
-                          forAxis:UILayoutConstraintAxisHorizontal];
-  [pill setContentCompressionResistancePriority:UILayoutPriorityRequired
-                                        forAxis:UILayoutConstraintAxisHorizontal];
-  return pill;
 }
 
 // The same glass "Close" capsule the navigation bars show on every other sheet, for sheets

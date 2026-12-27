@@ -23,7 +23,6 @@
 #import "xenia/ui/ios/settings/ios_config_catalog.h"
 #import "xenia/ui/ios/settings/ios_config_storage.h"
 #import "xenia/ui/ios/settings/ios_config_view_controller.h"
-#import "xenia/ui/ios/settings/ios_debug_settings_view_controller.h"
 #import "xenia/ui/ios/settings/ios_gpu_lab.h"
 #import "xenia/ui/ios/settings/ios_profile_view_controller.h"
 #import "xenia/ui/ios/settings/ios_system_software_view_controller.h"
@@ -75,18 +74,16 @@ NSString* XeniaAppIconNameForRow(NSInteger row) {
 
 NSString* XeniaAppIconTitleForRow(NSInteger row) {
   if (row == 1) {
-    return NSLocalizedString(@"Light", @"settings hub view controller: user-visible text");
+    return NSLocalizedString(@"Light", nil);
   }
-  return NSLocalizedString(@"Dark", @"settings hub view controller: user-visible text");
+  return NSLocalizedString(@"Dark", nil);
 }
 
 NSString* XeniaAppIconSubtitleForRow(NSInteger row) {
   if (row == 1) {
-    return NSLocalizedString(@"Use the light icon.",
-                             @"settings hub view controller: user-visible text");
+    return NSLocalizedString(@"Use the light icon.", nil);
   }
-  return NSLocalizedString(@"Use the dark icon.",
-                           @"settings hub view controller: user-visible text");
+  return NSLocalizedString(@"Use the dark icon.", nil);
 }
 
 NSString* XeniaAppIconSymbolForRow(NSInteger row) {
@@ -148,7 +145,6 @@ typedef NS_ENUM(NSInteger, XeniaSettingsHubCategoryKind) {
   XeniaSettingsHubCategoryKindDiagnostics,
   XeniaSettingsHubCategoryKindGpuLab,
   XeniaSettingsHubCategoryKindAdvancedDebug,
-  XeniaSettingsHubCategoryKindAllCvars,
   XeniaSettingsHubCategoryKindAllSettings,
   XeniaSettingsHubCategoryKindLibrary,
   XeniaSettingsHubCategoryKindSystemSoftware,
@@ -172,34 +168,15 @@ typedef NS_ENUM(NSInteger, XeniaSettingsHubCategoryKind) {
 @property(nonatomic, retain) UIColor* valueColor;
 @property(nonatomic, copy) NSString* focusKey;
 @property(nonatomic, copy) NSString* hintText;
-// A Controls action that does nothing unless a game is running.
-@property(nonatomic, assign) BOOL needsRunningGame;
 // Words search also finds the row by, for what is on its page ("Online Features" for Privacy).
 @property(nonatomic, copy) NSString* keywords;
 // A link row's address.
 @property(nonatomic, copy) NSString* url;
-+ (instancetype)itemWithKind:(XeniaSettingsHubCategoryKind)kind
-                       title:(NSString*)title
-                    subtitle:(NSString*)subtitle
-                  symbolName:(NSString*)symbol_name
-                   tintColor:(UIColor*)tint_color;
+// What a row of an action page does.
+@property(nonatomic, assign) XeniaSettingsHubAction action;
 @end
 
 @implementation XeniaSettingsHubItem
-
-+ (instancetype)itemWithKind:(XeniaSettingsHubCategoryKind)kind
-                       title:(NSString*)title
-                    subtitle:(NSString*)subtitle
-                  symbolName:(NSString*)symbol_name
-                   tintColor:(UIColor*)tint_color {
-  XeniaSettingsHubItem* item = [[[XeniaSettingsHubItem alloc] init] autorelease];
-  item.kind = kind;
-  item.title = title;
-  item.subtitle = subtitle;
-  item.symbolName = symbol_name;
-  item.tintColor = tint_color;
-  return item;
-}
 
 - (void)dealloc {
   [_title release];
@@ -216,6 +193,37 @@ typedef NS_ENUM(NSInteger, XeniaSettingsHubCategoryKind) {
 }
 
 @end
+
+static XeniaSettingsHubItem* HubItem(XeniaSettingsHubCategoryKind kind, NSString* symbol_name,
+                                     NSString* title, NSString* subtitle) {
+  XeniaSettingsHubItem* item = [[[XeniaSettingsHubItem alloc] init] autorelease];
+  item.kind = kind;
+  item.symbolName = symbol_name;
+  item.title = title;
+  item.subtitle = subtitle;
+  return item;
+}
+
+static XeniaSettingsHubItem* LinkItem(NSString* symbol_name, NSString* title, NSString* subtitle,
+                                      NSString* keywords, NSString* url) {
+  XeniaSettingsHubItem* item =
+      HubItem(XeniaSettingsHubCategoryKindLink, symbol_name, title, subtitle);
+  item.keywords = keywords;
+  item.url = url;
+  return item;
+}
+
+static XeniaSettingsHubItem* ActionItem(XeniaSettingsHubAction action, NSString* symbol_name,
+                                        NSString* title, NSString* subtitle,
+                                        UIColor* tint_color = nil) {
+  XeniaSettingsHubItem* item = [[[XeniaSettingsHubItem alloc] init] autorelease];
+  item.action = action;
+  item.symbolName = symbol_name;
+  item.title = title;
+  item.subtitle = subtitle;
+  item.tintColor = tint_color;
+  return item;
+}
 
 @interface XeniaSettingsHubSection : NSObject
 @property(nonatomic, copy) NSString* title;
@@ -306,63 +314,36 @@ static int XeniaSettingsSearchRank(const IOSConfigSearchEntry& entry, NSString* 
   return 2;
 }
 
-static XeniaSettingsHubCategoryKind XeniaSettingsKindForCatalog(
-    IOSConfigCatalogKind kind) {
-  switch (kind) {
-    case IOSConfigCatalogKind::kDisplay:
-      return XeniaSettingsHubCategoryKindDisplay;
-    case IOSConfigCatalogKind::kGraphics:
-      return XeniaSettingsHubCategoryKindGraphics;
-    case IOSConfigCatalogKind::kAudio:
-      return XeniaSettingsHubCategoryKindAudio;
-    case IOSConfigCatalogKind::kControls:
-      return XeniaSettingsHubCategoryKindTouchBehavior;
-    case IOSConfigCatalogKind::kPerformance:
-      return XeniaSettingsHubCategoryKindPerformance;
-    case IOSConfigCatalogKind::kCompatibility:
-      return XeniaSettingsHubCategoryKindCompatibility;
-    case IOSConfigCatalogKind::kDiagnostics:
-      return XeniaSettingsHubCategoryKindDiagnostics;
-    case IOSConfigCatalogKind::kDebugSettings:
-      return XeniaSettingsHubCategoryKindAdvancedDebug;
-    case IOSConfigCatalogKind::kSystem:
-      return XeniaSettingsHubCategoryKindAutomation;
-    case IOSConfigCatalogKind::kOnline:
-      return XeniaSettingsHubCategoryKindOnline;
-    case IOSConfigCatalogKind::kAllSettings:
-      return XeniaSettingsHubCategoryKindAllSettings;
-    default:
-      return XeniaSettingsHubCategoryKindAllCvars;
-  }
-}
+// The settings pages: the category that opens each, and its icon in search results.
+struct XeniaSettingsPage {
+  IOSConfigCatalogKind catalog;
+  XeniaSettingsHubCategoryKind category;
+  NSString* symbol_name;
+};
+static const XeniaSettingsPage kXeniaSettingsPages[] = {
+    {IOSConfigCatalogKind::kDisplay, XeniaSettingsHubCategoryKindDisplay, @"display"},
+    {IOSConfigCatalogKind::kGraphics, XeniaSettingsHubCategoryKindGraphics, @"gearshape.2.fill"},
+    {IOSConfigCatalogKind::kAudio, XeniaSettingsHubCategoryKindAudio, @"speaker.wave.2.fill"},
+    {IOSConfigCatalogKind::kControls, XeniaSettingsHubCategoryKindTouchBehavior,
+     @"gamecontroller.fill"},
+    {IOSConfigCatalogKind::kPerformance, XeniaSettingsHubCategoryKindPerformance, @"bolt.fill"},
+    {IOSConfigCatalogKind::kCompatibility, XeniaSettingsHubCategoryKindCompatibility,
+     @"wrench.and.screwdriver.fill"},
+    {IOSConfigCatalogKind::kDiagnostics, XeniaSettingsHubCategoryKindDiagnostics,
+     @"waveform.path.ecg"},
+    {IOSConfigCatalogKind::kDebugSettings, XeniaSettingsHubCategoryKindAdvancedDebug,
+     @"slider.horizontal.3"},
+    {IOSConfigCatalogKind::kSystem, XeniaSettingsHubCategoryKindAutomation, @"wand.and.stars"},
+    {IOSConfigCatalogKind::kOnline, XeniaSettingsHubCategoryKindOnline, @"person.2.fill"},
+    {IOSConfigCatalogKind::kAllSettings, XeniaSettingsHubCategoryKindAllSettings, @"list.bullet"},
+};
 
-static NSString* XeniaSettingsSymbolForCatalog(IOSConfigCatalogKind kind) {
-  switch (kind) {
-    case IOSConfigCatalogKind::kDisplay:
-      return @"display";
-    case IOSConfigCatalogKind::kGraphics:
-      return @"gearshape.2.fill";
-    case IOSConfigCatalogKind::kAudio:
-      return @"speaker.wave.2.fill";
-    case IOSConfigCatalogKind::kControls:
-      return @"gamecontroller.fill";
-    case IOSConfigCatalogKind::kPerformance:
-      return @"bolt.fill";
-    case IOSConfigCatalogKind::kCompatibility:
-      return @"wrench.and.screwdriver.fill";
-    case IOSConfigCatalogKind::kDiagnostics:
-      return @"waveform.path.ecg";
-    case IOSConfigCatalogKind::kDebugSettings:
-      return @"slider.horizontal.3";
-    case IOSConfigCatalogKind::kSystem:
-      return @"wand.and.stars";
-    case IOSConfigCatalogKind::kOnline:
-      return @"person.2.fill";
-    case IOSConfigCatalogKind::kAllSettings:
-      return @"list.bullet";
-    default:
-      return @"tablecells";
-  }
+static XeniaConfigViewController* XeniaSettingsPageController(IOSConfigCatalogKind catalog) {
+  XeniaConfigViewController* page = [[[XeniaConfigViewController alloc]
+      initWithCatalogKind:catalog
+                    style:UITableViewStyleInsetGrouped] autorelease];
+  page.showsRootDismissButton = NO;
+  return page;
 }
 
 // A search result for one setting: title, "Page › Section" path (plus a note when the setting can
@@ -382,12 +363,11 @@ static XeniaSettingsHubItem* XeniaSettingsResultItem(const IOSConfigSearchEntry&
                  NSLocalizedString(@"Can be overridden per game",
                                    @"settings hub view controller: search result note")];
   }
+  const auto* settings_page =
+      std::find_if(std::begin(kXeniaSettingsPages), std::end(kXeniaSettingsPages),
+                   [&entry](const auto& candidate) { return candidate.catalog == entry.kind; });
   XeniaSettingsHubItem* item =
-      [XeniaSettingsHubItem itemWithKind:XeniaSettingsKindForCatalog(entry.kind)
-                                   title:ToNSString(entry.title)
-                                subtitle:path
-                              symbolName:XeniaSettingsSymbolForCatalog(entry.kind)
-                               tintColor:nil];
+      HubItem(settings_page->category, settings_page->symbol_name, ToNSString(entry.title), path);
   item.valueText = entry.value_text.empty() ? nil : ToNSString(entry.value_text);
   item.focusKey = ToNSString(entry.key.empty() ? entry.title : entry.key);
   item.hintText = [NSString
@@ -409,7 +389,7 @@ static XeniaSettingsHubItem* XeniaSettingsResultItem(const IOSConfigSearchEntry&
 - (instancetype)initWithStatusHandler:(XeniaSettingsStatusHandler)on_status {
   self = [super initWithStyle:UITableViewStyleInsetGrouped];
   if (self) {
-    self.title = NSLocalizedString(@"Appearance", @"settings hub view controller: title");
+    self.title = NSLocalizedString(@"Appearance", nil);
     on_status_ = [on_status copy];
   }
   return self;
@@ -467,7 +447,7 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
       return NSLocalizedString(@"Background Motion",
                                @"settings appearance: section of how the Library background moves");
     default:
-      return NSLocalizedString(@"App Icon", @"settings hub view controller: user-visible text");
+      return NSLocalizedString(@"App Icon", nil);
   }
 }
 
@@ -586,9 +566,7 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
   cell.imageView.image = XeniaAppIconPreviewForRow(row)
                              ?: XERowSymbolImage(XeniaAppIconSymbolForRow(row), nil);
   XEApplyAccessibility(cell, cell.textLabel.text, cell.detailTextLabel.text,
-                       supported ? NSLocalizedString(@"Selects this app icon.",
-                                                     @"settings hub view controller: detail text")
-                                 : nil,
+                       supported ? NSLocalizedString(@"Selects this app icon.", nil) : nil,
                        supported ? UIAccessibilityTraitButton : UIAccessibilityTraitStaticText);
   return cell;
 }
@@ -606,8 +584,7 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
   UIApplication* application = [UIApplication sharedApplication];
   if (!application.supportsAlternateIcons) {
     if (on_status_) {
-      on_status_(NSLocalizedString(@"This build does not include alternate app icons.",
-                                   @"settings hub view controller: user-visible text"));
+      on_status_(NSLocalizedString(@"This build does not include alternate app icons.", nil));
     }
     return;
   }
@@ -624,11 +601,8 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
                       if (error) {
                         if (on_status_) {
                           on_status_(
-                              [NSString stringWithFormat:
-                                            NSLocalizedString(
-                                                @"App icon: %@",
-                                                @"settings hub view controller: user-visible text"),
-                                            error.localizedDescription]);
+                              [NSString stringWithFormat:NSLocalizedString(@"App icon: %@", nil),
+                                                         error.localizedDescription]);
                         }
                         return;
                       }
@@ -640,74 +614,12 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
                           ]
                             withRowAnimation:UITableViewRowAnimationNone];
                       if (on_status_) {
-                        on_status_(
-                            [NSString stringWithFormat:
-                                          NSLocalizedString(
-                                              @"App icon set to %@.",
-                                              @"settings hub view controller: user-visible text"),
-                                          title]);
+                        on_status_([NSString
+                            stringWithFormat:NSLocalizedString(@"App icon set to %@.", nil),
+                                             title]);
                       }
                     });
                   }];
-}
-
-@end
-
-@interface XeniaSettingsActionListItem : NSObject
-@property(nonatomic, assign) XeniaSettingsHubAction action;
-@property(nonatomic, assign) BOOL selectable;
-@property(nonatomic, copy) NSString* title;
-@property(nonatomic, copy) NSString* subtitle;
-@property(nonatomic, copy) NSString* symbolName;
-@property(nonatomic, retain) UIColor* tintColor;
-+ (instancetype)itemWithAction:(XeniaSettingsHubAction)action
-                         title:(NSString*)title
-                      subtitle:(NSString*)subtitle
-                    symbolName:(NSString*)symbol_name
-                     tintColor:(UIColor*)tint_color;
-+ (instancetype)infoItemWithTitle:(NSString*)title
-                         subtitle:(NSString*)subtitle
-                       symbolName:(NSString*)symbol_name;
-@end
-
-@implementation XeniaSettingsActionListItem
-
-+ (instancetype)itemWithAction:(XeniaSettingsHubAction)action
-                         title:(NSString*)title
-                      subtitle:(NSString*)subtitle
-                    symbolName:(NSString*)symbol_name
-                     tintColor:(UIColor*)tint_color {
-  XeniaSettingsActionListItem* item =
-      [[[XeniaSettingsActionListItem alloc] init] autorelease];
-  item.action = action;
-  item.selectable = YES;
-  item.title = title;
-  item.subtitle = subtitle;
-  item.symbolName = symbol_name;
-  item.tintColor = tint_color;
-  return item;
-}
-
-+ (instancetype)infoItemWithTitle:(NSString*)title
-                         subtitle:(NSString*)subtitle
-                       symbolName:(NSString*)symbol_name {
-  XeniaSettingsActionListItem* item =
-      [[[XeniaSettingsActionListItem alloc] init] autorelease];
-  item.action = XeniaSettingsHubActionNone;
-  item.selectable = NO;
-  item.title = title;
-  item.subtitle = subtitle;
-  item.symbolName = symbol_name;
-  item.tintColor = nil;
-  return item;
-}
-
-- (void)dealloc {
-  [_title release];
-  [_subtitle release];
-  [_symbolName release];
-  [_tintColor release];
-  [super dealloc];
 }
 
 @end
@@ -782,6 +694,10 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
   return static_cast<NSInteger>(sections_[section].count);
 }
 
+- (NSString*)rowHint {
+  return NSLocalizedString(@"Performs this settings action.", nil);
+}
+
 - (UITableViewCell*)tableView:(UITableView*)tableView
         cellForRowAtIndexPath:(NSIndexPath*)indexPath {
   static NSString* const kCellIdentifier = @"XeniaSettingsActionCell";
@@ -794,10 +710,9 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
     cell.detailTextLabel.numberOfLines = 3;
   }
 
-  XeniaSettingsActionListItem* item = sections_[indexPath.section][indexPath.row];
+  XeniaSettingsHubItem* item = sections_[indexPath.section][indexPath.row];
   cell.textLabel.text = item.title;
-  cell.textLabel.textColor = item.selectable ? [XeniaTheme textPrimary]
-                                             : [XeniaTheme textSecondary];
+  cell.textLabel.textColor = [XeniaTheme textPrimary];
   cell.detailTextLabel.text = item.subtitle;
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
   // A Mac's rows are System Settings' plain titles.
@@ -805,39 +720,30 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
                            xe_host_is_mac() ? UIFontWeightRegular : UIFontWeightSemibold);
   xe_apply_form_label_font(cell.detailTextLabel, UIFontTextStyleSubheadline, 15.0,
                            UIFontWeightRegular);
-  cell.selectionStyle = item.selectable ? UITableViewCellSelectionStyleDefault
-                                        : UITableViewCellSelectionStyleNone;
-  cell.accessoryType = item.selectable ? UITableViewCellAccessoryDisclosureIndicator
-                                       : UITableViewCellAccessoryNone;
+  cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
   cell.imageView.image = XERowSymbolImage(item.symbolName, item.tintColor);
-  XEApplyAccessibility(
-      cell, item.title, item.subtitle,
-      item.selectable ? NSLocalizedString(@"Performs this settings action.",
-                                          @"settings hub view controller: title")
-                      : nil,
-      item.selectable ? UIAccessibilityTraitButton : UIAccessibilityTraitStaticText);
+  XEApplyAccessibility(cell, item.title, item.subtitle, [self rowHint], UIAccessibilityTraitButton);
   return cell;
 }
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
   [tableView deselectRowAtIndexPath:indexPath animated:YES];
-  XeniaSettingsActionListItem* item = sections_[indexPath.section][indexPath.row];
-  if (item.selectable && item.action == XeniaSettingsHubActionManageExternalFolders) {
+  XeniaSettingsHubItem* item = sections_[indexPath.section][indexPath.row];
+  if (item.action == XeniaSettingsHubActionManageExternalFolders) {
     XeniaIOSExternalFoldersViewController* folders =
         [[[XeniaIOSExternalFoldersViewController alloc] init] autorelease];
     [self.navigationController pushViewController:folders animated:YES];
     return;
   }
-  if (item.selectable && item.action == XeniaSettingsHubActionManageStorage) {
+  if (item.action == XeniaSettingsHubActionManageStorage) {
     XeniaStorageViewController* storage =
         [[[XeniaStorageViewController alloc] initWithGameRunning:self.gameRunning] autorelease];
     [self.navigationController pushViewController:storage animated:YES];
     return;
   }
-  if (!item.selectable || !action_handler_) {
-    return;
+  if (action_handler_) {
+    action_handler_(item.action);
   }
-  action_handler_(item.action);
 }
 
 @end
@@ -845,116 +751,77 @@ enum : NSInteger { kAppearanceBackground, kAppearanceMotion, kAppearanceIcon, kA
 // The touch layout actions, in the order the Controls and Touch Layouts pages list them. The
 // three that act on the running game are left out when no game is running.
 static NSArray* XeniaTouchLayoutActionItems(BOOL no_game_running) {
-  NSMutableArray* items = [NSMutableArray array];
-  [items addObject:[XeniaSettingsActionListItem
-                       itemWithAction:XeniaSettingsHubActionChooseGameTouchLayout
-                                title:NSLocalizedString(@"Edit Game Touch Layout",
-                                                        @"settings hub view controller: title")
-                             subtitle:NSLocalizedString(
-                                          @"Pick a game and arrange its touch controls.",
-                                          @"settings hub view controller: title")
-                           symbolName:@"gamecontroller.fill"
-                            tintColor:nil]];
-  [items addObject:[XeniaSettingsActionListItem
-                       itemWithAction:XeniaSettingsHubActionOpenTouchLayoutLibrary
-                                title:NSLocalizedString(@"Layout Library",
-                                                        @"settings hub view controller: title")
-                             subtitle:NSLocalizedString(
-                                          @"All your touch layouts.",
-                                          @"settings hub view controller: title")
-                           symbolName:@"rectangle.grid.2x2.fill"
-                            tintColor:nil]];
+  NSMutableArray* items = [NSMutableArray
+      arrayWithObjects:ActionItem(
+                           XeniaSettingsHubActionChooseGameTouchLayout, @"gamecontroller.fill",
+                           NSLocalizedString(@"Edit Game Touch Layout", nil),
+                           NSLocalizedString(@"Pick a game and arrange its touch controls.", nil)),
+                       ActionItem(XeniaSettingsHubActionOpenTouchLayoutLibrary,
+                                  @"rectangle.grid.2x2.fill",
+                                  NSLocalizedString(@"Layout Library", nil),
+                                  NSLocalizedString(@"All your touch layouts.", nil)),
+                       ActionItem(XeniaSettingsHubActionImportTouchLayout,
+                                  @"square.and.arrow.down.fill",
+                                  NSLocalizedString(@"Import Layout", nil),
+                                  NSLocalizedString(@"Add a layout from Files.", nil)),
+                       nil];
   if (!no_game_running) {
-    [items addObject:[XeniaSettingsActionListItem
-                         itemWithAction:XeniaSettingsHubActionEditTouchControls
-                                  title:NSLocalizedString(@"Edit Running Touch Layout",
-                                                          @"settings hub view controller: title")
-                               subtitle:NSLocalizedString(
-                                            @"Arrange the touch controls in the running game.",
-                                            @"settings hub view controller: title")
-                             symbolName:@"hand.draw.fill"
-                              tintColor:nil]];
-  }
-  [items addObject:[XeniaSettingsActionListItem
-                       itemWithAction:XeniaSettingsHubActionImportTouchLayout
-                                title:NSLocalizedString(@"Import Layout",
-                                                        @"settings hub view controller: title")
-                             subtitle:NSLocalizedString(@"Add a layout from Files.",
-                                                        @"settings hub view controller: title")
-                           symbolName:@"square.and.arrow.down.fill"
-                            tintColor:nil]];
-  if (!no_game_running) {
-    [items addObject:[XeniaSettingsActionListItem
-                         itemWithAction:XeniaSettingsHubActionExportTouchLayout
-                                  title:NSLocalizedString(@"Export Running Layout",
-                                                          @"settings hub view controller: title")
-                               subtitle:NSLocalizedString(
-                                            @"Share the running game's layout.",
-                                            @"settings hub view controller: title")
-                             symbolName:@"square.and.arrow.up.fill"
-                              tintColor:nil]];
-    [items addObject:[XeniaSettingsActionListItem
-                         itemWithAction:XeniaSettingsHubActionResetTouchLayout
-                                  title:NSLocalizedString(@"Reset Running Layout",
-                                                          @"settings hub view controller: title")
-                               subtitle:NSLocalizedString(
-                                            @"Go back to the standard layout.",
-                                            @"settings hub view controller: title")
-                             symbolName:@"arrow.counterclockwise"
-                              tintColor:nil]];
+    [items insertObject:ActionItem(XeniaSettingsHubActionEditTouchControls, @"hand.draw.fill",
+                                   NSLocalizedString(@"Edit Running Touch Layout", nil),
+                                   NSLocalizedString(
+                                       @"Arrange the touch controls in the running game.", nil))
+                atIndex:2];
+    [items
+        addObject:ActionItem(XeniaSettingsHubActionExportTouchLayout, @"square.and.arrow.up.fill",
+                             NSLocalizedString(@"Export Running Layout", nil),
+                             NSLocalizedString(@"Share the running game's layout.", nil))];
+    [items addObject:ActionItem(XeniaSettingsHubActionResetTouchLayout, @"arrow.counterclockwise",
+                                NSLocalizedString(@"Reset Running Layout", nil),
+                                NSLocalizedString(@"Go back to the standard layout.", nil))];
   }
   return items;
 }
 
-@interface XeniaSettingsControlsViewController : XESheetTableViewController
-- (instancetype)initWithActionHandler:(XeniaSettingsHubActionHandler)action_handler
-                        noGameRunning:(BOOL)no_game_running;
+// The Library section of Library & Storage.
+static NSArray* XeniaLibraryActionItems() {
+  XeniaSettingsHubItem* refresh =
+      ActionItem(XeniaSettingsHubActionRefreshLibrary, @"arrow.clockwise",
+                 NSLocalizedString(@"Refresh Library", nil),
+                 NSLocalizedString(@"Look again for added or removed games.", nil));
+  if (xe_host_is_mac()) {
+    return @[
+      ActionItem(XeniaSettingsHubActionImportGame, @"folder.badge.plus",
+                 NSLocalizedString(@"Add Games…", nil),
+                 NSLocalizedString(@"Play games from this Mac, a drive or a network share where "
+                                   @"they are.",
+                                   nil),
+                 [XeniaTheme accent]),
+      ActionItem(XeniaSettingsHubActionManageExternalFolders, @"folder.fill",
+                 NSLocalizedString(@"Game Folders", nil),
+                 NSLocalizedString(@"The folders XeniOS plays games from.", nil)),
+      refresh
+    ];
+  }
+  return @[
+    ActionItem(XeniaSettingsHubActionImportGame, @"plus", NSLocalizedString(@"Import Game", nil),
+               NSLocalizedString(@"Copy a game or add-on from Files.", nil), [XeniaTheme accent]),
+    ActionItem(XeniaSettingsHubActionManageExternalFolders, @"folder.fill",
+               NSLocalizedString(@"External Folders", nil),
+               NSLocalizedString(@"Play games from Files, USB drives or network shares without "
+                                 @"copying them.",
+                                 nil)),
+    refresh
+  ];
+}
+
+// The touch layout actions, then the page of the touch controls' own settings.
+@interface XeniaSettingsControlsViewController : XeniaSettingsActionListViewController
 @end
 
-@implementation XeniaSettingsControlsViewController {
-  NSArray* layout_items_;
-  XeniaSettingsHubActionHandler action_handler_;
-}
+@implementation XeniaSettingsControlsViewController
 
-- (instancetype)initWithActionHandler:(XeniaSettingsHubActionHandler)action_handler
-                        noGameRunning:(BOOL)no_game_running {
-  self = [super initWithStyle:UITableViewStyleInsetGrouped];
-  if (self) {
-    self.title = NSLocalizedString(@"Controls", @"settings hub view controller: title");
-    layout_items_ = [XeniaTouchLayoutActionItems(no_game_running) retain];
-    action_handler_ = [action_handler copy];
-  }
-  return self;
-}
-
-- (void)dealloc {
-  [layout_items_ release];
-  [action_handler_ release];
-  [super dealloc];
-}
-
-- (void)viewDidLoad {
-  [super viewDidLoad];
-  XEUseArtWash(self);
-  self.tableView.rowHeight = UITableViewAutomaticDimension;
-  self.tableView.estimatedRowHeight = 72.0;
-}
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView* __unused)tableView {
-  return 2;
-}
-
-- (NSInteger)tableView:(UITableView* __unused)tableView
- numberOfRowsInSection:(NSInteger)section {
-  return section == 0 ? static_cast<NSInteger>(layout_items_.count) : 1;
-}
-
-- (NSString*)tableView:(UITableView* __unused)tableView
-    titleForHeaderInSection:(NSInteger)section {
-  // The second section is one row named like it, so it needs no header.
-  return section == 0 ? NSLocalizedString(@"Touch Layouts",
-                                          @"settings hub view controller: user-visible text")
-                      : nil;
+- (NSString*)rowHint {
+  return NSLocalizedString(@"Opens this controls option.", nil);
 }
 
 - (NSString*)tableView:(UITableView* __unused)tableView
@@ -964,74 +831,18 @@ static NSArray* XeniaTouchLayoutActionItems(BOOL no_game_running) {
   }
   return NSLocalizedString(@"Controllers work as soon as they connect. The touch controls show "
                            @"when none is connected.",
-                           @"settings hub view controller: footer");
-}
-
-- (UITableViewCell*)tableView:(UITableView*)tableView
-        cellForRowAtIndexPath:(NSIndexPath*)indexPath {
-  static NSString* const kCellIdentifier = @"XeniaSettingsControlsCell";
-  UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:kCellIdentifier];
-  if (!cell) {
-    cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
-                                   reuseIdentifier:kCellIdentifier] autorelease];
-    xe_style_table_cell(cell);
-    cell.textLabel.numberOfLines = 1;
-    cell.detailTextLabel.numberOfLines = 3;
-    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-  }
-
-  NSString* title = nil;
-  NSString* subtitle = nil;
-  NSString* symbol_name = nil;
-  UIColor* tint_color = nil;
-  if (indexPath.section == 0) {
-    XeniaSettingsActionListItem* item = [layout_items_ objectAtIndex:indexPath.row];
-    title = item.title;
-    subtitle = item.subtitle;
-    symbol_name = item.symbolName;
-    tint_color = item.tintColor;
-  } else {
-    title = NSLocalizedString(@"Touch Controls", @"settings hub view controller: title");
-    subtitle = NSLocalizedString(@"Haptics and how the controls look.",
-                                 @"settings hub view controller: title");
-    symbol_name = @"hand.tap.fill";
-    tint_color = nil;
-  }
-
-  cell.textLabel.text = title;
-  cell.textLabel.textColor = [XeniaTheme textPrimary];
-  cell.detailTextLabel.text = subtitle;
-  cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
-  // A Mac's choice rows are plain Body, as in System Settings.
-  xe_apply_form_label_font(cell.textLabel, UIFontTextStyleBody, 17.0,
-                           xe_host_is_mac() ? UIFontWeightRegular : UIFontWeightSemibold);
-  xe_apply_form_label_font(cell.detailTextLabel, UIFontTextStyleSubheadline, 15.0,
-                           UIFontWeightRegular);
-
-  cell.imageView.image = XERowSymbolImage(symbol_name, tint_color);
-  XEApplyAccessibility(cell, title, subtitle,
-                       NSLocalizedString(@"Opens this controls option.",
-                                         @"settings hub view controller: title"),
-                       UIAccessibilityTraitButton);
-  return cell;
+                           nil);
 }
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
-  [tableView deselectRowAtIndexPath:indexPath animated:YES];
   if (indexPath.section == 0) {
-    XeniaSettingsActionListItem* item = [layout_items_ objectAtIndex:indexPath.row];
-    if (action_handler_) {
-      action_handler_(item.action);
-    }
+    [super tableView:tableView didSelectRowAtIndexPath:indexPath];
     return;
   }
-
-  XeniaConfigViewController* config = [[XeniaConfigViewController alloc]
-      initWithCatalogKind:IOSConfigCatalogKind::kControls
-                    style:UITableViewStyleInsetGrouped];
-  config.showsRootDismissButton = NO;
-  [self.navigationController pushViewController:config animated:YES];
-  [config release];
+  [tableView deselectRowAtIndexPath:indexPath animated:YES];
+  [self.navigationController
+      pushViewController:XeniaSettingsPageController(IOSConfigCatalogKind::kControls)
+                animated:YES];
 }
 
 @end
@@ -1070,7 +881,7 @@ constexpr NSInteger kPrivacyDeleteMetricsRow = 3;
 - (instancetype)init {
   self = [super initWithStyle:UITableViewStyleInsetGrouped];
   if (self) {
-    self.title = NSLocalizedString(@"Privacy", @"settings hub view controller: title");
+    self.title = NSLocalizedString(@"Privacy", nil);
   }
   return self;
 }
@@ -1120,7 +931,7 @@ titleForFooterInSection:(NSInteger)section {
           @"Update checks, cover art, compatibility data, discussions and reports, System Link "
           @"over the internet, and which game you're playing (counted without your name or "
           @"device). Games still run with this off.",
-          @"settings hub view controller: user-visible text");
+          nil);
     }
     return NSLocalizedString(
         @"Update checks, cover art, compatibility data, discussions and reports, System Link "
@@ -1177,11 +988,20 @@ titleForFooterInSection:(NSInteger)section {
   return cell;
 }
 
+- (UISwitch*)addSwitchTo:(UITableViewCell*)cell on:(BOOL)on action:(SEL)action {
+  cell.detailTextLabel.text = @"";
+  UISwitch* toggle = xe_make_switch();
+  toggle.on = on;
+  toggle.accessibilityLabel = cell.textLabel.text;
+  [toggle addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+  cell.accessoryView = toggle;
+  return toggle;
+}
+
 - (void)configurePrivacyCell:(UITableViewCell*)cell indexPath:(NSIndexPath*)indexPath {
   if (indexPath.section == XeniaPrivacySectionDiagnostics &&
       indexPath.row == kPrivacyPendingReportsRow) {
-    cell.textLabel.text =
-        NSLocalizedString(@"Pending Reports", @"settings hub view controller: label text");
+    cell.textLabel.text = NSLocalizedString(@"Pending Reports", nil);
     const NSUInteger pending = xe_ios_diagnostics_pending_count();
     cell.detailTextLabel.text =
         pending ? [NSString localizedStringWithFormat:@"%lu", (unsigned long)pending]
@@ -1193,29 +1013,18 @@ titleForFooterInSection:(NSInteger)section {
 
   if (indexPath.section == XeniaPrivacySectionDiagnostics) {
     if (indexPath.row == 0) {
-      cell.textLabel.text =
-          NSLocalizedString(@"Share Diagnostics", @"settings hub view controller: label text");
-      cell.detailTextLabel.text = @"";
-      UISwitch* toggle = xe_make_switch();
+      cell.textLabel.text = NSLocalizedString(@"Share Diagnostics", nil);
       // Online Features off sends nothing, diagnostics included.
-      toggle.on = xe_ios_online_features_enabled() && xe_ios_share_diagnostics_enabled();
-      toggle.enabled = xe_ios_online_features_enabled();
-      toggle.accessibilityLabel = cell.textLabel.text;
-      [toggle addTarget:self
-                    action:@selector(shareDiagnosticsSwitchChanged:)
-          forControlEvents:UIControlEventValueChanged];
-      cell.accessoryView = toggle;
+      [self addSwitchTo:cell
+                     on:xe_ios_online_features_enabled() && xe_ios_share_diagnostics_enabled()
+                 action:@selector(shareDiagnosticsSwitchChanged:)]
+          .enabled = xe_ios_online_features_enabled();
     } else if (indexPath.row == kPrivacyPerPassTimingRow) {
       cell.textLabel.text = @"Frame Timing";
-      cell.detailTextLabel.text = @"";
-      UISwitch* toggle = xe_make_switch();
-      toggle.on = XeniaGpuLabPerPassMetricsEnabled();
-      toggle.enabled = xe_ios_online_features_enabled();
-      toggle.accessibilityLabel = cell.textLabel.text;
-      [toggle addTarget:self
-                    action:@selector(perPassTimingSwitchChanged:)
-          forControlEvents:UIControlEventValueChanged];
-      cell.accessoryView = toggle;
+      [self addSwitchTo:cell
+                     on:XeniaGpuLabPerPassMetricsEnabled()
+                 action:@selector(perPassTimingSwitchChanged:)]
+          .enabled = xe_ios_online_features_enabled();
     } else if (indexPath.row == kPrivacyExportMetricsRow) {
       NSInteger count = XeniaGpuLabMetricsFrameCount();
       cell.textLabel.text = @"Export Metrics";
@@ -1233,17 +1042,16 @@ titleForFooterInSection:(NSInteger)section {
   }
 
   if (indexPath.section == XeniaPrivacySectionOnline) {
-    cell.textLabel.text =
-        NSLocalizedString(@"Online Features", @"settings hub view controller: label text");
-    cell.detailTextLabel.text = @"";
-    UISwitch* toggle = xe_make_switch();
-    toggle.on = xe_ios_online_features_enabled();
-    toggle.accessibilityLabel = cell.textLabel.text;
-    [toggle addTarget:self
-                  action:@selector(onlineFeaturesSwitchChanged:)
-        forControlEvents:UIControlEventValueChanged];
-    cell.accessoryView = toggle;
+    cell.textLabel.text = NSLocalizedString(@"Online Features", nil);
+    [self addSwitchTo:cell
+                   on:xe_ios_online_features_enabled()
+               action:@selector(onlineFeaturesSwitchChanged:)];
   }
+}
+
+- (void)reloadDiagnostics {
+  [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:XeniaPrivacySectionDiagnostics]
+                withRowAnimation:UITableViewRowAnimationNone];
 }
 
 - (void)onlineFeaturesSwitchChanged:(UISwitch*)sender {
@@ -1253,8 +1061,7 @@ titleForFooterInSection:(NSInteger)section {
     XeniaGpuLabSetPerPassMetricsEnabled(NO);
   }
   xe_ios_diagnostics_settings_changed();
-  [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:XeniaPrivacySectionDiagnostics]
-                withRowAnimation:UITableViewRowAnimationNone];
+  [self reloadDiagnostics];
 }
 
 - (void)shareDiagnosticsSwitchChanged:(UISwitch*)sender {
@@ -1267,8 +1074,7 @@ titleForFooterInSection:(NSInteger)section {
   }
   // Off deletes what is queued; the Pending Reports count follows.
   xe_ios_diagnostics_settings_changed();
-  [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:XeniaPrivacySectionDiagnostics]
-                withRowAnimation:UITableViewRowAnimationNone];
+  [self reloadDiagnostics];
 }
 
 - (void)perPassTimingSwitchChanged:(UISwitch*)sender {
@@ -1276,32 +1082,20 @@ titleForFooterInSection:(NSInteger)section {
     sender.on = NO;
     XeniaGpuLabSetPerPassMetricsEnabled(NO);
     UIAlertController* alert =
-        [UIAlertController alertControllerWithTitle:@"Frame Timing"
-                                            message:@"Frame Timing is sent with Share "
-                                                    @"Diagnostics. Turn on Share Diagnostics too?"
-                                     preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
-                                              style:UIAlertActionStyleCancel
-                                            handler:nil]];
-    [alert addAction:[UIAlertAction
-                         actionWithTitle:@"Turn On Both"
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(__unused UIAlertAction* action) {
-                                   xe_ios_set_share_diagnostics_enabled(YES);
-                                   xe_ios_diagnostics_settings_changed();
-                                   XeniaGpuLabSetPerPassMetricsEnabled(YES);
-                                   [self.tableView
-                                         reloadSections:
-                                             [NSIndexSet
-                                                 indexSetWithIndex:XeniaPrivacySectionDiagnostics]
-                                       withRowAnimation:UITableViewRowAnimationNone];
-                                 }]];
+        XEAlert(@"Frame Timing", @"Frame Timing is sent with Share "
+                                 @"Diagnostics. Turn on Share Diagnostics too?");
+    XEAddCancelButton(alert);
+    XEAddAlertButton(alert, @"Turn On Both", UIAlertActionStyleDefault, ^{
+      xe_ios_set_share_diagnostics_enabled(YES);
+      xe_ios_diagnostics_settings_changed();
+      XeniaGpuLabSetPerPassMetricsEnabled(YES);
+      [self reloadDiagnostics];
+    });
     [self presentViewController:alert animated:YES completion:nil];
     return;
   }
   XeniaGpuLabSetPerPassMetricsEnabled(sender.isOn);
-  [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:XeniaPrivacySectionDiagnostics]
-                withRowAnimation:UITableViewRowAnimationNone];
+  [self reloadDiagnostics];
 }
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -1318,23 +1112,12 @@ titleForFooterInSection:(NSInteger)section {
   } else if (indexPath.section == XeniaPrivacySectionDiagnostics &&
              indexPath.row == kPrivacyDeleteMetricsRow) {
     UIAlertController* alert =
-        [UIAlertController alertControllerWithTitle:@"Delete Metrics?"
-                                            message:@"This removes the saved frame timing file."
-                                     preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
-                                              style:UIAlertActionStyleCancel
-                                            handler:nil]];
-    [alert addAction:[UIAlertAction
-                         actionWithTitle:@"Delete"
-                                   style:UIAlertActionStyleDestructive
-                                 handler:^(__unused UIAlertAction* action) {
-                                   XeniaGpuLabDeleteMetrics();
-                                   [self.tableView
-                                         reloadSections:
-                                             [NSIndexSet
-                                                 indexSetWithIndex:XeniaPrivacySectionDiagnostics]
-                                       withRowAnimation:UITableViewRowAnimationNone];
-                                 }]];
+        XEAlert(@"Delete Metrics?", @"This removes the saved frame timing file.");
+    XEAddCancelButton(alert);
+    XEAddAlertButton(alert, @"Delete", UIAlertActionStyleDestructive, ^{
+      XeniaGpuLabDeleteMetrics();
+      [self reloadDiagnostics];
+    });
     [self presentViewController:alert animated:YES completion:nil];
   } else if (indexPath.section == XeniaPrivacySectionDiagnostics &&
              indexPath.row == kPrivacyPendingReportsRow) {
@@ -1354,7 +1137,7 @@ titleForFooterInSection:(NSInteger)section {
 - (instancetype)init {
   self = [super initWithStyle:UITableViewStyleInsetGrouped];
   if (self) {
-    self.title = NSLocalizedString(@"About", @"settings hub view controller: title");
+    self.title = NSLocalizedString(@"About", nil);
   }
   return self;
 }
@@ -1505,14 +1288,6 @@ titleForFooterInSection:(NSInteger)section {
 - (UITableViewCell*)tableView:(UITableView*)tableView
         cellForRowAtIndexPath:(NSIndexPath*)indexPath {
   UITableViewCell* cell = [self aboutCellForTableView:tableView indexPath:indexPath];
-  if ([cell.accessoryView isKindOfClass:[UISwitch class]]) {
-    // The switch carries the label and value; the cell stays a container, and its
-    // labels are hidden so VoiceOver doesn't read the title twice.
-    cell.isAccessibilityElement = NO;
-    cell.textLabel.isAccessibilityElement = NO;
-    cell.detailTextLabel.isAccessibilityElement = NO;
-    return cell;
-  }
   const BOOL actionable = cell.selectionStyle != UITableViewCellSelectionStyleNone;
   NSString* value = cell.detailTextLabel.text.length ? cell.detailTextLabel.text : nil;
   XEApplyAccessibility(cell, cell.textLabel.text, value, nil,
@@ -1537,43 +1312,15 @@ titleForFooterInSection:(NSInteger)section {
   cell.detailTextLabel.textColor = [XeniaTheme textSecondary];
   cell.imageView.image = nil;
 
-  if (indexPath.section == XeniaAboutSectionBuild) {
-    NSArray* titles = @[
-      NSLocalizedString(@"Name", @"settings hub view controller: title"),
-      NSLocalizedString(@"Version", @"settings hub view controller: title"),
-      NSLocalizedString(@"Bundle", @"settings hub view controller: title")
-    ];
-    NSString* version = XeniaBundleValue(@"CFBundleShortVersionString") ?: @"";
-    NSString* build = XeniaBundleValue((NSString*)kCFBundleVersionKey) ?: @"";
-    NSString* version_text = version.length && build.length
-                                 ? [NSString stringWithFormat:@"%@ (%@)", version, build]
-                                 : (version.length ? version : build);
-    NSArray* values = @[
-      XeniaBundleValue((NSString*)kCFBundleNameKey) ?: @"XeniOS",
-      version_text.length
-          ? version_text
-          : NSLocalizedString(
-                @"Development Build",
-                @"settings hub view controller: build name shown when no version is available"),
-      [[NSBundle mainBundle] bundleIdentifier] ?: @""
-    ];
-    cell.textLabel.text = [titles objectAtIndex:indexPath.row];
-    cell.detailTextLabel.text = [values objectAtIndex:indexPath.row];
-    return cell;
-  }
-
   if (indexPath.section == XeniaAboutSectionUpdates) {
     if (!xe_ios_online_features_enabled() && !update_checking_) {
-      cell.textLabel.text =
-          NSLocalizedString(@"Updates", @"settings hub view controller: label text");
-      cell.detailTextLabel.text =
-          NSLocalizedString(@"Online features off", @"settings hub view controller: detail text");
+      cell.textLabel.text = NSLocalizedString(@"Updates", nil);
+      cell.detailTextLabel.text = NSLocalizedString(@"Online features off", nil);
       cell.selectionStyle = UITableViewCellSelectionStyleDefault;
       return cell;
     }
     if (update_checking_) {
-      cell.textLabel.text =
-          NSLocalizedString(@"Checking for Updates…", @"settings hub view controller: label text");
+      cell.textLabel.text = NSLocalizedString(@"Checking for Updates…", nil);
       cell.detailTextLabel.text = @"";
       UIActivityIndicatorView* spinner = [[[UIActivityIndicatorView alloc]
           initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium] autorelease];
@@ -1583,17 +1330,14 @@ titleForFooterInSection:(NSInteger)section {
     }
     switch (update_info_.status) {
       case XeniaUpdateStatusUpdateAvailable:
-        cell.textLabel.text =
-            NSLocalizedString(@"Update Available", @"settings hub view controller: label text");
+        cell.textLabel.text = NSLocalizedString(@"Update Available", nil);
         cell.detailTextLabel.text = update_info_.latestVersionText ?: @"";
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         break;
       case XeniaUpdateStatusUpToDate:
-        cell.textLabel.text =
-            NSLocalizedString(@"Up to Date", @"settings hub view controller: label text");
-        cell.detailTextLabel.text =
-            NSLocalizedString(@"Check Now", @"settings hub view controller: detail text");
+        cell.textLabel.text = NSLocalizedString(@"Up to Date", nil);
+        cell.detailTextLabel.text = NSLocalizedString(@"Check Now", nil);
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         break;
       case XeniaUpdateStatusDevelopmentBuild:
@@ -1604,8 +1348,7 @@ titleForFooterInSection:(NSInteger)section {
         break;
       case XeniaUpdateStatusUnknown:
       default:
-        cell.textLabel.text =
-            NSLocalizedString(@"Check for Updates", @"settings hub view controller: label text");
+        cell.textLabel.text = NSLocalizedString(@"Check for Updates", nil);
         cell.detailTextLabel.text = @"";
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         break;
@@ -1613,8 +1356,7 @@ titleForFooterInSection:(NSInteger)section {
     return cell;
   }
 
-  cell.textLabel.text =
-      NSLocalizedString(@"Acknowledgements", @"settings hub view controller: title");
+  cell.textLabel.text = NSLocalizedString(@"Acknowledgements", nil);
   cell.detailTextLabel.text = @"";
   cell.imageView.image = XERowSymbolImage(@"doc.text.fill", nil);
   cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -1624,14 +1366,9 @@ titleForFooterInSection:(NSInteger)section {
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
   [tableView deselectRowAtIndexPath:indexPath animated:YES];
-  if (indexPath.section == XeniaAboutSectionBuild) {
-    return;
-  }
   if (indexPath.section == XeniaAboutSectionUpdates) {
     if (!xe_ios_online_features_enabled()) {
-      XEPresentOKAlert(self,
-                       NSLocalizedString(@"Online Features Are Off",
-                                         @"settings hub view controller: user-visible text"),
+      XEPresentOKAlert(self, NSLocalizedString(@"Online Features Are Off", nil),
                        xe_ios_online_features_off_message());
       return;
     }
@@ -1648,9 +1385,6 @@ titleForFooterInSection:(NSInteger)section {
       // Up to date / unknown: tap re-checks immediately.
       [self refreshUpdateStatusForced:YES];
     }
-    return;
-  }
-  if (indexPath.section != XeniaAboutSectionLinks) {
     return;
   }
   XeniaAcknowledgementsViewController* acknowledgements =
@@ -1709,7 +1443,7 @@ titleForFooterInSection:(NSInteger)section {
     self.macKeepsTableLayout = xe_host_is_mac();
     all_sections_ = [[self buildSections] retain];
     sections_ = [all_sections_ retain];
-    self.title = NSLocalizedString(@"Settings", @"settings hub view controller: title");
+    self.title = NSLocalizedString(@"Settings", nil);
   }
   return self;
 }
@@ -1724,22 +1458,6 @@ titleForFooterInSection:(NSInteger)section {
   [super dealloc];
 }
 
-- (XeniaSettingsHubItem*)linkItemWithTitle:(NSString*)title
-                                   subtitle:(NSString*)subtitle
-                                   keywords:(NSString*)keywords
-                                 symbolName:(NSString*)symbol_name
-                                  tintColor:(UIColor*)tint_color
-                                        url:(NSString*)url {
-  XeniaSettingsHubItem* item = [XeniaSettingsHubItem itemWithKind:XeniaSettingsHubCategoryKindLink
-                                                            title:title
-                                                         subtitle:subtitle
-                                                       symbolName:symbol_name
-                                                        tintColor:tint_color];
-  item.keywords = keywords;
-  item.url = url;
-  return item;
-}
-
 - (NSArray*)buildSections {
 
   // What a player changes: their profile, then display, audio and controls. Everything that
@@ -1747,241 +1465,119 @@ titleForFooterInSection:(NSInteger)section {
   XeniaSettingsHubSection* account = [XeniaSettingsHubSection
       sectionWithTitle:@""
                  items:@[
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindProfile
-                              title:NSLocalizedString(@"Profile",
-                                                      @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(@"Gamertags and sign-in.",
-                                                      @"settings hub view controller: title")
-                         symbolName:@"person.crop.circle.fill"
-                          tintColor:nil],
+                   HubItem(XeniaSettingsHubCategoryKindProfile, @"person.crop.circle.fill",
+                           NSLocalizedString(@"Profile", nil),
+                           NSLocalizedString(@"Gamertags and sign-in.", nil)),
                  ]];
 
   XeniaSettingsHubSection* gameplay = [XeniaSettingsHubSection
-      sectionWithTitle:NSLocalizedString(@"Play", @"settings hub view controller: title")
+      sectionWithTitle:NSLocalizedString(@"Play", nil)
                  items:@[
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindDisplay
-                              title:NSLocalizedString(@"Display",
-                                                      @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(
-                                        @"Aspect ratio and frame rate.",
-                                        @"settings hub view controller: title")
-                         symbolName:@"display"
-                          tintColor:nil],
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindAudio
-                              title:NSLocalizedString(@"Audio",
-                                                      @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(@"Spatial sound and head tracking.",
-                                                      @"settings hub view controller: title")
-                         symbolName:@"speaker.wave.2.fill"
-                          tintColor:nil],
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindControls
-                              title:NSLocalizedString(@"Controls",
-                                                      @"settings hub view controller: title")
-                           subtitle:
-                               NSLocalizedString(
-                                   @"Controllers, touch and haptics.",
-                                   @"settings hub view controller: title")
-                         symbolName:@"gamecontroller.fill"
-                          tintColor:nil],
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindOnline
-                              title:NSLocalizedString(@"Online",
-                                                      @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(
-                                        @"Rooms and voice chat.",
-                                        @"settings hub view controller: title")
-                         symbolName:@"person.2.fill"
-                          tintColor:nil],
+                   HubItem(XeniaSettingsHubCategoryKindDisplay, @"display",
+                           NSLocalizedString(@"Display", nil),
+                           NSLocalizedString(@"Aspect ratio and frame rate.", nil)),
+                   HubItem(XeniaSettingsHubCategoryKindAudio, @"speaker.wave.2.fill",
+                           NSLocalizedString(@"Audio", nil),
+                           NSLocalizedString(@"Spatial sound and head tracking.", nil)),
+                   HubItem(XeniaSettingsHubCategoryKindControls, @"gamecontroller.fill",
+                           NSLocalizedString(@"Controls", nil),
+                           NSLocalizedString(@"Controllers, touch and haptics.", nil)),
+                   HubItem(XeniaSettingsHubCategoryKindOnline, @"person.2.fill",
+                           NSLocalizedString(@"Online", nil),
+                           NSLocalizedString(@"Rooms and voice chat.", nil)),
                  ]];
 
   XeniaSettingsHubSection* games = [XeniaSettingsHubSection
-      sectionWithTitle:NSLocalizedString(@"Games", @"settings hub view controller: title")
+      sectionWithTitle:NSLocalizedString(@"Games", nil)
                  items:@[
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindLibrary
-                              title:NSLocalizedString(@"Library & Storage",
-                                                      @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(@"Import games and free up space.",
-                                                      @"settings hub view controller: title")
-                         symbolName:@"externaldrive.fill"
-                          tintColor:nil],
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindSystemSoftware
-                              // The Mac's narrow sidebar keeps every row on one line; the
-                              // page itself says it is the Xbox 360's.
-                              title:xe_host_is_mac()
-                                        ? NSLocalizedString(@"System Software",
-                                                            @"settings hub view controller: "
-                                                            @"title (Mac)")
-                                        : NSLocalizedString(@"Xbox 360 System Software",
-                                                            @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(@"Needed for the Xbox 360 Dashboard.",
-                                                      @"settings hub view controller: title")
-                         symbolName:@"square.stack.3d.up.fill"
-                          tintColor:nil],
+                   HubItem(XeniaSettingsHubCategoryKindLibrary, @"externaldrive.fill",
+                           NSLocalizedString(@"Library & Storage", nil),
+                           NSLocalizedString(@"Import games and free up space.", nil)),
+                   // The Mac's narrow sidebar keeps every row on one line; the page itself says
+                   // it is the Xbox 360's.
+                   HubItem(XeniaSettingsHubCategoryKindSystemSoftware, @"square.stack.3d.up.fill",
+                           xe_host_is_mac() ? NSLocalizedString(@"System Software", nil)
+                                            : NSLocalizedString(@"Xbox 360 System Software", nil),
+                           NSLocalizedString(@"Needed for the Xbox 360 Dashboard.", nil)),
                  ]];
 
-  XeniaSettingsHubItem* privacy = [XeniaSettingsHubItem
-      itemWithKind:XeniaSettingsHubCategoryKindPrivacy
-             title:NSLocalizedString(@"Privacy", @"settings hub view controller: title")
-          subtitle:NSLocalizedString(@"Online features and diagnostics.",
-                                     @"settings hub view controller: title")
-        symbolName:@"hand.raised.fill"
-         tintColor:nil];
+  XeniaSettingsHubItem* privacy = HubItem(
+      XeniaSettingsHubCategoryKindPrivacy, @"hand.raised.fill", NSLocalizedString(@"Privacy", nil),
+      NSLocalizedString(@"Online features and diagnostics.", nil));
   privacy.keywords =
       NSLocalizedString(@"Online Features, Share Diagnostics, Frame Timing, Export Metrics, "
                         @"Delete Metrics, Pending Reports, Crash Reports, Internet",
                         @"settings hub view controller: search words for the Privacy page");
 
   XeniaSettingsHubSection* app = [XeniaSettingsHubSection
-      sectionWithTitle:NSLocalizedString(@"App", @"settings hub view controller: title")
+      sectionWithTitle:NSLocalizedString(@"App", nil)
                  items:@[
                    // What XeniOS does when it starts: turn on JIT, open a Dashboard.
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindAutomation
-                              title:NSLocalizedString(@"Startup",
-                                                      @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(@"JIT and the Dashboard.",
-                                                      @"settings hub view controller: title")
-                         symbolName:@"power"
-                          tintColor:nil],
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindAppearance
-                              title:NSLocalizedString(@"Appearance",
-                                                      @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(@"Library background and app icon.",
-                                                      @"settings hub view controller: title")
-                         symbolName:@"paintpalette.fill"
-                          tintColor:nil],
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindDiagnostics
-                              title:NSLocalizedString(@"Diagnostics",
-                                                      @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(@"Log detail and the log.",
-                                                      @"settings hub view controller: title")
-                         symbolName:@"waveform.path.ecg"
-                          tintColor:nil],
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindGpuLab
-                              title:NSLocalizedString(@"GPU Lab",
-                                                      @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(@"Captured frames, pass by pass.",
-                                                      @"settings hub view controller: title")
-                         symbolName:@"film.stack"
-                          tintColor:nil],
+                   HubItem(XeniaSettingsHubCategoryKindAutomation, @"power",
+                           NSLocalizedString(@"Startup", nil),
+                           NSLocalizedString(@"JIT and the Dashboard.", nil)),
+                   HubItem(XeniaSettingsHubCategoryKindAppearance, @"paintpalette.fill",
+                           NSLocalizedString(@"Appearance", nil),
+                           NSLocalizedString(@"Library background and app icon.", nil)),
+                   HubItem(XeniaSettingsHubCategoryKindDiagnostics, @"waveform.path.ecg",
+                           NSLocalizedString(@"Diagnostics", nil),
+                           NSLocalizedString(@"Log detail and the log.", nil)),
+                   HubItem(XeniaSettingsHubCategoryKindGpuLab, @"film.stack",
+                           NSLocalizedString(@"GPU Lab", nil),
+                           NSLocalizedString(@"Captured frames, pass by pass.", nil)),
                    privacy,
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindAbout
-                              title:NSLocalizedString(@"About",
-                                                      @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(@"Version, updates and licenses.",
-                                                      @"settings hub view controller: title")
-                         symbolName:@"info.circle.fill"
-                          tintColor:nil],
+                   HubItem(XeniaSettingsHubCategoryKindAbout, @"info.circle.fill",
+                           NSLocalizedString(@"About", nil),
+                           NSLocalizedString(@"Version, updates and licenses.", nil)),
                  ]];
 
   // The project's own places, on the hub itself rather than inside About, so they are easy to find.
   XeniaSettingsHubSection* community = [XeniaSettingsHubSection
-      sectionWithTitle:NSLocalizedString(@"Community", @"settings hub view controller: title")
+      sectionWithTitle:NSLocalizedString(@"Community", nil)
                  items:@[
-                   [self linkItemWithTitle:NSLocalizedString(
-                                               @"Support XeniOS",
-                                               @"settings hub view controller: link to Ko-fi")
-                                  subtitle:NSLocalizedString(
-                                               @"Ko-fi", @"settings hub view controller: title")
-                                  keywords:NSLocalizedString(
-                                               @"Ko-fi, Kofi, Donate, Tip",
-                                               @"settings hub view controller: search words for "
-                                               @"the Support link")
-                                symbolName:@"SettingsLinkKoFi"
-                                 tintColor:nil
-                                       url:@"https://ko-fi.com/xenios"],
-                   [self linkItemWithTitle:NSLocalizedString(@"Discord",
-                                                             @"settings hub view controller: title")
-                                  subtitle:NSLocalizedString(
-                                               @"Help and news.",
-                                               @"settings hub view controller: title")
-                                  keywords:NSLocalizedString(
-                                               @"Chat, Server, Help",
-                                               @"settings hub view controller: search words for "
-                                               @"the Discord link")
-                                symbolName:@"SettingsLinkDiscord"
-                                 tintColor:nil
-                                       url:@"https://xenios.jp/discord"],
-                   [self linkItemWithTitle:@"GitHub"
-                                  subtitle:NSLocalizedString(
-                                               @"Source code and issues.",
-                                               @"settings hub view controller: title")
-                                  keywords:NSLocalizedString(
-                                               @"Source, Code, Bug, Issue",
-                                               @"settings hub view controller: search words for "
-                                               @"the GitHub link")
-                                symbolName:@"SettingsLinkGitHub"
-                                 tintColor:nil
-                                       url:@"https://github.com/xenios-jp/XeniOS"],
-                   [self linkItemWithTitle:NSLocalizedString(@"Website",
-                                                             @"settings hub view controller: title")
-                                  subtitle:@"xenios.jp"
-                                  keywords:nil
-                                symbolName:@"globe"
-                                 tintColor:nil
-                                       url:@"https://xenios.jp"],
+                   LinkItem(@"SettingsLinkKoFi",
+                            NSLocalizedString(@"Support XeniOS",
+                                              @"settings hub view controller: link to Ko-fi"),
+                            NSLocalizedString(@"Ko-fi", nil),
+                            NSLocalizedString(@"Ko-fi, Kofi, Donate, Tip",
+                                              @"settings hub view controller: search words for "
+                                              @"the Support link"),
+                            @"https://ko-fi.com/xenios"),
+                   LinkItem(@"SettingsLinkDiscord", NSLocalizedString(@"Discord", nil),
+                            NSLocalizedString(@"Help and news.", nil),
+                            NSLocalizedString(@"Chat, Server, Help",
+                                              @"settings hub view controller: search words for "
+                                              @"the Discord link"),
+                            @"https://xenios.jp/discord"),
+                   LinkItem(@"SettingsLinkGitHub", @"GitHub",
+                            NSLocalizedString(@"Source code and issues.", nil),
+                            NSLocalizedString(@"Source, Code, Bug, Issue",
+                                              @"settings hub view controller: search words for "
+                                              @"the GitHub link"),
+                            @"https://github.com/xenios-jp/XeniOS"),
+                   LinkItem(@"globe", NSLocalizedString(@"Website", nil), @"xenios.jp", nil,
+                            @"https://xenios.jp"),
                  ]];
 
   XeniaSettingsHubSection* advanced = [XeniaSettingsHubSection
-      sectionWithTitle:NSLocalizedString(@"Advanced", @"settings hub view controller: title")
+      sectionWithTitle:NSLocalizedString(@"Advanced", nil)
                  items:@[
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindAllSettings
-                              title:NSLocalizedString(@"All Settings",
-                                                      @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(
-                                        @"Every option, for troubleshooting.",
-                                        @"settings hub view controller: title")
-                         symbolName:@"list.bullet"
-                          tintColor:nil],
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindGraphics
-                              title:NSLocalizedString(@"Graphics",
-                                                      @"settings hub view controller: title")
-                           subtitle:
-                               NSLocalizedString(
-                                   @"Backend and anisotropic filtering.",
-                                   @"settings hub view controller: title")
-                         symbolName:@"gearshape.2.fill"
-                          tintColor:nil],
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindPerformance
-                              title:NSLocalizedString(@"Performance",
-                                                      @"settings hub view controller: title")
-                           subtitle:
-                               NSLocalizedString(
-                                   @"Shader compiles and threads.",
-                                   @"settings hub view controller: title")
-                         symbolName:@"bolt.fill"
-                          tintColor:nil],
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindCompatibility
-                              title:NSLocalizedString(@"Compatibility Workarounds",
-                                                      @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(
-                                        @"Fixes for specific games.",
-                                        @"settings hub view controller: title")
-                         symbolName:@"wrench.and.screwdriver.fill"
-                          tintColor:nil],
-                   [XeniaSettingsHubItem
-                       itemWithKind:XeniaSettingsHubCategoryKindAdvancedDebug
-                              title:NSLocalizedString(@"Advanced Debug",
-                                                      @"settings hub view controller: title")
-                           subtitle:NSLocalizedString(
-                                        @"Debug overrides.",
-                                        @"settings hub view controller: title")
-                         symbolName:@"slider.horizontal.3"
-                          tintColor:nil],
+                   HubItem(XeniaSettingsHubCategoryKindAllSettings, @"list.bullet",
+                           NSLocalizedString(@"All Settings", nil),
+                           NSLocalizedString(@"Every option, for troubleshooting.", nil)),
+                   HubItem(XeniaSettingsHubCategoryKindGraphics, @"gearshape.2.fill",
+                           NSLocalizedString(@"Graphics", nil),
+                           NSLocalizedString(@"Backend and anisotropic filtering.", nil)),
+                   HubItem(XeniaSettingsHubCategoryKindPerformance, @"bolt.fill",
+                           NSLocalizedString(@"Performance", nil),
+                           NSLocalizedString(@"Shader compiles and threads.", nil)),
+                   HubItem(XeniaSettingsHubCategoryKindCompatibility,
+                           @"wrench.and.screwdriver.fill",
+                           NSLocalizedString(@"Compatibility Workarounds", nil),
+                           NSLocalizedString(@"Fixes for specific games.", nil)),
+                   HubItem(XeniaSettingsHubCategoryKindAdvancedDebug, @"slider.horizontal.3",
+                           NSLocalizedString(@"Advanced Debug", nil),
+                           NSLocalizedString(@"Debug overrides.", nil)),
                  ]];
 
   // What a player changes first; help, news and the community close the page.
@@ -2036,8 +1632,7 @@ titleForFooterInSection:(NSInteger)section {
   search_controller_.delegate = self;
   search_controller_.obscuresBackgroundDuringPresentation = NO;
   search_controller_.hidesNavigationBarDuringPresentation = NO;
-  search_controller_.searchBar.placeholder =
-      NSLocalizedString(@"Search Settings", @"settings hub view controller: placeholder");
+  search_controller_.searchBar.placeholder = NSLocalizedString(@"Search Settings", nil);
   self.navigationItem.searchController = search_controller_;
   self.navigationItem.hidesSearchBarWhenScrolling = NO;
   // Under the title, not floating over the rows at the bottom of a phone in landscape.
@@ -2177,185 +1772,70 @@ titleForFooterInSection:(NSInteger)section {
   [self updateSidebarSelection];
 }
 
-- (void)appendTouchLayoutSearchResults:(NSMutableArray*)results query:(NSString*)query {
-  if (!xe_host_has_touch_screen()) {
-    return;
-  }
-  NSArray* items = @[
-    [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindControls
-               title:NSLocalizedString(@"Hardware Controllers",
-                                       @"settings hub view controller: title")
-            subtitle:NSLocalizedString(@"Controls · Use controllers as soon as they connect.",
-                         @"settings hub view controller: title")
-          symbolName:@"gamecontroller.fill"
-           tintColor:nil],
-    [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindControls
-               title:NSLocalizedString(@"Touch Controls", @"settings hub view controller: title")
-            subtitle:NSLocalizedString(@"Controls · Choose a layout before launch or adjust it "
-                                       @"while a game is running.",
-                                       @"settings hub view controller: title")
-          symbolName:@"hand.tap.fill"
-           tintColor:nil],
-    [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindTouchLayouts
-               title:NSLocalizedString(@"Edit Game Touch Layout",
-                                       @"settings hub view controller: title")
-            subtitle:NSLocalizedString(@"Controls · Pick a game and arrange its touch controls.",
-                                       @"settings hub view controller: title")
-          symbolName:@"gamecontroller.fill"
-           tintColor:nil],
-    [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindTouchLayouts
-               title:NSLocalizedString(@"Layout Library", @"settings hub view controller: title")
-            subtitle:NSLocalizedString(@"Controls · All your touch layouts.",
-                                       @"settings hub view controller: title")
-          symbolName:@"rectangle.grid.2x2.fill"
-           tintColor:nil],
-    [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindTouchLayouts
-               title:NSLocalizedString(@"Edit Running Touch Layout",
-                                       @"settings hub view controller: title")
-            subtitle:
-                NSLocalizedString(@"Controls · Arrange the touch controls in the running game.",
-                    @"settings hub view controller: title")
-          symbolName:@"hand.draw.fill"
-           tintColor:nil],
-    [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindTouchLayouts
-               title:NSLocalizedString(@"Import Layout", @"settings hub view controller: title")
-            subtitle:NSLocalizedString(@"Controls · Add a layout from Files.",
-                                       @"settings hub view controller: title")
-          symbolName:@"square.and.arrow.down.fill"
-           tintColor:nil],
-    [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindTouchLayouts
-               title:NSLocalizedString(@"Export Running Layout",
-                                       @"settings hub view controller: title")
-            subtitle:NSLocalizedString(@"Controls · Share the running game's layout.",
-                         @"settings hub view controller: title")
-          symbolName:@"square.and.arrow.up.fill"
-           tintColor:nil],
-    [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindTouchLayouts
-               title:NSLocalizedString(@"Reset Running Layout",
-                                       @"settings hub view controller: title")
-            subtitle:
-                NSLocalizedString(@"Controls · Go back to the standard layout.",
-                    @"settings hub view controller: title")
-          symbolName:@"arrow.counterclockwise"
-           tintColor:nil],
-  ];
-  // These act on the running game, so they only show while one can be running.
-  // (Items 4, 6 and 7: Edit, Export and Reset Running Layout.)
-  [items enumerateObjectsUsingBlock:^(XeniaSettingsHubItem* item, NSUInteger index,
-                                      __unused BOOL* stop) {
-    item.needsRunningGame = index == 4 || index == 6 || index == 7;
-  }];
-  for (XeniaSettingsHubItem* item in items) {
-    if (no_game_running_ && item.needsRunningGame) {
-      continue;
+// The actions of the Controls and the Library & Storage pages that match.
+- (void)appendActionSearchResults:(NSMutableArray*)results query:(NSString*)query {
+  auto append = [&](NSArray* rows, NSString* page) {
+    for (XeniaSettingsHubItem* row in rows) {
+      if (XeniaSettingsHubItemMatches(row, page, query)) {
+        [results addObject:row];
+      }
     }
-    if (XeniaSettingsHubItemMatches(
-            item,
-            NSLocalizedString(@"Controls", @"settings hub view controller: user-visible text"),
-            query)) {
-      [results addObject:item];
-    }
-  }
-}
+  };
+  // "Controls · what the action does"
+  auto action_row = [](XeniaSettingsHubCategoryKind kind, NSString* place,
+                       XeniaSettingsHubItem* action) {
+    XeniaSettingsHubItem* row =
+        HubItem(kind, action.symbolName, action.title,
+                [NSString stringWithFormat:@"%@ · %@", place, action.subtitle]);
+    row.tintColor = action.tintColor;
+    return row;
+  };
 
-- (void)appendLibrarySearchResults:(NSMutableArray*)results query:(NSString*)query {
-  NSArray* items = @[
-    [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindLibrary
-               title:xe_host_is_mac()
-                         ? NSLocalizedString(@"Add Games…",
-                                             @"settings hub view controller: title (Mac)")
-                         : NSLocalizedString(@"Import Game", @"settings hub view controller: title")
-            subtitle:xe_host_is_mac()
-                         ? NSLocalizedString(@"Games · Play games from this Mac, a drive or a "
-                                             @"network share where they are.",
-                                             @"settings hub view controller: title (Mac)")
-                         : NSLocalizedString(@"Games · Copy a game or add-on from Files.",
-                                             @"settings hub view controller: title")
-          symbolName:xe_host_is_mac() ? @"folder.badge.plus" : @"plus"
-           tintColor:[XeniaTheme accent]],
-    [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindLibrary
-               title:xe_host_is_mac()
-                         ? NSLocalizedString(@"Game Folders",
-                                             @"settings hub view controller: title (Mac)")
-                         : NSLocalizedString(@"External Folders",
-                                             @"settings hub view controller: title")
-            subtitle:xe_host_is_mac()
-                         ? NSLocalizedString(@"Games · The folders XeniOS plays games from.",
-                                             @"settings hub view controller: title (Mac)")
-                         : NSLocalizedString(@"Games · Play games from Files, USB drives or "
-                                             @"network shares without copying them.",
-                                             @"settings hub view controller: title")
-          symbolName:@"folder.fill"
-           tintColor:nil],
-    [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindLibrary
-               title:NSLocalizedString(@"Refresh Library", @"settings hub view controller: title")
-            subtitle:NSLocalizedString(@"Games · Look again for added or removed games.",
-                                       @"settings hub view controller: title")
-          symbolName:@"arrow.clockwise"
-           tintColor:nil],
-    [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindLibrary
-               title:NSLocalizedString(@"Manage Storage", @"settings hub view controller: title")
-            subtitle:NSLocalizedString(@"Storage · See what takes space and free it up.",
-                                       @"settings hub view controller: title")
-          symbolName:@"internaldrive.fill"
-           tintColor:nil],
-    [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindLibrary
-               title:NSLocalizedString(@"Clear This Game's Shaders",
-                                       @"settings hub view controller: title")
-            subtitle:NSLocalizedString(@"Storage · Removes the running game's saved shaders.",
-                                       @"settings hub view controller: title")
-          symbolName:@"trash"
-           tintColor:nil],
-    [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindLibrary
-               title:NSLocalizedString(@"Clear All Shaders", @"settings hub view controller: title")
-            subtitle:NSLocalizedString(@"Storage · Removes saved shaders for every game.",
-                                       @"settings hub view controller: title")
-          symbolName:@"trash.fill"
-           tintColor:nil],
-    [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindSystemSoftware
-               title:NSLocalizedString(@"Xbox 360 System Software",
-                                       @"settings hub view controller: title")
-            subtitle:NSLocalizedString(@"Games · Needed for the Xbox 360 Dashboard.",
-                                       @"settings hub view controller: title")
-          symbolName:@"square.stack.3d.up.fill"
-           tintColor:nil],
-    [XeniaSettingsHubItem itemWithKind:XeniaSettingsHubCategoryKindLibrary
-                                 title:NSLocalizedString(@"Convert Library to ZAR",
-                                                         @"settings hub view controller: title")
-                              subtitle:NSLocalizedString(@"Storage · Makes disc images smaller.",
-                                                         @"settings hub view controller: title")
-                            symbolName:@"archivebox.fill"
-                             tintColor:nil],
-  ];
-  // Item 4, Clear This Game's Shaders, only shows while a game is running.
-  ((XeniaSettingsHubItem*)items[4]).needsRunningGame = YES;
-  for (XeniaSettingsHubItem* item in items) {
-    if (no_game_running_ && item.needsRunningGame) {
-      continue;
+  if (xe_host_has_touch_screen()) {
+    NSString* controls = NSLocalizedString(@"Controls", nil);
+    NSMutableArray* rows = [NSMutableArray array];
+    [rows addObject:HubItem(XeniaSettingsHubCategoryKindControls, @"gamecontroller.fill",
+                            NSLocalizedString(@"Hardware Controllers", nil),
+                            NSLocalizedString(
+                                @"Controls · Use controllers as soon as they connect.", nil))];
+    [rows addObject:HubItem(XeniaSettingsHubCategoryKindControls, @"hand.tap.fill",
+                            NSLocalizedString(@"Touch Controls", nil),
+                            NSLocalizedString(@"Controls · Choose a layout before launch or "
+                                              @"adjust it while a game is running.",
+                                              nil))];
+    for (XeniaSettingsHubItem* action in XeniaTouchLayoutActionItems(no_game_running_)) {
+      [rows addObject:action_row(XeniaSettingsHubCategoryKindTouchLayouts, controls, action)];
     }
-    if (XeniaSettingsHubItemMatches(
-            item,
-            NSLocalizedString(@"Library & Storage",
-                              @"settings hub view controller: user-visible text"),
-            query)) {
-      [results addObject:item];
-    }
+    append(rows, controls);
   }
+
+  NSMutableArray* rows = [NSMutableArray array];
+  for (XeniaSettingsHubItem* action in XeniaLibraryActionItems()) {
+    [rows addObject:action_row(XeniaSettingsHubCategoryKindLibrary,
+                               NSLocalizedString(@"Games", nil), action)];
+  }
+  [rows
+      addObject:HubItem(XeniaSettingsHubCategoryKindLibrary, @"internaldrive.fill",
+                        NSLocalizedString(@"Manage Storage", nil),
+                        NSLocalizedString(@"Storage · See what takes space and free it up.", nil))];
+  if (!no_game_running_) {
+    [rows addObject:HubItem(XeniaSettingsHubCategoryKindLibrary, @"trash",
+                            NSLocalizedString(@"Clear This Game's Shaders", nil),
+                            NSLocalizedString(
+                                @"Storage · Removes the running game's saved shaders.", nil))];
+  }
+  [rows addObjectsFromArray:@[
+    HubItem(XeniaSettingsHubCategoryKindLibrary, @"trash.fill",
+            NSLocalizedString(@"Clear All Shaders", nil),
+            NSLocalizedString(@"Storage · Removes saved shaders for every game.", nil)),
+    HubItem(XeniaSettingsHubCategoryKindSystemSoftware, @"square.stack.3d.up.fill",
+            NSLocalizedString(@"Xbox 360 System Software", nil),
+            NSLocalizedString(@"Games · Needed for the Xbox 360 Dashboard.", nil)),
+    HubItem(XeniaSettingsHubCategoryKindLibrary, @"archivebox.fill",
+            NSLocalizedString(@"Convert Library to ZAR", nil),
+            NSLocalizedString(@"Storage · Makes disc images smaller.", nil)),
+  ]];
+  append(rows, NSLocalizedString(@"Library & Storage", nil));
 }
 
 - (void)updateSearchResultsForSearchController:(UISearchController*)searchController {
@@ -2382,8 +1862,7 @@ titleForFooterInSection:(NSInteger)section {
   }
 
   NSMutableArray* setting_results = [NSMutableArray array];
-  [self appendTouchLayoutSearchResults:setting_results query:query];
-  [self appendLibrarySearchResults:setting_results query:query];
+  [self appendActionSearchResults:setting_results query:query];
 
   // Every curated setting, by title, description, key, page, section and current value, then the
   // settings that exist only as raw config.
@@ -2413,17 +1892,13 @@ titleForFooterInSection:(NSInteger)section {
   }
   if (setting_results.count) {
     [filtered_sections
-        addObject:[XeniaSettingsHubSection
-                      sectionWithTitle:NSLocalizedString(@"Settings",
-                                                         @"settings hub view controller: title")
-                                 items:setting_results]];
+        addObject:[XeniaSettingsHubSection sectionWithTitle:NSLocalizedString(@"Settings", nil)
+                                                      items:setting_results]];
   }
   if (advanced_results.count) {
-    [filtered_sections
-        addObject:[XeniaSettingsHubSection
-                      sectionWithTitle:NSLocalizedString(@"Emulator Options",
-                                                         @"settings hub view controller: title")
-                                 items:advanced_results]];
+    [filtered_sections addObject:[XeniaSettingsHubSection
+                                     sectionWithTitle:NSLocalizedString(@"Emulator Options", nil)
+                                                items:advanced_results]];
   }
 
   [self replaceVisibleSections:filtered_sections];
@@ -2776,10 +2251,9 @@ titleForFooterInSection:(NSInteger)section {
   const BOOL is_result = item.focusKey.length > 0;
   NSString* value = is_result ? item.valueText : (item.subtitle.length ? item.subtitle : nil);
   NSString* hint = item.hintText.length ? item.hintText
-                 : link ? NSLocalizedString(@"Opens in your browser.",
-                                            @"settings hub view controller: hint of a link row")
-                        : NSLocalizedString(@"Opens this settings section.",
-                                            @"settings hub view controller: title");
+                   : link ? NSLocalizedString(@"Opens in your browser.",
+                                              @"settings hub view controller: hint of a link row")
+                          : NSLocalizedString(@"Opens this settings section.", nil);
   XEApplyAccessibility(cell, item.title, value, hint,
                        link ? UIAccessibilityTraitLink : UIAccessibilityTraitButton);
   return cell;
@@ -2835,9 +2309,11 @@ titleForFooterInSection:(NSInteger)section {
   show();
 }
 
-// The category a Settings sheet opens at (XeniaSettingsInitialSection), or -1 for the first one.
-static NSInteger XeniaSettingsInitialKind(XeniaSettingsInitialSection section) {
+// The category a Settings sheet opens at.
+static XeniaSettingsHubCategoryKind XeniaSettingsInitialKind(XeniaSettingsInitialSection section) {
   switch (section) {
+    case XeniaSettingsInitialSectionProfile:
+      return XeniaSettingsHubCategoryKindProfile;
     case XeniaSettingsInitialSectionOnline:
       return XeniaSettingsHubCategoryKindOnline;
     case XeniaSettingsInitialSectionLibrary:
@@ -2855,42 +2331,12 @@ static NSInteger XeniaSettingsInitialKind(XeniaSettingsInitialSection section) {
     case XeniaSettingsInitialSectionGpuLab:
       return XeniaSettingsHubCategoryKindGpuLab;
     default:
-      return -1;
+      return XeniaSettingsHubCategoryKindDisplay;
   }
 }
 
 - (UIViewController*)makeInitialDetailController {
-  XeniaSettingsHubItem* item = nil;
-  // A page asked for by name: its own row in the list.
-  const NSInteger wanted = XeniaSettingsInitialKind(initial_section_);
-  for (XeniaSettingsHubSection* section in all_sections_) {
-    for (XeniaSettingsHubItem* candidate in section.items) {
-      if (wanted >= 0 && !item && candidate.kind == wanted && !candidate.focusKey.length) {
-        item = candidate;
-      }
-    }
-  }
-  if (item) {
-    sidebar_kind_ = item.kind;
-    return [self makeDetailControllerForItem:item];
-  }
-  if (initial_section_ == XeniaSettingsInitialSectionProfile) {
-    item = [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindProfile
-               title:NSLocalizedString(@"Profile", @"settings hub view controller: title")
-            subtitle:NSLocalizedString(@"Gamertags and sign-in.",
-                                       @"settings hub view controller: title")
-          symbolName:@"person.crop.circle.fill"
-           tintColor:[XeniaTheme accent]];
-  } else {
-    item = [XeniaSettingsHubItem
-        itemWithKind:XeniaSettingsHubCategoryKindDisplay
-               title:NSLocalizedString(@"Display", @"settings hub view controller: title")
-            subtitle:NSLocalizedString(@"Presenter output, aspect, and frame pacing.",
-                                       @"settings hub view controller: title")
-          symbolName:@"display"
-           tintColor:nil];
-  }
+  XeniaSettingsHubItem* item = HubItem(XeniaSettingsInitialKind(initial_section_), nil, nil, nil);
   sidebar_kind_ = item.kind;
   return [self makeDetailControllerForItem:item];
 }
@@ -2926,148 +2372,61 @@ static NSInteger XeniaSettingsInitialKind(XeniaSettingsInitialSection section) {
           autorelease];
     case XeniaSettingsHubCategoryKindControls:
       return [[[XeniaSettingsControlsViewController alloc]
-          initWithActionHandler:action_handler_
-                  noGameRunning:no_game_running_] autorelease];
+          initWithTitle:NSLocalizedString(@"Controls", nil)
+               sections:@[
+                 XeniaTouchLayoutActionItems(no_game_running_),
+                 @[ ActionItem(XeniaSettingsHubActionNone, @"hand.tap.fill",
+                               NSLocalizedString(@"Touch Controls", nil),
+                               NSLocalizedString(@"Haptics and how the controls look.", nil)) ]
+               ]
+          // The second section is one row named like it, so it needs no header.
+          sectionTitles:@[ NSLocalizedString(@"Touch Layouts", nil) ]
+          actionHandler:action_handler_] autorelease];
     case XeniaSettingsHubCategoryKindTouchLayouts:
       return [[[XeniaSettingsActionListViewController alloc]
-          initWithTitle:NSLocalizedString(@"Touch Layouts", @"settings hub view controller: title")
+          initWithTitle:NSLocalizedString(@"Touch Layouts", nil)
                   items:XeniaTouchLayoutActionItems(no_game_running_)
           actionHandler:action_handler_] autorelease];
-    case XeniaSettingsHubCategoryKindTouchBehavior: {
-      XeniaConfigViewController* config = [[[XeniaConfigViewController alloc]
-          initWithCatalogKind:IOSConfigCatalogKind::kControls
-                        style:UITableViewStyleInsetGrouped] autorelease];
-      config.showsRootDismissButton = NO;
-      return config;
-    }
-    case XeniaSettingsHubCategoryKindDisplay: {
-      XeniaConfigViewController* config = [[[XeniaConfigViewController alloc]
-          initWithCatalogKind:IOSConfigCatalogKind::kDisplay
-                        style:UITableViewStyleInsetGrouped] autorelease];
-      config.showsRootDismissButton = NO;
-      return config;
-    }
-    case XeniaSettingsHubCategoryKindGraphics: {
-      XeniaConfigViewController* config = [[[XeniaConfigViewController alloc]
-          initWithCatalogKind:IOSConfigCatalogKind::kGraphics
-                        style:UITableViewStyleInsetGrouped] autorelease];
-      config.showsRootDismissButton = NO;
-      return config;
-    }
-    case XeniaSettingsHubCategoryKindAudio: {
-      XeniaConfigViewController* config = [[[XeniaConfigViewController alloc]
-          initWithCatalogKind:IOSConfigCatalogKind::kAudio
-                        style:UITableViewStyleInsetGrouped] autorelease];
-      config.showsRootDismissButton = NO;
-      return config;
-    }
     case XeniaSettingsHubCategoryKindLibrary: {
-      NSArray* library = @[
-        [XeniaSettingsActionListItem
-            itemWithAction:XeniaSettingsHubActionImportGame
-                     title:xe_host_is_mac()
-                               ? NSLocalizedString(@"Add Games…",
-                                                   @"settings hub view controller: title (Mac)")
-                               : NSLocalizedString(@"Import Game",
-                                                   @"settings hub view controller: title")
-                  subtitle:xe_host_is_mac()
-                               ? NSLocalizedString(
-                                     @"Play games from this Mac, a drive or a network "
-                                     @"share where they are.",
-                                     @"settings hub view controller: title (Mac)")
-                               : NSLocalizedString(@"Copy a game or add-on from Files.",
-                                                   @"settings hub view controller: title")
-                symbolName:xe_host_is_mac() ? @"folder.badge.plus" : @"plus"
-                 tintColor:[XeniaTheme accent]],
-        [XeniaSettingsActionListItem
-            itemWithAction:XeniaSettingsHubActionManageExternalFolders
-                     title:xe_host_is_mac()
-                               ? NSLocalizedString(@"Game Folders",
-                                                   @"settings hub view controller: title (Mac)")
-                               : NSLocalizedString(@"External Folders",
-                                                   @"settings hub view controller: title")
-                  subtitle:xe_host_is_mac()
-                               ? NSLocalizedString(@"The folders XeniOS plays games from.",
-                                                   @"settings hub view controller: title (Mac)")
-                               : NSLocalizedString(@"Play games from Files, USB drives or network "
-                                                   @"shares without copying them.",
-                                                   @"settings hub view controller: title")
-                symbolName:@"folder.fill"
-                 tintColor:nil],
-        [XeniaSettingsActionListItem
-            itemWithAction:XeniaSettingsHubActionRefreshLibrary
-                     title:NSLocalizedString(@"Refresh Library",
-                                             @"settings hub view controller: title")
-                  subtitle:NSLocalizedString(@"Look again for added or removed games.",
-                                             @"settings hub view controller: title")
-                symbolName:@"arrow.clockwise"
-                 tintColor:nil],
-      ];
       NSMutableArray* storage = [NSMutableArray array];
+      [storage addObject:ActionItem(XeniaSettingsHubActionManageStorage, @"internaldrive.fill",
+                                    NSLocalizedString(@"Manage Storage", nil),
+                                    NSLocalizedString(@"See what takes space, by kind and by game, "
+                                                      @"and free it up.",
+                                                      nil),
+                                    [XeniaTheme accent])];
       [storage
-          addObject:[XeniaSettingsActionListItem
-                        itemWithAction:XeniaSettingsHubActionManageStorage
-                                 title:NSLocalizedString(@"Manage Storage",
-                                                         @"settings hub view controller: title")
-                              subtitle:NSLocalizedString(
-                                           @"See what takes space, by kind and by game, "
-                                           @"and free it up.",
-                                           @"settings hub view controller: title")
-                            symbolName:@"internaldrive.fill"
-                             tintColor:[XeniaTheme accent]]];
-      [storage
-          addObject:[XeniaSettingsActionListItem
-                        itemWithAction:XeniaSettingsHubActionExportAllSaves
-                                 title:NSLocalizedString(@"Export All Saves",
-                                                         @"settings hub view controller: title")
-                              subtitle:NSLocalizedString(
-                                           @"One zip of every game’s saves. Adding the "
-                                           @"zip puts them back, here or on another device.",
-                                           @"settings hub view controller: title")
-                            symbolName:@"square.and.arrow.up"
-                             tintColor:nil]];
-      [storage addObject:[XeniaSettingsActionListItem
-                             itemWithAction:XeniaSettingsHubActionConvertLibraryToZar
-                                      title:NSLocalizedString(
-                                                @"Convert Library to ZAR",
-                                                @"settings hub view controller: title")
-                                   subtitle:NSLocalizedString(
-                                                @"Makes disc images smaller. Games play the same.",
-                                                @"settings hub view controller: title")
-                                 symbolName:@"archivebox.fill"
-                                  tintColor:nil]];
+          addObject:ActionItem(XeniaSettingsHubActionExportAllSaves, @"square.and.arrow.up",
+                               NSLocalizedString(@"Export All Saves", nil),
+                               NSLocalizedString(@"One zip of every game’s saves. Adding the "
+                                                 @"zip puts them back, here or on another device.",
+                                                 nil))];
+      [storage addObject:ActionItem(XeniaSettingsHubActionConvertLibraryToZar, @"archivebox.fill",
+                                    NSLocalizedString(@"Convert Library to ZAR", nil),
+                                    NSLocalizedString(
+                                        @"Makes disc images smaller. Games play the same.", nil))];
       // Only a running game has shaders of its own to clear.
       if (!no_game_running_) {
-        [storage addObject:[XeniaSettingsActionListItem
-                               itemWithAction:XeniaSettingsHubActionClearCurrentGameShaderCache
-                                        title:NSLocalizedString(
-                                                  @"Clear This Game's Shaders",
-                                                  @"settings hub view controller: title")
-                                     subtitle:NSLocalizedString(
-                                                  @"Removes the running game's saved shaders. "
-                                                  @"They rebuild as you play.",
-                                                  @"settings hub view controller: title")
-                                   symbolName:@"trash"
-                                    tintColor:nil]];
+        [storage
+            addObject:ActionItem(XeniaSettingsHubActionClearCurrentGameShaderCache, @"trash",
+                                 NSLocalizedString(@"Clear This Game's Shaders", nil),
+                                 NSLocalizedString(@"Removes the running game's saved shaders. "
+                                                   @"They rebuild as you play.",
+                                                   nil))];
       }
-      [storage addObject:[XeniaSettingsActionListItem
-                             itemWithAction:XeniaSettingsHubActionClearAllShaderCaches
-                                      title:NSLocalizedString(
-                                                @"Clear All Shaders",
-                                                @"settings hub view controller: title")
-                                   subtitle:NSLocalizedString(
-                                                @"Removes saved shaders for every game. Games "
-                                                @"and saves stay.",
-                                                @"settings hub view controller: title")
-                                 symbolName:@"trash.fill"
-                                  tintColor:[XeniaTheme statusError]]];
+      [storage
+          addObject:ActionItem(XeniaSettingsHubActionClearAllShaderCaches, @"trash.fill",
+                               NSLocalizedString(@"Clear All Shaders", nil),
+                               NSLocalizedString(@"Removes saved shaders for every game. Games "
+                                                 @"and saves stay.",
+                                                 nil),
+                               [XeniaTheme statusError])];
       XeniaSettingsActionListViewController* page = [[[XeniaSettingsActionListViewController alloc]
-          initWithTitle:NSLocalizedString(@"Library & Storage",
-                                          @"settings hub view controller: title")
-               sections:@[ library, storage ]
+          initWithTitle:NSLocalizedString(@"Library & Storage", nil)
+               sections:@[ XeniaLibraryActionItems(), storage ]
           sectionTitles:@[
-            NSLocalizedString(@"Library", @"settings hub view controller: section"),
-            NSLocalizedString(@"Storage", @"settings hub view controller: section"),
+            NSLocalizedString(@"Library", nil),
+            NSLocalizedString(@"Storage", nil),
           ]
           actionHandler:action_handler_] autorelease];
       page.gameRunning = !no_game_running_;
@@ -3076,74 +2435,18 @@ static NSInteger XeniaSettingsInitialKind(XeniaSettingsInitialSection section) {
     case XeniaSettingsHubCategoryKindSystemSoftware:
       return [[[XeniaSystemSoftwareViewController alloc] initWithGameRunning:!no_game_running_]
           autorelease];
-    case XeniaSettingsHubCategoryKindPerformance: {
-      XeniaConfigViewController* config = [[[XeniaConfigViewController alloc]
-          initWithCatalogKind:IOSConfigCatalogKind::kPerformance
-                        style:UITableViewStyleInsetGrouped] autorelease];
-      config.showsRootDismissButton = NO;
-      return config;
-    }
-    case XeniaSettingsHubCategoryKindCompatibility: {
-      XeniaConfigViewController* config = [[[XeniaConfigViewController alloc]
-          initWithCatalogKind:IOSConfigCatalogKind::kCompatibility
-                        style:UITableViewStyleInsetGrouped] autorelease];
-      config.showsRootDismissButton = NO;
-      return config;
-    }
-    case XeniaSettingsHubCategoryKindDiagnostics: {
-      XeniaConfigViewController* config = [[[XeniaConfigViewController alloc]
-          initWithCatalogKind:IOSConfigCatalogKind::kDiagnostics
-                        style:UITableViewStyleInsetGrouped] autorelease];
-      config.showsRootDismissButton = NO;
-      return config;
-    }
     case XeniaSettingsHubCategoryKindGpuLab:
       return XeniaGpuLabViewController(!no_game_running_);
-    case XeniaSettingsHubCategoryKindAdvancedDebug: {
-      XeniaIOSDebugSettingsViewController* config =
-          [[[XeniaIOSDebugSettingsViewController alloc]
-              initWithCatalogKind:IOSConfigCatalogKind::kDebugSettings
-                     liveOverride:NO] autorelease];
-      config.showsRootDismissButton = NO;
-      return config;
-    }
-    case XeniaSettingsHubCategoryKindAutomation: {
-      XeniaConfigViewController* config = [[[XeniaConfigViewController alloc]
-          initWithCatalogKind:IOSConfigCatalogKind::kSystem
-                        style:UITableViewStyleInsetGrouped] autorelease];
-      config.showsRootDismissButton = NO;
-      return config;
-    }
-    case XeniaSettingsHubCategoryKindOnline: {
-      XeniaConfigViewController* config = [[[XeniaConfigViewController alloc]
-          initWithCatalogKind:IOSConfigCatalogKind::kOnline
-                        style:UITableViewStyleInsetGrouped] autorelease];
-      config.showsRootDismissButton = NO;
-      return config;
-    }
     case XeniaSettingsHubCategoryKindPrivacy:
       return [[[XeniaSettingsPrivacyViewController alloc] init] autorelease];
     case XeniaSettingsHubCategoryKindAbout:
       return [[[XeniaSettingsAboutViewController alloc] init] autorelease];
-    case XeniaSettingsHubCategoryKindAllCvars: {
-      XeniaIOSDebugSettingsViewController* config =
-          [[[XeniaIOSDebugSettingsViewController alloc]
-              initWithCatalogKind:IOSConfigCatalogKind::kAllCvars
-                     liveOverride:NO] autorelease];
-      config.showsRootDismissButton = NO;
-      return config;
-    }
-    case XeniaSettingsHubCategoryKindAllSettings: {
-      // Searchable and editable, like the developer pages (XeniaConfigViewController owns the
-      // search); the debug subclass only sets the page up as a pushed, non-live page.
-      XeniaIOSDebugSettingsViewController* config =
-          [[[XeniaIOSDebugSettingsViewController alloc]
-              initWithCatalogKind:IOSConfigCatalogKind::kAllSettings
-                     liveOverride:NO] autorelease];
-      config.showsRootDismissButton = NO;
-      return config;
-    }
     default:
+      for (const XeniaSettingsPage& page : kXeniaSettingsPages) {
+        if (page.category == item.kind) {
+          return XeniaSettingsPageController(page.catalog);
+        }
+      }
       return nil;
   }
 }
@@ -3174,7 +2477,7 @@ static NSInteger XeniaSettingsInitialKind(XeniaSettingsInitialSection section) {
                     initialSection:(XeniaSettingsInitialSection)initial_section {
   self = [super initWithStyle:UISplitViewControllerStyleDoubleColumn];
   if (self) {
-    self.title = NSLocalizedString(@"Settings", @"settings hub view controller: title");
+    self.title = NSLocalizedString(@"Settings", nil);
     self.preferredDisplayMode = UISplitViewControllerDisplayModeOneBesideSecondary;
     self.preferredSplitBehavior = UISplitViewControllerSplitBehaviorTile;
     // Wide enough for every category on one line at the default text size. A Mac's Settings is a
@@ -3236,13 +2539,6 @@ static NSInteger XeniaSettingsInitialKind(XeniaSettingsInitialSection section) {
   }
   [self setViewController:secondary forColumn:UISplitViewControllerColumnSecondary];
   return secondary;
-}
-
-- (UINavigationController*)detailNavigationController {
-  UIViewController* secondary = [self viewControllerForColumn:UISplitViewControllerColumnSecondary];
-  return [secondary isKindOfClass:[UINavigationController class]]
-             ? (UINavigationController*)secondary
-             : nil;
 }
 
 - (void)setDismissalHandler:(void (^)(void))dismissalHandler {

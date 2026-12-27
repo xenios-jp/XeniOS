@@ -13,6 +13,7 @@
 
 #include <cmath>
 
+#import "xenia/ui/ios/app/ios_main_view_controller_private.h"
 #import "xenia/ui/ios/launcher/ios_compat_data.h"
 #import "xenia/ui/ios/launcher/ios_game_actions_view_controller.h"
 #import "xenia/ui/ios/launcher/ios_game_art.h"
@@ -20,11 +21,11 @@
 #import "xenia/ui/ios/launcher/ios_library_ambient_view.h"
 #import "xenia/ui/ios/launcher/ios_library_inspector_view.h"
 #import "xenia/ui/ios/launcher/ios_patch_kinds.h"
-#import "xenia/ui/ios/shared/ios_system_link.h"
-#import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_art_wash.h"
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_online_features.h"
+#import "xenia/ui/ios/shared/ios_system_link.h"
+#import "xenia/ui/ios/shared/ios_system_utils.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
@@ -1204,9 +1205,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     UIMenu* more = [UIMenu menuWithChildren:@[ [UIDeferredMenuElement
         elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement*>*)) {
           const NSUInteger index = [unsafe_self heroGameIndex];
-          UIMenu* menu = index != NSNotFound && unsafe_self->_gameMenuProvider
-                             ? unsafe_self->_gameMenuProvider(index)
-                             : nil;
+          UIMenu* menu = [unsafe_self->_host libraryTileMenuForIndex:index];
           unsafe_self->_heroMenuHold = YES;
           completion(XEWithoutBannerActions(menu.children ?: @[]));
         }] ]];
@@ -1277,7 +1276,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 
   _libraryLabel = [[UILabel alloc] init];
   _libraryLabel.translatesAutoresizingMaskIntoConstraints = NO;
-  _libraryLabel.text = NSLocalizedString(@"Library", @"launcher overlay view: label text");
+  _libraryLabel.text = NSLocalizedString(@"Library", nil);
   _libraryLabel.textColor = [XeniaTheme textPrimary];
   _libraryLabel.adjustsFontSizeToFitWidth = YES;
   _libraryLabel.minimumScaleFactor = 0.6;
@@ -1295,24 +1294,18 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 
   _openGameButton = [self newHeaderIconButton:@"plus" action:@selector(importTapped:)];
   XEApplyAccessibility(
-      _openGameButton,
-      NSLocalizedString(@"Add Games", @"launcher overlay view: user-visible text"), nil,
-      NSLocalizedString(@"Import games, link a folder, or convert the library.",
-                        @"launcher overlay view: user-visible text"),
+      _openGameButton, NSLocalizedString(@"Add Games", nil), nil,
+      NSLocalizedString(@"Import games, link a folder, or convert the library.", nil),
       UIAccessibilityTraitButton);
   _settingsButton = [self newHeaderIconButton:@"gearshape" action:@selector(settingsTapped:)];
-  XEApplyAccessibility(
-      _settingsButton, NSLocalizedString(@"Settings", @"launcher overlay view: user-visible text"),
-      nil,
-      NSLocalizedString(@"Opens XeniOS settings.", @"launcher overlay view: user-visible text"),
-      UIAccessibilityTraitButton);
+  XEApplyAccessibility(_settingsButton, NSLocalizedString(@"Settings", nil), nil,
+                       NSLocalizedString(@"Opens XeniOS settings.", nil),
+                       UIAccessibilityTraitButton);
   _profileButton = [self newHeaderIconButton:@"person.crop.circle"
                                       action:@selector(profileTapped:)];
-  XEApplyAccessibility(
-      _profileButton, NSLocalizedString(@"Profile", @"launcher overlay view: user-visible text"),
-      nil,
-      NSLocalizedString(@"Opens profile management.", @"launcher overlay view: user-visible text"),
-      UIAccessibilityTraitButton);
+  XEApplyAccessibility(_profileButton, NSLocalizedString(@"Profile", nil), nil,
+                       NSLocalizedString(@"Opens profile management.", nil),
+                       UIAccessibilityTraitButton);
 
   // +, settings and the profile share one glass capsule. The Duo's side band takes the three
   // buttons out into its own circles (updateSideRail).
@@ -1470,16 +1463,12 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     action.baseForegroundColor = [XeniaTheme textPrimary];
     _jitOpenButton.configuration = action;
   }
-  _jitOpenButton.hidden = YES;  // Until `openStikDebugHandler` is set.
   [_jitOpenButton addTarget:self
                      action:@selector(openStikDebugTapped:)
            forControlEvents:UIControlEventTouchUpInside];
-  XEApplyAccessibility(
-      _jitOpenButton,
-      NSLocalizedString(@"Turn On JIT", @"launcher overlay view: accessibility label"), nil,
-      NSLocalizedString(@"Switches to StikDebug to enable JIT.",
-                        @"launcher overlay view: accessibility hint"),
-      UIAccessibilityTraitButton);
+  XEApplyAccessibility(_jitOpenButton, NSLocalizedString(@"Turn On JIT", nil), nil,
+                       NSLocalizedString(@"Switches to StikDebug to enable JIT.", nil),
+                       UIAccessibilityTraitButton);
   _jitWarningCard = xe_new_notice_card(_jitStatusIcon, _jitTitleLabel, _jitStatusLabel,
                                        _jitOpenButton);
 
@@ -1782,12 +1771,11 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [_inspector.playButton addTarget:self
                             action:@selector(playInspectorGame)
                   forControlEvents:UIControlEventTouchUpInside];
-  _inspector.moreButton.menu = [UIMenu menuWithChildren:@[ [UIDeferredMenuElement
-      elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement*>*)) {
-        const NSInteger index = unsafe_self->_inspectorContentIndex;
-        UIMenu* menu = index >= 0 && unsafe_self->_inspectorMenuProvider
-                           ? unsafe_self->_inspectorMenuProvider(NSUInteger(index))
-                           : nil;
+  _inspector.moreButton.menu = [UIMenu
+      menuWithChildren:@[ [UIDeferredMenuElement elementWithUncachedProvider:^(
+                                                     void (^completion)(NSArray<UIMenuElement*>*)) {
+        UIMenu* menu =
+            [unsafe_self->_host libraryInspectorMenuForIndex:unsafe_self->_inspectorContentIndex];
         completion(menu.children ?: @[]);
       }] ]];
   [self insertSubview:_inspector aboveSubview:_gamesCollectionView];
@@ -1874,9 +1862,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   }
   const NSInteger item = NSInteger(shown) + [self gameItemOffset];
   [self setInspectorShown:YES animated:YES];
-  if (_tilePickedHandler) {
-    _tilePickedHandler(item);
-  }
+  [self pickTileItem:item];
   [_gamesCollectionView scrollToItemAtIndexPath:[NSIndexPath indexPathForItem:item inSection:0]
                                atScrollPosition:UICollectionViewScrollPositionNone
                                        animated:YES];
@@ -1899,8 +1885,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _inspector.showsNothing = item < 0;
   if ([self isDashboardItem:item]) {
     XeniaIOSDashboardTile* tile = [self dashboardTileAtItem:item];
-    [_inspector showTitle:NSLocalizedString(@"Xbox 360 Dashboard",
-                                            @"launcher overlay view: user-visible text")
+    [_inspector showTitle:NSLocalizedString(@"Xbox 360 Dashboard", nil)
                    detail:tile.version
                    status:nil
               statusColor:nil
@@ -1943,8 +1928,8 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                              ?: [self placeholderImageForGame:game]];
     _inspector.moreButton.hidden = NO;
     const NSInteger game_index = [self gameIndexForItem:item];
-    [_inspector setDiscMenu:game.discCount > 1 && game_index >= 0 && _inspectorDiscMenuProvider
-                                ? _inspectorDiscMenuProvider(NSUInteger(game_index))
+    [_inspector setDiscMenu:game.discCount > 1 && game_index >= 0
+                                ? [_host libraryInspectorDiscMenuForIndex:game_index]
                                 : nil];
   }
   [NSObject cancelPreviousPerformRequestsWithTarget:self
@@ -1988,10 +1973,9 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _inspectorContentGame = game;
   _inspectorContentIndex = game_index;
   _inspectorContentTab = _inspectorTab;
-  if (_inspectorContentHandler) {
-    _inspectorContentHandler(game_index >= 0 ? NSUInteger(game_index) : NSNotFound,
-                             _inspectorTab, _inspector.contentView);
-  }
+  [_host showLibraryInspectorPageForIndex:game_index >= 0 ? NSUInteger(game_index) : NSNotFound
+                                      tab:_inspectorTab
+                                   inView:_inspector.contentView];
 }
 
 // A switch changed a game's patches: its chips are read again.
@@ -2015,13 +1999,12 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 
 - (void)loadPatchChipsForTitleId:(uint32_t)title_id {
   NSNumber* key = @(title_id);
-  if (!_patchChipsLoader || !title_id || [_patchChipsLoading containsObject:key]) {
+  if (!title_id || [_patchChipsLoading containsObject:key]) {
     return;
   }
   [_patchChipsLoading addObject:key];
-  XeniaPatchChips* (^loader)(uint32_t) = [[_patchChipsLoader copy] autorelease];
   dispatch_async(_patchChipsQueue, ^{
-    XeniaPatchChips* chips = [loader(title_id) retain];
+    XeniaPatchChips* chips = [[_host patchChipsForTitleId:title_id] retain];
     dispatch_async(dispatch_get_main_queue(), ^{
       [_patchChipsLoading removeObject:key];
       if (!chips) {
@@ -2736,9 +2719,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _libraryLabel.textColor = over_art ? UIColor.whiteColor : [XeniaTheme textPrimary];
   if (over_art != _headerOverArt) {
     _headerOverArt = over_art;
-    if (_headerOverArtChangedHandler) {
-      _headerOverArtChangedHandler();
-    }
+    [_host setNeedsStatusBarAppearanceUpdate];
   }
 }
 
@@ -3111,17 +3092,11 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 }
 
 - (void)heroTouchLayoutTapped:(UIButton*)__unused sender {
-  const NSUInteger index = [self heroGameIndex];
-  if (index != NSNotFound && _touchLayoutHandler) {
-    _touchLayoutHandler(index);
-  }
+  [_host presentGameTouchLayoutSheetForIndex:[self heroGameIndex]];
 }
 
 - (void)heroGameSettingsTapped:(UIButton*)__unused sender {
-  const NSUInteger index = [self heroGameIndex];
-  if (index != NSNotFound && _gameSettingsHandler) {
-    _gameSettingsHandler(index);
-  }
+  [_host presentGameSettingsSheetForIndex:[self heroGameIndex]];
 }
 
 - (void)detailCloseTapped:(UIButton*)__unused sender {
@@ -3232,10 +3207,8 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   __unsafe_unretained XeniaIOSLauncherOverlayView* unsafe_self = self;
   xe_update_compat_capsule(_heroCompatButton, game.hasCompatInfo ? game.compatStatus : nil,
                            game.compatPerf, game.compatNotes, ^{
-                             const NSUInteger index = [unsafe_self heroGameIndex];
-                             if (index != NSNotFound && unsafe_self->_compatibilityHandler) {
-                               unsafe_self->_compatibilityHandler(index);
-                             }
+                             [unsafe_self->_host
+                                 presentCompatibilitySheetForIndex:[unsafe_self heroGameIndex]];
                            });
   _detailMoreButton.menu = moreMenu;
   _detailCloseButton.hidden = NO;
@@ -3314,9 +3287,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     _detailCloseButton.hidden = YES;
     _detailMoreButton.hidden = YES;
     _detailMoreButton.menu = nil;
-    if (_gameDetailClosedHandler) {
-      _gameDetailClosedHandler();
-    }
+    [_host releaseInPlaceGameActions];
   };
   // The rows keep sliding with the state below until they are gone.
   UIView* detail_rows = rows;
@@ -3411,17 +3382,13 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 }
 
 - (void)heroPlayTapped:(UIButton*)__unused sender {
-  const NSUInteger index = [self heroGameIndex];
-  if (index != NSNotFound && _actionsEnabled && _gameLaunchedHandler) {
-    _gameLaunchedHandler(index);
+  if (_actionsEnabled) {
+    [_host launchGameAtIndex:[self heroGameIndex]];
   }
 }
 
 - (void)heroMoreTapped:(UIButton*)__unused sender {
-  const NSUInteger index = [self heroGameIndex];
-  if (index != NSNotFound && _gameActionsHandler) {
-    _gameActionsHandler(index);
-  }
+  [_host presentGameActionsSheetForIndex:[self heroGameIndex]];
 }
 
 #pragma mark - The banner's slim bar and the grid's title (Mac)
@@ -3658,7 +3625,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   if (!_macChrome || _macSearch) {
     return;
   }
-  item.title = NSLocalizedString(@"Library", @"launcher overlay view: label text");
+  item.title = NSLocalizedString(@"Library", nil);
   // The window's one page: no large title.
   item.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
 
@@ -3680,20 +3647,17 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _sortBarItem.accessibilityLabel =
       NSLocalizedString(@"Sort By", @"launcher overlay view: sort menu");
   [self updateSortMenu];
-  _addBarItem = [[UIBarButtonItem alloc]
-      initWithTitle:NSLocalizedString(@"Add Games", @"launcher overlay view: user-visible text")
-              style:UIBarButtonItemStylePlain
-             target:nil
-             action:nil];
+  _addBarItem = [[UIBarButtonItem alloc] initWithTitle:NSLocalizedString(@"Add Games", nil)
+                                                 style:UIBarButtonItemStylePlain
+                                                target:nil
+                                                action:nil];
   _addBarItem.menu = _addMenu;
-  _settingsBarItem = [self
-      newMacBarItem:@"gearshape"
-              title:NSLocalizedString(@"Settings", @"launcher overlay view: user-visible text")
-             action:@selector(settingsTapped:)];
-  _profileBarItem =
-      [self newMacBarItem:@"person.crop.circle"
-                    title:NSLocalizedString(@"Profile", @"launcher overlay view: user-visible text")
-                   action:@selector(profileTapped:)];
+  _settingsBarItem = [self newMacBarItem:@"gearshape"
+                                   title:NSLocalizedString(@"Settings", nil)
+                                  action:@selector(settingsTapped:)];
+  _profileBarItem = [self newMacBarItem:@"person.crop.circle"
+                                  title:NSLocalizedString(@"Profile", nil)
+                                 action:@selector(profileTapped:)];
   [self applyMacProfileImage];
   // Public Games (the globe) and Friends, as the iOS Library has them. They run the view
   // controller's Window menu commands, which open the Mac sheets.
@@ -3872,25 +3836,14 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 - (void)dealloc {
   [[NSNotificationCenter defaultCenter] removeObserver:self];
   [_tileMenu release];
-  [_gameMenuProvider release];
-  [_tilePickedHandler release];
   _emptyStateProxy.owner = nil;
   [_emptyStateProxy release];
   [_pendingArtLoads release];
   [_pendingIconDecodes release];
   [_heroIcons release];
-  [_openStikDebugHandler release];
-  [_headerOverArtChangedHandler release];
   [_games release];
   [_gamesCollectionView release];
-  [_settingsHandler release];
-  [_profileHandler release];
-  [_importHandler release];
   [_addMenu release];
-  [_gameLaunchedHandler release];
-  [_gameSettingsHandler release];
-  [_touchLayoutHandler release];
-  [_compatibilityHandler release];
   [_headerView release];
   [_headerBackdrop release];
   [_headerActions release];
@@ -3949,10 +3902,6 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [_inspector release];
   [_inspectorContentGame release];
   [_inspectorBarItem release];
-  [_inspectorContentHandler release];
-  [_inspectorMenuProvider release];
-  [_inspectorDiscMenuProvider release];
-  [_patchChipsLoader release];
   [_patchChips release];
   [_patchChipsLoading release];
   if (_patchChipsQueue) {
@@ -3966,16 +3915,12 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [_heroTouchButton release];
   [_heroSettingsButton release];
   [_heroCompatButton release];
-  [_gameDetailClosedHandler release];
   [_shownGames release];
   [_query release];
-  [_gameActionsHandler release];
   [_settingsButton release];
   [_profileButton release];
   [_openGameButton release];
-  [_dashboardHandler release];
   [_dashboardTiles release];
-  [_dashboardSystemSoftwareHandler release];
   [_jitWarningCard release];
   [_jitStatusIcon release];
   [_jitTitleLabel release];
@@ -3985,8 +3930,6 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [_zarSuggestionCard release];
   [_zarSuggestionTitle release];
   [_zarSuggestionDetail release];
-  [_zarSuggestionHandler release];
-  [_zarSuggestionDismissHandler release];
   [_memoryStatusIcon release];
   [_memoryStatusLabel release];
   [_libraryLabel release];
@@ -3996,24 +3939,18 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   [super dealloc];
 }
 
-#pragma mark - Button actions (forward to handlers)
+#pragma mark - Button actions (forward to the root controller)
 
 - (void)settingsTapped:(UIButton*)__unused sender {
-  if (_settingsHandler) {
-    _settingsHandler();
-  }
+  [_host openSettingsTapped:nil];
 }
 
 - (void)profileTapped:(UIButton*)__unused sender {
-  if (_profileHandler) {
-    _profileHandler();
-  }
+  [_host openProfileTapped:nil];
 }
 
 - (void)importTapped:(UIButton*)__unused sender {
-  if (_importHandler) {
-    _importHandler();
-  }
+  [_host addGamesTapped];
 }
 
 // The empty library's button: the dashboard games use, which is the first, or its setup.
@@ -4022,9 +3959,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 }
 
 - (void)openDashboardTile:(XeniaIOSDashboardTile*)tile {
-  if (_dashboardHandler) {
-    _dashboardHandler(tile.dashboardPath);
-  }
+  [_host openDashboardAtPath:tile.dashboardPath];
 }
 
 - (void)setDashboardTiles:(NSArray<XeniaIOSDashboardTile*>*)tiles {
@@ -4120,8 +4055,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 - (void)configureDashboardCell:(XeniaGameTileCell*)cell item:(NSInteger)item {
   XeniaIOSDashboardTile* tile = [self dashboardTileAtItem:item];
   const BOOL installed = _dashboardTiles.count > 0;
-  NSString* title =
-      NSLocalizedString(@"Xbox 360 Dashboard", @"launcher overlay view: user-visible text");
+  NSString* title = NSLocalizedString(@"Xbox 360 Dashboard", nil);
   if (tile.version) {
     // Several dashboards are told apart by their version, which the art shows.
     title = [NSString
@@ -4153,14 +4087,9 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
       ((_controllerNavigationEnabled && _libraryFocusActive) || _inspector != nil);
   cell.pointerOver = _inspector && _hoverItem == item;
   cell.accessibilityLabel = title;
-  cell.accessibilityValue =
-      installed ? nil
-                : NSLocalizedString(@"Not set up", @"launcher overlay view: accessibility value");
-  cell.accessibilityHint = installed
-                               ? NSLocalizedString(@"Starts the Xbox 360 Dashboard.",
-                                                   @"launcher overlay view: user-visible text")
-                               : NSLocalizedString(@"Sets up the Xbox 360 Dashboard.",
-                                                   @"launcher overlay view: accessibility hint");
+  cell.accessibilityValue = installed ? nil : NSLocalizedString(@"Not set up", nil);
+  cell.accessibilityHint = installed ? NSLocalizedString(@"Starts the Xbox 360 Dashboard.", nil)
+                                     : NSLocalizedString(@"Sets up the Xbox 360 Dashboard.", nil);
   cell.accessibilityTraits = UIAccessibilityTraitButton;
 }
 
@@ -4172,9 +4101,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 }
 
 - (void)zarSuggestionTapped:(UIButton*)__unused sender {
-  if (_zarSuggestionHandler) {
-    _zarSuggestionHandler();
-  }
+  [_host convertSuggestedGames];
 }
 
 - (void)zarSuggestionDismissTapped:(UIButton*)__unused sender {
@@ -4183,27 +4110,14 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                      [self setZarSuggestionTitle:nil detail:nil];
                      [self layoutIfNeeded];
                    }];
-  if (_zarSuggestionDismissHandler) {
-    _zarSuggestionDismissHandler();
-  }
+  [_host dismissZarSuggestion];
 }
 
 - (void)openStikDebugTapped:(UIButton*)__unused sender {
-  if (_openStikDebugHandler) {
-    _openStikDebugHandler();
-  }
+  [_host turnOnJITTapped];
 }
 
-- (void)setOpenStikDebugHandler:(void (^)(void))handler {
-  if (_openStikDebugHandler == handler) {
-    return;
-  }
-  [_openStikDebugHandler release];
-  _openStikDebugHandler = [handler copy];
-  _jitOpenButton.hidden = _openStikDebugHandler == nil;
-}
-
-// Touch opens the menu straight from +; a controller press still goes through importHandler.
+// Touch opens the menu straight from +; a controller press still goes through addGamesTapped.
 - (void)setAddMenu:(UIMenu*)addMenu {
   if (_addMenu == addMenu) {
     return;
@@ -4405,10 +4319,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 - (UIAlertController*)controllerSheetForMenu:(UIMenu*)menu
                                        title:(NSString*)title
                                       source:(UIView*)source {
-  UIAlertController* sheet =
-      [UIAlertController alertControllerWithTitle:title
-                                          message:nil
-                                   preferredStyle:XEActionSheetStyle()];
+  UIAlertController* sheet = XEActionSheet(title, nil);
   NSMutableArray<UIMenuElement*>* pending =
       [NSMutableArray arrayWithArray:menu.children ?: @[]];
   while (pending.count) {
@@ -4439,9 +4350,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
       sheet.preferredAction = choice;
     }
   }
-  [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
+  XEAddCancelButton(sheet);
   sheet.popoverPresentationController.sourceView = source;
   sheet.popoverPresentationController.sourceRect = source.bounds;
   return sheet;
@@ -4639,12 +4548,11 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   if (_inspector && !hadGames && _heroGame) {
     // A Mac's panel opens on the last game played, selected as a click would select it.
     const NSUInteger hero = [_shownGames indexOfObjectIdenticalTo:_heroGame];
-    if (hero != NSNotFound && _tilePickedHandler) {
+    if (hero != NSNotFound) {
       const NSInteger item = NSInteger(hero) + newOffset;
       _focusedGameIndex = item;
-      void (^picked)(NSInteger) = [[_tilePickedHandler copy] autorelease];
       dispatch_async(dispatch_get_main_queue(), ^{
-        picked(item);
+        [self pickTileItem:item];
       });
     }
   }
@@ -4709,8 +4617,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   if (previous_acquired != acquired) {
     UIAccessibilityPostNotification(
         UIAccessibilityAnnouncementNotification,
-        acquired ? NSLocalizedString(@"JIT is enabled", @"launcher overlay view: user-visible text")
-                 : _jitStatusLabel.text);
+        acquired ? NSLocalizedString(@"JIT is enabled", nil) : _jitStatusLabel.text);
   }
   [self applyActionsEnabledState];
 }
@@ -4723,8 +4630,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   _jitOpenButton.accessibilityHint =
       inApp ? NSLocalizedString(@"Turns on JIT, or shows how to set it up.",
                                 @"launcher overlay view: accessibility hint, built-in JIT")
-            : NSLocalizedString(@"Switches to StikDebug to enable JIT.",
-                                @"launcher overlay view: accessibility hint");
+            : NSLocalizedString(@"Switches to StikDebug to enable JIT.", nil);
 }
 
 - (void)setMemoryEntitlementEnabled:(BOOL)enabled {
@@ -4737,14 +4643,12 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     _memoryStatusLabel.text = xe_memory_entitlement_missing_status_message();
   }
   _memoryWarningCard.accessibilityValue =
-      enabled ? NSLocalizedString(@"Increased memory entitlement is enabled",
-                                  @"launcher overlay view: accessibility value")
+      enabled ? NSLocalizedString(@"Increased memory entitlement is enabled", nil)
               : _memoryStatusLabel.text;
   if (previous_enabled != enabled) {
     UIAccessibilityPostNotification(
         UIAccessibilityAnnouncementNotification,
-        enabled ? NSLocalizedString(@"Increased memory entitlement is enabled",
-                                    @"launcher overlay view: user-visible text")
+        enabled ? NSLocalizedString(@"Increased memory entitlement is enabled", nil)
                 : _memoryStatusLabel.text);
   }
 }
@@ -5085,16 +4989,11 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     [accessibility_values addObject:online];
   }
   cell.accessibilityLabel =
-      game.title.length
-          ? game.title
-          : NSLocalizedString(@"Untitled game", @"launcher overlay view: accessibility label");
+      game.title.length ? game.title : NSLocalizedString(@"Untitled game", nil);
   cell.accessibilityValue = [accessibility_values componentsJoinedByString:@", "];
   cell.accessibilityHint =
-      xe_host_is_mac()
-          ? NSLocalizedString(@"Opens the game. Control-click for more actions.",
-                              @"launcher overlay view: accessibility hint (Mac)")
-          : NSLocalizedString(@"Opens the game. Long press for more actions.",
-                              @"launcher overlay view: accessibility hint");
+      xe_host_is_mac() ? NSLocalizedString(@"Opens the game. Control-click for more actions.", nil)
+                       : NSLocalizedString(@"Opens the game. Long press for more actions.", nil);
   cell.accessibilityTraits = UIAccessibilityTraitButton;
 
   cell.representedTitleId = game.titleId;
@@ -5385,11 +5284,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
 }
 
 - (void)pickTileItem:(NSInteger)item {
-  if (_tilePickedHandler) {
-    _tilePickedHandler(item);
-  } else {
-    [self setFocusedGameIndex:item scroll:NO];
-  }
+  [_host.controllerNavigationCoordinator focusLibraryGameAtIndex:item];
 }
 
 - (void)playItem:(NSInteger)item {
@@ -5397,12 +5292,7 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
     [self openDashboardTile:[self dashboardTileAtItem:item]];
     return;
   }
-  if (_gameLaunchedHandler) {
-    const NSInteger gameIndex = [self gameIndexForItem:item];
-    if (gameIndex >= 0) {
-      _gameLaunchedHandler(static_cast<NSUInteger>(gameIndex));
-    }
-  }
+  [_host launchGameAtIndex:[self gameIndexForItem:item]];
 }
 
 - (void)tileDoubleClicked:(UITapGestureRecognizer*)click {
@@ -5469,16 +5359,11 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                           image:[UIImage systemImageNamed:@"square.stack.3d.up"]
                      identifier:nil
                         handler:^(__kindof UIAction* __unused action) {
-                          if (unsafe_self->_dashboardSystemSoftwareHandler) {
-                            unsafe_self->_dashboardSystemSoftwareHandler();
-                          }
+                          [unsafe_self->_host openSystemSoftware];
                         }],
     ]];
   }
-  const NSInteger gameIndex = [self gameIndexForItem:item];
-  return gameIndex >= 0 && _gameMenuProvider
-             ? _gameMenuProvider(static_cast<NSUInteger>(gameIndex))
-             : nil;
+  return [_host libraryTileMenuForIndex:[self gameIndexForItem:item]];
 }
 
 - (void)openTilePageAtGesture:(UIGestureRecognizer*)gesture {
@@ -5491,16 +5376,14 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
   UIImpactFeedbackGenerator* haptic = [[[UIImpactFeedbackGenerator alloc]
       initWithStyle:UIImpactFeedbackStyleMedium] autorelease];
   if ([self isDashboardItem:indexPath.item]) {
-    if (_dashboardSystemSoftwareHandler) {
-      [haptic impactOccurredAtLocation:[gesture locationInView:self]];
-      _dashboardSystemSoftwareHandler();
-    }
+    [haptic impactOccurredAtLocation:[gesture locationInView:self]];
+    [_host openSystemSoftware];
     return;
   }
   const NSInteger gameIndex = [self gameIndexForItem:indexPath.item];
-  if (gameIndex >= 0 && _gameActionsHandler) {
+  if (gameIndex >= 0) {
     [haptic impactOccurredAtLocation:[gesture locationInView:self]];
-    _gameActionsHandler(static_cast<NSUInteger>(gameIndex));
+    [_host presentGameActionsSheetForIndex:gameIndex];
   }
 }
 

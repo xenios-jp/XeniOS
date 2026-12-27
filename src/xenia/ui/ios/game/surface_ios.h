@@ -27,6 +27,10 @@ struct CAMetalLayer;
 namespace xe {
 namespace ui {
 
+// The size to draw at for |view|: 720 rows by default, whatever the view's own
+// size. False while the view has none.
+bool GetUIViewFixedDrawableSize(UIView* view, uint32_t& width_out, uint32_t& height_out);
+
 class iOSUIViewSurface final : public Surface {
  public:
   explicit iOSUIViewSurface(UIView* view) : view_(view) {}

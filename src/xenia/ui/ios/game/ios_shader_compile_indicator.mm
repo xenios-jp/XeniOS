@@ -177,10 +177,6 @@ BOOL xe_ios_shader_compile_status_enabled(void) {
   return [defaults boolForKey:kShaderCompileStatusKey];
 }
 
-void xe_ios_set_shader_compile_status_enabled(BOOL enabled) {
-  [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kShaderCompileStatusKey];
-}
-
 // The progress line along the capsule's bottom edge: filled to progress, or with a
 // soft highlight sweeping it while the total isn't known (static under Reduce Motion).
 @interface XeniaCompileProgressLine : UIView

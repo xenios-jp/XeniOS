@@ -15,6 +15,7 @@
 #import "xenia/ui/ios/settings/ios_config_storage.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
+#import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 namespace {
 
@@ -623,26 +624,18 @@ NSArray<NSLayoutConstraint*>* CenteredInScroll(UIView* view, UIScrollView* scrol
 
 - (void)removePairingTapped:(id)sender {
   (void)sender;
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Remove the Pairing File?",
-                                                 @"JIT sheet: confirm removing the pairing file")
-                       message:NSLocalizedString(
-                                   @"XeniOS stops turning JIT on by itself. StikDebug still "
-                                   @"works, and you can import the file again.",
-                                   @"JIT sheet: what removing the pairing file does")
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"Remove",
-                                                         @"Alert button: remove the pairing file")
-                                 style:UIAlertActionStyleDestructive
-                               handler:^(__unused UIAlertAction* action) {
-                                 [XeniaIOSBuiltInJIT removePairingFile];
-                                 [self pairingStateChanged];
-                               }]];
-  [alert
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:nil]];
+  UIAlertController* alert =
+      XEAlert(NSLocalizedString(@"Remove the Pairing File?",
+                                @"JIT sheet: confirm removing the pairing file"),
+              NSLocalizedString(@"XeniOS stops turning JIT on by itself. StikDebug still "
+                                @"works, and you can import the file again.",
+                                @"JIT sheet: what removing the pairing file does"));
+  XEAddAlertButton(alert, NSLocalizedString(@"Remove", @"Alert button: remove the pairing file"),
+                   UIAlertActionStyleDestructive, ^{
+                     [XeniaIOSBuiltInJIT removePairingFile];
+                     [self pairingStateChanged];
+                   });
+  XEAddCancelButton(alert);
   [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -653,22 +646,16 @@ NSArray<NSLayoutConstraint*>* CenteredInScroll(UIView* view, UIScrollView* scrol
     if (!self.viewIfLoaded.window) {
       return;
     }
-    UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:error ? NSLocalizedString(
-                                             @"Couldn't Reset the Disk Image",
-                                             @"JIT sheet: resetting the disk image failed")
-                                       : NSLocalizedString(@"Disk Image Reset",
-                                                           @"JIT sheet: the disk image was reset")
-                         message:error ? error.localizedDescription
-                                       : NSLocalizedString(
-                                             @"XeniOS downloads it again the next time it "
-                                             @"turns JIT on.",
-                                             @"JIT sheet: what happens after a disk image reset")
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [alert
-        addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Alert button: dismiss")
-                                           style:UIAlertActionStyleCancel
-                                         handler:nil]];
+    UIAlertController* alert = XEAlert(
+        error ? NSLocalizedString(@"Couldn't Reset the Disk Image",
+                                  @"JIT sheet: resetting the disk image failed")
+              : NSLocalizedString(@"Disk Image Reset", @"JIT sheet: the disk image was reset"),
+        error ? error.localizedDescription
+              : NSLocalizedString(@"XeniOS downloads it again the next time it "
+                                  @"turns JIT on.",
+                                  @"JIT sheet: what happens after a disk image reset"));
+    XEAddAlertButton(alert, NSLocalizedString(@"OK", @"Alert button: dismiss"),
+                     UIAlertActionStyleCancel);
     [self presentViewController:alert animated:YES completion:nil];
   }];
 }
@@ -713,15 +700,11 @@ NSArray<NSLayoutConstraint*>* CenteredInScroll(UIView* view, UIScrollView* scrol
             [self pairingStateChanged];
             return;
           }
-          UIAlertController* failed = [UIAlertController
-              alertControllerWithTitle:NSLocalizedString(@"Couldn't Pair",
-                                                         @"JIT sheet: pairing failed")
-                               message:error.localizedDescription
-                        preferredStyle:UIAlertControllerStyleAlert];
-          [failed addAction:[UIAlertAction
-                                actionWithTitle:NSLocalizedString(@"OK", @"Alert button: dismiss")
-                                          style:UIAlertActionStyleDefault
-                                        handler:nil]];
+          UIAlertController* failed =
+              XEAlert(NSLocalizedString(@"Couldn't Pair", @"JIT sheet: pairing failed"),
+                      error.localizedDescription);
+          XEAddAlertButton(failed, NSLocalizedString(@"OK", @"Alert button: dismiss"),
+                           UIAlertActionStyleDefault);
           [self presentViewController:failed animated:YES completion:nil];
         };
         if (shown.presentingViewController) {
@@ -745,17 +728,15 @@ NSArray<NSLayoutConstraint*>* CenteredInScroll(UIView* view, UIScrollView* scrol
 }
 
 - (void)presentPairingAlert {
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Pair with XeniOS",
-                                                 @"JIT sheet: pairing alert title")
-                       message:pairing_message_
-                preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alert = XEAlert(
+      NSLocalizedString(@"Pair with XeniOS", @"JIT sheet: pairing alert title"), pairing_message_);
   UIAlertAction* open_settings = [UIAlertAction
       actionWithTitle:NSLocalizedString(@"Open Settings", @"JIT sheet: go to Settings to pair")
                 style:UIAlertActionStyleDefault
               handler:^(UIAlertAction* __unused action) {
                 [XeniaIOSBuiltInJIT openPairingSettings];
-                // A button closes its alert; the pairing goes on, and so do its steps.
+                // A button closes its alert; the pairing goes on, and so do its
+                // steps.
                 [self->pairing_alert_ release];
                 self->pairing_alert_ = nil;
                 if ([[XeniaIOSBuiltInJIT shared] isRunning]) {
@@ -763,14 +744,11 @@ NSArray<NSLayoutConstraint*>* CenteredInScroll(UIView* view, UIScrollView* scrol
                 }
               }];
   [alert addAction:open_settings];
-  [alert
-      addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button: cancel")
-                                         style:UIAlertActionStyleCancel
-                                       handler:^(UIAlertAction* __unused action) {
-                                         [[XeniaIOSBuiltInJIT shared] cancel];
-                                         [self->pairing_alert_ release];
-                                         self->pairing_alert_ = nil;
-                                       }]];
+  XEAddCancelButton(alert, ^{
+    [[XeniaIOSBuiltInJIT shared] cancel];
+    [self->pairing_alert_ release];
+    self->pairing_alert_ = nil;
+  });
   alert.preferredAction = open_settings;
   pairing_alert_ = [alert retain];
   [self presentViewController:alert animated:YES completion:nil];
@@ -796,15 +774,11 @@ NSArray<NSLayoutConstraint*>* CenteredInScroll(UIView* view, UIScrollView* scrol
   }
   NSError* error = nil;
   if (![XeniaIOSBuiltInJIT importPairingFileAtURL:url error:&error]) {
-    UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:NSLocalizedString(@"Couldn't Import the Pairing File",
-                                                   @"JIT sheet: pairing file import failed")
-                         message:error.localizedDescription
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [alert
-        addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", @"Alert button: dismiss")
-                                           style:UIAlertActionStyleCancel
-                                         handler:nil]];
+    UIAlertController* alert = XEAlert(NSLocalizedString(@"Couldn't Import the Pairing File",
+                                                         @"JIT sheet: pairing file import failed"),
+                                       error.localizedDescription);
+    XEAddAlertButton(alert, NSLocalizedString(@"OK", @"Alert button: dismiss"),
+                     UIAlertActionStyleCancel);
     [self presentViewController:alert animated:YES completion:nil];
     return;
   }

@@ -39,9 +39,7 @@ NSString* AcknowledgementsFallbackText() {
   if (self) {
     entry_ = [entry retain];
     NSString* name = entry[@"name"];
-    self.title = [name isKindOfClass:[NSString class]]
-                     ? name
-                     : NSLocalizedString(@"License", @"acknowledgements view controller: title");
+    self.title = [name isKindOfClass:[NSString class]] ? name : NSLocalizedString(@"License", nil);
   }
   return self;
 }
@@ -110,10 +108,8 @@ NSString* AcknowledgementsFallbackText() {
   text_view.textContainer.lineFragmentPadding = 0.0;
   text_view.dataDetectorTypes = UIDataDetectorTypeLink;
   text_view.attributedText = text;
-  text_view.accessibilityLabel = [NSString
-      stringWithFormat:NSLocalizedString(@"%@ license",
-                                         @"acknowledgements view controller: accessibility label"),
-                       self.title];
+  text_view.accessibilityLabel =
+      [NSString stringWithFormat:NSLocalizedString(@"%@ license", nil), self.title];
   [self.view addSubview:text_view];
   [NSLayoutConstraint activateConstraints:@[
     [text_view.topAnchor constraintEqualToAnchor:self.view.topAnchor],
@@ -134,7 +130,7 @@ NSString* AcknowledgementsFallbackText() {
 - (instancetype)init {
   self = [super initWithStyle:UITableViewStyleInsetGrouped];
   if (self) {
-    self.title = NSLocalizedString(@"Acknowledgements", @"acknowledgements view controller: title");
+    self.title = NSLocalizedString(@"Acknowledgements", nil);
     loading_ = YES;
   }
   return self;
@@ -186,12 +182,12 @@ NSString* AcknowledgementsFallbackText() {
 - (NSString*)tableView:(UITableView* __unused)tableView
     titleForFooterInSection:(NSInteger)section {
   if (loading_) {
-    return NSLocalizedString(@"Loading…", @"acknowledgements view controller: user-visible text");
+    return NSLocalizedString(@"Loading…", nil);
   }
   return failed_ ? AcknowledgementsFallbackText()
                  : NSLocalizedString(
                        @"XeniOS is based on Xenia and uses the open-source software listed above.",
-                       @"acknowledgements view controller: label text");
+                       nil);
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView
@@ -215,8 +211,7 @@ NSString* AcknowledgementsFallbackText() {
   cell.selectionStyle = UITableViewCellSelectionStyleDefault;
   cell.accessibilityLabel = entry[@"name"];
   cell.accessibilityValue = usage;
-  cell.accessibilityHint = NSLocalizedString(
-      @"Shows the license.", @"acknowledgements view controller: accessibility hint");
+  cell.accessibilityHint = NSLocalizedString(@"Shows the license.", nil);
   cell.accessibilityTraits = UIAccessibilityTraitButton;
   return cell;
 }

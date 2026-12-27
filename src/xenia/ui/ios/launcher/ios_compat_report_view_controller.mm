@@ -15,6 +15,7 @@
 #import "xenia/ui/ios/shared/ios_host_capabilities.h"
 #import "xenia/ui/ios/shared/ios_online_features.h"
 #import "xenia/ui/ios/shared/ios_theme.h"
+#import "xenia/ui/ios/shared/ios_view_helpers.h"
 
 @implementation XeniaCompatReportViewController {
   uint32_t title_id_;
@@ -37,7 +38,7 @@
     selected_perf_ = -1;
     screenshots_ = [[NSMutableArray alloc] init];
     submitting_ = NO;
-    self.title = NSLocalizedString(@"Submit Report", @"compat report view controller: title");
+    self.title = NSLocalizedString(@"Submit Report", nil);
   }
   return self;
 }
@@ -243,8 +244,7 @@
                                                       object:nil
                                                     userInfo:discussion_user_info];
 
-  NSString* message = NSLocalizedString(@"Your compatibility report has been submitted.",
-                                        @"compat report view controller: message");
+  NSString* message = NSLocalizedString(@"Your compatibility report has been submitted.", nil);
   if ([issue_url isKindOfClass:[NSString class]] && issue_url.length > 0) {
     message = [message
         stringByAppendingFormat:
@@ -254,22 +254,14 @@
             issue_url];
   }
 
-  UIAlertController* alert = [UIAlertController
-      alertControllerWithTitle:NSLocalizedString(@"Report Submitted",
-                                                 @"compat report view controller: title")
-                       message:message
-                preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction
-                       actionWithTitle:NSLocalizedString(@"OK",
-                                                         @"compat report view controller: title")
-                                 style:UIAlertActionStyleDefault
-                               handler:^(__unused UIAlertAction* action) {
-                                 if (self.navigationController) {
-                                   [self.navigationController popViewControllerAnimated:YES];
-                                 } else {
-                                   [self dismissViewControllerAnimated:YES completion:nil];
-                                 }
-                               }]];
+  UIAlertController* alert = XEAlert(NSLocalizedString(@"Report Submitted", nil), message);
+  XEAddAlertButton(alert, NSLocalizedString(@"OK", nil), UIAlertActionStyleDefault, ^{
+    if (self.navigationController) {
+      [self.navigationController popViewControllerAnimated:YES];
+    } else {
+      [self dismissViewControllerAnimated:YES completion:nil];
+    }
+  });
   [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -283,26 +275,21 @@
     return;
   }
   if (selected_status_ < 0) {
-    [self showAlertWithTitle:NSLocalizedString(@"Missing Status",
-                                               @"compat report view controller: title")
-                     message:NSLocalizedString(@"Please select a compatibility status.",
-                                               @"compat report view controller: message")];
+    [self showAlertWithTitle:NSLocalizedString(@"Missing Status", nil)
+                     message:NSLocalizedString(@"Please select a compatibility status.", nil)];
     return;
   }
   if (selected_perf_ < 0) {
-    [self showAlertWithTitle:NSLocalizedString(@"Missing Performance",
-                                               @"compat report view controller: title")
-                     message:NSLocalizedString(@"Please select a performance tier.",
-                                               @"compat report view controller: message")];
+    [self showAlertWithTitle:NSLocalizedString(@"Missing Performance", nil)
+                     message:NSLocalizedString(@"Please select a performance tier.", nil)];
     return;
   }
 
   NSString* notes = [self trimmedNotes];
   if (notes.length == 0) {
-    [self showAlertWithTitle:NSLocalizedString(@"Missing Notes",
-                                               @"compat report view controller: title")
+    [self showAlertWithTitle:NSLocalizedString(@"Missing Notes", nil)
                      message:NSLocalizedString(@"Please add a short note about your experience.",
-                                               @"compat report view controller: message")];
+                                               nil)];
     return;
   }
 
@@ -339,10 +326,8 @@
 
 - (void)addScreenshotTapped {
   if (screenshots_.count >= 5) {
-    [self showAlertWithTitle:NSLocalizedString(@"Limit Reached",
-                                               @"compat report view controller: title")
-                     message:NSLocalizedString(@"You can attach up to 5 screenshots.",
-                                               @"compat report view controller: message")];
+    [self showAlertWithTitle:NSLocalizedString(@"Limit Reached", nil)
+                     message:NSLocalizedString(@"You can attach up to 5 screenshots.", nil)];
     return;
   }
 
@@ -414,18 +399,17 @@
 - (NSString*)tableView:(UITableView* __unused)tableView titleForHeaderInSection:(NSInteger)section {
   switch (section) {
     case 0:
-      return NSLocalizedString(@"Game", @"compat report view controller: user-visible text");
+      return NSLocalizedString(@"Game", nil);
     case 1:
-      return NSLocalizedString(@"Environment", @"compat report view controller: user-visible text");
+      return NSLocalizedString(@"Environment", nil);
     case 2:
-      return NSLocalizedString(@"Compatibility Status",
-                               @"compat report view controller: user-visible text");
+      return NSLocalizedString(@"Compatibility Status", nil);
     case 3:
-      return NSLocalizedString(@"Performance", @"compat report view controller: user-visible text");
+      return NSLocalizedString(@"Performance", nil);
     case 4:
-      return NSLocalizedString(@"Notes", @"compat report view controller: user-visible text");
+      return NSLocalizedString(@"Notes", nil);
     case 5:
-      return NSLocalizedString(@"Screenshots", @"compat report view controller: user-visible text");
+      return NSLocalizedString(@"Screenshots", nil);
     default:
       return nil;
   }
@@ -439,7 +423,7 @@
     return NSLocalizedString(
         @"Submitting posts your notes, screenshots, device model and app build publicly on "
         @"the XeniOS compatibility tracker. Don't include personal information.",
-        @"compat report view controller: user-visible text");
+        nil);
   }
   if (section != 1) {
     return nil;
@@ -447,9 +431,7 @@
   NSDictionary* build_info = xe_current_compat_report_build_info();
   NSString* build_label = xe_user_facing_build_label(build_info);
   return build_label.length > 0
-             ? [NSString stringWithFormat:NSLocalizedString(
-                                              @"Reports are tagged as %@.",
-                                              @"compat report view controller: user-visible text"),
+             ? [NSString stringWithFormat:NSLocalizedString(@"Reports are tagged as %@.", nil),
                                           build_label]
              : nil;
 }
@@ -502,7 +484,7 @@
       notes_placeholder_label_.text =
           NSLocalizedString(@"Describe your experience (e.g. crashes, graphical "
                             @"glitches, audio issues, performance drops)...",
-                            @"compat report view controller: placeholder");
+                            nil);
       notes_placeholder_label_.textColor = [XeniaTheme textMuted];
       notes_placeholder_label_.numberOfLines = 0;
       notes_placeholder_label_.lineBreakMode = NSLineBreakByWordWrapping;

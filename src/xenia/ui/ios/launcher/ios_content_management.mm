@@ -486,11 +486,11 @@ std::filesystem::path xe_dlc_content_root(uint32_t title_id) {
 NSString* xe_installed_content_kind_label(IOSInstalledContentKind kind) {
   switch (kind) {
     case IOSInstalledContentKind::kTitleUpdate:
-      return NSLocalizedString(@"Title Update", @"content management: title");
+      return NSLocalizedString(@"Title Update", nil);
     case IOSInstalledContentKind::kDlc:
-      return NSLocalizedString(@"DLC", @"content management: user-visible text");
+      return NSLocalizedString(@"DLC", nil);
   }
-  return NSLocalizedString(@"Content", @"content management: user-visible text");
+  return NSLocalizedString(@"Content", nil);
 }
 
 NSString* xe_installed_content_display_name(const IOSInstalledContentEntry& entry) {
@@ -543,17 +543,15 @@ bool xe_read_selected_content_package(const std::filesystem::path& path,
   auto metadata = xe::vfs::ExtractStfsMetadata(path);
   if (!metadata.has_value()) {
     if (error_message_out) {
-      *error_message_out = NSLocalizedString(@"Could not read the content package header.",
-                                             @"content management: error message");
+      *error_message_out = NSLocalizedString(@"Could not read the content package header.", nil);
     }
     return false;
   }
 
   if (xe::ui::IOSContentDataFileCount(path) > 0 && !HasContentSidecarDataDirectory(path)) {
     if (error_message_out) {
-      *error_message_out =
-          NSLocalizedString(@"This content package is missing its required .data sidecar folder.",
-                            @"content management: error message");
+      *error_message_out = NSLocalizedString(
+          @"This content package is missing its required .data sidecar folder.", nil);
     }
     return false;
   }
@@ -565,25 +563,6 @@ bool xe_read_selected_content_package(const std::filesystem::path& path,
     package_out->version = metadata->version;
     package_out->content_type = static_cast<xe::XContentType>(metadata->content_type);
     package_out->path = path;
-  }
-  return true;
-}
-
-bool xe_copy_directory_recursive(const std::filesystem::path& source,
-                                 const std::filesystem::path& destination,
-                                 std::string* error_message_out) {
-  std::error_code ec;
-  std::filesystem::remove_all(destination, ec);
-  ec.clear();
-  std::filesystem::copy(
-      source, destination,
-      std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
-      ec);
-  if (ec) {
-    if (error_message_out) {
-      *error_message_out = ec.message();
-    }
-    return false;
   }
   return true;
 }

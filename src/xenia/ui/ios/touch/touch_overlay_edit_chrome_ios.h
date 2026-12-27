@@ -15,9 +15,10 @@
 #import <UIKit/UIKit.h>
 
 #include "xenia/hid/touch/touch_layout_ios.h"
+#import "xenia/ui/ios/touch/touch_edit_panel_ios.h"
 
 @class XeniaTouchLayoutLibraryItem;
-@class XeniaTouchOverlayEditChromeIOS;
+@class XeniaIOSTouchLayoutUICoordinator;
 
 namespace xe::ui::ios::touch_overlay {
 
@@ -31,81 +32,16 @@ struct TouchOverlayEditChromeState {
 
 }  // namespace xe::ui::ios::touch_overlay
 
-@protocol XeniaTouchOverlayEditChromeIOSDelegate <NSObject>
-
-- (void)touchOverlayEditChromeDidRequestSmallerControl:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChromeDidRequestMatchNearestSize:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChromeDidRequestLargerControl:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChromeDidRequestRenameLabel:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChromeDidRequestDuplicateControl:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChromeDidRequestDeleteControl:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChromeDidRequestLayoutLibrary:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChromeDidRequestHideLayoutLibrary:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChromeDidRequestLayoutLibrarySaveCopy:
-    (XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChromeDidRequestLayoutLibraryImport:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChromeDidRequestLayoutLibraryReset:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-    didRequestLayoutLibraryLoad:(NSString*)localID;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-    didRequestLayoutLibraryRenameLocalID:(NSString*)localID;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-    didRequestLayoutLibraryDeleteLocalID:(NSString*)localID;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-    didRequestLayoutLibraryExportLocalID:(NSString*)localID;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-    didRequestLayoutLibrarySetTitleDefaultLocalID:(NSString*)localID;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-    didRequestLayoutLibrarySetGlobalDefaultLocalID:(NSString*)localID;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-    didRequestLayoutLibraryFavoriteLocalID:(NSString*)localID
-                                  favorite:(BOOL)favorite;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-              didRequestAction:(xe::hid::touch::IOSTouchAction)action;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-             didRequestOpacity:(float)opacity;
-- (void)touchOverlayEditChromeDidBeginOpacityChange:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChromeDidEndOpacityChange:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-         didRequestLabelHidden:(BOOL)hidden;
-- (void)touchOverlayEditChromeDidRequestResetLabel:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-     didRequestBehaviorTrigger:(xe::hid::touch::IOSTouchInteractionTrigger)trigger;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-      didRequestBehaviorAction:(xe::hid::touch::IOSTouchAction)action;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-          didRequestDragOutput:(xe::hid::touch::IOSTouchAnalogOutput)output;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-    didRequestBehaviorAnalogOutput:(xe::hid::touch::IOSTouchAnalogOutput)output;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-     didRequestBehaviorTrigger:(xe::hid::touch::IOSTouchInteractionTrigger)trigger
-                        action:(xe::hid::touch::IOSTouchAction)action
-                  analogOutput:(xe::hid::touch::IOSTouchAnalogOutput)output;
-- (void)touchOverlayEditChromeDidRequestClearSelectedControlExtras:
-    (XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-           didRequestTintStyle:(xe::hid::touch::IOSTouchTintStyle)tintStyle;
-- (void)touchOverlayEditChromeDidRequestAnalogTuningPanel:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-               didRequestShape:(xe::hid::touch::IOSTouchControlShape)shape;
-- (void)touchOverlayEditChromeDidRequestMirrorControl:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChromeDidRequestToggleMoveDpadRing:(XeniaTouchOverlayEditChromeIOS*)chrome;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-    didRequestAddControlOfType:(xe::hid::touch::IOSTouchControlType)type;
-- (void)touchOverlayEditChrome:(XeniaTouchOverlayEditChromeIOS*)chrome
-    didRequestAddJoystickWithAction:(xe::hid::touch::IOSTouchAction)action;
-
-@end
-
 @interface XeniaTouchOverlayEditChromeIOS : UIView
 
-@property(nonatomic, assign) id<XeniaTouchOverlayEditChromeIOSDelegate> delegate;
+@property(nonatomic, readonly) XeniaTouchEditPanel* editPanel;
 
+- (instancetype)initWithActions:(id<XeniaTouchEditActions>)actions
+              layoutCoordinator:(XeniaIOSTouchLayoutUICoordinator*)coordinator;
 - (void)applyState:(const xe::ui::ios::touch_overlay::TouchOverlayEditChromeState&)state;
 - (CGFloat)preferredHeightForWidth:(CGFloat)width
                    availableHeight:(CGFloat)availableHeight
                             margin:(CGFloat)margin;
-- (BOOL)isInspectorExpanded;
 - (UIView*)interactiveHitTestForOverlayPoint:(CGPoint)point
                                        event:(UIEvent*)event
                                       inView:(UIView*)overlayView;
