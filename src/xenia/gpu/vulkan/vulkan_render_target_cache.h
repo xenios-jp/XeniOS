@@ -13,6 +13,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <unordered_map>
@@ -230,7 +231,11 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   uint32_t GetMaxRenderTargetWidth() const override;
   uint32_t GetMaxRenderTargetHeight() const override;
 
-  RenderTarget* CreateRenderTarget(RenderTargetKey key) override;
+  RenderTarget* CreateRenderTarget(RenderTargetKey key,
+                                   uint32_t height) override;
+  RenderTarget* GrowRenderTarget(
+      RenderTarget* source, uint32_t height,
+      const std::vector<Transfer>& transfers) override;
   void RenderTargetReused(RenderTarget& render_target,
                           RenderTargetKey old_key) override;
 
@@ -391,14 +396,14 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
         VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
     // Takes ownership of the Vulkan objects passed to the constructor.
-    VulkanRenderTarget(RenderTargetKey key,
+    VulkanRenderTarget(RenderTargetKey key, uint32_t height,
                        VulkanRenderTargetCache& render_target_cache,
                        VkImage image, VkDeviceMemory memory,
                        VkImageView view_depth_color,
                        VkImageView view_depth_stencil, VkImageView view_stencil,
                        VkImageView view_color_transfer_separate,
                        size_t descriptor_set_index_transfer_source)
-        : RenderTarget(key),
+        : RenderTarget(key, height),
           render_target_cache_(render_target_cache),
           image_(image),
           memory_(memory),
@@ -491,6 +496,13 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     // Temporary storage for indices in operations like transfers and dumps.
     uint32_t temporary_sort_index_ = 0;
   };
+
+  // Render targets replaced by grown ones, with the submission last using them.
+  std::deque<std::pair<uint64_t, std::unique_ptr<RenderTarget>>>
+      retired_render_targets_;
+
+  // Ends the render pass and drops every framebuffer.
+  void DestroyFramebuffersWhenIdle();
 
   // Pushes the barrier to the new usage and records it.
   void TransitionRenderTarget(VulkanRenderTarget& render_target,
@@ -657,8 +669,8 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   // be null / empty in case there's nothing to do for them.
   // resolve_clear_rectangle is expected to be provided by
   // PrepareHostRenderTargetsResolveClear which should do all the needed size
-  // bound checks.
-  void PerformTransfersAndResolveClears(
+  // bound checks. Returns false if any transfer or clear has been dropped.
+  bool PerformTransfersAndResolveClears(
       uint32_t render_target_count, RenderTarget* const* render_targets,
       const std::vector<Transfer>* render_target_transfers,
       const uint64_t* render_target_resolve_clear_values = nullptr,

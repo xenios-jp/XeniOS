@@ -92,16 +92,20 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
 
     // The second is the stencil of depth, and of color a view of its bits if
     // the format doesn't keep all of them in a copy, otherwise null.
-    MetalRenderTarget(RenderTargetKey key, NS::SharedPtr<MTL::Texture> texture,
+    MetalRenderTarget(RenderTargetKey key, uint32_t height,
+                      NS::SharedPtr<MTL::Texture> texture,
                       NS::SharedPtr<MTL::Texture> bits_or_stencil)
-        : RenderTarget(key),
+        : RenderTarget(key, height),
           texture_(std::move(texture)),
           bits_or_stencil_(std::move(bits_or_stencil)) {}
 
     Content& content() { return *content_; }
     const Content& content() const { return *content_; }
     // Nothing is in the textures, as they are new or were another key's.
-    void ResetContent(uint32_t rows);
+    void ResetContent();
+    // Into taller textures that have the rows of the old ones.
+    void Grow(uint32_t height, NS::SharedPtr<MTL::Texture> texture,
+              NS::SharedPtr<MTL::Texture> bits_or_stencil);
 
     MTL::Texture* texture() const { return texture_.get(); }
     MTL::Texture* transfer_texture() const {
@@ -368,10 +372,12 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // Virtual methods from RenderTargetCache
   uint32_t GetMaxRenderTargetWidth() const override;
   uint32_t GetMaxRenderTargetHeight() const override;
-  // Of its texture, in guest pixels.
-  uint32_t GetHeight(RenderTargetKey key) const;
 
-  RenderTarget* CreateRenderTarget(RenderTargetKey key) override;
+  RenderTarget* CreateRenderTarget(RenderTargetKey key,
+                                   uint32_t height) override;
+  RenderTarget* GrowRenderTarget(
+      RenderTarget* source, uint32_t height,
+      const std::vector<Transfer>& transfers) override;
   bool CanReuseRenderTarget(const RenderTarget& render_target) const override;
   void RenderTargetReused(RenderTarget& render_target,
                           RenderTargetKey old_key) override;
@@ -602,6 +608,10 @@ class MetalRenderTargetCache final : public gpu::RenderTargetCache {
   // PixelFormatView for shaders to read it.
   static constexpr MTL::PixelFormat kDepthFormat = MTL::PixelFormatDepth32Float;
   static constexpr MTL::PixelFormat kStencilFormat = MTL::PixelFormatStencil8;
+  // The second is as for MetalRenderTarget. False if there is no room.
+  bool CreateTextures(RenderTargetKey key, uint32_t height,
+                      NS::SharedPtr<MTL::Texture>& texture_out,
+                      NS::SharedPtr<MTL::Texture>& bits_or_stencil_out) const;
   NS::SharedPtr<MTL::Texture> CreateTexture(
       uint32_t width, uint32_t height, uint32_t sample_count,
       MTL::PixelFormat format, MTL::TextureUsage usage,

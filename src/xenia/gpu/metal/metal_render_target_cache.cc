@@ -123,8 +123,7 @@ void MetalRenderTargetCache::ClearCache() {
 
 void MetalRenderTargetCache::RenderTargetReused(RenderTarget& render_target,
                                                 RenderTargetKey old_key) {
-  static_cast<MetalRenderTarget&>(render_target)
-      .ResetContent(GetHeight(render_target.key()));
+  static_cast<MetalRenderTarget&>(render_target).ResetContent();
 }
 
 void MetalRenderTargetCache::RenderTargetRemoved(RenderTarget& render_target) {
@@ -140,14 +139,6 @@ void MetalRenderTargetCache::PerformStripMergeTransfers(
   TakeTiles(static_cast<MetalRenderTarget&>(*dest), transfers,
             dest->key().strip_merged);
   is_taking_ = false;
-}
-
-uint32_t MetalRenderTargetCache::GetHeight(RenderTargetKey key) const {
-  // Every strip's band (strip carries the same shape).
-  return key.strip_merged
-             ? strip_merge_bands_.count * GetStripMergeBandRows(key)
-             : GetRenderTargetHeight(key.pitch_tiles_at_32bpp,
-                                     key.msaa_samples);
 }
 
 bool MetalRenderTargetCache::CanReuseRenderTarget(
@@ -173,39 +164,82 @@ uint32_t MetalRenderTargetCache::GetMaxRenderTargetHeight() const {
 }
 
 RenderTargetCache::RenderTarget* MetalRenderTargetCache::CreateRenderTarget(
-    RenderTargetKey key) {
+    RenderTargetKey key, uint32_t height) {
   SCOPE_profile_cpu_f("gpu");
-  // Calculate dimensions
-  const uint32_t width = key.GetWidth();
-  const uint32_t height = GetHeight(key);
+  NS::SharedPtr<MTL::Texture> texture, bits_or_stencil;
+  if (!CreateTextures(key, height, texture, bits_or_stencil)) {
+    return nullptr;
+  }
+  auto* const render_target = new MetalRenderTarget(
+      key, height, std::move(texture), std::move(bits_or_stencil));
+  render_target->ResetContent();
+  return render_target;
+}
 
+RenderTargetCache::RenderTarget* MetalRenderTargetCache::GrowRenderTarget(
+    RenderTarget* source, uint32_t height,
+    const std::vector<Transfer>& transfers) {
+  SCOPE_profile_cpu_f("gpu");
+  // In place, as others wait to copy from it.
+  auto& render_target = static_cast<MetalRenderTarget&>(*source);
+  const RenderTargetKey key = render_target.key();
+  NS::SharedPtr<MTL::Texture> texture, bits_or_stencil;
+  if (!CreateTextures(key, height, texture, bits_or_stencil)) {
+    return nullptr;
+  }
+  // The open pass may draw to it, and recorded packets name its textures.
+  command_processor_.EndRenderEncoder();
+  command_processor_.DrainEncodeQueue();
+  MTL::CommandBuffer* const command_buffer =
+      command_processor_.EnsureCommandBuffer();
+  MTL::BlitCommandEncoder* const encoder =
+      command_buffer ? command_processor_.NewBlitEncoder(command_buffer,
+                                                         MetalWork::kTransfer)
+                     : nullptr;
+  if (!encoder) {
+    return nullptr;
+  }
+  // More than the transfers, which leave out what others still take from it.
+  const MTL::Origin origin = MTL::Origin::Make(0, 0, 0);
+  const MTL::Size size =
+      MTL::Size::Make(key.GetWidth(), render_target.height(), 1);
+  encoder->copyFromTexture(render_target.texture(), 0, 0, origin, size,
+                           texture.get(), 0, 0, origin);
+  if (key.is_depth) {
+    encoder->copyFromTexture(render_target.stencil_texture(), 0, 0, origin,
+                             size, bits_or_stencil.get(), 0, 0, origin);
+  }
+  encoder->endEncoding();
+  render_target.Grow(height, std::move(texture), std::move(bits_or_stencil));
+  return source;
+}
+
+bool MetalRenderTargetCache::CreateTextures(
+    RenderTargetKey key, uint32_t height,
+    NS::SharedPtr<MTL::Texture>& texture_out,
+    NS::SharedPtr<MTL::Texture>& bits_or_stencil_out) const {
+  const uint32_t width = key.GetWidth();
   const uint32_t sample_count = MsaaSamplesToCount(key.msaa_samples);
   const MTL::TextureUsage usage =
       MTL::TextureUsageRenderTarget | MTL::TextureUsageShaderRead;
-  NS::SharedPtr<MTL::Texture> texture, bits_or_stencil;
   if (key.is_depth) {
-    texture = CreateTexture(width, height, sample_count, kDepthFormat, usage);
-    bits_or_stencil =
+    texture_out =
+        CreateTexture(width, height, sample_count, kDepthFormat, usage);
+    bits_or_stencil_out =
         CreateTexture(width, height, sample_count, kStencilFormat, usage);
-  } else {
-    const ColorFormats formats = GetColorFormats(key.GetColorFormat());
-    // PixelFormatView turns lossless compression off on Apple5+, so only the
-    // formats with a separate transfer view get it.
-    texture = CreateTexture(
-        width, height, sample_count, formats.resource,
-        formats.uint_view ? usage | MTL::TextureUsagePixelFormatView : usage);
-    if (texture && formats.uint_view) {
-      bits_or_stencil =
-          NS::TransferPtr(texture->newTextureView(formats.uint_view));
-    }
+    return texture_out && bits_or_stencil_out;
   }
-  if (!texture || (key.is_depth && !bits_or_stencil)) {
-    return nullptr;
+  const ColorFormats formats = GetColorFormats(key.GetColorFormat());
+  // PixelFormatView turns lossless compression off on Apple5+, so only the
+  // formats with a separate transfer view get it.
+  texture_out = CreateTexture(
+      width, height, sample_count, formats.resource,
+      formats.uint_view ? usage | MTL::TextureUsagePixelFormatView : usage);
+  if (texture_out && formats.uint_view) {
+    bits_or_stencil_out =
+        NS::TransferPtr(texture_out->newTextureView(formats.uint_view));
   }
-  auto* const render_target = new MetalRenderTarget(key, std::move(texture),
-                                                    std::move(bits_or_stencil));
-  render_target->ResetContent(GetHeight(key));
-  return render_target;
+  return bool(texture_out);
 }
 
 bool MetalRenderTargetCache::IsHostDepthEncodingDifferent(

@@ -280,7 +280,7 @@ bool RenderTargetCache::SeedStripMergeCarry(const StripMerge::Layout& layout,
     if (carry_key.IsEmpty()) {
       continue;
     }
-    RenderTarget* const dest = GetOrCreateRenderTarget(carry_key, false);
+    RenderTarget* const dest = GetOrCreateRenderTarget(carry_key, 0, false);
     if (!dest) {
       return fail();
     }
@@ -662,8 +662,18 @@ void RenderTargetCache::MaterializeStripMergeTwin(RenderTargetKey key) {
   RenderTargetKey twin_key = key;
   twin_key.strip_merged = 0;
   twin_key.strip_merge_alt = 0;
+  // A band doesn't wrap around the EDRAM.
+  const uint32_t tile_rows =
+      (transfers.back().end_tiles - key.base_tiles + key.GetPitchTiles() - 1) /
+      key.GetPitchTiles();
   RenderTarget* twin =
-      source ? GetOrCreateRenderTarget(twin_key, false) : nullptr;
+      source ? GetOrCreateRenderTarget(
+                   twin_key,
+                   tile_rows *
+                       (xenos::kEdramTileHeightSamples >>
+                        uint32_t(key.msaa_samples >= xenos::MsaaSamples::k2X)),
+                   false)
+             : nullptr;
   if (twin) {
     PerformStripMergeTransfers(twin, transfers);
   }

@@ -67,7 +67,7 @@ Value GetDepthValue(xenos::DepthRenderTargetFormat format,
 
 }  // namespace
 
-void MetalRenderTargetCache::MetalRenderTarget::ResetContent(uint32_t rows) {
+void MetalRenderTargetCache::MetalRenderTarget::ResetContent() {
   const RenderTargetKey key = this->key();
   edram_model::Layout layout;
   layout.pitch_tiles = key.GetPitchTiles();
@@ -75,8 +75,20 @@ void MetalRenderTargetCache::MetalRenderTarget::ResetContent(uint32_t rows) {
   layout.tile_height = xenos::kEdramTileHeightSamples >>
                        uint32_t(key.msaa_samples >= xenos::MsaaSamples::k2X);
   layout.is_64bpp = key.Is64bpp();
-  layout.tile_count = rows / layout.tile_height * layout.pitch_tiles;
+  layout.tile_count = height() / layout.tile_height * layout.pitch_tiles;
   content_ = std::make_unique<Content>(this, layout, GetPlanes(*this));
+  owned_changes = UINT64_MAX;
+}
+
+void MetalRenderTargetCache::MetalRenderTarget::Grow(
+    uint32_t height, NS::SharedPtr<MTL::Texture> texture,
+    NS::SharedPtr<MTL::Texture> bits_or_stencil) {
+  SetHeight(height);
+  texture_ = std::move(texture);
+  bits_or_stencil_ = std::move(bits_or_stencil);
+  SetSpareDepth({}, {});
+  const edram_model::Layout& layout = content_->layout();
+  content_->Grow(height / layout.tile_height * layout.pitch_tiles);
   owned_changes = UINT64_MAX;
 }
 

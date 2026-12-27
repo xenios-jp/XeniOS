@@ -150,7 +150,14 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
     return D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
   }
 
-  RenderTarget* CreateRenderTarget(RenderTargetKey key) override;
+  RenderTarget* CreateRenderTarget(RenderTargetKey key,
+                                   uint32_t height) override;
+  // Always created as tall as they can get.
+  RenderTarget* GrowRenderTarget(
+      RenderTarget* source, uint32_t height,
+      const std::vector<Transfer>& transfers) override {
+    return nullptr;
+  }
   void RenderTargetReused(RenderTarget& render_target,
                           RenderTargetKey old_key) override;
 
@@ -246,14 +253,14 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
     // tile ownership transfers in floating-point formats, and to distinguish
     // between two -1 representations in snorm formats).
     D3D12RenderTarget(
-        RenderTargetKey key, ID3D12Resource* resource,
+        RenderTargetKey key, uint32_t height, ID3D12Resource* resource,
         ui::d3d12::D3D12CpuDescriptorPool::Descriptor&& descriptor_draw,
         ui::d3d12::D3D12CpuDescriptorPool::Descriptor&&
             descriptor_load_separate,
         ui::d3d12::D3D12CpuDescriptorPool::Descriptor&& descriptor_srv,
         ui::d3d12::D3D12CpuDescriptorPool::Descriptor&& descriptor_srv_stencil,
         D3D12_RESOURCE_STATES resource_state)
-        : RenderTarget(key),
+        : RenderTarget(key, height),
           resource_(resource),
           descriptor_draw_(std::move(descriptor_draw)),
           descriptor_load_separate_(std::move(descriptor_load_separate)),

@@ -1832,16 +1832,15 @@ bool D3D12RenderTargetCache::IsGammaFormatHostStorageSeparate() const {
 }
 
 RenderTargetCache::RenderTarget* D3D12RenderTargetCache::CreateRenderTarget(
-    RenderTargetKey key) {
+    RenderTargetKey key, uint32_t height) {
+  height = GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples);
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
 
   D3D12_RESOURCE_DESC resource_desc;
   resource_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
   resource_desc.Alignment = 0;
   resource_desc.Width = key.GetWidth() * GetKeyScaleX(key);
-  resource_desc.Height =
-      GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples) *
-      GetKeyScaleY(key);
+  resource_desc.Height = height * GetKeyScaleY(key);
   resource_desc.DepthOrArraySize = 1;
   resource_desc.MipLevels = 1;
   if (key.is_depth) {
@@ -2001,7 +2000,7 @@ RenderTargetCache::RenderTarget* D3D12RenderTargetCache::CreateRenderTarget(
   }
 
   return new D3D12RenderTarget(
-      key, resource.Get(), std::move(descriptor_draw),
+      key, height, resource.Get(), std::move(descriptor_draw),
       std::move(descriptor_load_separate), std::move(descriptor_srv),
       std::move(descriptor_srv_stencil), resource_state);
 }

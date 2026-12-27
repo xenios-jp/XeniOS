@@ -116,6 +116,14 @@ Target::~Target() {
   UpdateSources();
 }
 
+void Target::Grow(uint32_t tile_count) {
+  Rect rows = layout_.GetBounds();
+  rows.top = rows.bottom;
+  layout_.tile_count = tile_count;
+  rows.bottom = layout_.GetBounds().bottom;
+  SetUndefined(rows, planes_);
+}
+
 void Target::SetValue(const Rect& rect, uint8_t planes, const Value& value) {
   Cut(rect, planes);
   Piece piece;

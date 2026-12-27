@@ -132,6 +132,9 @@ class Target {
   // Those with copies waiting for this one's texture.
   const std::vector<Target*>& readers() const { return readers_; }
 
+  // The texture has room for more tiles. Nothing is in those yet.
+  void Grow(uint32_t tile_count);
+
   // A clear that waits.
   void SetValue(const Rect& rect, uint8_t planes, const Value& value);
   // Nothing reads the pixels before they are overwritten.
@@ -194,7 +197,7 @@ class Target {
   const Piece* FindCommon(const Rect* rects, uint32_t rect_count) const;
   bool IsAnyWaiting(const Rect* rects, uint32_t rect_count) const;
 
-  const Layout layout_;
+  Layout layout_;
   const uint8_t planes_;
   static uint64_t last_write_;
   uint64_t write_ = ++last_write_;

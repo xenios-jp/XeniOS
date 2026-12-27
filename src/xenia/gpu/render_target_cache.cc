@@ -971,6 +971,42 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     }
   }
 
+  // The rows strip merge (strip_merge.h) learns from are those of the strip's
+  // band, the ones the draw has with the window offset in the viewport. Before
+  // the draw's own estimate, the estimator keeps the last one's vertices.
+  uint32_t strip_height_used = 0;
+  if (strip_merge_ && !interlock_barrier_only && window_offset_tiles &&
+      strip_merge_->learning()) {
+    strip_height_used = std::min(
+        draw_extent_estimator_.EstimateMaxY(true, vertex_shader, false),
+        GetRenderTargetHeight(pitch_tiles_at_32bpp, msaa_samples));
+  }
+
+  // Estimate height used by render targets (for color for writes, for depth /
+  // stencil for both reads and writes) from various sources. Without render
+  // targets, still needed for the accumulated ones not to clip a rasterized
+  // draw such as an occlusion query proxy.
+  uint32_t height_used = 0;
+  if (depth_and_color_rts_used_bits || is_rasterization_done) {
+    height_used = draw_extent_estimator_.EstimateMaxY(
+        interlock_barrier_only
+            ? cvars::execute_unclipped_draw_vs_on_cpu_for_psi_render_backend
+            : true,
+        vertex_shader, window_offset_tiles != 0);
+    if (!(interlock_barrier_only && window_offset_tiles)) {
+      // Don't clamp an interlock range with the window offset in the bases to
+      // the period, it runs on into the next one and the shader wraps the
+      // addresses, the third tile of 1280x720 4x ends 832 tiles into it. Host
+      // render targets keep the offset in the viewport past the period.
+      height_used =
+          std::min(height_used,
+                   GetRenderTargetHeight(pitch_tiles_at_32bpp, msaa_samples));
+    }
+  }
+  if (!window_offset_tiles) {
+    strip_height_used = height_used;
+  }
+
   if (!depth_and_color_rts_used_bits) {
     // Nothing to bind, don't waste time on things like memexport-only draws -
     // just check if old bindings can still be used.
@@ -988,7 +1024,8 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
         }
         RenderTargetKey rt_key = render_target->key();
         if (rt_key.pitch_tiles_at_32bpp != pitch_tiles_at_32bpp ||
-            rt_key.msaa_samples != msaa_samples) {
+            rt_key.msaa_samples != msaa_samples ||
+            render_target->height() < height_used) {
           are_accumulated_render_targets_valid_ = false;
           break;
         }
@@ -999,36 +1036,6 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
                   sizeof(last_update_accumulated_render_targets_));
     }
     return true;
-  }
-
-  // The rows strip merge (strip_merge.h) learns from are those of the strip's
-  // band, the ones the draw has with the window offset in the viewport. Before
-  // the draw's own estimate, the estimator keeps the last one's vertices.
-  uint32_t strip_height_used = 0;
-  if (strip_merge_ && !interlock_barrier_only && window_offset_tiles &&
-      strip_merge_->learning()) {
-    strip_height_used = std::min(
-        draw_extent_estimator_.EstimateMaxY(true, vertex_shader, false),
-        GetRenderTargetHeight(pitch_tiles_at_32bpp, msaa_samples));
-  }
-
-  // Estimate height used by render targets (for color for writes, for depth /
-  // stencil for both reads and writes) from various sources.
-  uint32_t height_used = draw_extent_estimator_.EstimateMaxY(
-      interlock_barrier_only
-          ? cvars::execute_unclipped_draw_vs_on_cpu_for_psi_render_backend
-          : true,
-      vertex_shader, window_offset_tiles != 0);
-  if (!(interlock_barrier_only && window_offset_tiles)) {
-    // Don't clamp an interlock range with the window offset in the bases to
-    // the period, it runs on into the next one and the shader wraps the
-    // addresses, the third tile of 1280x720 4x ends 832 tiles into it. Host
-    // render targets keep the offset in the viewport past the period.
-    height_used = std::min(
-        height_used, GetRenderTargetHeight(pitch_tiles_at_32bpp, msaa_samples));
-  }
-  if (!window_offset_tiles) {
-    strip_height_used = height_used;
   }
 
   // Strip merge (strip_merge.h): render targets at the strip surface own the
@@ -1172,6 +1179,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   // the scissor's left tile is past the pitch in the next row and the last
   // row runs that far past it.
   uint32_t start_used_tiles_at_32bpp = 0;
+  uint32_t minimum_height = height_used;
   if (window_offset_tiles) {
     draw_util::Scissor scissor;
     draw_util::GetScissor(regs, scissor, true, true);
@@ -1189,6 +1197,12 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
         xenos::kEdramTileWidthSamples;
     if (right_tiles_at_32bpp > pitch_tiles_at_32bpp) {
       length_used_tiles_at_32bpp += right_tiles_at_32bpp - pitch_tiles_at_32bpp;
+      // The last row runs into the next one.
+      minimum_height =
+          ((length_used_tiles_at_32bpp + pitch_tiles_at_32bpp - 1) /
+           pitch_tiles_at_32bpp) *
+          (xenos::kEdramTileHeightSamples >>
+           uint32_t(msaa_samples >= xenos::MsaaSamples::k2X));
     }
   }
   // A depth clear through a 4x view of tiles a 1x or 2x depth render target
@@ -1286,7 +1300,8 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
       }
     }
     if (!interlock_barrier_only) {
-      RenderTarget* render_target = GetOrCreateRenderTarget(rt_key);
+      RenderTarget* render_target =
+          GetOrCreateRenderTarget(rt_key, minimum_height);
       if (!render_target) {
         return false;
       }
@@ -1328,7 +1343,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
       }
     }
     if (IsHostDepthCurrent(rt_keys[0], alias_start_tiles, alias_length_tiles)) {
-      rts[0] = GetOrCreateRenderTarget(rt_keys[0]);
+      rts[0] = GetOrCreateRenderTarget(rt_keys[0], minimum_height);
       if (!rts[0]) {
         return false;
       }
@@ -1477,9 +1492,11 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
       } else {
         RenderTargetKey accumulated_rt_key = accumulated_rt->key();
         if (accumulated_rt_key.pitch_tiles_at_32bpp != pitch_tiles_at_32bpp ||
-            accumulated_rt_key.msaa_samples != msaa_samples) {
+            accumulated_rt_key.msaa_samples != msaa_samples ||
+            accumulated_rt->height() < minimum_height) {
           // The previously bound render target is incompatible with the
-          // current surface info.
+          // current surface info or would clip the draw or the transfers
+          // encoded into its pass.
           are_accumulated_render_targets_valid_ = false;
           break;
         }
@@ -1836,7 +1853,7 @@ bool RenderTargetCache::GetDepthClearRetarget(
         row_end * pitch_tiles == length_tiles;
     if (writes_all ||
         !CanTakeStripMergeTiles(owner_key, take_start, take_end) ||
-        !GetOrCreateRenderTarget(owner_key, false)) {
+        !GetOrCreateRenderTarget(owner_key, 0, false)) {
       return false;
     }
   } else if (!owned && !is_alias_owned()) {
@@ -1849,7 +1866,11 @@ bool RenderTargetCache::GetDepthClearRetarget(
   if (IsStripMergeEnded(owner_key) || IsStripMergeEnded(draw_key)) {
     return false;
   }
-  retarget_out.owner = owner_it->second;
+  // Tiles it takes may be below its rows.
+  retarget_out.owner = GetOrCreateRenderTarget(
+      owner_key,
+      row_end * (xenos::kEdramTileHeightSamples >>
+                 uint32_t(owner_key.msaa_samples >= xenos::MsaaSamples::k2X)));
   // 4x has 2x2 samples in a pixel; 2x has them one above the other, so its
   // pixels are the 4x view's columns of samples.
   const uint32_t owner_y_shift =
@@ -2578,7 +2599,9 @@ bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
       depth_render_target_key =
           GetStripMergeSessionKey(depth_render_target_key);
     }
-    depth_render_target = GetOrCreateRenderTarget(depth_render_target_key);
+    depth_render_target = GetOrCreateRenderTarget(
+        depth_render_target_key,
+        clear_rectangle.y_pixels + clear_rectangle.height_pixels);
     if (!depth_render_target) {
       // Failed to create the depth render target, don't clear it.
       depth_render_target_key = RenderTargetKey();
@@ -2602,7 +2625,9 @@ bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
       color_render_target_key =
           GetStripMergeSessionKey(color_render_target_key);
     }
-    color_render_target = GetOrCreateRenderTarget(color_render_target_key);
+    color_render_target = GetOrCreateRenderTarget(
+        color_render_target_key,
+        clear_rectangle.y_pixels + clear_rectangle.height_pixels);
     if (!color_render_target) {
       // Failed to create the color render target, don't clear it.
       color_render_target_key = RenderTargetKey();
@@ -2706,7 +2731,8 @@ RenderTargetCache::PrepareFullEdram1280xRenderTargetForSnapshotRestoration(
   render_target_key.pitch_tiles_at_32bpp = kPitchTilesAt32bpp;
   render_target_key.resource_format =
       uint32_t(GetColorResourceFormat(color_format));
-  RenderTarget* render_target = GetOrCreateRenderTarget(render_target_key);
+  RenderTarget* render_target =
+      GetOrCreateRenderTarget(render_target_key, kHeight);
   if (!render_target) {
     return nullptr;
   }
@@ -2752,22 +2778,72 @@ void RenderTargetCache::PixelShaderInterlockFullEdramBarrierPlaced() {
 }
 
 RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(
-    RenderTargetKey key, bool allow_reuse) {
+    RenderTargetKey key, uint32_t minimum_height, bool allow_reuse) {
   assert_true(GetPath() == Path::kHostRenderTargets);
+  uint32_t max_height =
+      key.strip_merged
+          ? strip_merge_bands_.count * GetStripMergeBandRows(key)
+          : GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples);
+  minimum_height =
+      key.strip_merged ? max_height : std::min(minimum_height, max_height);
+  uint32_t tile_height = xenos::kEdramTileHeightSamples >>
+                         uint32_t(key.msaa_samples >= xenos::MsaaSamples::k2X);
   auto it_rt = render_targets_.find(key);
   RenderTarget* render_target;
-  RenderTarget* reused_render_target = nullptr;
   if (it_rt != render_targets_.end()) {
     render_target = it_rt->second;
-  } else if (allow_reuse &&
-             (reused_render_target = ReuseRenderTarget(key)) != nullptr) {
+    if (render_target && render_target->height() < minimum_height) {
+      // Grow by at least a half not to grow again soon.
+      uint32_t old_height = render_target->height();
+      uint32_t height = std::min(
+          xe::align(std::max(minimum_height, old_height + old_height / 2),
+                    tile_height),
+          max_height);
+      // Copy the ranges that still use the render target, including retained
+      // host depth. ChangeOwnership would skip transfers to the same key.
+      grow_transfers_.clear();
+      for (const auto& range_pair : ownership_ranges_) {
+        const OwnershipRange& range = range_pair.second;
+        if (range.render_target != key && range.depth_bits_target != key &&
+            range.host_depth_render_target_unorm24 != key &&
+            range.host_depth_render_target_float24 != key) {
+          continue;
+        }
+        uint32_t start_tiles = range_pair.first;
+        // A range starting before the base is the tail wrapped around the end
+        // of the EDRAM only up to the base.
+        if (start_tiles < key.base_tiles && range.end_tiles > key.base_tiles) {
+          grow_transfers_.emplace_back(start_tiles, uint32_t(key.base_tiles),
+                                       render_target, nullptr);
+          start_tiles = key.base_tiles;
+        }
+        grow_transfers_.emplace_back(start_tiles, range.end_tiles,
+                                     render_target, nullptr);
+      }
+      if (RenderTarget* grown_render_target =
+              GrowRenderTarget(render_target, height, grow_transfers_)) {
+        XELOGGPU("Grew render target {} from height {} to {}",
+                 key.GetDebugName(), old_height, height);
+        render_target = grown_render_target;
+        it_rt->second = render_target;
+        ResetAccumulatedRenderTargets();
+      } else {
+        // Draws past the height will be clipped.
+        XELOGE("Failed to grow render target {} from height {} to {}",
+               key.GetDebugName(), old_height, height);
+      }
+    }
+  } else if (RenderTarget* reused_render_target =
+                 allow_reuse ? ReuseRenderTarget(key, minimum_height)
+                             : nullptr) {
     render_target = reused_render_target;
     render_targets_.emplace(key, render_target);
   } else {
-    render_target = CreateRenderTarget(key);
     uint32_t width = key.GetWidth();
     uint32_t height =
-        GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples);
+        std::min(xe::align(std::max(minimum_height, tile_height), tile_height),
+                 max_height);
+    render_target = CreateRenderTarget(key, height);
     if (render_target) {
       XELOGGPU(
           "Created a {}x{} {}xMSAA {} render target with guest format {} at "
@@ -2793,8 +2869,8 @@ RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(
 }
 
 RenderTargetCache::RenderTarget* RenderTargetCache::ReuseRenderTarget(
-    RenderTargetKey key) {
-  // The host size and format don't depend on the base.
+    RenderTargetKey key, uint32_t minimum_height) {
+  // The host width and format don't depend on the base.
   auto GetShape = [](RenderTargetKey shape_key) {
     shape_key.base_tiles = 0;
     shape_key.next_period = 0;
@@ -2806,6 +2882,7 @@ RenderTargetCache::RenderTarget* RenderTargetCache::ReuseRenderTarget(
   for (auto it = render_targets_.begin(); it != render_targets_.end(); ++it) {
     const RenderTarget* render_target = it->second;
     if (!render_target || GetShape(it->first) != shape ||
+        render_target->height() < minimum_height ||
         render_target_use_frame_ - render_target->last_use_frame() <
             kRenderTargetReuseUnusedFrames ||
         (it_reuse != render_targets_.end() &&
