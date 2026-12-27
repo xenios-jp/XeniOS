@@ -193,7 +193,7 @@ class StripMerge {
     // Puts all copies made since StripMergeBegin back.
     virtual void StripMergeRestoreMemory() = 0;
     // Runs what the merged first strip's resolves left to the end of the pass,
-    // which may still fail the merge.
+    // and checks what the pass leaves. Either may still fail the merge.
     virtual void StripMergeFinishResolves() = 0;
   };
 
@@ -306,6 +306,8 @@ class StripMerge {
   // A check failed in this session (a merged first strip keeps rendering
   // merged until it ends, then recovers).
   bool failed() const { return failed_; }
+  // Why the last session failed, empty if it didn't.
+  const std::string& failure_reason() const { return failure_reason_; }
   // The layout the current session renders (merged) or checks against.
   const Layout& layout() const {
     return mode_ == Mode::kMerged ? layout_ : candidate_;

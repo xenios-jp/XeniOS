@@ -3191,7 +3191,8 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       strip_merge_keep_carries =
           strip_merge_first_band_only_ && !strip_merge_draw.banded;
       strip_merge_placed_draw =
-          !strip_merge_draw.banded && strip_merge_.IsPlacedInFrame();
+          strip_merge_keep_carries ||
+          (!strip_merge_draw.banded && strip_merge_.IsPlacedInFrame());
       strip_merge_every_strip = strip_merge_.IsEveryStripsOwnDraw(
           strip_merge_draw, IsDrawCountedByQuery());
       strip_merge_replicate_draw_ =
@@ -3216,7 +3217,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     // The render targets, the pass and the stand-in policy are those the draw
     // before left.
     if (strip_merge_placed_draw) {
-      render_target_cache_->NoteStripMergePlacedDraw();
+      render_target_cache_->NoteStripMergePlacedDraw(strip_merge_keep_carries);
     }
     scene_upscale_.OnTargets(regs, last_draw_.normalized_color_mask);
     return IssueDraw(vertex_shader, pixel_shader, primitive_processing_result,
@@ -3303,7 +3304,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       return false;
     }
     if (strip_merge_placed_draw) {
-      render_target_cache_->NoteStripMergePlacedDraw();
+      render_target_cache_->NoteStripMergePlacedDraw(strip_merge_keep_carries);
     }
     if (strip_merge_.merging() && strip_merge_.failed()) {
       // The render targets can't be merged: only the first strip's own rows
@@ -5030,6 +5031,11 @@ void MetalCommandProcessor::StripMergeRestoreMemory() {
   resolve_last_submission_ = submission_current_;
   resolve_unwatched_last_submission_ = submission_current_;
   copy_resolve_writes_pending_ = true;
+}
+
+void MetalCommandProcessor::StripMergeFinishResolves() {
+  EndRenderEncoder();
+  render_target_cache_->CheckStripMergeEnd();
 }
 
 void MetalCommandProcessor::StripMergeEnd(uint32_t band, bool carry,

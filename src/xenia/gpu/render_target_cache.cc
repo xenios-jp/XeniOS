@@ -773,7 +773,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   bool interlock_barrier_only = GetPath() == Path::kPixelShaderInterlock;
   const bool depth_clear_retarget_candidate = depth_clear_retarget_candidate_;
   depth_clear_retarget_candidate_ = false;
-  last_update_depth_clear_retargeted_ = false;
+  last_update_depth_clear_owner_ = nullptr;
   const RenderTargetKey depth_clear_retarget_draw_target_before =
       last_update_draw_target_;
   last_update_draw_target_ = RenderTargetKey();
@@ -1270,7 +1270,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
         PerformDepthClearRetarget(retarget);
     if (retargeted) {
       last_update_draw_target_ = depth_clear_retarget_draw_target_before;
-      last_update_depth_clear_retargeted_ = true;
+      last_update_depth_clear_owner_ = retarget.owner;
       depth_clear_retarget_last_ = draw_key;
       return true;
     }

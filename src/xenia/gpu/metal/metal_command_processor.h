@@ -554,7 +554,7 @@ class MetalCommandProcessor : public CommandProcessor,
   }
   bool StripMergeSaveMemory(uint32_t address, uint32_t length) override;
   void StripMergeRestoreMemory() override;
-  void StripMergeFinishResolves() override { EndRenderEncoder(); }
+  void StripMergeFinishResolves() override;
   void StripMergeEnd(uint32_t band, bool carry,
                      uint32_t band_tile_rows) override;
   // Issues the draw once, or in each band of the merged render targets when

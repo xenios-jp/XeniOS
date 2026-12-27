@@ -298,7 +298,7 @@ class RenderTargetCache {
   // owning the tiles instead of binding the 4x view the guest set up: the
   // update changed nothing else and the draw must not be drawn.
   bool last_update_depth_clear_retargeted() const {
-    return last_update_depth_clear_retargeted_;
+    return last_update_depth_clear_owner_ != nullptr;
   }
   // Returns bits where 0 is whether a depth render target is currently bound on
   // the host and 1... are whether the same applies to color render targets, and
@@ -361,6 +361,11 @@ class RenderTargetCache {
   // first last_band_tile_rows tile rows (StripMerge::Layout::last_band_rows).
   const char* BeginStripMerge(uint32_t band_count, uint32_t band_tile_rows,
                               uint32_t last_band_tile_rows = 0);
+  // Merging, after all of the first strip: the later strips' draws are done,
+  // but not into tiles another surface has now. What the last strip would have
+  // left there has to be the same, and nothing can have started with what was
+  // there before the pass instead of with what the strip before left.
+  void CheckStripMergeEnd();
   // Every strip-merged render target referenced in the EDRAM ownership stays
   // there, its band `band` being the EDRAM that strip leaves: transfers out of
   // it read that band, and it moves into its ordinary twin only for what
@@ -393,8 +398,8 @@ class RenderTargetCache {
   void SetStripMergeKeepCarries(bool keep) { strip_merge_keep_carries_ = keep; }
   // Merging, the render targets of the current draw, at another surface than
   // the strips', got it where it is in the frame (StripMerge::IsPlacedInFrame).
-  // The strips drew it at other rows of theirs, or not at all.
-  void NoteStripMergePlacedDraw();
+  // The strips drew it at other rows of theirs, or only the first one did.
+  void NoteStripMergePlacedDraw(bool first_strip_only);
   // A strip-own resolve of the merged first strip, which covers the rows of
   // every strip down to this frame row; 0 otherwise.
   // Its clear (if it clears) covers the bands down to clear_bottom.
@@ -1441,7 +1446,8 @@ class RenderTargetCache {
                              uint32_t height_used,
                              DepthClearRetarget& retarget_out);
   bool depth_clear_retarget_candidate_ = false;
-  bool last_update_depth_clear_retargeted_ = false;
+  // The render target the last Update wrote the clear into instead.
+  RenderTarget* last_update_depth_clear_owner_ = nullptr;
   // The 4x view of the last retargeted clear until the next draw with depth,
   // and the views whose clears aren't retargeted because the guest goes on
   // drawing to them.
@@ -1527,7 +1533,8 @@ class RenderTargetCache {
   uint32_t strip_merge_resolve_clear_bottom_ = 0;
   // Of the active session, the render targets at other surfaces that took
   // tiles from a strip-merged one, or from another of these
-  // (CheckStripMergeTransfers): they hold the first strip's rows alone.
+  // (CheckStripMergeTransfers), or that the first strip alone drew into: they
+  // hold the first strip's rows alone.
   std::vector<RenderTarget*> strip_merge_first_strip_copies_;
   // And the ones with draws placed in the frame (NoteStripMergePlacedDraw), or
   // with tiles from another of these.
@@ -1542,6 +1549,9 @@ class RenderTargetCache {
     uint32_t end_tiles;
   };
   std::vector<StripMergeFirstStripStart> strip_merge_first_strip_starts_;
+  // And the tiles, from the start to the end, that all bands of a strip-merged
+  // one took as they were before the pass, for want of a carry.
+  std::vector<std::pair<uint32_t, uint32_t>> strip_merge_starts_without_carry_;
   // Whether the render target has any of them in the range.
   bool HasStripMergeFirstStripStart(RenderTargetKey key, uint32_t start_tiles,
                                     uint32_t end_tiles) const;

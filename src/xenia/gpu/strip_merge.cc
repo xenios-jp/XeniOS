@@ -500,9 +500,10 @@ void StripMerge::EndSession() {
     // that could differ. It doesn't take a slot either.
     outcome = "empty";
   } else if (mode_ == Mode::kMerged) {
-    // Below the frame, the last band's rows are what the strip before left.
+    // Below the frame, the last band's rows are what the strip before left. A
+    // strip more than the layout has (which fails below) has no band.
     backend_->StripMergeEnd(
-        strip_count_ - 1, true,
+        std::min(strip_count_, layout_.strip_count) - 1, true,
         layout_.last_band_clipped()
             ? layout_.last_band_rows() / layout_.tile_height()
             : 0);
@@ -2992,7 +2993,11 @@ uint32_t StripMerge::NoteResolve(TraceWriter& trace_writer,
       // skipped, so their rows would be missing.
       Fail("a resolve of the strip's band in every strip");
     }
-    UndoFailedResolves();
+    if (failed()) {
+      // Resolved as the first strip's own.
+      RestoreWindowScissor();
+      UndoFailedResolves();
+    }
     return 0;
   }
   if (!learning()) {
