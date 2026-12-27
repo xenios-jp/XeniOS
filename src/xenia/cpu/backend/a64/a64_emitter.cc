@@ -283,6 +283,7 @@ bool A64Emitter::Emit(hir::HIRBuilder* builder, EmitFunctionInfo& func_info) {
   // PROLOG
   // ========================================================================
   code_offsets.prolog = getSize();
+  call_return_address_ = 0;
 
   // sub sp, sp, #stack_size
   if (stack_size <= 4095) {
@@ -293,19 +294,15 @@ bool A64Emitter::Emit(hir::HIRBuilder* builder, EmitFunctionInfo& func_info) {
   }
   code_offsets.prolog_stack_alloc = getSize();
 
-  // Store host return address (x30/LR) so the epilog can restore it, and zero
-  // the byte that a failed single-range test sets, if there are any.
-  static_assert(StackLayout::GUEST_RANGE_TEST_FAILED ==
-                StackLayout::HOST_RET_ADDR + 8);
+  // Store the guest PPC return address (passed in x0 by convention) and the
+  // host return address (x30/LR), which the epilog restores.
+  static_assert(StackLayout::HOST_RET_ADDR == StackLayout::GUEST_RET_ADDR + 8);
+  stp(x0, x30, ptr(sp, static_cast<int32_t>(StackLayout::GUEST_RET_ADDR)));
+  // Zero the byte that a failed single-range test sets.
   if (function_has_single_range_tests_) {
-    stp(x30, xzr, ptr(sp, static_cast<int32_t>(StackLayout::HOST_RET_ADDR)));
-  } else {
-    str(x30, ptr(sp, static_cast<uint32_t>(StackLayout::HOST_RET_ADDR)));
+    str(xzr,
+        ptr(sp, static_cast<uint32_t>(StackLayout::GUEST_RANGE_TEST_FAILED)));
   }
-  // Store guest PPC return address (passed in x0 by convention).
-  str(x0, ptr(sp, static_cast<uint32_t>(StackLayout::GUEST_RET_ADDR)));
-  // Store zero for call return address (we haven't made a call yet).
-  str(xzr, ptr(sp, static_cast<uint32_t>(StackLayout::GUEST_CALL_RET_ADDR)));
 
   // Record stackpoint for longjmp recovery.
   PushStackpoint();
@@ -883,8 +880,7 @@ void A64Emitter::Call(const hir::Instr* instr, GuestFunction* function) {
     if (!(instr->flags & hir::CALL_TAIL)) {
       // Pass the next call's guest return address in x0.
       if (!x0_holds_return) {
-        ldr(x0,
-            ptr(sp, static_cast<uint32_t>(StackLayout::GUEST_CALL_RET_ADDR)));
+        mov(x0, call_return_address_);
       }
       blr(x9);
       // The reload is emitted with the stack check after the call's return
@@ -944,7 +940,7 @@ void A64Emitter::Call(const hir::Instr* instr, GuestFunction* function) {
     br(x9);
   } else {
     if (!x0_holds_return) {
-      ldr(x0, ptr(sp, static_cast<uint32_t>(StackLayout::GUEST_CALL_RET_ADDR)));
+      mov(x0, call_return_address_);
     }
     blr(x9);
     synchronize_stack_on_next_instruction_ = true;
@@ -1165,7 +1161,7 @@ void A64Emitter::CallIndirect(const hir::Instr* instr, int reg_index) {
     br(x9);
   } else {
     // Regular call: pass the next call's return address.
-    ldr(x0, ptr(sp, static_cast<uint32_t>(StackLayout::GUEST_CALL_RET_ADDR)));
+    mov(x0, call_return_address_);
     blr(x9);
     synchronize_stack_on_next_instruction_ = true;
   }
@@ -1479,7 +1475,6 @@ void A64Emitter::mov(const XReg& rd, uint64_t imm) {
 void A64Emitter::SetReturnAddress(uint64_t value) {
   call_return_address_ = value;
   mov(x0, value);
-  str(x0, ptr(sp, static_cast<uint32_t>(StackLayout::GUEST_CALL_RET_ADDR)));
 }
 
 void A64Emitter::ReloadMembase() {
@@ -1813,18 +1808,17 @@ void A64Emitter::PushStackpoint() {
                 "stackpoint indexing relies on a 16-byte element size");
   add(x8, x8, w9, UXTW, 4);
 
-  // Store host SP, then guest r1 and guest LR (32-bit) as a pair.
+  // Store host SP, guest r1 and guest LR (both 32-bit) with one instruction.
   static_assert(offsetof(A64BackendStackpoint, guest_return_address_) ==
                     offsetof(A64BackendStackpoint, guest_stack_) + 4,
-                "the guest stack and return address are stored as a pair");
+                "the guest stack and return address are stored as one value");
   mov(x10, sp);
-  str(x10, ptr(x8, static_cast<uint32_t>(
-                       offsetof(A64BackendStackpoint, host_stack_))));
-  ldr(w10, ptr(x20, static_cast<int32_t>(offsetof(ppc::PPCContext, r[1]))));
+  ldr(w11, ptr(x20, static_cast<int32_t>(offsetof(ppc::PPCContext, r[1]))));
   ldr(w17, ptr(x20, static_cast<int32_t>(offsetof(ppc::PPCContext, lr))));
-  stp(w10, w17,
+  orr(x11, x11, x17, LSL, 32);
+  stp(x10, x11,
       ptr(x8,
-          static_cast<int32_t>(offsetof(A64BackendStackpoint, guest_stack_))));
+          static_cast<int32_t>(offsetof(A64BackendStackpoint, host_stack_))));
 
   // Increment depth.
   add(w9, w9, 1);
