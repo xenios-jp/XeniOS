@@ -34,17 +34,9 @@ static constexpr IOSFocusNodeId kLauncherFocusProfile = XeniaIOSLauncherFocusTar
 static constexpr IOSFocusNodeId kLauncherFocusHeroPlay = XeniaIOSLauncherFocusTargetHeroPlay;
 static constexpr IOSFocusNodeId kLauncherFocusHeroMore = XeniaIOSLauncherFocusTargetHeroMore;
 static constexpr IOSFocusNodeId kLauncherFocusLibrary = XeniaIOSLauncherFocusTargetLibrary;
-static constexpr IOSFocusNodeId kInGameFocusResume = 101;
-static constexpr IOSFocusNodeId kInGameFocusEdit = 102;
-static constexpr IOSFocusNodeId kInGameFocusAchievements = 103;
-static constexpr IOSFocusNodeId kInGameFocusDisplay = 104;
-static constexpr IOSFocusNodeId kInGameFocusSettings = 105;
-static constexpr IOSFocusNodeId kInGameFocusLog = 106;
-static constexpr IOSFocusNodeId kInGameFocusExit = 107;
-static constexpr IOSFocusNodeId kInGameFocusGraphics = 108;
-static constexpr IOSFocusNodeId kInGameFocusPauseEmulator = 109;
-static constexpr IOSFocusNodeId kInGameFocusMicrophone = 110;
-static constexpr IOSFocusNodeId kInGameFocusFriends = 111;
+// The pause menu's nodes are its actions, from 1: 0, the invalid node, is no action.
+static constexpr IOSFocusNodeId kInGameFocusResume = XeniaIOSInGameMenuActionResume + 1;
+static constexpr IOSFocusNodeId kInGameFocusExit = XeniaIOSInGameMenuActionExit + 1;
 
 uint64_t GetNowMs() {
   return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -63,32 +55,7 @@ uint8_t ToTriggerAxis(float value) {
 }
 
 XeniaIOSInGameMenuAction InGameActionForFocus(IOSFocusNodeId focus) {
-  switch (focus) {
-    case kInGameFocusResume:
-      return XeniaIOSInGameMenuActionResume;
-    case kInGameFocusEdit:
-      return XeniaIOSInGameMenuActionEditControls;
-    case kInGameFocusAchievements:
-      return XeniaIOSInGameMenuActionAchievements;
-    case kInGameFocusDisplay:
-      return XeniaIOSInGameMenuActionDisplay;
-    case kInGameFocusSettings:
-      return XeniaIOSInGameMenuActionSettings;
-    case kInGameFocusLog:
-      return XeniaIOSInGameMenuActionLiveLog;
-    case kInGameFocusExit:
-      return XeniaIOSInGameMenuActionExit;
-    case kInGameFocusGraphics:
-      return XeniaIOSInGameMenuActionGraphics;
-    case kInGameFocusPauseEmulator:
-      return XeniaIOSInGameMenuActionPauseEmulator;
-    case kInGameFocusMicrophone:
-      return XeniaIOSInGameMenuActionMicrophone;
-    case kInGameFocusFriends:
-      return XeniaIOSInGameMenuActionFriends;
-    default:
-      return XeniaIOSInGameMenuActionNone;
-  }
+  return static_cast<XeniaIOSInGameMenuAction>(static_cast<NSInteger>(focus) - 1);
 }
 
 BOOL TriggerBarButtonItem(UIBarButtonItem* item) {
@@ -577,15 +544,8 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
   };
   std::vector<Item> items;
   for (NSDictionary* item in [_host controllerNavigationInGameMenuFocusItems]) {
-    const auto action = static_cast<XeniaIOSInGameMenuAction>([item[@"action"] integerValue]);
-    for (IOSFocusNodeId id :
-         {kInGameFocusResume, kInGameFocusEdit, kInGameFocusAchievements, kInGameFocusDisplay,
-          kInGameFocusSettings, kInGameFocusLog, kInGameFocusExit, kInGameFocusGraphics,
-          kInGameFocusPauseEmulator, kInGameFocusMicrophone, kInGameFocusFriends}) {
-      if (InGameActionForFocus(id) == action) {
-        items.push_back({id, [item[@"frame"] CGRectValue]});
-      }
-    }
+    items.push_back({static_cast<IOSFocusNodeId>([item[@"action"] integerValue] + 1),
+                     [item[@"frame"] CGRectValue]});
   }
   // The nearest button in a direction: those whose centre lies that way, the one with the least
   // distance along it and across it (across counts double).
@@ -620,12 +580,12 @@ void FollowCursorRing(UITableView* table_view, NSIndexPath* path) {
     node.down = nearest(item, 0, 1);
     node.left = nearest(item, -1, 0);
     node.right = nearest(item, 1, 0);
-    // Past the first and last, around: Resume is above Quit Game.
-    if (item.id == kInGameFocusResume && node.up == xe::ui::apple::kInvalidFocusNodeId) {
+    // Past the first and last, around: the Picture row, or else Resume, is above Quit Game.
+    if (item.id == items.front().id && node.up == xe::ui::apple::kInvalidFocusNodeId) {
       node.up = kInGameFocusExit;
     }
     if (item.id == kInGameFocusExit && node.down == xe::ui::apple::kInvalidFocusNodeId) {
-      node.down = kInGameFocusResume;
+      node.down = items.front().id;
     }
     _inGameFocusGraph.AddOrUpdateNode(node);
   }

@@ -1535,28 +1535,11 @@ std::vector<NSUInteger> BalancedRows(NSUInteger count, NSInteger rows) {
   // While the controller is in the Online panel, the ring is there instead.
   const BOOL menu_ring = _controllerNavigationEnabled && !_onlinePanelHasController;
 
-  [self setButton:_resumeButton
-      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionResume];
-  [self setButton:_editControlsButton
-      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionEditControls];
-  [self setButton:_achievementsButton
-      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionAchievements];
-  [self setButton:_displayButton
-      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionDisplay];
-  [self setButton:_settingsButton
-      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionSettings];
-  [self setButton:_liveLogButton
-      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionLiveLog];
-  [self setButton:_graphicsButton
-      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionGraphics];
-  [self setButton:_exitButton
-      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionExit];
-  [self setButton:_pauseEmulatorButton
-      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionPauseEmulator];
-  [self setButton:_friendsButton
-      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionFriends];
-  [self setButton:_microphoneButton
-      controllerFocused:menu_ring && _focusedAction == XeniaIOSInGameMenuActionMicrophone];
+  for (NSInteger action = XeniaIOSInGameMenuActionResume; action <= XeniaIOSInGameMenuActionPicture;
+       ++action) {
+    [self setButton:[self buttonForAction:XeniaIOSInGameMenuAction(action)]
+        controllerFocused:menu_ring && _focusedAction == action];
+  }
   _onlinePanel.controllerFocusShown =
       _controllerNavigationEnabled && _onlinePanelHasController && _onlinePanelOpen;
   _displayPage.controllerFocusShown = _controllerNavigationEnabled && _displayPageVisible;
