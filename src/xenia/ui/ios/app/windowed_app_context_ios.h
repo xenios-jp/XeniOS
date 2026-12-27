@@ -300,7 +300,6 @@ class IOSWindowedAppContext final : public WindowedAppContext {
     profile_services_ready_.store(ready, std::memory_order_release);
   }
   void NotifyProfileServicesReady() const {
-    SetProfileServicesReady(true);
     if (profile_services_ready_callback_) {
       profile_services_ready_callback_();
     }

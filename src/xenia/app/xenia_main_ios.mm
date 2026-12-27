@@ -736,7 +736,8 @@ class EmulatorAppIOS final : public xe::ui::WindowedApp {
   std::filesystem::path GetIOSStorageRoot() const;
   std::filesystem::path GetStorageRootForCallbacks() const;
   bool RequestGameStop(const char* reason);
-  void ClearGameplayInputBlockerIfApplied();
+  // Passes gameplay_input_blocked_ to the input system, or no block when the title is ending.
+  void ApplyGameplayInputBlocker(bool title_ending = false);
   void ClearPresenterForTitleExit();
   void StartEmulatorThread(std::filesystem::path game_path, bool require_cpu_backend,
                            LaunchExtras extras = {});
@@ -745,6 +746,19 @@ class EmulatorAppIOS final : public xe::ui::WindowedApp {
                       const LaunchExtras& extras);
   void ApplyGuestDisplayRefreshCapToWindowFromUIThread(bool capped);
   bool EnsureProfileServicesReady();
+  // Set to false before the emulator is torn down or set up, which waits for the callback using it,
+  // and to true once it can be used again.
+  void SetProfileServicesReady(bool ready);
+  // A part of the emulator, null while services aren't ready. The emulator stays while it's held.
+  template <typename T>
+  struct Locked {
+    std::unique_lock<std::mutex> lock;
+    T* value;
+    explicit operator bool() const { return value != nullptr; }
+    T* operator->() const { return value; }
+  };
+  Locked<Emulator> LockEmulator();
+  Locked<kernel::xam::ProfileManager> LockProfiles();
   // The system software's gamer pictures, read from its xam.xex on first use (main thread).
   const std::vector<kernel::xam::GamerPicture>& BuiltInGamerPictures();
 
@@ -779,7 +793,7 @@ class EmulatorAppIOS final : public xe::ui::WindowedApp {
   static std::vector<std::unique_ptr<hid::InputDriver>> CreateInputDrivers(ui::Window* window);
 
   std::unique_ptr<Emulator> emulator_;
-  // Width / height of the area the game is shown in, from the view's layout.
+  // Width / height of the area the game is shown in, from the view's layout. Under emulator_mutex_.
   double display_aspect_ = 0.0;
   std::optional<std::vector<kernel::xam::GamerPicture>> gamer_pictures_;
   std::filesystem::path storage_root_;
@@ -794,8 +808,9 @@ class EmulatorAppIOS final : public xe::ui::WindowedApp {
   std::atomic<bool> game_stop_requested_{false};
   std::atomic<bool> shutting_down_{false};
   std::atomic<bool> gameplay_input_blocked_{false};
-  std::atomic<bool> gameplay_input_blocker_applied_{false};
+  bool gameplay_input_blocker_applied_ = false;  // To the input system there is.
   std::mutex launch_mutex_;
+  std::mutex emulator_mutex_;  // Never held while the emulator is torn down or set up.
   std::optional<std::filesystem::path> queued_launch_path_;
   LaunchExtras queued_launch_extras_;  // Of queued_launch_path_.
   // The dashboard the session started on, which its games go back to: the one
@@ -856,21 +871,43 @@ const std::vector<kernel::xam::GamerPicture>& EmulatorAppIOS::BuiltInGamerPictur
 }
 
 bool EmulatorAppIOS::EnsureProfileServicesReady() {
-  auto& ios_context = static_cast<ui::IOSWindowedAppContext&>(app_context());
-  if (emulator_ && emulator_->kernel_state() && emulator_->kernel_state()->xam_state()) {
-    ios_context.SetProfileServicesReady(true);
+  if (static_cast<ui::IOSWindowedAppContext&>(app_context()).ProfileServicesReady()) {
     return true;
   }
-
-  ios_context.SetProfileServicesReady(false);
   if (!shutting_down_.load(std::memory_order_acquire) &&
       !emulator_thread_running_.load(std::memory_order_acquire) &&
       !emulator_initialized_.load(std::memory_order_acquire)) {
     StartEmulatorThread({}, false);
   }
-
   // Do not block here; callers may execute on UI-sensitive paths.
-  return emulator_ && emulator_->kernel_state() && emulator_->kernel_state()->xam_state();
+  return false;
+}
+
+void EmulatorAppIOS::SetProfileServicesReady(bool ready) {
+  std::lock_guard<std::mutex> lock(emulator_mutex_);
+  if (ready) {
+    // The screen may have been rotated meanwhile.
+    emulator_->SetDisplayAspect(display_aspect_);
+  }
+  static_cast<ui::IOSWindowedAppContext&>(app_context()).SetProfileServicesReady(ready);
+  if (ready) {
+    // The library asks again for what it got no answer to meanwhile.
+    app_context().CallInUIThread([this]() {
+      static_cast<ui::IOSWindowedAppContext&>(app_context()).NotifyProfileServicesReady();
+    });
+  }
+}
+
+EmulatorAppIOS::Locked<Emulator> EmulatorAppIOS::LockEmulator() {
+  std::unique_lock<std::mutex> lock(emulator_mutex_);
+  const bool ready = static_cast<ui::IOSWindowedAppContext&>(app_context()).ProfileServicesReady();
+  return {std::move(lock), ready ? emulator_.get() : nullptr};
+}
+
+EmulatorAppIOS::Locked<kernel::xam::ProfileManager> EmulatorAppIOS::LockProfiles() {
+  auto emulator = LockEmulator();
+  auto* profiles = emulator ? emulator->kernel_state()->xam_state()->profile_manager() : nullptr;
+  return {std::move(emulator.lock), profiles};
 }
 
 void EmulatorAppIOS::ApplyGuestDisplayRefreshCapToWindowFromUIThread(bool capped) {
@@ -1236,8 +1273,7 @@ bool EmulatorAppIOS::OnInitialize() {
     SetGuestDisplayRefreshCap(capped);
     app_context().CallInUIThread(
         [this, capped]() { ApplyGuestDisplayRefreshCapToWindowFromUIThread(capped); });
-    std::lock_guard<std::mutex> lock(launch_mutex_);
-    config::SaveGameConfigSetting(emulator_.get(), "GPU", "guest_display_refresh_cap", capped);
+    config::SaveGameConfigSetting(LockEmulator().value, "GPU", "guest_display_refresh_cap", capped);
   });
 
   ios_context.set_present_letterbox_getter([]() {
@@ -1258,14 +1294,14 @@ bool EmulatorAppIOS::OnInitialize() {
         }
       }
     }
-    std::lock_guard<std::mutex> lock(launch_mutex_);
-    config::SaveGameConfigSetting(emulator_.get(), "Display", "present_letterbox", enabled);
+    config::SaveGameConfigSetting(LockEmulator().value, "Display", "present_letterbox", enabled);
   });
 
   ios_context.set_display_aspect_callback([this](double aspect) {
+    const auto emulator = LockEmulator();
     display_aspect_ = aspect;
-    if (emulator_) {
-      emulator_->SetDisplayAspect(aspect);
+    if (emulator) {
+      emulator->SetDisplayAspect(aspect);
     }
   });
 #if XE_ENABLE_TRACE_WRITER_INSTRUMENTATION == 1
@@ -1298,7 +1334,8 @@ bool EmulatorAppIOS::OnInitialize() {
   });
   ios_context.set_upscaling_callbacks(
       [this]() {
-        auto* graphics = emulator_ ? emulator_->graphics_system() : nullptr;
+        const auto emulator = LockEmulator();
+        auto* graphics = emulator ? emulator->graphics_system() : nullptr;
         auto* presenter =
             graphics ? static_cast<ui::metal::MetalPresenter*>(graphics->presenter()) : nullptr;
         return presenter && presenter->SupportsMetalFX();
@@ -1326,7 +1363,8 @@ bool EmulatorAppIOS::OnInitialize() {
   ios_context.set_picture_callbacks(
       [this]() {
         ui::IOSWindowedAppContext::Picture picture;
-        auto* patcher = emulator_ ? emulator_->patcher() : nullptr;
+        const auto emulator = LockEmulator();
+        auto* patcher = emulator ? emulator->patcher() : nullptr;
         if (!patcher) {
           return picture;
         }
@@ -1348,7 +1386,7 @@ bool EmulatorAppIOS::OnInitialize() {
         picture.why = int(state.why);
         picture.chosen_auto = cvars::screen_fill_detail == "auto";
         // What is drawn, as the GPU got it: not what the patch file says.
-        if (auto* graphics = emulator_->graphics_system()) {
+        if (auto* graphics = emulator->graphics_system()) {
           std::tie(picture.width, picture.height) = graphics->GetSwapSize();
           picture.frames_per_second = graphics->GetFramesPerSecond();
         }
@@ -1357,20 +1395,23 @@ bool EmulatorAppIOS::OnInitialize() {
       },
       [this](const std::string& quality) {
         SetForThisGame("General", "screen_fill_detail", quality);
-        if (auto* patcher = emulator_ ? emulator_->patcher() : nullptr) {
-          patcher->UpdatePictureSize();
+        if (const auto emulator = LockEmulator(); emulator && emulator->patcher()) {
+          emulator->patcher()->UpdatePictureSize();
         }
       });
   ios_context.set_screen_fill_available_callback([this]() {
-    auto* patcher = emulator_ ? emulator_->patcher() : nullptr;
+    const auto emulator = LockEmulator();
+    auto* patcher = emulator ? emulator->patcher() : nullptr;
     return patcher && patcher->HasFillPatches();
   });
   ios_context.set_large_guest_frame_callback([this]() {
-    auto* patcher = emulator_ ? emulator_->patcher() : nullptr;
+    const auto emulator = LockEmulator();
+    auto* patcher = emulator ? emulator->patcher() : nullptr;
     return patcher && patcher->UsesExtendedEdram();
   });
   ios_context.set_guest_display_aspect_ratio_callback([this]() {
-    auto* graphics_system = emulator_ ? emulator_->graphics_system() : nullptr;
+    const auto emulator = LockEmulator();
+    auto* graphics_system = emulator ? emulator->graphics_system() : nullptr;
     return graphics_system ? graphics_system->GetScaledAspectRatio()
                            : std::pair<uint32_t, uint32_t>{16, 9};
   });
@@ -1442,7 +1483,8 @@ bool EmulatorAppIOS::OnInitialize() {
         }
         return;
       }
-      if (emulator_thread_running_.load(std::memory_order_acquire)) {
+      // Set here already, so that no title update installation starts before the thread does.
+      if (emulator_thread_running_.exchange(true, std::memory_order_acq_rel)) {
         queued_launch_path_ = game_path;
         queued_launch_extras_ = std::move(extras);
         should_queue_launch = true;
@@ -1649,20 +1691,20 @@ bool EmulatorAppIOS::OnInitialize() {
     return true;
   });
 
-  ios_context.set_controller_state_callback([this](uint32_t user_index,
-                                                   hid::X_INPUT_STATE* out_state) {
-    std::lock_guard<std::mutex> lock(launch_mutex_);
-    if (!out_state || !emulator_ || !emulator_->input_system()) {
-      return false;
-    }
-    return emulator_->input_system()->GetStateForUI(user_index, 1, out_state) == X_ERROR_SUCCESS;
-  });
+  ios_context.set_controller_state_callback(
+      [this](uint32_t user_index, hid::X_INPUT_STATE* out_state) {
+        const auto emulator = LockEmulator();
+        if (!out_state || !emulator || !emulator->input_system()) {
+          return false;
+        }
+        return emulator->input_system()->GetStateForUI(user_index, 1, out_state) == X_ERROR_SUCCESS;
+      });
 
   ios_context.set_input_devices_callbacks(
       [this]() {
         std::vector<ui::IOSInputDevice> out;
-        std::lock_guard<std::mutex> lock(launch_mutex_);
-        hid::InputSystem* input = emulator_ ? emulator_->input_system() : nullptr;
+        const auto emulator = LockEmulator();
+        hid::InputSystem* input = emulator ? emulator->input_system() : nullptr;
         if (!input) {
           return out;
         }
@@ -1674,8 +1716,8 @@ bool EmulatorAppIOS::OnInitialize() {
         return out;
       },
       [this](const ui::IOSInputDevice& device, int player) {
-        std::lock_guard<std::mutex> lock(launch_mutex_);
-        hid::InputSystem* input = emulator_ ? emulator_->input_system() : nullptr;
+        const auto emulator = LockEmulator();
+        hid::InputSystem* input = emulator ? emulator->input_system() : nullptr;
         if (!input) {
           return;
         }
@@ -1696,28 +1738,14 @@ bool EmulatorAppIOS::OnInitialize() {
       });
 
   ios_context.set_gameplay_input_blocked_callback([this](bool blocked) {
-    std::lock_guard<std::mutex> lock(launch_mutex_);
     gameplay_input_blocked_.store(blocked, std::memory_order_release);
-    if (!emulator_ || !emulator_->input_system()) {
-      gameplay_input_blocker_applied_.store(false, std::memory_order_release);
-      return;
-    }
-    if (blocked) {
-      if (!gameplay_input_blocker_applied_.exchange(true, std::memory_order_acq_rel)) {
-        emulator_->input_system()->AddUIInputBlocker();
-      }
-    } else if (gameplay_input_blocker_applied_.exchange(false, std::memory_order_acq_rel)) {
-      emulator_->input_system()->RemoveUIInputBlocker();
-    }
+    ApplyGameplayInputBlocker();
   });
 
   ios_context.set_profiles_list_callback([this]() {
     std::vector<ui::IOSProfileSummary> profiles;
-    if (!EnsureProfileServicesReady() || !emulator_ || !emulator_->kernel_state() ||
-        !emulator_->kernel_state()->xam_state()) {
-      return profiles;
-    }
-    auto* profile_manager = emulator_->kernel_state()->xam_state()->profile_manager();
+    EnsureProfileServicesReady();
+    const auto profile_manager = LockProfiles();
     if (!profile_manager) {
       return profiles;
     }
@@ -1747,10 +1775,8 @@ bool EmulatorAppIOS::OnInitialize() {
   });
 
   ios_context.set_profile_create_callback([this](const std::string& gamertag) -> uint64_t {
-    if (!emulator_ || !EnsureProfileServicesReady()) {
-      return uint64_t(0);
-    }
-    auto* profile_manager = emulator_->kernel_state()->xam_state()->profile_manager();
+    EnsureProfileServicesReady();
+    const auto profile_manager = LockProfiles();
     if (!profile_manager) {
       return uint64_t(0);
     }
@@ -1778,12 +1804,9 @@ bool EmulatorAppIOS::OnInitialize() {
   ios_context.set_title_open_callback([this]() { return emulator_ && emulator_->is_title_open(); });
 
   ios_context.set_profile_delete_callback([this](uint64_t xuid) {
-    if (!EnsureProfileServicesReady() || !emulator_ || emulator_->is_title_open() ||
-        !emulator_->kernel_state() || !emulator_->kernel_state()->xam_state()) {
-      return false;
-    }
-    auto* profile_manager = emulator_->kernel_state()->xam_state()->profile_manager();
-    return profile_manager && profile_manager->GetAccount(xuid) &&
+    EnsureProfileServicesReady();
+    const auto profile_manager = LockProfiles();
+    return profile_manager && !emulator_->is_title_open() && profile_manager->GetAccount(xuid) &&
            profile_manager->DeleteProfile(xuid);
   });
 
@@ -1796,7 +1819,8 @@ bool EmulatorAppIOS::OnInitialize() {
   });
 
   ios_context.set_gamer_picture_set_callback([this](uint64_t xuid, const std::string& key) {
-    if (!emulator_ || !emulator_->kernel_state() || !emulator_->kernel_state()->xam_state()) {
+    const auto profiles = LockProfiles();
+    if (!profiles) {
       return false;
     }
     for (const auto& picture : BuiltInGamerPictures()) {
@@ -1809,11 +1833,8 @@ bool EmulatorAppIOS::OnInitialize() {
   });
 
   ios_context.set_profile_sign_in_callback([this](uint64_t xuid, uint32_t user_index) {
-    if (!EnsureProfileServicesReady() || !emulator_ || !emulator_->kernel_state() ||
-        !emulator_->kernel_state()->xam_state()) {
-      return false;
-    }
-    auto* profile_manager = emulator_->kernel_state()->xam_state()->profile_manager();
+    EnsureProfileServicesReady();
+    const auto profile_manager = LockProfiles();
     if (!profile_manager || !profile_manager->GetAccount(xuid)) {
       return false;
     }
@@ -1842,11 +1863,8 @@ bool EmulatorAppIOS::OnInitialize() {
     XeniaIOSLiveSocialHost live_host;
     live_host.storage_root = GetStorageRootForCallbacks();
     live_host.active_profile = [this]() -> std::optional<XeniaIOSLiveProfile> {
-      if (!emulator_ || !emulator_->kernel_state() || !emulator_->kernel_state()->xam_state()) {
-        EnsureProfileServicesReady();
-        return std::nullopt;
-      }
-      auto* profiles = emulator_->kernel_state()->xam_state()->profile_manager();
+      EnsureProfileServicesReady();
+      const auto profiles = LockProfiles();
       const auto* profile = profiles ? profiles->GetProfile(uint8_t(0)) : nullptr;
       if (!profile) {
         return std::nullopt;
@@ -1859,14 +1877,10 @@ bool EmulatorAppIOS::OnInitialize() {
       return result;
     };
     live_host.profiles_busy = [this]() {
-      return !static_cast<ui::IOSWindowedAppContext&>(app_context()).ProfileServicesReady() ||
-             !emulator_ || !emulator_->kernel_state() || !emulator_->kernel_state()->xam_state();
+      return !static_cast<ui::IOSWindowedAppContext&>(app_context()).ProfileServicesReady();
     };
     live_host.enable_online = [this](uint64_t xuid) {
-      if (!emulator_ || !emulator_->kernel_state() || !emulator_->kernel_state()->xam_state()) {
-        return false;
-      }
-      auto* profiles = emulator_->kernel_state()->xam_state()->profile_manager();
+      const auto profiles = LockProfiles();
       const auto* account = profiles ? profiles->GetAccount(xuid) : nullptr;
       if (!account) {
         return false;
@@ -1876,10 +1890,7 @@ bool EmulatorAppIOS::OnInitialize() {
       return profiles->UpdateAccount(xuid, &updated);
     };
     live_host.set_online_xuid = [this](uint64_t xuid, uint64_t online_xuid) {
-      if (!emulator_ || !emulator_->kernel_state() || !emulator_->kernel_state()->xam_state()) {
-        return;
-      }
-      auto* profiles = emulator_->kernel_state()->xam_state()->profile_manager();
+      const auto profiles = LockProfiles();
       const auto* account = profiles ? profiles->GetAccount(xuid) : nullptr;
       if (account && account->xuid_online != online_xuid) {
         xe::kernel::xam::X_XAMACCOUNTINFO updated = *account;
@@ -1889,10 +1900,7 @@ bool EmulatorAppIOS::OnInitialize() {
     };
     live_host.profiles = [this]() {
       std::vector<XeniaIOSLiveProfile> result;
-      if (!emulator_ || !emulator_->kernel_state() || !emulator_->kernel_state()->xam_state()) {
-        return result;
-      }
-      auto* profiles = emulator_->kernel_state()->xam_state()->profile_manager();
+      const auto profiles = LockProfiles();
       if (!profiles) {
         return result;
       }
@@ -1907,10 +1915,7 @@ bool EmulatorAppIOS::OnInitialize() {
       return result;
     };
     live_host.disable_online = [this](uint64_t xuid) {
-      if (!emulator_ || !emulator_->kernel_state() || !emulator_->kernel_state()->xam_state()) {
-        return false;
-      }
-      auto* profiles = emulator_->kernel_state()->xam_state()->profile_manager();
+      const auto profiles = LockProfiles();
       const auto* account = profiles ? profiles->GetAccount(xuid) : nullptr;
       if (!account) {
         return false;
@@ -1920,11 +1925,10 @@ bool EmulatorAppIOS::OnInitialize() {
       return profiles->UpdateAccount(xuid, &updated);
     };
     live_host.rename_profile = [this](uint64_t xuid, const std::string& gamertag) {
-      if (!emulator_ || !emulator_->kernel_state() || !emulator_->kernel_state()->xam_state() ||
-          !xe::kernel::xam::ProfileManager::IsGamertagValid(gamertag)) {
+      if (!xe::kernel::xam::ProfileManager::IsGamertagValid(gamertag)) {
         return false;
       }
-      auto* profiles = emulator_->kernel_state()->xam_state()->profile_manager();
+      const auto profiles = LockProfiles();
       const auto* account = profiles ? profiles->GetAccount(xuid) : nullptr;
       if (!account) {
         return false;
@@ -1940,11 +1944,11 @@ bool EmulatorAppIOS::OnInitialize() {
     };
     live_host.adopt_account = [this](uint64_t online_xuid,
                                      const std::string& gamertag) -> uint64_t {
-      if (!online_xuid || !EnsureProfileServicesReady() || !emulator_ ||
-          !emulator_->kernel_state() || !emulator_->kernel_state()->xam_state()) {
+      if (!online_xuid) {
         return 0;
       }
-      auto* profiles = emulator_->kernel_state()->xam_state()->profile_manager();
+      EnsureProfileServicesReady();
+      const auto profiles = LockProfiles();
       if (!profiles) {
         return 0;
       }
@@ -1996,23 +2000,13 @@ bool EmulatorAppIOS::OnInitialize() {
     data_host.content_root = [this]() {
       return emulator_ ? emulator_->content_root() : std::filesystem::path();
     };
-    // Asked from the import's own thread too: launches change the title under launch_mutex_.
     data_host.profile_in_game = [this](uint64_t xuid) {
-      std::lock_guard<std::mutex> lock(launch_mutex_);
-      if (!emulator_ || !emulator_->is_title_open() || !emulator_->kernel_state() ||
-          !emulator_->kernel_state()->xam_state()) {
-        return false;
-      }
-      auto* profiles = emulator_->kernel_state()->xam_state()->profile_manager();
-      return profiles && profiles->GetProfile(xuid) != nullptr;
+      const auto profiles = LockProfiles();
+      return profiles && emulator_->is_title_open() && profiles->GetProfile(xuid) != nullptr;
     };
     data_host.profile_imported = [this](uint64_t xuid, bool created) {
-      std::lock_guard<std::mutex> lock(launch_mutex_);
+      const auto profiles = LockProfiles();
       // Not up yet: the profile manager finds the files when it starts.
-      if (!emulator_ || !emulator_->kernel_state() || !emulator_->kernel_state()->xam_state()) {
-        return;
-      }
-      auto* profiles = emulator_->kernel_state()->xam_state()->profile_manager();
       if (!profiles) {
         return;
       }
@@ -2036,8 +2030,8 @@ bool EmulatorAppIOS::OnInitialize() {
 
   ios_context.set_achievements_snapshot_callback([this](uint32_t user_index, uint32_t title_id) {
     ui::IOSAchievementsSnapshot snapshot;
-    std::lock_guard<std::mutex> lock(launch_mutex_);
-    if (!emulator_ || !emulator_->kernel_state() || !emulator_->kernel_state()->xam_state()) {
+    const auto profiles = LockProfiles();
+    if (!profiles) {
       return snapshot;
     }
 
@@ -2234,8 +2228,8 @@ bool EmulatorAppIOS::OnInitialize() {
           states = std::move(check->patches);
         }
       }
-      if (emulator_ && emulator_->patcher()) {
-        auto live_states = emulator_->patcher()->PatchStates();
+      if (const auto emulator = LockEmulator(); emulator && emulator->patcher()) {
+        auto live_states = emulator->patcher()->PatchStates();
         if (std::any_of(live_states.begin(), live_states.end(),
                         [&](const auto& state) { return state.title_id == title_id; })) {
           states = std::move(live_states);
@@ -2361,8 +2355,7 @@ void EmulatorAppIOS::SetForThisGame(const char* section, const char* name, const
     }
   }
   XELOGI("iOS: {} = {} for this game", name, value);
-  std::lock_guard<std::mutex> lock(launch_mutex_);
-  config::SaveGameConfigSetting(emulator_.get(), section, name, value);
+  config::SaveGameConfigSetting(LockEmulator().value, section, name, value);
 }
 
 void EmulatorAppIOS::ApplyAntiAliasing() {
@@ -2397,8 +2390,8 @@ void EmulatorAppIOS::ApplyLiveSettings(const std::function<void()>& apply) {
     XELOGW("iOS: the game did not pause in time; applying live settings anyway");
   }
   apply();
-  if (auto* patcher = emulator_ ? emulator_->patcher() : nullptr) {
-    patcher->UpdatePictureSize();
+  if (const auto emulator = LockEmulator(); emulator && emulator->patcher()) {
+    emulator->patcher()->UpdatePictureSize();
   }
   // The picture's resolution follows MetalFX Upscaling.
   [static_cast<ui::IOSWindowedAppContext&>(app_context()).view_controller().view setNeedsLayout];
@@ -2691,13 +2684,18 @@ bool EmulatorAppIOS::RequestGameStop(const char* reason) {
   return true;
 }
 
-void EmulatorAppIOS::ClearGameplayInputBlockerIfApplied() {
-  std::lock_guard<std::mutex> lock(launch_mutex_);
-  if (!gameplay_input_blocker_applied_.exchange(false, std::memory_order_acq_rel)) {
+void EmulatorAppIOS::ApplyGameplayInputBlocker(bool title_ending) {
+  const auto emulator = LockEmulator();
+  const bool blocked = !title_ending && gameplay_input_blocked_.load(std::memory_order_acquire);
+  hid::InputSystem* input = emulator ? emulator->input_system() : nullptr;
+  if (!input || gameplay_input_blocker_applied_ == blocked) {
     return;
   }
-  if (emulator_ && emulator_->input_system()) {
-    emulator_->input_system()->RemoveUIInputBlocker();
+  gameplay_input_blocker_applied_ = blocked;
+  if (blocked) {
+    input->AddUIInputBlocker();
+  } else {
+    input->RemoveUIInputBlocker();
   }
 }
 
@@ -2752,6 +2750,7 @@ void EmulatorAppIOS::StartEmulatorThread(std::filesystem::path game_path, bool r
         game_stop_requested_.store(false, std::memory_order_release);
         app_context().CallInUIThread([this]() { StartQueuedLaunchIfIdle(); });
       }
+      SetProfileServicesReady(false);
       if (emulator_ && !emulator_->kernel_state()) {
         // ShutdownForExit left memory and generated code to the end of the process.
         (void)emulator_.release();
@@ -2782,10 +2781,10 @@ void EmulatorAppIOS::StartQueuedLaunchIfIdle() {
     queued_path = std::move(queued_launch_path_);
     queued_launch_path_.reset();
     queued_extras = std::exchange(queued_launch_extras_, {});
-  }
-
-  if (!queued_path.has_value() || queued_path->empty()) {
-    return;
+    if (queued_path->empty()) {
+      return;
+    }
+    emulator_thread_running_.store(true, std::memory_order_release);
   }
 
   XELOGI("iOS: Starting queued game launch: {}", xe::strip_pii(xe::path_to_utf8(*queued_path)));
@@ -2902,8 +2901,9 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
     // The replay brings up an emulator of its own; this one's kernel and
     // graphics go first, and profile services come back on demand.
     if (emulator_initialized_.load(std::memory_order_acquire)) {
-      static_cast<ui::IOSWindowedAppContext&>(app_context()).SetProfileServicesReady(false);
+      SetProfileServicesReady(false);
       emulator_->Shutdown();
+      gameplay_input_blocker_applied_ = false;
       emulator_initialized_.store(false, std::memory_order_release);
       emulator_cpu_initialized_.store(false, std::memory_order_release);
       subsystems_ready_ = false;
@@ -3014,10 +3014,11 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
       require_cpu_backend &&
       (cvars::cpu == "interp" || extras.use_interpreter.value_or(interpreting));
   if (!initialized || (require_cpu_backend && (!has_cpu || interpreting != use_interpreter))) {
+    SetProfileServicesReady(false);
     if (initialized) {
       XELOGI("iOS: Reinitializing emulator for game mode");
-      static_cast<ui::IOSWindowedAppContext&>(app_context()).SetProfileServicesReady(false);
       emulator_->Shutdown();
+      gameplay_input_blocker_applied_ = false;
       subsystems_ready_ = false;
     }
 
@@ -3039,7 +3040,6 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
       XELOGE("iOS: Emulator::Setup failed with status {:08X}", setup_result);
       emulator_initialized_.store(false, std::memory_order_release);
       emulator_cpu_initialized_.store(false, std::memory_order_release);
-      static_cast<ui::IOSWindowedAppContext&>(app_context()).SetProfileServicesReady(false);
       if (launched_with_game) {
         notify_game_exited(!use_interpreter && cpu::backend::IOSJitMemory::MappingRefused()
                                ? kJitRefusedMessage
@@ -3052,39 +3052,27 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
 
     emulator_initialized_.store(true, std::memory_order_release);
     emulator_cpu_initialized_.store(require_cpu_backend, std::memory_order_release);
-    static_cast<ui::IOSWindowedAppContext&>(app_context()).SetProfileServicesReady(true);
-    XELOGI("iOS: Emulator setup complete");
-
-    if (!launched_with_game) {
-      app_context().CallInUIThread([this]() {
-        auto& ios_context = static_cast<ui::IOSWindowedAppContext&>(app_context());
-        ios_context.NotifyProfileServicesReady();
-      });
+    if (!require_cpu_backend) {
+      SetProfileServicesReady(true);
     }
+    XELOGI("iOS: Emulator setup complete");
   }
 
   if (require_cpu_backend && !subsystems_ready_) {
+    SetProfileServicesReady(false);
     X_STATUS subsystem_result = emulator_->SetupSubsystems();
+    SetProfileServicesReady(true);
     if (XFAILED(subsystem_result)) {
       XELOGE("iOS: Emulator::SetupSubsystems failed with status {:08X}", subsystem_result);
       emulator_initialized_.store(false, std::memory_order_release);
       emulator_cpu_initialized_.store(false, std::memory_order_release);
-      static_cast<ui::IOSWindowedAppContext&>(app_context()).SetProfileServicesReady(false);
       if (launched_with_game) {
         notify_game_exited(kSubsystemSetupFailedMessage);
       }
       return;
     }
     emulator_->MountStandardDrives();
-    if (emulator_->input_system()) {
-      if (gameplay_input_blocked_.load(std::memory_order_acquire)) {
-        if (!gameplay_input_blocker_applied_.exchange(true, std::memory_order_acq_rel)) {
-          emulator_->input_system()->AddUIInputBlocker();
-        }
-      } else if (gameplay_input_blocker_applied_.exchange(false, std::memory_order_acq_rel)) {
-        emulator_->input_system()->RemoveUIInputBlocker();
-      }
-    }
+    ApplyGameplayInputBlocker();
     if (auto* fs = emulator_->file_system()) {
       std::string cache_target;
       if (fs->FindSymbolicLink("cache:", cache_target)) {
@@ -3104,7 +3092,6 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
       XELOGE("iOS: Failed to attach presenter to display window");
       emulator_initialized_.store(false, std::memory_order_release);
       emulator_cpu_initialized_.store(false, std::memory_order_release);
-      static_cast<ui::IOSWindowedAppContext&>(app_context()).SetProfileServicesReady(false);
       if (launched_with_game) {
         notify_game_exited(kPresenterAttachFailedMessage);
       }
@@ -3157,10 +3144,10 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
       // Resume first: ResetTitle joins the GPU worker and terminates guest
       // threads, and neither can finish while held at a pause point.
       EndEmulationPauseSession();
-      ClearGameplayInputBlockerIfApplied();
+      ApplyGameplayInputBlocker(true);
       ClearPresenterForTitleExit();
 
-      static_cast<ui::IOSWindowedAppContext&>(app_context()).SetProfileServicesReady(false);
+      SetProfileServicesReady(false);
       if (shutting_down_.load(std::memory_order_acquire)) {
         // No next title needs a kernel, and iOS gives a quitting app little time.
         emulator_->ShutdownForExit();
@@ -3175,7 +3162,7 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
       emulator_initialized_.store(true, std::memory_order_release);
       emulator_cpu_initialized_.store(true, std::memory_order_release);
       subsystems_ready_ = false;
-      static_cast<ui::IOSWindowedAppContext&>(app_context()).SetProfileServicesReady(true);
+      SetProfileServicesReady(true);
     };
 
     // The CPU preference may still be "any" after an automatic fallback.
