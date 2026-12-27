@@ -32,6 +32,12 @@ class IOSJitMemory {
 
   bool Initialize(size_t size, uint8_t*& execute_base, uint8_t*& write_base);
 
+  // The space held for the code region, as zeroed memory for the interpreter,
+  // which has no such region, or null. ReturnHeldRegion holds it again, for a
+  // later start of the JIT, and returns false for any other memory.
+  static void* BorrowHeldRegion();
+  static bool ReturnHeldRegion(void* region);
+
   // Called with true just before the app asks the JIT tool to prepare the code
   // region, which stops every thread until the tool answers, and with false
   // after. Set once, before the first Initialize.

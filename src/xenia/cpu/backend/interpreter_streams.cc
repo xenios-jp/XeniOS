@@ -27,6 +27,7 @@
 #include "xenia/base/memory.h"
 #include "xenia/cpu/backend/interpreter_loops.h"
 #include "xenia/cpu/backend/interpreter_pieces.h"
+#include "xenia/cpu/backend/jit_memory_ios.h"
 #include "xenia/cpu/backend/vrsqrte_table.h"
 #include "xenia/cpu/ppc/ppc_opcode_info.h"
 #include "xenia/cpu/processor.h"
@@ -1002,7 +1003,13 @@ std::unique_ptr<InterpreterStreams> InterpreterStreams::Create() {
                               memory::AllocationType::kReserveCommit,
                               memory::PageAccess::kReadWrite);
   };
-  streams->entries_ = static_cast<uint32_t*>(reserve(kEntriesSize));
+#if XE_PLATFORM_IOS
+  static_assert(kEntriesSize == IOSJitMemory::kExecuteRegionReserveSize);
+  streams->entries_ = static_cast<uint32_t*>(IOSJitMemory::BorrowHeldRegion());
+#endif
+  if (!streams->entries_) {
+    streams->entries_ = static_cast<uint32_t*>(reserve(kEntriesSize));
+  }
   streams->streams_ = static_cast<uint8_t*>(reserve(kStreamsSize));
   streams->addresses_ = static_cast<uint32_t*>(reserve(kAddressesSize));
   if (!streams->entries_ || !streams->streams_ || !streams->addresses_) {
@@ -1020,6 +1027,11 @@ InterpreterStreams::~InterpreterStreams() {
       memory::DeallocFixed(memory, size, memory::DeallocationType::kRelease);
     }
   };
+#if XE_PLATFORM_IOS
+  if (IOSJitMemory::ReturnHeldRegion(entries_)) {
+    entries_ = nullptr;
+  }
+#endif
   release(entries_, kEntriesSize);
   release(streams_, kStreamsSize);
   release(addresses_, kAddressesSize);
