@@ -61,23 +61,14 @@ int XmaContextNew::Setup(uint32_t id, Memory* memory, uint32_t guest_ptr) {
     return 1;
   }
 
-  av_context_ = avcodec_alloc_context3(av_codec_);
-  if (!av_context_) {
-    XELOGE("XmaContext {}: Couldn't allocate context", id);
-    return 1;
-  }
-
-  // Initialize these to 0. They'll actually be set later.
-  av_context_->ch_layout = AVChannelLayout{};
-  av_context_->sample_rate = 0;
-
   av_frame_ = av_frame_alloc();
   if (!av_frame_) {
     XELOGE("XmaContext {}: Couldn't allocate frame", id);
     return 1;
   }
 
-  // FYI: We're purposely not opening the codec here. That is done later.
+  // PrepareDecoder allocates and opens the codec, about 460 KB, for the
+  // contexts the title decodes with.
   return 0;
 }
 
@@ -992,11 +983,10 @@ int XmaContextNew::PrepareDecoder(int sample_rate, bool is_two_channel) {
 
   // Re-initialize the context with new sample rate and channels.
   uint32_t channels = is_two_channel ? 2 : 1;
-  if (av_context_->sample_rate != sample_rate ||
+  if (!av_context_ || av_context_->sample_rate != sample_rate ||
       av_context_->ch_layout.nb_channels != (int)channels) {
-    XELOGAPU("XmaContext {}: Codec reinit: rate {} -> {}, channels {} -> {}",
-             id(), av_context_->sample_rate, sample_rate,
-             av_context_->ch_layout.nb_channels, channels);
+    XELOGAPU("XmaContext {}: Codec init: rate {}, channels {}", id(),
+             sample_rate, channels);
     // We have to recreate the codec context so it'll realloc whatever data it
     // needs.
     avcodec_free_context(&av_context_);
