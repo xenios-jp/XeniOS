@@ -723,23 +723,6 @@ std::optional<AcceptedInvite> TakeAcceptedInvite(uint32_t user_index,
   return taken;
 }
 
-bool AcceptPendingInvite(uint32_t user_index) {
-  if (user_index >= XUserMaxUserCount) {
-    return false;
-  }
-  std::optional<net::live::Invite> invite;
-  {
-    auto& invites = GetInvites();
-    std::lock_guard lock(invites.mutex);
-    invite = invites.pending[user_index];
-  }
-  if (!invite) {
-    return false;
-  }
-  Accept(user_index, *invite);
-  return true;
-}
-
 bool LiveJoinSession(uint32_t user_index, uint64_t from,
                      const std::string& gamertag, uint32_t title_id,
                      const net::live::Joinable& joinable) {

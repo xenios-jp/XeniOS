@@ -109,9 +109,6 @@ uint32_t LiveSendInvites(KernelState* kernel_state,
 // until it is. With |title_id|, only an invite to that title.
 std::optional<AcceptedInvite> TakeAcceptedInvite(uint32_t user_index,
                                                  uint32_t title_id = 0);
-// Accepts the pending invite of the profile at |user_index| (the UI's
-// button). False when none is pending.
-bool AcceptPendingInvite(uint32_t user_index);
 // Accepts |invite| for the profile at |user_index| in the running title (an
 // in-game banner): answers it on the profile's account and tells the title.
 // An invite without an ID joins the friend's game from their presence. False

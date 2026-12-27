@@ -11,7 +11,6 @@
 #define XENIA_KERNEL_XAM_XAM_LIVE_PARTY_H_
 
 #include <cstdint>
-#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -26,69 +25,15 @@ namespace xam {
 // Parties without Xbox Live, through the profile's account on the lobby
 // (xam_live_social). A party lasts across games: up to 8 players and a leader.
 // The leader invites friends; an invitee joins by accepting. When the leader is
-// in a session friends may join, the other members follow: those in the same
-// title join it as if they had accepted the leader's game invite (the title
-// reads it with XInviteGetAcceptedInfo); for the others the app is told
-// (LivePartyEvents::follow), so it can offer to start that title. Titles that
-// ask XAM about the party (XamPartyGetUserList) see its members.
-//
-// App API. Everything here may be called from any thread, with or without a
-// running title, for a profile slot (0-3) whose account is started
-// (LiveAccount(user_index) isn't null). The calls return at once; the lobby's
-// answer comes as LivePartyEvents::changed. Voice chat, later, keys off
-// LiveParty()'s room and members.
+// in a session friends may join, the members in the same title join it as if
+// they had accepted the leader's game invite (the title reads it with
+// XInviteGetAcceptedInfo). Titles that ask XAM about the party
+// (XamPartyGetUserList) see its members.
 
 // The party the profile at |user_index| is in, with what's known of each
 // member's presence (from the lobby's party message, else from friends'
 // presence); nothing when it's in none.
 std::optional<net::live::PartyState> LiveParty(uint32_t user_index);
-
-// A new party led by the profile (leaving the one it's in). False without an
-// account.
-bool LivePartyCreate(uint32_t user_index);
-// Leaves the party.
-bool LivePartyLeave(uint32_t user_index);
-// Invites a friend (an online XUID) to the profile's party. The lobby refuses
-// non-friends and invites without a party (LivePartyCreate first).
-bool LivePartyInvite(uint32_t user_index, uint64_t xuid);
-
-// The party invite waiting for the profile's answer (the newest), if any.
-std::optional<net::live::Invite> LivePartyPendingInvite(uint32_t user_index);
-// Answers it: accepting joins that party (leaving the one the profile is in).
-// False when none is waiting.
-bool LivePartyAnswerInvite(uint32_t user_index, bool accept);
-
-// What the leader's session is, for a member who can't join it from where it
-// is (another title, or no title running).
-struct LivePartyFollow {
-  uint64_t leader = 0;
-  std::string gamertag;
-  uint32_t title_id = 0;
-  net::live::Joinable joinable;
-  // The party came back with the app (it was in it when it last quit) and
-  // the leader was already in this session: ask the player before joining
-  // (LivePartyJoinLeader), even in the leader's title.
-  bool restored = false;
-};
-
-// Joins the leader's session the last LivePartyEvents::follow offered, in the
-// running title (the player said yes). False when that title isn't running
-// or nothing was offered.
-bool LivePartyJoinLeader(uint32_t user_index);
-
-// The app's callbacks, on the account's thread; keep them short.
-struct LivePartyEvents {
-  // The party changed (members, leader, joined or left) for |user_index|.
-  std::function<void(uint32_t user_index)> changed;
-  // A party invite came (also when live_auto_accept_invites accepts it).
-  std::function<void(uint32_t user_index, const net::live::Invite& invite)>
-      invited;
-  // The leader went into a session this member's running title can't join,
-  // or one to ask about (|follow.restored|).
-  std::function<void(uint32_t user_index, const LivePartyFollow& follow)>
-      follow;
-};
-void SetLivePartyEvents(LivePartyEvents events);
 
 // Internal: called by xam_live_social and xam_live_invites.
 
@@ -103,14 +48,14 @@ void LivePartyPoll(uint32_t user_index);
 // What a member does about the leader's presence. Pure, for tests.
 enum class PartyFollowAction {
   kNone,
-  kJoin,     // Join the leader's session in the running title.
-  kTellApp,  // The leader is in another title (or none is running).
+  kJoin,      // Join the leader's session in the running title.
+  kCantJoin,  // The leader is in another title (or none is running): stay.
   // The member invited the leader into its own session: the leader is on
   // the way (accepting moves the whole party), so the member stays.
   kWait,
   // The party was restored at sign-in and the leader was already in this
-  // session: ask the player instead of joining by itself.
-  kAsk,
+  // session: don't join by itself.
+  kRestored,
 };
 struct PartyFollowInput {
   uint64_t self = 0;
@@ -123,7 +68,7 @@ struct PartyFollowInput {
   // if any.
   std::string invited_leader_to;
   // The party came back with the app at sign-in, and nothing has been
-  // followed or offered since.
+  // followed since.
   bool restored = false;
 };
 PartyFollowAction DecidePartyFollow(const PartyFollowInput& input);

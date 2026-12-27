@@ -93,7 +93,7 @@ TEST_CASE("A member who invited the leader waits for it", "[live_party]") {
 
 // 2026-11-07 QA: a relaunched member followed the leader into a Live session
 // with no prompt.
-TEST_CASE("A party restored at sign-in asks before following", "[live_party]") {
+TEST_CASE("A party restored at sign-in doesn't follow by itself", "[live_party]") {
   const auto party = Party();
   auto leader = LeaderIn("00000000000000aa");
   PartyFollowInput in;
@@ -102,17 +102,17 @@ TEST_CASE("A party restored at sign-in asks before following", "[live_party]") {
   in.leader = &leader;
   in.running_title = kTitle;
   in.restored = true;
-  CHECK(DecidePartyFollow(in) == PartyFollowAction::kAsk);
-  // In another title the app is told, as always (it asks there anyway).
+  CHECK(DecidePartyFollow(in) == PartyFollowAction::kRestored);
+  // In another title it can't join, as always.
   in.running_title = 0x41560817;
-  CHECK(DecidePartyFollow(in) == PartyFollowAction::kTellApp);
-  // Already in it: nothing to ask.
+  CHECK(DecidePartyFollow(in) == PartyFollowAction::kCantJoin);
+  // Already in it.
   in.running_title = kTitle;
   in.own_session = "00000000000000aa";
   CHECK(DecidePartyFollow(in) == PartyFollowAction::kNone);
 }
 
-TEST_CASE("Party members in another title tell the app", "[live_party]") {
+TEST_CASE("Party members in another title can't join", "[live_party]") {
   const auto party = Party();
   auto leader = LeaderIn("00000000000000aa");
   PartyFollowInput in;
@@ -120,14 +120,14 @@ TEST_CASE("Party members in another title tell the app", "[live_party]") {
   in.party = &party;
   in.leader = &leader;
   in.running_title = 0x41560817;
-  CHECK(DecidePartyFollow(in) == PartyFollowAction::kTellApp);
+  CHECK(DecidePartyFollow(in) == PartyFollowAction::kCantJoin);
   // No title running (the app's home screen).
   in.running_title = 0;
-  CHECK(DecidePartyFollow(in) == PartyFollowAction::kTellApp);
+  CHECK(DecidePartyFollow(in) == PartyFollowAction::kCantJoin);
   // A session without its XSESSION_INFO can't be joined from the title.
   leader.joinable->info.clear();
   in.running_title = kTitle;
-  CHECK(DecidePartyFollow(in) == PartyFollowAction::kTellApp);
+  CHECK(DecidePartyFollow(in) == PartyFollowAction::kCantJoin);
 }
 
 TEST_CASE("Nothing to follow", "[live_party]") {

@@ -68,9 +68,9 @@ PartyFollowAction DecidePartyFollow(const PartyFollowInput& in) {
   }
   if (in.running_title && in.running_title == in.leader->title_id &&
       in.leader->joinable->info.size() == sizeof(XSESSION_INFO)) {
-    return in.restored ? PartyFollowAction::kAsk : PartyFollowAction::kJoin;
+    return in.restored ? PartyFollowAction::kRestored : PartyFollowAction::kJoin;
   }
-  return PartyFollowAction::kTellApp;
+  return PartyFollowAction::kCantJoin;
 }
 
 void FillPartyUser(const net::live::PartyState& party, size_t member,
@@ -110,15 +110,13 @@ namespace {
 constexpr auto kLeaderJoiningWindow = std::chrono::seconds(60);
 
 struct UserState {
-  std::optional<net::live::Invite> pending;
   std::string followed;  // The leader's session it last followed.
   std::string waited;    // The leader's session it stayed out of (kWait).
   // The party room heard while this app runs, and whether the party came
   // back at sign-in (no event: the lobby restoring it) without anything
-  // followed or offered since.
+  // followed since.
   std::string room;
   bool restored = false;
-  std::optional<LivePartyFollow> offered;  // For LivePartyJoinLeader.
   bool test_party_invited = false;
   std::set<uint64_t> test_invited;
 };
@@ -126,7 +124,6 @@ struct UserState {
 struct Party {
   std::mutex mutex;
   std::array<UserState, XUserMaxUserCount> users;
-  LivePartyEvents events;
 };
 
 Party& GetParty() {
@@ -237,7 +234,6 @@ void Follow(uint32_t user_index, net::live::AccountClient& account,
         account.InvitedTo(leader->xuid, kLeaderJoiningWindow).value_or("");
   }
   PartyFollowAction action;
-  LivePartyEvents events;
   {
     auto& state = GetParty();
     std::lock_guard lock(state.mutex);
@@ -264,18 +260,7 @@ void Follow(uint32_t user_index, net::live::AccountClient& account,
       return;
     }
     user.followed = leader->joinable->session_id;
-    const bool restored = user.restored;
     user.restored = false;
-    events = state.events;
-    if (action != PartyFollowAction::kJoin) {
-      LivePartyFollow offer;
-      offer.leader = leader->xuid;
-      offer.gamertag = leader->gamertag;
-      offer.title_id = leader->title_id;
-      offer.joinable = *leader->joinable;
-      offer.restored = restored;
-      user.offered = std::move(offer);
-    }
   }
   if (action == PartyFollowAction::kJoin) {
     if (LiveJoinSession(user_index, leader->xuid, leader->gamertag,
@@ -285,49 +270,18 @@ void Follow(uint32_t user_index, net::live::AccountClient& account,
     }
     return;
   }
-  if (action == PartyFollowAction::kAsk) {
+  if (action == PartyFollowAction::kRestored) {
     XELOGI(
         "Live party: user {}: the leader {} was already in session {} when "
-        "the party came back; asking before joining",
+        "the party came back; not joining",
         user_index, leader->gamertag, leader->joinable->session_id);
   } else {
-    XELOGI(
-        "Live party: the leader {} is in session {} of title {:08X}; "
-        "telling the app",
-        leader->gamertag, leader->joinable->session_id, leader->title_id);
-  }
-  std::optional<LivePartyFollow> follow;
-  {
-    auto& state = GetParty();
-    std::lock_guard lock(state.mutex);
-    follow = state.users[user_index].offered;
-  }
-  if (events.follow && follow) {
-    events.follow(user_index, *follow);
+    XELOGI("Live party: the leader {} is in session {} of title {:08X}",
+           leader->gamertag, leader->joinable->session_id, leader->title_id);
   }
 }
 
 }  // namespace
-
-bool LivePartyJoinLeader(uint32_t user_index) {
-  if (user_index >= XUserMaxUserCount) {
-    return false;
-  }
-  std::optional<LivePartyFollow> offer;
-  {
-    auto& state = GetParty();
-    std::lock_guard lock(state.mutex);
-    offer = std::move(state.users[user_index].offered);
-    state.users[user_index].offered.reset();
-  }
-  if (!offer || !LiveJoinSession(user_index, offer->leader, offer->gamertag,
-                                 offer->title_id, offer->joinable)) {
-    return false;
-  }
-  XELOGI("Live party: user {} joins the leader {} in session {} (asked)",
-         user_index, offer->gamertag, offer->joinable.session_id);
-  return true;
-}
 
 std::optional<net::live::PartyState> LiveParty(uint32_t user_index) {
   auto account = LiveAccount(user_index);
@@ -341,90 +295,19 @@ std::optional<net::live::PartyState> LiveParty(uint32_t user_index) {
   return party;
 }
 
-bool LivePartyCreate(uint32_t user_index) {
-  auto account = LiveAccount(user_index);
-  if (!account) {
-    return false;
-  }
-  XELOGI("Live party: user {} creates a party", user_index);
-  account->CreateParty();
-  return true;
-}
-
-bool LivePartyLeave(uint32_t user_index) {
-  auto account = LiveAccount(user_index);
-  if (!account) {
-    return false;
-  }
-  XELOGI("Live party: user {} leaves the party", user_index);
-  account->LeaveParty();
-  return true;
-}
-
-bool LivePartyInvite(uint32_t user_index, uint64_t xuid) {
-  auto account = LiveAccount(user_index);
-  if (!account) {
-    return false;
-  }
-  XELOGI("Live party: user {} invites {:016X}", user_index, xuid);
-  account->InviteToParty(xuid, RunningTitle());
-  return true;
-}
-
-std::optional<net::live::Invite> LivePartyPendingInvite(uint32_t user_index) {
-  if (user_index >= XUserMaxUserCount) {
-    return std::nullopt;
-  }
-  auto& state = GetParty();
-  std::lock_guard lock(state.mutex);
-  return state.users[user_index].pending;
-}
-
-bool LivePartyAnswerInvite(uint32_t user_index, bool accept) {
-  auto account = LiveAccount(user_index);
-  if (!account) {
-    return false;
-  }
-  std::optional<net::live::Invite> invite;
-  {
-    auto& state = GetParty();
-    std::lock_guard lock(state.mutex);
-    invite = std::move(state.users[user_index].pending);
-    state.users[user_index].pending.reset();
-  }
-  if (!invite) {
-    return false;
-  }
-  XELOGI("Live party: user {} {} the party invite from {}", user_index,
-         accept ? "accepted" : "declined", invite->gamertag);
-  account->ReplyInvite(invite->id, accept);
-  return true;
-}
-
-void SetLivePartyEvents(LivePartyEvents events) {
-  auto& state = GetParty();
-  std::lock_guard lock(state.mutex);
-  state.events = std::move(events);
-}
-
 void LivePartyOnInvite(uint32_t user_index, const net::live::Invite& invite) {
   if (user_index >= XUserMaxUserCount) {
     return;
   }
   XELOGI("Live party: an invite from {} to user {}", invite.gamertag,
          user_index);
-  LivePartyEvents events;
-  {
-    auto& state = GetParty();
-    std::lock_guard lock(state.mutex);
-    state.users[user_index].pending = invite;  // The newest wins.
-    events = state.events;
+  if (!cvars::live_auto_accept_invites) {
+    return;
   }
-  if (events.invited) {
-    events.invited(user_index, invite);
-  }
-  if (cvars::live_auto_accept_invites) {
-    LivePartyAnswerInvite(user_index, true);
+  if (auto account = LiveAccount(user_index)) {
+    XELOGI("Live party: user {} accepted the party invite from {}", user_index,
+           invite.gamertag);
+    account->ReplyInvite(invite.id, true);
   }
 }
 
@@ -445,36 +328,25 @@ void LivePartyChanged(uint32_t user_index) {
   } else {
     XELOGI("Live party: user {} is in no party", user_index);
   }
-  LivePartyEvents events;
   {
     auto& state = GetParty();
     std::lock_guard lock(state.mutex);
     auto& user = state.users[user_index];
-    // A party invite into the party it's now in is answered.
-    if (party && user.pending && user.pending->room == party->room) {
-      user.pending.reset();
-    }
     if (!party) {
       user.followed.clear();
       user.room.clear();
       user.restored = false;
-      user.offered.reset();
     } else if (party->room != user.room) {
       // A party with no event is the lobby restoring it at sign-in (the app
       // quit while in it); one this app joined or made says so.
       user.restored = party->event.empty();
       user.room = party->room;
       user.followed.clear();
-      user.offered.reset();
       if (user.restored) {
         XELOGI("Live party: user {}: party {} came back at sign-in", user_index,
                party->room);
       }
     }
-    events = state.events;
-  }
-  if (events.changed) {
-    events.changed(user_index);
   }
   LivePartyPoll(user_index);
 }
