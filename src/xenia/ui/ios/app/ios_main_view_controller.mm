@@ -429,6 +429,7 @@ static bool XeCanInterpret() {
   BOOL compat_fetch_started_;
   BOOL update_check_started_;
   BOOL online_features_notice_presented_;
+  BOOL dashboard_setup_pending_;
   BOOL home_dashboard_started_;
   BOOL external_title_launch_rescanned_;
   UIAlertController* pending_url_confirmation_;  // retained
@@ -1090,6 +1091,10 @@ static bool XeCanInterpret() {
   [self runLiveAccountTasks];
   XeniaGpuLabOpenFromLaunch(self);
   [self turnOnBuiltInJITAtLaunchIfPaired];
+  if (dashboard_setup_pending_) {
+    dashboard_setup_pending_ = NO;
+    [self openDashboardAtPath:nil];
+  }
 }
 
 - (BOOL)shouldTryBuiltInJITAutomatically {
@@ -4813,8 +4818,16 @@ static bool XeJITUsable() {
     return;
   }
 
+  [self copyLaunchURL:launch_url title:ToNSString(game.title)];
+}
+
+- (void)copyDashboardLaunchURL {
+  [self copyLaunchURL:@"xenios://dashboard"
+                title:NSLocalizedString(@"Xbox 360 Dashboard", @"main view controller: title")];
+}
+
+- (void)copyLaunchURL:(NSString*)launch_url title:(NSString*)game_title {
   [UIPasteboard generalPasteboard].string = launch_url;
-  NSString* game_title = ToNSString(game.title);
   NSString* message =
       game_title.length > 0
           ? [NSString stringWithFormat:NSLocalizedString(@"Copied launch URL for %@.",
@@ -4822,7 +4835,7 @@ static bool XeJITUsable() {
                                        game_title]
           : NSLocalizedString(@"Copied launch URL.", @"Toast: launch URL copied");
   [self showStatusToast:message style:XeniaIOSStatusToastStyleSuccess];
-  XELOGI("iOS: Copied title-ID launch URL {}", [launch_url UTF8String]);
+  XELOGI("iOS: Copied launch URL {}", [launch_url UTF8String]);
 }
 
 - (BOOL)respondToExternalGameInfoRequestURL:(NSURL*)url {
@@ -4997,6 +5010,25 @@ static bool XeJITUsable() {
       [self presentJITRequiredAlertForLaunchPath:std::filesystem::path()
                                      displayName:nil
                                     startPairing:YES];
+    }
+    return YES;
+  }
+
+  // The Dashboard tile's Copy Launch Link (xenios://dashboard): the dashboard of the system
+  // software games use, or setting it up when there is none.
+  if ([url.scheme.lowercaseString isEqualToString:@"xenios"] &&
+      [url.host.lowercaseString isEqualToString:@"dashboard"]) {
+    XELOGI("iOS: Dashboard link");
+    if (xe::ui::IsIOSDashboardInstalled()) {
+      [self proceedWithExternalLaunchPath:xe::ui::IOSInstalledDashboardPath()
+                              displayName:NSLocalizedString(@"Xbox 360 Dashboard",
+                                                            @"main view controller: title")];
+    } else if (!self.gameRunning) {
+      // On the first start it opens after the questions asked then.
+      dashboard_setup_pending_ = [self presentOnlineFeaturesNoticeIfNeeded];
+      if (!dashboard_setup_pending_) {
+        [self openDashboardAtPath:nil];
+      }
     }
     return YES;
   }

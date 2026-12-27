@@ -157,6 +157,7 @@
 - (void)openProfileTapped:(UIButton*)sender;
 // The Dashboard at |dashboard_path|; nil: the first installed one, or its setup.
 - (void)openDashboardAtPath:(NSString*)dashboard_path;
+- (void)copyDashboardLaunchURL;
 - (void)openSystemSoftware;
 - (void)applyDefaultTouchLayoutModel;
 - (void)applyTouchLayoutModelForTitleID:(uint32_t)title_id;

@@ -5457,6 +5457,13 @@ bool xe_snapshot_same_content(XeniaIOSLauncherGameSnapshot* a, XeniaIOSLauncherG
                         handler:^(__kindof UIAction* __unused action) {
                           [unsafe_self openDashboardTile:[unsafe_self dashboardTileAtItem:item]];
                         }],
+      [UIAction
+          actionWithTitle:NSLocalizedString(@"Copy Launch Link", @"Library game panel: more menu")
+                    image:[UIImage systemImageNamed:@"link"]
+               identifier:nil
+                  handler:^(__kindof UIAction* __unused action) {
+                    [unsafe_self->_host copyDashboardLaunchURL];
+                  }],
       [UIAction actionWithTitle:NSLocalizedString(@"System Software…",
                                                   @"Library tile menu: the System Software page")
                           image:[UIImage systemImageNamed:@"square.stack.3d.up"]
