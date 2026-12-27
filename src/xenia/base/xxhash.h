@@ -11,6 +11,9 @@
 #define XENIA_BASE_XXHASH_H_
 
 #define XXH_INLINE_ALL
+// Read with memcpy. By default, xxHash 0.8.3 reads through a uint64_t pointer,
+// and an inlined hash may then read 32-bit data before it is stored.
+#define XXH_FORCE_MEMORY_ACCESS 0
 
 // Can't use XXH_X86DISPATCH because XXH is calculated on multiple threads,
 // while the dispatch writes the result (multiple pointers without any

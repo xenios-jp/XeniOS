@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <utility>
 #include <vector>
 
@@ -2130,8 +2131,8 @@ pointer_result_t InterlockedPushEntrySList_entry(
   assert_not_null(plist_ptr);
   assert_not_null(entry);
 
-  alignas(8) X_SLIST_HEADER old_hdr = *plist_ptr;
-  alignas(8) X_SLIST_HEADER new_hdr = {{0}, 0, 0};
+  X_SLIST_HEADER old_hdr = *plist_ptr;
+  X_SLIST_HEADER new_hdr = {{0}, 0, 0};
   uint32_t old_head = 0;
   do {
     old_hdr = *plist_ptr;
@@ -2141,9 +2142,9 @@ pointer_result_t InterlockedPushEntrySList_entry(
     old_head = old_hdr.next.next;
     entry->next = old_hdr.next.next;
     new_hdr.next.next = entry.guest_address();
-  } while (
-      !xe::atomic_cas(*(uint64_t*)(&old_hdr), *(uint64_t*)(&new_hdr),
-                      reinterpret_cast<uint64_t*>(plist_ptr.host_address())));
+  } while (!xe::atomic_cas(
+      std::bit_cast<uint64_t>(old_hdr), std::bit_cast<uint64_t>(new_hdr),
+      reinterpret_cast<uint64_t*>(plist_ptr.host_address())));
 
   return old_head;
 }
@@ -2155,8 +2156,8 @@ pointer_result_t InterlockedPopEntrySList_entry(
   assert_not_null(plist_ptr);
 
   uint32_t popped = 0;
-  alignas(8) X_SLIST_HEADER old_hdr = {{0}, 0, 0};
-  alignas(8) X_SLIST_HEADER new_hdr = {{0}, 0, 0};
+  X_SLIST_HEADER old_hdr = {{0}, 0, 0};
+  X_SLIST_HEADER new_hdr = {{0}, 0, 0};
   do {
     old_hdr = *plist_ptr;
     auto next = kernel_memory()->TranslateVirtual<X_SINGLE_LIST_ENTRY*>(
@@ -2169,9 +2170,9 @@ pointer_result_t InterlockedPopEntrySList_entry(
     new_hdr.depth = old_hdr.depth - 1;
     new_hdr.next.next = next->next;
     new_hdr.sequence = old_hdr.sequence;
-  } while (
-      !xe::atomic_cas(*(uint64_t*)(&old_hdr), *(uint64_t*)(&new_hdr),
-                      reinterpret_cast<uint64_t*>(plist_ptr.host_address())));
+  } while (!xe::atomic_cas(
+      std::bit_cast<uint64_t>(old_hdr), std::bit_cast<uint64_t>(new_hdr),
+      reinterpret_cast<uint64_t*>(plist_ptr.host_address())));
 
   return popped;
 }
@@ -2182,8 +2183,8 @@ pointer_result_t InterlockedFlushSList_entry(
     pointer_t<X_SLIST_HEADER> plist_ptr) {
   assert_not_null(plist_ptr);
 
-  alignas(8) X_SLIST_HEADER old_hdr = *plist_ptr;
-  alignas(8) X_SLIST_HEADER new_hdr = {{0}, 0, 0};
+  X_SLIST_HEADER old_hdr = *plist_ptr;
+  X_SLIST_HEADER new_hdr = {{0}, 0, 0};
   uint32_t first = 0;
   do {
     old_hdr = *plist_ptr;
@@ -2191,9 +2192,9 @@ pointer_result_t InterlockedFlushSList_entry(
     new_hdr.next.next = 0;
     new_hdr.depth = 0;
     new_hdr.sequence = 0;
-  } while (
-      !xe::atomic_cas(*(uint64_t*)(&old_hdr), *(uint64_t*)(&new_hdr),
-                      reinterpret_cast<uint64_t*>(plist_ptr.host_address())));
+  } while (!xe::atomic_cas(
+      std::bit_cast<uint64_t>(old_hdr), std::bit_cast<uint64_t>(new_hdr),
+      reinterpret_cast<uint64_t*>(plist_ptr.host_address())));
 
   return first;
 }

@@ -8,6 +8,7 @@
  */
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 
 #include "xenia/base/debugging.h"
@@ -578,7 +579,8 @@ struct ContextView {
     xe::store_and_swap<uint32_t>(p + kContextCr, value);
   }
   void set_fpr(uint32_t n, uint64_t bits) {
-    xe::store_and_swap<uint64_t>(p + kContextFpr + 8 * n, bits);
+    xe::store_and_swap<double>(p + kContextFpr + 8 * n,
+                               std::bit_cast<double>(bits));
   }
 };
 
