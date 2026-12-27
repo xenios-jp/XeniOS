@@ -12,14 +12,17 @@
 
 #include <atomic>
 #include <bitset>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <vector>
 
 #include "xenia/base/bit_map.h"
+#include "xenia/base/threading_timer_queue.h"
 #include "xenia/cpu/backend/backend.h"
 #include "xenia/cpu/export_resolver.h"
 #include "xenia/kernel/guest_scheduler.h"
@@ -345,6 +348,11 @@ class KernelState {
       uint32_t overlapped_ptr, std::function<void()> pre_callback = nullptr,
       std::function<void()> post_callback = nullptr);
 
+  // Runs |callback| on the timer thread after |delay|, or never if the kernel
+  // is torn down before.
+  void RunDelayed(std::chrono::milliseconds delay,
+                  std::function<void()> callback);
+
   bool Save(ByteStream* stream);
   bool Restore(ByteStream* stream);
 
@@ -464,6 +472,12 @@ class KernelState {
   std::vector<PendingProcessAttach> pending_process_attaches_;
   std::vector<TerminateNotification> terminate_notifications_;
   uint32_t kernel_guest_globals_ = 0;
+
+  void CancelDelayed();
+
+  std::mutex delayed_mutex_;
+  std::vector<std::weak_ptr<xe::threading::TimerQueueWaitItem>> delayed_;
+  bool delayed_stopped_ = false;
 
   std::atomic<bool> dispatch_thread_running_;
   object_ref<XHostThread> dispatch_thread_;

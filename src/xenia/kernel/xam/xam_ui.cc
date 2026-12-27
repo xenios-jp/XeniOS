@@ -136,12 +136,10 @@ X_RESULT xeXamDispatchDialog(std::function<T*()> create_dialog,
     return completion->result;
   };
   auto post = []() {
-    std::jthread t([] {
-      xe::threading::Sleep(kUIDelayMillis);
+    kernel_state()->RunDelayed(kUIDelayMillis, []() {
       kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
       kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
     });
-    t.detach();
   };
   if (!overlapped) {
     pre();
@@ -212,12 +210,9 @@ X_RESULT xeXamDispatchWithoutDialog(std::function<X_RESULT()> run_callback,
     xe::threading::Sleep(std::chrono::milliseconds(25));
   };
   auto post = []() {
-    std::jthread t([]() {
-      xe::threading::Sleep(kUIDelayMillis);
+    kernel_state()->RunDelayed(kUIDelayMillis, []() {
       kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
     });
-
-    t.detach();
   };
   if (!overlapped) {
     pre();
@@ -238,14 +233,10 @@ X_RESULT xeXamDispatchDialogAsync(std::function<T*()> create_dialog,
   auto on_close = [close_callback](T* dialog) {
     close_callback(dialog);
 
-    auto run = []() -> void {
-      xe::threading::Sleep(kUIDelayMillis);
+    kernel_state()->RunDelayed(kUIDelayMillis, []() {
       kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
       kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
-    };
-
-    std::thread thread(run);
-    thread.detach();
+    });
   };
   if (!xeXamShowDialog<T>(create_dialog, on_close)) {
     kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
@@ -1420,8 +1411,7 @@ X_RESULT xeXamShowSigninUI(uint32_t user_index, uint32_t users_needed,
     // The dashboard waits for the UI to show and then close.
     kernel_state()->xam_state()->is_xam_dialog_present_.store(true);
     kernel_state()->BroadcastNotification(kXNotificationSystemUI, true);
-    std::thread([]() {
-      xe::threading::Sleep(kUIDelayMillis);
+    kernel_state()->RunDelayed(kUIDelayMillis, []() {
       // Like every sign-in notification, with the mask of all signed in slots.
       uint32_t signed_in_mask = 0;
       for (uint32_t i = 0; i < XUserMaxUserCount; i++) {
@@ -1433,7 +1423,7 @@ X_RESULT xeXamShowSigninUI(uint32_t user_index, uint32_t users_needed,
                                             signed_in_mask);
       kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
       kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
-    }).detach();
+    });
     return X_ERROR_SUCCESS;
   }
 

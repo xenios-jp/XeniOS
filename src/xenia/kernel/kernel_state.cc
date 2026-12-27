@@ -125,6 +125,8 @@ void KernelState::UpdateKernelVersion() {
 }
 
 KernelState::~KernelState() {
+  // First, as a sign-in notification can start the online accounts.
+  CancelDelayed();
   // The online accounts' events use the kernel: stop them first.
   xam::LiveSocialShutdown();
   // The headset thread writes guest memory.
@@ -1523,6 +1525,31 @@ void KernelState::CompleteOverlappedDeferredEx(
     }
   });
   dispatch_cond_.notify_all();
+}
+
+void KernelState::RunDelayed(std::chrono::milliseconds delay,
+                             std::function<void()> callback) {
+  std::lock_guard lock(delayed_mutex_);
+  if (delayed_stopped_) {
+    return;
+  }
+  std::erase_if(delayed_, [](const auto& item) { return item.expired(); });
+  delayed_.push_back(xe::threading::QueueTimerOnce(
+      [callback = std::move(callback)](void*) { callback(); }, nullptr,
+      xe::threading::TimerQueueWaitItem::clock::now() + delay));
+}
+
+void KernelState::CancelDelayed() {
+  {
+    std::lock_guard lock(delayed_mutex_);
+    delayed_stopped_ = true;
+  }
+  // Nothing is added any more, and Disarm waits for a running callback.
+  for (const auto& weak_item : delayed_) {
+    if (const auto item = weak_item.lock()) {
+      item->Disarm();
+    }
+  }
 }
 
 bool KernelState::Save(ByteStream* stream) {
