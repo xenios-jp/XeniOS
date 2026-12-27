@@ -1950,6 +1950,8 @@ void* PosixCondition<Thread>::ThreadStartRoutine(void* parameter) {
 #endif
   {
     std::unique_lock lock(thread->handle_.state_mutex_);
+    // pthread_create may store it only after this thread has run.
+    thread->handle_.thread_ = pthread_self();
     // Arm suspend_count_ in the same lock that publishes kSuspended, else a
     // Resume() can land between, see count==0, bail, and wedge us at the gate.
     if (create_suspended) {
