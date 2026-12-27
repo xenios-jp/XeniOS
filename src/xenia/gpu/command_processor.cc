@@ -298,11 +298,9 @@ const char* CommandProcessor::GetOneOffPassWaitReason(
     RenderTargetCache& render_target_cache, uint64_t frame,
     reg::RB_DEPTHCONTROL normalized_depth_control,
     uint32_t normalized_color_mask) const {
-  return strip_merge_.recording()
-             ? nullptr
-             : render_target_cache.GetOneOffPassWaitReason(
-                   frame, normalized_depth_control, normalized_color_mask,
-                   reader_, bin_mask_, bin_select_);
+  return render_target_cache.GetOneOffPassWaitReason(
+      frame, normalized_depth_control, normalized_color_mask,
+      strip_merge_.recording() ? nullptr : &reader_, bin_mask_, bin_select_);
 }
 
 void CommandProcessor::InitializeShaderStorage(

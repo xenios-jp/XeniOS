@@ -1417,6 +1417,18 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
                         ? nullptr
                         : &last_update_transfers_[rt_bit_index],
                     nullptr, keep_depth_bits);
+    if (!last_update_transfers_[rt_bit_index].empty()) {
+      // One rectangle in window space, such as a clear, covers what was there.
+      const auto draw_initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
+      rts[rt_bit_index]->SetTakeover(
+          render_target_use_frame_,
+          !(depth_and_color_rts_used_bits & 1) &&
+              !(draw_initiator.prim_type ==
+                    xenos::PrimitiveType::kRectangleList &&
+                draw_initiator.num_indices == 3 &&
+                regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable &&
+                !regs.Get<reg::PA_CL_VTE_CNTL>().vport_x_scale_ena));
+    }
     claim.render_target = rt_key;
     claim.start_tiles = rt_starts_tiles[i];
     claim.length_tiles = rt_lengths_tiles[i];
@@ -1937,23 +1949,35 @@ const char* RenderTargetCache::GetPipelineStandInWaitReason(
 
 const char* RenderTargetCache::GetOneOffPassWaitReason(
     uint64_t frame, reg::RB_DEPTHCONTROL normalized_depth_control,
-    uint32_t normalized_color_mask, const RingBuffer& reader, uint64_t bin_mask,
+    uint32_t normalized_color_mask, const RingBuffer* reader, uint64_t bin_mask,
     uint64_t bin_select) {
   uint32_t color_target;
-  if (normalized_depth_control.z_enable ||
-      normalized_depth_control.z_write_enable ||
-      normalized_depth_control.stencil_enable ||
-      !xe::bit_scan_forward(normalized_color_mask, &color_target) ||
-      !TrackLastUpdateDrawTarget(frame)) {
+  if (!xe::bit_scan_forward(normalized_color_mask, &color_target)) {
+    return nullptr;
+  }
+  color_target /= 4;
+  const bool uses_depth = normalized_depth_control.z_enable ||
+                          normalized_depth_control.z_write_enable ||
+                          normalized_depth_control.stencil_enable;
+  const RenderTarget* render_target =
+      last_update_used_render_targets_[1 + color_target];
+  if (render_target &&
+      render_target->takeover_frame() == render_target_use_frame_ &&
+      last_update_blend_reading_color_rts_[color_target].IsEmpty() &&
+      (!uses_depth || (render_target->is_composed() &&
+                       !normalized_depth_control.z_write_enable))) {
+    return "over another render target's contents";
+  }
+  if (uses_depth || !reader || !TrackLastUpdateDrawTarget(frame)) {
     return nullptr;
   }
   // The base the guest gave, not the render target's, which may have the window
   // offset in it.
   ResolveDestination destination = FindPassResolve(
-      reader, register_file(), bin_mask, bin_select,
+      *reader, register_file(), bin_mask, bin_select,
       register_file()
           .Get<reg::RB_COLOR_INFO>(
-              reg::RB_COLOR_INFO::rt_register_indices[color_target / 4])
+              reg::RB_COLOR_INFO::rt_register_indices[color_target])
           .color_base);
   if (!destination.length) {
     return nullptr;

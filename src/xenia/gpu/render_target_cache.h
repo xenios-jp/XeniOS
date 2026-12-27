@@ -328,15 +328,22 @@ class RenderTargetCache {
                                            bool vertex_memexport_used,
                                            bool pixel_memexport_used,
                                            bool storage_warm_up_running);
-  // The same for a pass drawn once into a render target that other passes use
-  // in every frame. The resolve ending the pass tells it from those: no resolve
-  // of the last frames wrote to its destination. Only draws without depth or
-  // stencil are asked about, or most of a new scene's first frame would wait.
-  // Reads on in the command buffer, so call it only for a draw whose pipeline
-  // isn't ready.
+  // The same for a draw into tiles that its render target took over from
+  // another one in this frame. A stand-in would leave the contents of that one,
+  // or what the pass drew first (a clear, normals to be lit), in the picture.
+  // Draws without depth or stencil wait unless they blend over the contents. In
+  // a pass begun without them, such as lighting, the draws split the screen up
+  // to the sky: those using depth or stencil but not writing depth wait too. A
+  // pass begun with depth is the scene itself, and most of a new one's first
+  // frame would wait. Also for a pass without depth or stencil drawn once into
+  // a render target that other passes use in every frame. The resolve ending
+  // the pass tells it from those: no resolve of the last frames wrote to its
+  // destination. Reads on in the command buffer, so call it only for a draw
+  // whose pipeline isn't ready. The reader is null for the merged strips of a
+  // tiled frame, which are drawn in every frame.
   const char* GetOneOffPassWaitReason(
       uint64_t frame, reg::RB_DEPTHCONTROL normalized_depth_control,
-      uint32_t normalized_color_mask, const RingBuffer& reader,
+      uint32_t normalized_color_mask, const RingBuffer* reader,
       uint64_t bin_mask, uint64_t bin_select);
   // Call after every resolve that wrote memory.
   void NoteResolveWritten(uint64_t frame, uint32_t address, uint32_t length);
@@ -589,6 +596,15 @@ class RenderTargetCache {
     // render_target_use_frame_ of the last update or resolve that got it.
     uint64_t last_use_frame() const { return last_use_frame_; }
     void SetLastUseFrame(uint64_t frame) { last_use_frame_ = frame; }
+    // render_target_use_frame_ when it last got tiles with the contents of
+    // other render targets, and whether a draw without depth or stencil left
+    // those for the next ones to draw over.
+    uint64_t takeover_frame() const { return takeover_frame_; }
+    bool is_composed() const { return is_composed_; }
+    void SetTakeover(uint64_t frame, bool is_composed) {
+      takeover_frame_ = frame;
+      is_composed_ = is_composed;
+    }
 
    protected:
     RenderTarget(RenderTargetKey key) : key_(key) {}
@@ -596,6 +612,8 @@ class RenderTargetCache {
    private:
     RenderTargetKey key_;
     uint64_t last_use_frame_ = 0;
+    uint64_t takeover_frame_ = UINT64_MAX;
+    bool is_composed_ = false;
   };
 
   struct Transfer {

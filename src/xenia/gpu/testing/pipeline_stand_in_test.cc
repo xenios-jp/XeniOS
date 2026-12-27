@@ -279,6 +279,8 @@ struct StandInDraws {
   Memory memory;
   StandInRenderTargetCache cache{regs, memory};
   VertexShader vertex_shader{1};
+  uint32_t base = kBase;
+  bool merges_strips = false;
 
   // Whether a color draw waits for its pipeline that is resolved to the memory
   // afterwards.
@@ -289,7 +291,7 @@ struct StandInDraws {
     surface_info.surface_pitch = target_size;
     regs[XE_GPU_REG_RB_SURFACE_INFO] = surface_info.value;
     regs[XE_GPU_REG_RB_MODECONTROL] = uint32_t(xenos::EdramMode::kColorDepth);
-    regs[XE_GPU_REG_RB_COLOR_INFO] = kBase;
+    regs[XE_GPU_REG_RB_COLOR_INFO] = base;
     reg::PA_SC_WINDOW_SCISSOR_BR scissor_br = {};
     scissor_br.br_x = target_size;
     scissor_br.br_y = target_size;
@@ -303,10 +305,11 @@ struct StandInDraws {
                                        false, false);
     std::vector<uint32_t> ring;
     const Commands commands = Commands().Resolve(address, 256, height);
-    return cache.GetOneOffPassWaitReason(
-               frame, depth, color_mask,
-               commands.Ring(ring, 0, commands.dwords.size() + 1), 1,
-               1) != nullptr;
+    const RingBuffer reader =
+        commands.Ring(ring, 0, commands.dwords.size() + 1);
+    return cache.GetOneOffPassWaitReason(frame, depth, color_mask,
+                                         merges_strips ? nullptr : &reader, 1,
+                                         1) != nullptr;
   }
   void Resolved(uint64_t frame, uint32_t address, uint32_t length = 0x40000) {
     cache.NoteResolveWritten(frame, address, length);
@@ -356,9 +359,76 @@ TEST_CASE("One-off passes into a render target drawn in every frame wait",
   SECTION("draws without color") {
     CHECK_FALSE(draws.Waits(100, 0x12195000, 0, 256, 512, 0));
   }
+  SECTION("merged strips, drawn in every frame") {
+    draws.merges_strips = true;
+    CHECK_FALSE(draws.Waits(100, 0x12195000));
+  }
   SECTION("a render target not drawn recently") {
+    // In tiles of its own.
+    draws.base = kBase + 512;
     CHECK_FALSE(draws.Waits(100, 0x12195000, 0, 256, 1280));
   }
+}
+
+TEST_CASE("Passes into tiles of another render target wait", "[gpu]") {
+  constexpr uint32_t kPicture = 0x1000000;
+  StandInDraws draws;
+  auto scene = [&](uint64_t frame) {
+    return draws.Waits(frame, kPicture, 0b110, 256, 1280);
+  };
+  for (uint64_t frame = 1; frame < 100; ++frame) {
+    draws.cache.AdvanceRenderTargetUseFrame();
+    // The scene, then the pass making the picture in the same tiles.
+    CHECK_FALSE(scene(frame));
+    CHECK(draws.Waits(frame, kPicture));
+    // The first draw may have covered only a part of them.
+    CHECK(draws.Waits(frame, kPicture));
+    draws.Resolved(frame, kPicture);
+    // The rest, such as the sky, may come after another pass elsewhere.
+    draws.base = kBase + 1024;
+    draws.Waits(frame, kPicture);
+    draws.base = kBase;
+    for (uint32_t depth_control : {0b000, 0b001, 0b010}) {
+      CHECK(draws.Waits(frame, kPicture, depth_control));
+    }
+    // An object of the scene.
+    CHECK_FALSE(draws.Waits(frame, kPicture, 0b110));
+  }
+  // Over the picture of the last frame.
+  draws.cache.AdvanceRenderTargetUseFrame();
+  CHECK_FALSE(draws.Waits(100, kPicture));
+  // Blending keeps what is in the tiles.
+  CHECK_FALSE(scene(100));
+  reg::RB_BLENDCONTROL blend = {};
+  blend.color_destblend = xenos::BlendFactor::kOneMinusSrcAlpha;
+  draws.regs[XE_GPU_REG_RB_BLENDCONTROL0] = blend.value;
+  CHECK_FALSE(draws.Waits(100, kPicture));
+  draws.regs[XE_GPU_REG_RB_BLENDCONTROL0] = 0;
+  CHECK(draws.Waits(100, kPicture));
+  // Begun by a draw of the scene. Lighting it in place waits.
+  for (uint32_t depth_control : {0b001, 0b010}) {
+    CHECK_FALSE(scene(100));
+    CHECK_FALSE(draws.Waits(100, kPicture, depth_control));
+    CHECK_FALSE(draws.Waits(100, kPicture, 0b010));
+    CHECK(draws.Waits(100, kPicture));
+  }
+  // Begun by a clear, a rectangle over the contents. What is drawn into it
+  // without depth waits, such as a color curve.
+  CHECK_FALSE(scene(100));
+  reg::VGT_DRAW_INITIATOR draw_initiator = {};
+  draw_initiator.prim_type = xenos::PrimitiveType::kRectangleList;
+  draw_initiator.num_indices = 3;
+  draws.regs[XE_GPU_REG_VGT_DRAW_INITIATOR] = draw_initiator.value;
+  reg::PA_CL_CLIP_CNTL clip_cntl = {};
+  clip_cntl.clip_disable = 1;
+  draws.regs[XE_GPU_REG_PA_CL_CLIP_CNTL] = clip_cntl.value;
+  CHECK(draws.Waits(100, kPicture));
+  draws.regs[XE_GPU_REG_VGT_DRAW_INITIATOR] = 0;
+  CHECK_FALSE(draws.Waits(100, kPicture, 0b010));
+  CHECK(draws.Waits(100, kPicture));
+  // In the merged strips of a tiled frame too.
+  draws.merges_strips = true;
+  CHECK(draws.Waits(100, kPicture));
 }
 
 TEST_CASE("The late reason to wait is asked for only if it matters", "[gpu]") {

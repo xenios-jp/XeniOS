@@ -337,8 +337,7 @@ class CommandProcessor {
     size_t length = 0;
   };
 
-  // RenderTargetCache::GetOneOffPassWaitReason for the draw being executed. The
-  // merged strips of a tiled frame are redrawn every frame.
+  // RenderTargetCache::GetOneOffPassWaitReason for the draw being executed.
   const char* GetOneOffPassWaitReason(
       RenderTargetCache& render_target_cache, uint64_t frame,
       reg::RB_DEPTHCONTROL normalized_depth_control,
