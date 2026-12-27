@@ -498,7 +498,8 @@ std::string OfficialResetLayoutIDForRuntimeLayout(
   [self renameLayout:selected_info currentName:ToNSString(selected_info.display_name)];
 }
 
-- (void)renameLayout:(const IOSTouchLocalLayoutInfo&)selected_info
+// By value: a block keeps a reference as one, and the caller's copy is gone when it runs.
+- (void)renameLayout:(IOSTouchLocalLayoutInfo)selected_info
          currentName:(NSString*)current_name {
   __unsafe_unretained XeniaIOSTouchLayoutUICoordinator* unsafe_self = self;
   [_host touchLayoutCoordinatorPresentKeyboardPromptWithTitle:NSLocalizedString(
@@ -655,7 +656,7 @@ std::string OfficialResetLayoutIDForRuntimeLayout(
   [self confirmDeleteLayout:selected_info currentName:ToNSString(selected_info.display_name)];
 }
 
-- (void)confirmDeleteLayout:(const IOSTouchLocalLayoutInfo&)selected_info
+- (void)confirmDeleteLayout:(IOSTouchLocalLayoutInfo)selected_info
                 currentName:(NSString*)current_name {
   UIAlertController* confirm = [UIAlertController
       alertControllerWithTitle:NSLocalizedString(@"Delete Layout?",

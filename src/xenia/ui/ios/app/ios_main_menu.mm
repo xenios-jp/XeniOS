@@ -303,7 +303,8 @@ NSArray<UIMenuElement*>* XeniaControllersMenuChildren() {
   for (int player = 0; player < 4; ++player) {
     NSMutableArray<NSString*>* names = [NSMutableArray array];
     NSMutableArray<UIMenuElement*>* choices = [NSMutableArray array];
-    for (const xe::ui::IOSInputDevice& device : devices) {
+    // By value: a block keeps a reference as one, and the handler outlives the list.
+    for (xe::ui::IOSInputDevice device : devices) {
       NSString* name = [NSString stringWithUTF8String:device.name.c_str()] ?: @"";
       const bool here = device.player == player;
       if (here) {
