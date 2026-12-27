@@ -63,6 +63,8 @@ target_sources(xenia-app PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/game_identity.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/game_title.cc
 )
+# Whether an update being installed fits the library's copies.
+target_sources(xenia-app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/title_update_check.cc)
 # The patch checks of the library's copies, without running them.
 target_sources(xenia-app PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/copy_patch_check.cc

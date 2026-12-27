@@ -51,6 +51,12 @@ uint32_t PackageTitleUpdateNumber(const std::filesystem::path& package,
 std::optional<bool> TitleUpdateFitsGame(const std::filesystem::path& package,
                                         const std::filesystem::path& game);
 
+// Whether the title update package at |package| fits one of the game files at
+// |games|, a title's copies and discs. One that can't be read may be the one it
+// fits, and without any nothing rules it out.
+bool TitleUpdateFitsAnyGame(const std::filesystem::path& package,
+                            std::span<const std::filesystem::path> games);
+
 // Whether every file in the package at |package| reads back whole. Some
 // archived packages were uploaded cut short and a patch cut short fails part
 // way through patching the executable.

@@ -8,7 +8,8 @@ if(TARGET xenia-app-tests)
   target_sources(xenia-app-tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../game_identity.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/../copy_patch_check.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/../copy_patch_store.cc)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../copy_patch_store.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../title_update_check.cc)
   target_include_directories(xenia-app-tests PRIVATE
     ${PROJECT_SOURCE_DIR}/third_party/rapidjson/include)
   if(XE_TARGET_X86_64)

@@ -98,6 +98,8 @@ bool RemoveIOSSystemSoftware();
 // it shows. Takes a copy, and does the work on a queue of its own.
 void PublishIOSLibraryToDashboard(std::vector<IOSDiscoveredGame> games);
 std::vector<Emulator::LibraryTitle> IOSDashboardLibraryTitles();
+// Every copy of every disc of |title_id| in that library.
+std::vector<std::filesystem::path> IOSLibraryDiscPaths(uint32_t title_id);
 
 // The dashboard's Open Tray: asks which of the library's discs to put in the
 // drive, or none. Waits for the answer, so it can't be asked on the main

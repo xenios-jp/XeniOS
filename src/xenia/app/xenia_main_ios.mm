@@ -40,6 +40,7 @@
 #include "rapidjson/writer.h"
 
 #include "xenia/app/copy_patch_store.h"
+#include "xenia/app/title_update_check.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
@@ -84,6 +85,7 @@
 #include "xenia/ui/presenter.h"
 #include "xenia/ui/window.h"
 #include "xenia/ui/windowed_app.h"
+#include "xenia/vfs/devices/xcontent_container_device.h"
 
 // Graphics system.
 #include "xenia/gpu/metal/metal_compile_activity.h"
@@ -1663,6 +1665,21 @@ bool EmulatorAppIOS::OnInitialize() {
       set_not_title_update(true);
       set_status("Selected file is not a title update package.");
       return false;
+    }
+
+    // A title would skip an update for another release when it starts.
+    @autoreleasepool {
+      const auto header = vfs::XContentContainerDevice::ReadContainerHeader(entry.path_);
+      const auto games = ui::IOSLibraryDiscPaths(
+          header ? header->content_metadata.execution_info.title_id.get() : 0);
+      for (const auto& game : games) {
+        ui::StartIOSExternalLibraryAccessForPath(game, nullptr, nullptr);
+      }
+      if (!TitleUpdateFitsAnyGame(entry.path_, games)) {
+        set_status("This update is for another release of the game. It doesn't fit the one in your "
+                   "library, so it wasn't installed.");
+        return false;
+      }
     }
 
     {

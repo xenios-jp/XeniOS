@@ -299,6 +299,13 @@ std::optional<bool> TitleUpdateFitsGame(const std::filesystem::path& package,
          cpu::XexModule::PatchKeyFits(base, patch, true);
 }
 
+bool TitleUpdateFitsAnyGame(const std::filesystem::path& package,
+                            std::span<const std::filesystem::path> games) {
+  return games.empty() || std::ranges::any_of(games, [&](const auto& game) {
+           return TitleUpdateFitsGame(package, game).value_or(true);
+         });
+}
+
 bool IsPackageComplete(const std::filesystem::path& package) {
   if (!vfs::XContentContainerDevice::IsContainerFile(package)) {
     return false;

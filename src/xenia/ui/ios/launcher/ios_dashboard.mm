@@ -676,6 +676,17 @@ std::vector<Emulator::LibraryTitle> IOSDashboardLibraryTitles() {
   return library_titles;
 }
 
+std::vector<std::filesystem::path> IOSLibraryDiscPaths(uint32_t title_id) {
+  std::vector<std::filesystem::path> paths;
+  std::lock_guard<std::mutex> lock(library_titles_mutex);
+  for (const auto& disc : library_discs) {
+    if (disc.title_id == title_id) {
+      paths.push_back(disc.path);
+    }
+  }
+  return paths;
+}
+
 std::filesystem::path PickIOSDashboardDisc() {
   // The answer comes from a sheet on the main thread, so it can't be waited
   // for there.
