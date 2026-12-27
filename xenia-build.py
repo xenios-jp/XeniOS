@@ -544,7 +544,7 @@ def fetch_data_repos():
             "name": "game-patches",
             "url": "https://github.com/xenios-jp/game-patches.git",
             "branch": "main",
-            "commit": "c9f4ee5d47c9ed2445a3ccdac3556276c7f0aa0b",
+            "commit": "d361717e883226a8db4e6955cecaf9be442dcd6b",
         },
         {
             "name": "x360db",
