@@ -352,7 +352,6 @@ void SpirvShaderTranslator::Reset() {
   gamma8_decode_table_ = spv::NoResult;
   // Barycentric interpolation inputs.
   input_barycentric_coord_ = spv::NoResult;
-  input_barycentric_coord_no_persp_ = spv::NoResult;
   std::ranges::fill(input_interpolators_per_vertex_, spv::NoResult);
   std::ranges::fill(input_output_interpolators_, spv::NoResult);
   std::ranges::fill(var_main_rect_list_guest_interpolators_, spv::NoResult);
@@ -3786,9 +3785,11 @@ void SpirvShaderTranslator::StartFragmentShaderBeforeMain() {
   // FBO float24 in-PS conversion of the rasterizer's depth: reads
   // gl_FragCoord.z
   // - and must do so per-sample for MSAA antialiasing of intersections.
+  // Centroids from the raster coverage: Needed for W.
   bool need_frag_coord =
       edram_fragment_shader_interlock_ || param_gen_needed || IsSampleRate() ||
       DSV_IsApplyingPolygonOffset() || IsGuestPixelCenterFetchNeeded() ||
+      IsCentroidFromRasterCoverage() ||
       (!edram_fragment_shader_interlock_ && !is_depth_only_fragment_shader_ &&
        current_shader().writes_color_target(0) &&
        !IsExecutionModeEarlyFragmentTests());

@@ -427,19 +427,18 @@ spv::Id SpirvShaderTranslator::Depth20e4To32(SpirvBuilder& builder,
   return f32;
 }
 
-spv::Id SpirvShaderTranslator::GetBarycentricCoordNoPerspInput() {
-  if (input_barycentric_coord_no_persp_ == spv::NoResult) {
+spv::Id SpirvShaderTranslator::GetBarycentricCoordInput() {
+  if (input_barycentric_coord_ == spv::NoResult) {
     builder_->addExtension("SPV_KHR_fragment_shader_barycentric");
     builder_->addCapability(spv::CapabilityFragmentBarycentricKHR);
-    input_barycentric_coord_no_persp_ = builder_->createVariable(
+    input_barycentric_coord_ = builder_->createVariable(
         spv::NoPrecision, spv::StorageClassInput, type_float3_,
         "xe_primitive_helper_barycentrics");
-    builder_->addDecoration(input_barycentric_coord_no_persp_,
-                            spv::DecorationBuiltIn,
-                            int(spv::BuiltInBaryCoordNoPerspKHR));
-    main_interface_.push_back(input_barycentric_coord_no_persp_);
+    builder_->addDecoration(input_barycentric_coord_, spv::DecorationBuiltIn,
+                            int(spv::BuiltInBaryCoordKHR));
+    main_interface_.push_back(input_barycentric_coord_);
   }
-  return input_barycentric_coord_no_persp_;
+  return input_barycentric_coord_;
 }
 
 bool SpirvShaderTranslator::IsCentroidFromRasterCoverage() const {
@@ -460,7 +459,7 @@ void SpirvShaderTranslator::InterpolateCentroidsFromRasterCoverage(
   // primitive. On Apple GPUs, both the input sample mask and the centroid are
   // what's left after hidden surface removal, which a later draw in the same
   // render pass may reduce. The geometric coverage is found here from the
-  // linear barycentrics at the host sample positions, and the centroid is the
+  // barycentrics at the host sample positions, and the centroid is the
   // first covered sample, as the host picks it without anything hidden, or
   // the pixel center if all are covered. Lines and points have no area
   // barycentrics and keep the host's centroid.
@@ -515,8 +514,18 @@ void SpirvShaderTranslator::InterpolateCentroidsFromRasterCoverage(
   {
     SpirvBuilder::IfBuilder partial_if(
         any_partial, spv::SelectionControlMaskNone, *builder_);
-    spv::Id barycentrics = builder_->createLoad(
-        GetBarycentricCoordNoPerspInput(), spv::NoPrecision);
+    // The perspective barycentrics over W, linear in screen space and negative
+    // only outside the primitive. Those without perspective are negative inside
+    // it too if a vertex is behind the camera.
+    id_vector_temp_.clear();
+    id_vector_temp_.push_back(builder_->makeIntConstant(3));
+    spv::Id barycentrics = builder_->createBinOp(
+        spv::OpVectorTimesScalar, type_float3_,
+        builder_->createLoad(GetBarycentricCoordInput(), spv::NoPrecision),
+        builder_->createLoad(builder_->createAccessChain(
+                                 spv::StorageClassInput,
+                                 input_fragment_coordinates_, id_vector_temp_),
+                             spv::NoPrecision));
     spv::Id barycentrics_dx =
         builder_->createUnaryOp(spv::OpDPdx, type_float3_, barycentrics);
     spv::Id barycentrics_dy =
@@ -679,8 +688,7 @@ spv::Id SpirvShaderTranslator::AnchorFragmentDerivativeInput(spv::Id operand) {
     // are batched; include texture operations that derive their own LOD.
     auto barycentrics = builder_->createUnaryOp(
         spv::OpBitcast, type_uint3_,
-        builder_->createLoad(GetBarycentricCoordNoPerspInput(),
-                             spv::NoPrecision));
+        builder_->createLoad(GetBarycentricCoordInput(), spv::NoPrecision));
     auto bits = builder_->createBinOp(
         spv::OpBitwiseXor, type_uint_,
         builder_->createCompositeExtract(barycentrics, type_uint_, 0),

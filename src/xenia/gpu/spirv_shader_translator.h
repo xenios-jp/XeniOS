@@ -1556,7 +1556,7 @@ class SpirvShaderTranslator : public ShaderTranslator {
   // Centroid decoration (Features::centroid_from_raster_coverage).
   bool IsCentroidFromRasterCoverage() const;
   void InterpolateCentroidsFromRasterCoverage(uint32_t interpolators);
-  spv::Id GetBarycentricCoordNoPerspInput();
+  spv::Id GetBarycentricCoordInput();
 
   // For safety with different drivers (even though fragment shader interlock in
   // SPIR-V only has one control flow requirement - that both begin and end must
@@ -1752,10 +1752,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
   spv::Id gamma8_encode_table_;
   spv::Id gamma8_decode_table_;
 
-  // PS, barycentric coordinate inputs (when fragment_shader_barycentric is
-  // enabled) - float3.
+  // PS, only when needed - float3.
   spv::Id input_barycentric_coord_;
-  spv::Id input_barycentric_coord_no_persp_;
 
   // PS, per-vertex interpolator arrays for barycentric interpolation (when
   // fragment_shader_barycentric is enabled). Stores the array variable

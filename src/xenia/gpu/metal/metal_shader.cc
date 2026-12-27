@@ -10,6 +10,7 @@
 #include "xenia/gpu/metal/metal_shader.h"
 
 #include <algorithm>
+#include <string_view>
 #include <utility>
 
 #include "xenia/base/logging.h"
@@ -20,6 +21,9 @@
 namespace xe {
 namespace gpu {
 namespace metal {
+
+// The first with the perspective barycentrics that centroids need.
+static_assert(std::string_view(spirv2air::kVersion) >= "spirv2air 1.1.0");
 
 Shader::Translation* MetalShader::CreateTranslationInstance(
     uint64_t modification) {
