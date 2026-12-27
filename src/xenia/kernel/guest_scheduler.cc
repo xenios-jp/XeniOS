@@ -1165,7 +1165,10 @@ void GuestScheduler::SwitchTo(XThread* next) {
                                               0, std::memory_order_relaxed));
   }
 #endif
+  auto& on_cpu = on_cpu_[t_current_cpu];
+  on_cpu.store(next->guest_object(), std::memory_order_relaxed);
   next->dispatch_fiber()->SwitchTo();
+  on_cpu.store(0, std::memory_order_relaxed);
 #if XE_PLATFORM_APPLE
   if (xe::cpu::activity::target.load(std::memory_order_relaxed) == next)
       [[unlikely]] {
@@ -1331,6 +1334,15 @@ bool GuestScheduler::DispatchWanted(XThread* self) const {
          cpu.repoll_now.load(std::memory_order_relaxed) ||
          self->suspend_count() || CpuOf(self) != cpu_index ||
          Clock::QueryHostUptimeMillis() >= cpu.next_timed_repoll_ms;
+}
+
+bool GuestScheduler::IsOnCpu(uint32_t guest_object) const {
+  for (const auto& on_cpu : on_cpu_) {
+    if (on_cpu.load(std::memory_order_relaxed) == guest_object) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool GuestScheduler::YieldExecution(bool quantum_end) {

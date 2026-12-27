@@ -8,12 +8,15 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <cwctype>
 
 #include "xenia/kernel/xboxkrnl/xboxkrnl_rtl.h"
 
 #include "xenia/base/atomic.h"
+#include "xenia/base/clock.h"
 #include "xenia/base/pe_image.h"
+#include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
@@ -608,6 +611,68 @@ static void CriticalSectionPrefetchW(const void* vp) {
 #endif
 }
 
+// Whether |cs| is likely to be free soon: its owner is on a CPU, or it was just
+// handed to a thread that is waking up, and no other thread sleeps for it.
+static bool IsCriticalSectionFreeSoon(X_RTL_CRITICAL_SECTION* cs) {
+  const uint32_t owner = cs->owning_thread.m_ptr;
+  if (owner && !kernel_state()->guest_scheduler()->IsOnCpu(owner)) {
+    return false;
+  }
+  // The owner changes the two counts one after the other. A look in between may
+  // see a sleeper that isn't there, which only ends the wait early.
+  const int32_t entries =
+      xe::byte_swap(*reinterpret_cast<volatile int32_t*>(&cs->lock_count)) + 1;
+  return entries <= std::max(int32_t(cs->recursion_count), 1);
+}
+
+// Stays awake for a moment for a lock that is likely to be free soon. Sleeping
+// costs both threads a trip through the host's scheduler, far longer than most
+// locks are held.
+static XE_NOINLINE bool WaitAwakeForCriticalSection(
+    X_RTL_CRITICAL_SECTION* cs) {
+  XThread* self = XThread::GetCurrentFiberThread();
+  if (!self) {
+    return false;
+  }
+  static const int64_t us = Clock::host_tick_frequency_raw() / 1000000;
+  // Enough for a sleeper to wake up, take the lock and leave it.
+  const int64_t max_wait = 50 * us;
+  // One number per lock. From 0 up it is the time that may still be spent on
+  // it: a wait takes from it, one that gets the lock adds what the sleep would
+  // have cost. Used up, it counts the entries that sleep at once before the
+  // next try. It only decides how to wait, so locks that share one lose just
+  // speed.
+  static std::atomic<int64_t> credits[251];
+  auto& credit = credits[(reinterpret_cast<uintptr_t>(cs) >> 2) % 251];
+  const int64_t max_credit = 4 * max_wait;
+  int64_t left = credit.load(std::memory_order_relaxed);
+  if (left < 0) {
+    credit.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+  if (!left) {
+    credit.fetch_add(max_credit, std::memory_order_relaxed);
+  }
+  const uint64_t start = Clock::host_tick_count_raw();
+  int64_t waited = 0;
+  bool taken = false;
+  while (!taken && waited < max_wait && IsCriticalSectionFreeSoon(cs) &&
+         !kernel_state()->guest_scheduler()->DispatchWanted(self)) {
+    xe::SpinPause();
+    taken = *reinterpret_cast<volatile int32_t*>(&cs->lock_count) == -1 &&
+            xe::atomic_cas(-1, 0, &cs->lock_count);
+    waited = Clock::host_tick_count_raw() - start;
+  }
+  const int64_t change = (taken ? 25 * us : 0) - waited;
+  left = credit.fetch_add(change, std::memory_order_relaxed) + change;
+  if (left <= 0) {
+    credit.store(-200, std::memory_order_relaxed);
+  } else if (left > max_credit) {
+    credit.store(max_credit, std::memory_order_relaxed);
+  }
+  return taken;
+}
+
 void RtlEnterCriticalSection_entry(pointer_t<X_RTL_CRITICAL_SECTION> cs) {
   if (!cs.guest_address()) {
     XELOGE("Null critical section in RtlEnterCriticalSection!");
@@ -632,6 +697,13 @@ void RtlEnterCriticalSection_entry(pointer_t<X_RTL_CRITICAL_SECTION> cs) {
       cs->recursion_count = 1;
       return;
     }
+  }
+
+  if (xe::atomic_cas(-1, 0, &cs->lock_count) ||
+      WaitAwakeForCriticalSection(cs)) {
+    cs->owning_thread = cur_thread;
+    cs->recursion_count = 1;
+    return;
   }
 
   if (CriticalSectionAddLockCount(cs, 1) != 0) {

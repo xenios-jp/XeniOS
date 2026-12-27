@@ -171,6 +171,15 @@ class GuestScheduler {
   // for its duration. Safe to call off a dispatch thread.
   void EnterBackgroundMode();
 
+  // Whether RunLoop has anything to act on before re-dispatching |self|, the
+  // fiber running on this dispatch thread.
+  bool DispatchWanted(XThread* self) const;
+
+  // Whether the fiber of the X_KTHREAD at |guest_object| is on a CPU right now,
+  // which its thread_state doesn't tell: it stays RUNNING off the CPU. The
+  // object may be gone, only the address is used.
+  bool IsOnCpu(uint32_t guest_object) const;
+
   // Yields the running guest fiber back to its CPU's idle fiber. Returns (on
   // the calling fiber) once the dispatcher switches back into it.
   void YieldToScheduler();
@@ -233,9 +242,6 @@ class GuestScheduler {
   // Xbox 360 logical CPU count, also the maximum number of dispatch threads.
   static constexpr int kMaxCpus = 6;
 
-  // Whether RunLoop has anything to act on before re-dispatching |self|, the
-  // fiber running on this dispatch thread.
-  bool DispatchWanted(XThread* self) const;
   // Re-poll cadence for waiters that resolve only by polling: ungated waits
   // and the APC check of alertable waiters. Quiet gated waiters do not tick
   // at this rate, they wake on signals, deadlines and the backstop.
@@ -509,6 +515,9 @@ class GuestScheduler {
   std::condition_variable io_timer_cv_;
   std::multimap<uint64_t, TimedCall> io_timed_;
   std::unique_ptr<xe::threading::Thread> io_timer_thread_;
+
+  // The X_KTHREAD of the fiber on each CPU, 0 for none.
+  std::atomic<uint32_t> on_cpu_[kMaxCpus] = {};
 };
 
 }  // namespace kernel
