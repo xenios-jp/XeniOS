@@ -132,14 +132,9 @@ TEST_CASE("FRSP_QUIETS_SNAN", "[instr]") {
 
 // lfs then stfs of the same value stores the bits that were loaded, for every
 // class of single: all 256 exponents with empty, lowest-bit, quiet-bit-only,
-// all-but-quiet-bit, full and mixed mantissas, both signs. With the fold on
-// the pair is an assign; with it off both conversions run, in the Fpu mode
-// and, after a vector op, in a VMX mode.
+// all-but-quiet-bit, full and mixed mantissas, both signs.
 TEST_CASE("UNPACK_THEN_PACK_SINGLE_IS_IDENTITY", "[instr]") {
-  const bool fold_default = cvars::fold_single_round_trip;
-  for (int variant = 0; variant < 4; ++variant) {
-    cvars::fold_single_round_trip = (variant & 1) != 0;
-    const bool after_vmx = (variant & 2) != 0;
+  for (bool after_vmx : {false, true}) {
     TestFunction test([after_vmx](HIRBuilder& b) {
       if (after_vmx) {
         StoreVR(b, 3, b.VectorAdd(LoadVR(b, 4), LoadVR(b, 5), FLOAT32_TYPE));
@@ -163,37 +158,47 @@ TEST_CASE("UNPACK_THEN_PACK_SINGLE_IS_IDENTITY", "[instr]") {
                 ctx->r[4 + n] = base | kMantissas[n];
               }
             },
-            [base, variant](PPCContext* ctx) {
+            [base, after_vmx](PPCContext* ctx) {
               for (int n = 0; n < 6; ++n) {
-                CAPTURE(variant, base | kMantissas[n]);
+                CAPTURE(after_vmx, base | kMantissas[n]);
                 REQUIRE(ctx->r[14 + n] == (base | kMantissas[n]));
               }
             });
       }
     }
   }
-  cvars::fold_single_round_trip = fold_default;
 }
 
-#if XE_ARCH_ARM64
-DECLARE_bool(a64_lfs_exponent_test);
-DECLARE_bool(a64_lfs_quiet_unobserved);
-DECLARE_bool(a64_stfs_skip_quiet_test);
-#endif
+// lfs, by hand.
+static uint64_t WidenSingle(uint32_t single) {
+  const uint64_t sign = uint64_t(single >> 31) << 63;
+  const uint32_t exponent = (single >> 23) & 0xFF;
+  uint64_t mantissa = single & 0x7FFFFF;
+  if (exponent == 0xFF) {
+    return sign | 0x7FF0000000000000ull | (mantissa << 29);
+  }
+  if (exponent != 0) {
+    return sign | (uint64_t(exponent + 1023 - 127) << 52) | (mantissa << 29);
+  }
+  if (!mantissa) {
+    return sign;
+  }
+  // A denormal: shift the leading one out to become the implicit bit.
+  int shift = 0;
+  while (!(mantissa & 0x800000)) {
+    mantissa <<= 1;
+    ++shift;
+  }
+  return sign | (uint64_t(1 + 1023 - 127 - shift) << 52) |
+         ((mantissa & 0x7FFFFF) << 29);
+}
 
 // lfs widens every single exactly and keeps a NaN's signalling bit, in the
 // Fpu mode and, after a vector op, in a VMX mode, where the host would flush
 // a denormal: all 256 exponents with six mantissas and both signs against
-// the widening done by hand, whichever way the sequence tests its result.
+// the widening done by hand.
 TEST_CASE("UNPACK_SINGLE_MATRIX", "[instr]") {
-#if XE_ARCH_ARM64
-  const bool test_default = cvars::a64_lfs_exponent_test;
-#endif
-  for (int variant = 0; variant < 4; ++variant) {
-#if XE_ARCH_ARM64
-    cvars::a64_lfs_exponent_test = (variant & 1) != 0;
-#endif
-    const bool after_vmx = (variant & 2) != 0;
+  for (bool after_vmx : {false, true}) {
     TestFunction test([after_vmx](HIRBuilder& b) {
       if (after_vmx) {
         StoreVR(b, 3, b.VectorAdd(LoadVR(b, 4), LoadVR(b, 5), FLOAT32_TYPE));
@@ -206,29 +211,6 @@ TEST_CASE("UNPACK_SINGLE_MATRIX", "[instr]") {
     });
     static const uint32_t kMantissas[6] = {0x000000, 0x000001, 0x400000,
                                            0x3FFFFF, 0x7FFFFF, 0x2AAAAA};
-    const auto widen = [](uint32_t single) -> uint64_t {
-      const uint64_t sign = uint64_t(single >> 31) << 63;
-      const uint32_t exponent = (single >> 23) & 0xFF;
-      uint64_t mantissa = single & 0x7FFFFF;
-      if (exponent == 0xFF) {
-        return sign | 0x7FF0000000000000ull | (mantissa << 29);
-      }
-      if (exponent != 0) {
-        return sign | (uint64_t(exponent + 1023 - 127) << 52) |
-               (mantissa << 29);
-      }
-      if (!mantissa) {
-        return sign;
-      }
-      // A denormal: shift the leading one out to become the implicit bit.
-      int shift = 0;
-      while (!(mantissa & 0x800000)) {
-        mantissa <<= 1;
-        ++shift;
-      }
-      return sign | (uint64_t(1 + 1023 - 127 - shift) << 52) |
-             ((mantissa & 0x7FFFFF) << 29);
-    };
     for (uint32_t sign = 0; sign < 2; ++sign) {
       for (uint32_t exponent = 0; exponent < 256; ++exponent) {
         const uint32_t base = (sign << 31) | (exponent << 23);
@@ -238,25 +220,24 @@ TEST_CASE("UNPACK_SINGLE_MATRIX", "[instr]") {
                 ctx->r[4 + n] = base | kMantissas[n];
               }
             },
-            [base, variant, &widen](PPCContext* ctx) {
+            [base, after_vmx](PPCContext* ctx) {
               for (int n = 0; n < 6; ++n) {
-                CAPTURE(variant, base | kMantissas[n]);
-                REQUIRE(GetF64Bits(ctx, 1 + n) == widen(base | kMantissas[n]));
+                CAPTURE(after_vmx, base | kMantissas[n]);
+                REQUIRE(GetF64Bits(ctx, 1 + n) ==
+                        WidenSingle(base | kMantissas[n]));
               }
             });
       }
     }
   }
-#if XE_ARCH_ARM64
-  cvars::a64_lfs_exponent_test = test_default;
-#endif
 }
 
 // A loaded single read only by arithmetic, rounding, compares and NaN tests
 // gives them the same answers whether or not its signalling bit was kept, and
 // one that is also stored keeps the bit. Every reader, with the loaded value
 // in each operand position, over singles and doubles of every class, in the
-// Fpu mode and after a vector op; on a64 with the test skipped and kept.
+// Fpu mode and after a vector op, against the same readers of the exactly
+// widened value.
 TEST_CASE("UNPACK_SINGLE_READERS_MATRIX", "[instr]") {
   static const uint32_t kSingles[] = {
       0x00000000, 0x80000000, 0x3F800000, 0xC0400000, 0x00000001,
@@ -270,13 +251,16 @@ TEST_CASE("UNPACK_SINGLE_READERS_MATRIX", "[instr]") {
       0x7FF8000000000000ull, 0xFFF8000000012345ull, 0x7FF0000000000001ull,
       0xFFF4000000054321ull, 0x36A0000000000000ull,
   };
-  const auto run = [](bool after_vmx) {
-    TestFunction test([after_vmx](HIRBuilder& b) {
+  const auto run = [](bool after_vmx, bool widened) {
+    TestFunction test([after_vmx, widened](HIRBuilder& b) {
       if (after_vmx) {
         StoreVR(b, 3, b.VectorAdd(LoadVR(b, 4), LoadVR(b, 5), FLOAT32_TYPE));
       }
       // A fresh load for each reader, so each has no other reader.
-      const auto load = [&b] {
+      const auto load = [&b, widened] {
+        if (widened) {
+          return LoadFPR(b, 0);
+        }
         return b.UnpackSingle(b.Truncate(LoadGPR(b, 4), INT32_TYPE));
       };
       Value* d = LoadFPR(b, 1);
@@ -328,6 +312,7 @@ TEST_CASE("UNPACK_SINGLE_READERS_MATRIX", "[instr]") {
           test.Run(
               [single, d, e](PPCContext* ctx) {
                 ctx->r[4] = single;
+                SetF64Bits(ctx, 0, WidenSingle(single));
                 SetF64Bits(ctx, 1, d);
                 SetF64Bits(ctx, 2, e);
               },
@@ -342,11 +327,7 @@ TEST_CASE("UNPACK_SINGLE_READERS_MATRIX", "[instr]") {
                 // The stored copy is the exact widening.
                 const uint64_t kept = GetF64Bits(ctx, 30);
                 results.push_back(kept);
-                if ((single & 0x7FFFFFFF) > 0x7F800000) {
-                  REQUIRE(kept == ((uint64_t(single >> 31) << 63) |
-                                   0x7FF0000000000000ull |
-                                   (uint64_t(single & 0x7FFFFF) << 29)));
-                }
+                REQUIRE(kept == WidenSingle(single));
               });
         }
       }
@@ -354,26 +335,30 @@ TEST_CASE("UNPACK_SINGLE_READERS_MATRIX", "[instr]") {
     return results;
   };
   for (bool after_vmx : {false, true}) {
-    const std::vector<uint64_t> results = run(after_vmx);
+    const std::vector<uint64_t> results = run(after_vmx, false);
     REQUIRE(results.size() == 15u * 14u * 3u * 25u);
-#if XE_ARCH_ARM64
-    const bool saved = cvars::a64_lfs_quiet_unobserved;
-    cvars::a64_lfs_quiet_unobserved = !saved;
-    const std::vector<uint64_t> other = run(after_vmx);
-    cvars::a64_lfs_quiet_unobserved = saved;
-    size_t differing = 0;
-    for (size_t n = 0; n < results.size(); ++n) {
-      differing += results[n] != other[n];
-    }
-    REQUIRE(differing == 0);
-#endif
+    REQUIRE(results == run(after_vmx, true));
   }
 }
 
+// stfs, by hand: a NaN keeps its sign, quiet bit and the top 22 payload bits.
+static uint32_t NarrowDouble(uint64_t bits) {
+  if (IsDoubleNaN(bits)) {
+    return uint32_t(bits >> 63) << 31 | 0x7F800000u |
+           uint32_t((bits >> 29) & 0x7FFFFF);
+  }
+  double wide;
+  std::memcpy(&wide, &bits, sizeof(wide));
+  const float narrow = static_cast<float>(wide);
+  uint32_t single;
+  std::memcpy(&single, &narrow, sizeof(single));
+  return single;
+}
+
 // stfs of a value that can never be a signalling NaN (an arithmetic result,
-// a rounding to single) stores the same single with or without the NaN test,
-// and stfs of a value that can be one keeps the test. Over doubles of every
-// class, in the Fpu mode and after a vector op.
+// a rounding to single) needs no NaN test, and stfs of a value that can be one
+// keeps the test. Over doubles of every class, in the Fpu mode and after a
+// vector op, against the narrowing of the same value done by the host.
 TEST_CASE("PACK_SINGLE_OF_ARITHMETIC_MATRIX", "[instr]") {
   static const uint64_t kDoubles[] = {
       0x0000000000000000ull, 0x8000000000000000ull, 0x3FF0000000000000ull,
@@ -383,7 +368,7 @@ TEST_CASE("PACK_SINGLE_OF_ARITHMETIC_MATRIX", "[instr]") {
       0xFFF4000000054321ull, 0x36A0000000000000ull, 0x3FF7FFFFF0000000ull,
       0x47EFFFFFF0000000ull, 0x7FFFFFFFFFFFFFFFull, 0x7FF7FFFFE0000000ull,
   };
-  const auto run = [](bool after_vmx) {
+  for (bool after_vmx : {false, true}) {
     TestFunction test([after_vmx](HIRBuilder& b) {
       if (after_vmx) {
         StoreVR(b, 3, b.VectorAdd(LoadVR(b, 4), LoadVR(b, 5), FLOAT32_TYPE));
@@ -392,6 +377,7 @@ TEST_CASE("PACK_SINGLE_OF_ARITHMETIC_MATRIX", "[instr]") {
       Value* e = LoadFPR(b, 2);
       int out = 10;
       const auto pack = [&b, &out](Value* v) {
+        StoreFPR(b, out, v);
         StoreGPR(b, out++, b.ZeroExtend(b.PackSingle(v), INT64_TYPE));
       };
       pack(b.Add(d, e));
@@ -410,7 +396,6 @@ TEST_CASE("PACK_SINGLE_OF_ARITHMETIC_MATRIX", "[instr]") {
       pack(b.Select(b.Truncate(LoadGPR(b, 4), INT8_TYPE), d, b.Add(d, e)));
       b.Return();
     });
-    std::vector<uint32_t> results;
     for (uint64_t d : kDoubles) {
       for (uint64_t e : kDoubles) {
         for (uint64_t pick = 0; pick < 2; ++pick) {
@@ -420,41 +405,15 @@ TEST_CASE("PACK_SINGLE_OF_ARITHMETIC_MATRIX", "[instr]") {
                 SetF64Bits(ctx, 2, e);
                 ctx->r[4] = pick;
               },
-              [&results, d, e](PPCContext* ctx) {
+              [d, e, pick](PPCContext* ctx) {
                 for (int n = 10; n <= 22; ++n) {
-                  results.push_back(uint32_t(ctx->r[n]));
-                }
-                // stfs of the register itself moves a NaN's bits: sign,
-                // quiet bit and the top 22 payload bits.
-                if (IsDoubleNaN(d)) {
-                  REQUIRE(uint32_t(ctx->r[20]) ==
-                          (uint32_t(d >> 63) << 31 | 0x7F800000u |
-                           uint32_t((d >> 29) & 0x7FFFFF)));
-                }
-                if (IsDoubleNaN(e)) {
-                  REQUIRE(uint32_t(ctx->r[21]) ==
-                          (uint32_t(~e >> 63) << 31 | 0x7F800000u |
-                           uint32_t((e >> 29) & 0x7FFFFF)));
+                  CAPTURE(d, e, pick, n);
+                  REQUIRE(uint32_t(ctx->r[n]) ==
+                          NarrowDouble(GetF64Bits(ctx, n)));
                 }
               });
         }
       }
     }
-    return results;
-  };
-  for (bool after_vmx : {false, true}) {
-    const std::vector<uint32_t> results = run(after_vmx);
-    REQUIRE(results.size() == 18u * 18u * 2u * 13u);
-#if XE_ARCH_ARM64
-    const bool saved = cvars::a64_stfs_skip_quiet_test;
-    cvars::a64_stfs_skip_quiet_test = !saved;
-    const std::vector<uint32_t> other = run(after_vmx);
-    cvars::a64_stfs_skip_quiet_test = saved;
-    size_t differing = 0;
-    for (size_t n = 0; n < results.size(); ++n) {
-      differing += results[n] != other[n];
-    }
-    REQUIRE(differing == 0);
-#endif
   }
 }

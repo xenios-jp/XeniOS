@@ -27,26 +27,6 @@ DEFINE_bool(accurate_vmx_denormal_flush, false,
             "a title that clears VSCR.NJ through mtvscr.",
             "CPU");
 
-DEFINE_bool(fold_single_round_trip, true,
-            "Store the bits lfs loaded when stfs stores a value that came "
-            "straight from lfs, instead of widening and narrowing them again. "
-            "Same results.",
-            "CPU");
-
-DEFINE_bool(fpscr_summary_byte, true,
-            "Keep FPSCR FX, FEX, VX and OX in a context byte of their own, so "
-            "that a float instruction without Rc clears them with one store "
-            "instead of rewriting the FPSCR, and skip the store where every "
-            "path already cleared them. Same results.",
-            "CPU");
-
-DEFINE_bool(fcmp_ordered_compares, true,
-            "Where the backend's float compares are false for a NaN operand, "
-            "build the CR bits of fcmpu and fcmpo from them directly, with one "
-            "host compare shared by the bits, instead of masking each with a "
-            "NaN test of both operands. Same results.",
-            "CPU");
-
 DEFINE_bool(disassemble_functions, false,
             "Disassemble functions during generation.", "CPU");
 

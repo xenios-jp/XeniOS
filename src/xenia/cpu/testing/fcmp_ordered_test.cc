@@ -15,7 +15,6 @@
 #include <vector>
 
 #include "xenia/base/byte_order.h"
-#include "xenia/cpu/cpu_flags.h"
 #include "xenia/cpu/raw_module.h"
 #include "xenia/cpu/thread_state.h"
 #include "xenia/memory.h"
@@ -155,112 +154,81 @@ uint32_t ExpectedField(double a, double b) {
   return a < b ? 8 : a > b ? 4 : 2;
 }
 
-struct Outcome {
-  uint64_t cr;
-  uint64_t r5;
-  uint64_t r6;
-  bool operator==(const Outcome& other) const {
-    return cr == other.cr && r5 == other.r5 && r6 == other.r6;
-  }
-};
+}  // namespace
 
-std::vector<Outcome> RunMatrix(bool ordered_compares) {
-  const bool saved = cvars::fcmp_ordered_compares;
-  cvars::fcmp_ordered_compares = ordered_compares;
-  std::vector<Outcome> outcomes;
-  {
-    auto memory = std::make_unique<xe::Memory>();
-    memory->Initialize();
-    auto processor = std::make_unique<Processor>(memory.get(), nullptr);
-    processor->Setup(CreateBackend());
+// fcmpu and fcmpo give the CR field PowerPC defines, and a branch on any of
+// its bits goes the same way.
+TEST_CASE("FCMP_ORDERED_COMPARES_MATRIX", "[instr]") {
+  auto memory = std::make_unique<xe::Memory>();
+  memory->Initialize();
+  auto processor = std::make_unique<Processor>(memory.get(), nullptr);
+  processor->Setup(CreateBackend());
 
-    const auto& snippets = Snippets();
-    const uint32_t code_size = uint32_t(snippets.size()) * kSnippetStride;
-    memory->LookupHeap(kCodeBase)->AllocFixed(
-        kCodeBase, code_size, 0,
-        xe::kMemoryAllocationReserve | xe::kMemoryAllocationCommit,
-        xe::kMemoryProtectRead | xe::kMemoryProtectWrite);
-    for (size_t s = 0; s < snippets.size(); ++s) {
-      uint8_t* p =
-          memory->TranslateVirtual(kCodeBase + uint32_t(s) * kSnippetStride);
-      for (uint32_t word : snippets[s].code) {
-        xe::store_and_swap<uint32_t>(p, word);
-        p += 4;
-      }
+  const auto& snippets = Snippets();
+  const uint32_t code_size = uint32_t(snippets.size()) * kSnippetStride;
+  memory->LookupHeap(kCodeBase)->AllocFixed(
+      kCodeBase, code_size, 0,
+      xe::kMemoryAllocationReserve | xe::kMemoryAllocationCommit,
+      xe::kMemoryProtectRead | xe::kMemoryProtectWrite);
+  for (size_t s = 0; s < snippets.size(); ++s) {
+    uint8_t* p =
+        memory->TranslateVirtual(kCodeBase + uint32_t(s) * kSnippetStride);
+    for (uint32_t word : snippets[s].code) {
+      xe::store_and_swap<uint32_t>(p, word);
+      p += 4;
     }
-    auto module = std::make_unique<RawModule>(processor.get());
-    module->set_name("fcmp");
-    module->SetAddressRange(kCodeBase, code_size);
-    module->set_executable(true);
-    processor->AddModule(std::move(module));
-    processor->backend()->CommitExecutableRange(kCodeBase, kCodeBase + 0x10000);
+  }
+  auto module = std::make_unique<RawModule>(processor.get());
+  module->set_name("fcmp");
+  module->SetAddressRange(kCodeBase, code_size);
+  module->set_executable(true);
+  processor->AddModule(std::move(module));
+  processor->backend()->CommitExecutableRange(kCodeBase, kCodeBase + 0x10000);
 
-    const uint32_t stack_size = 64 * 1024;
-    const uint32_t stack_address = memory->SystemHeapAlloc(stack_size);
-    auto thread_state = std::make_unique<ThreadState>(
-        processor.get(), 0x100, stack_address + stack_size);
-    PPCContext* ctx = thread_state->context();
+  const uint32_t stack_size = 64 * 1024;
+  const uint32_t stack_address = memory->SystemHeapAlloc(stack_size);
+  auto thread_state = std::make_unique<ThreadState>(processor.get(), 0x100,
+                                                    stack_address + stack_size);
+  PPCContext* ctx = thread_state->context();
 
-    for (size_t s = 0; s < snippets.size(); ++s) {
-      const Snippet& snippet = snippets[s];
-      auto fn =
-          processor->ResolveFunction(kCodeBase + uint32_t(s) * kSnippetStride);
-      REQUIRE(fn != nullptr);
-      for (size_t ai = 0; ai < kOperandCount; ++ai) {
-        for (size_t bi = 0; bi < kOperandCount; ++bi) {
-          // Every CR bit starts set or clear, so a bit left unwritten shows.
-          for (uint64_t cr_fill : {uint64_t(0), uint64_t(0xFFFFFFFF)}) {
-            const uint64_t a = kOperands[ai], b = kOperands[bi];
-            std::memcpy(&ctx->f[1], &a, sizeof(a));
-            std::memcpy(&ctx->f[2], &b, sizeof(b));
-            std::memset(&ctx->v[1], 0, sizeof(ctx->v[1]) * 3);
-            ctx->set_cr(cr_fill);
-            ctx->r[5] = 0;
-            ctx->r[6] = 0;
-            ctx->lr = 0xBCBCBCBC;
-            fn->Call(thread_state.get(), uint32_t(ctx->lr));
-            const Outcome outcome = {ctx->cr(), ctx->r[5], ctx->r[6]};
-            outcomes.push_back(outcome);
-
-            CAPTURE(s, ai, bi, cr_fill, outcome.cr, outcome.r5, outcome.r6);
-            const double da = AsDouble(a), db = AsDouble(b);
-            const bool same = snippet.code[0] == Fcmpu(0, 1, 1);
-            const uint32_t field = same              ? ExpectedField(da, da)
-                                   : snippet.swapped ? ExpectedField(db, da)
-                                                     : ExpectedField(da, db);
-            const uint32_t shift = 4 * (7 - snippet.crf);
-            const uint64_t expected_cr = (cr_fill & ~(uint64_t(0xF) << shift)) |
-                                         (uint64_t(field) << shift);
-            REQUIRE(outcome.cr == expected_cr);
-            REQUIRE(uint32_t(outcome.r6) == uint32_t(expected_cr));
-            if (snippet.branch_bit < 4) {
-              const bool bit =
-                  (ExpectedField(da, db) >> (3 - snippet.branch_bit)) & 1;
-              REQUIRE(outcome.r5 == (bit == snippet.branch_set ? 1u : 2u));
-            }
+  for (size_t s = 0; s < snippets.size(); ++s) {
+    const Snippet& snippet = snippets[s];
+    auto fn =
+        processor->ResolveFunction(kCodeBase + uint32_t(s) * kSnippetStride);
+    REQUIRE(fn != nullptr);
+    for (size_t ai = 0; ai < kOperandCount; ++ai) {
+      for (size_t bi = 0; bi < kOperandCount; ++bi) {
+        // Every CR bit starts set or clear, so a bit left unwritten shows.
+        for (uint64_t cr_fill : {uint64_t(0), uint64_t(0xFFFFFFFF)}) {
+          const uint64_t a = kOperands[ai], b = kOperands[bi];
+          std::memcpy(&ctx->f[1], &a, sizeof(a));
+          std::memcpy(&ctx->f[2], &b, sizeof(b));
+          std::memset(&ctx->v[1], 0, sizeof(ctx->v[1]) * 3);
+          ctx->set_cr(cr_fill);
+          ctx->r[5] = 0;
+          ctx->r[6] = 0;
+          ctx->lr = 0xBCBCBCBC;
+          fn->Call(thread_state.get(), uint32_t(ctx->lr));
+          CAPTURE(s, ai, bi, cr_fill, ctx->cr(), ctx->r[5], ctx->r[6]);
+          const double da = AsDouble(a), db = AsDouble(b);
+          const bool same = snippet.code[0] == Fcmpu(0, 1, 1);
+          const uint32_t field = same              ? ExpectedField(da, da)
+                                 : snippet.swapped ? ExpectedField(db, da)
+                                                   : ExpectedField(da, db);
+          const uint32_t shift = 4 * (7 - snippet.crf);
+          const uint64_t expected_cr = (cr_fill & ~(uint64_t(0xF) << shift)) |
+                                       (uint64_t(field) << shift);
+          REQUIRE(ctx->cr() == expected_cr);
+          REQUIRE(uint32_t(ctx->r[6]) == uint32_t(expected_cr));
+          if (snippet.branch_bit < 4) {
+            const bool bit =
+                (ExpectedField(da, db) >> (3 - snippet.branch_bit)) & 1;
+            REQUIRE(ctx->r[5] == (bit == snippet.branch_set ? 1u : 2u));
           }
         }
       }
     }
-    thread_state.reset();
-    memory->SystemHeapFree(stack_address);
   }
-  cvars::fcmp_ordered_compares = saved;
-  return outcomes;
-}
-
-}  // namespace
-
-// fcmpu and fcmpo give the CR field PowerPC defines, and a branch on any of
-// its bits goes the same way, whichever way the bits are built.
-TEST_CASE("FCMP_ORDERED_COMPARES_MATRIX", "[instr]") {
-  const auto off = RunMatrix(false);
-  const auto on = RunMatrix(true);
-  REQUIRE(off.size() == Snippets().size() * kOperandCount * kOperandCount * 2);
-  REQUIRE(off.size() == on.size());
-  size_t differing = 0;
-  for (size_t i = 0; i < off.size(); ++i) {
-    differing += !(off[i] == on[i]);
-  }
-  REQUIRE(differing == 0);
+  thread_state.reset();
+  memory->SystemHeapFree(stack_address);
 }

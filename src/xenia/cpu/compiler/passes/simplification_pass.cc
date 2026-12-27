@@ -287,9 +287,6 @@ bool SimplificationPass::PropagateGuestFPRProofs(HIRBuilder* builder) {
 // over one bit, started unknown at the entry and after anything that can write
 // the context out of sight.
 bool SimplificationPass::RemoveRepeatedFpscrSummaryClears(HIRBuilder* builder) {
-  if (!cvars::fpscr_summary_byte) {
-    return false;
-  }
   constexpr uint32_t kSummary =
       static_cast<uint32_t>(offsetof(ppc::PPCContext, fpscr_summary));
   // Block::ordinal is 16 bits.
@@ -1584,9 +1581,6 @@ bool SimplificationPass::CheckPackSingle(Instr* i) {
   // lfs widens every single exactly and keeps a NaN's signalling bit, and stfs
   // of a widened single gives back its sign, exponent and mantissa with that
   // bit, so the pair is the identity on all 2^32 values.
-  if (!cvars::fold_single_round_trip) {
-    return false;
-  }
   Instr* def = i->src1.value->GetDefSkipAssigns();
   if (!def || def->opcode != &OPCODE_UNPACK_SINGLE_info ||
       def->src1.value->type != i->dest->type) {

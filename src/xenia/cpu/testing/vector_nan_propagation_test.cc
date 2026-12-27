@@ -12,8 +12,9 @@
 #include "xenia/cpu/testing/util.h"
 
 #if XE_ARCH_ARM64
-DECLARE_bool(a64_vmx_nan_fixup_in_tail);
-DECLARE_bool(a64_vmx_fma_minmax_nan_in_tail);
+#include "xenia/base/platform_arm64.h"
+
+DECLARE_int64(a64_extension_mask);
 #endif
 
 using namespace xe;
@@ -218,9 +219,9 @@ TEST_CASE("MUL_V128_F32_NAN_RULES", "[instr]") {
 
 // =============================================================================
 // Value matrix: every ordered pair of the lane values below through add, sub,
-// mul and div, against the rule stated at the top of this file. On a64 it runs
-// with the NaN fixup in the function tail and with it applied to every result,
-// and the two must also agree bit for bit in the lanes with no NaN operand.
+// mul and div, against the rule stated at the top of this file. On a64 it also
+// runs as on a core whose FPCR.FZ leaves denormal inputs alone, and the two
+// must agree bit for bit in every lane.
 // =============================================================================
 
 namespace {
@@ -270,6 +271,20 @@ std::vector<uint32_t> RunNanMatrix(NanMatrixOp op) {
   return results;
 }
 
+// Whether `run` gives `results` where the denormal inputs are flushed by hand.
+template <typename Run, typename Results>
+void RequireSameWithoutInputFlush(const Run& run, const Results& results) {
+#if XE_ARCH_ARM64
+  const int64_t mask = cvars::a64_extension_mask;
+  cvars::a64_extension_mask = mask & ~int64_t(xe::arm64::kA64FZFlushesInputs);
+  xe::arm64::InitFeatureFlags();
+  const Results other = run();
+  cvars::a64_extension_mask = mask;
+  xe::arm64::InitFeatureFlags();
+  REQUIRE(other == results);
+#endif
+}
+
 void CheckNanMatrix(NanMatrixOp op) {
   std::vector<uint32_t> results = RunNanMatrix(op);
   const size_t pairs = kNanMatrixLaneCount * kNanMatrixLaneCount;
@@ -286,13 +301,7 @@ void CheckNanMatrix(NanMatrixOp op) {
       REQUIRE(results[pair] == 0x7FC00000);
     }
   }
-#if XE_ARCH_ARM64
-  const bool in_tail = cvars::a64_vmx_nan_fixup_in_tail;
-  cvars::a64_vmx_nan_fixup_in_tail = !in_tail;
-  std::vector<uint32_t> other = RunNanMatrix(op);
-  cvars::a64_vmx_nan_fixup_in_tail = in_tail;
-  REQUIRE(other == results);
-#endif
+  RequireSameWithoutInputFlush([op] { return RunNanMatrix(op); }, results);
 }
 
 }  // namespace
@@ -369,9 +378,8 @@ TEST_CASE("VMX_FP_BINOP_NAN_OPERAND_FORMS", "[instr]") {
 // vmaxfp, vminfp, vmaddfp and vnmsubfp over the same lane values. Maximum and
 // minimum return a NaN operand quieted, vA before vB; the multiply-adds return
 // the first NaN in A, B, C order quieted, and the default NaN where the
-// operation is invalid without one. On a64 each also runs with the fixup
-// behind a result test in the function tail and with the fixup inline, and the
-// two must agree bit for bit in every lane.
+// operation is invalid without one. On a64 each also runs without the input
+// flush, as above.
 // =============================================================================
 
 namespace {
@@ -392,13 +400,7 @@ void CheckMaxMinNanMatrix(NanMatrixOp op) {
       REQUIRE_FALSE(IsNanBits(results[pair]));
     }
   }
-#if XE_ARCH_ARM64
-  const bool in_tail = cvars::a64_vmx_fma_minmax_nan_in_tail;
-  cvars::a64_vmx_fma_minmax_nan_in_tail = !in_tail;
-  std::vector<uint32_t> other = RunNanMatrix(op);
-  cvars::a64_vmx_fma_minmax_nan_in_tail = in_tail;
-  REQUIRE(other == results);
-#endif
+  RequireSameWithoutInputFlush([op] { return RunNanMatrix(op); }, results);
 }
 
 using NanMatrixOp3 = Value* (*)(HIRBuilder & b, Value* a, Value* c, Value* bb);
@@ -470,13 +472,7 @@ void CheckFmaNanMatrix(NanMatrixOp3 op, bool negated = false) {
   }
   CAPTURE(first_wrong[0], first_wrong[1], first_wrong[2], first_wrong[3]);
   REQUIRE(wrong == 0);
-#if XE_ARCH_ARM64
-  const bool in_tail = cvars::a64_vmx_fma_minmax_nan_in_tail;
-  cvars::a64_vmx_fma_minmax_nan_in_tail = !in_tail;
-  std::vector<uint32_t> other = RunNanMatrix3(op);
-  cvars::a64_vmx_fma_minmax_nan_in_tail = in_tail;
-  REQUIRE(other == results);
-#endif
+  RequireSameWithoutInputFlush([op] { return RunNanMatrix3(op); }, results);
 }
 
 }  // namespace
@@ -524,7 +520,7 @@ TEST_CASE("VMX_FMA_NAN_MATRIX", "[instr]") {
 
 // The same operand twice, a constant on either side and chains, so the tail
 // runs with the destination aliasing a source and a source in a scratch
-// register. Both forms of the sequence must give the same vectors.
+// register.
 TEST_CASE("VMX_FP_MAXMIN_FMA_NAN_OPERAND_FORMS", "[instr]") {
   const auto run = [] {
     TestFunction test([](HIRBuilder& b) {
@@ -572,11 +568,5 @@ TEST_CASE("VMX_FP_MAXMIN_FMA_NAN_OPERAND_FORMS", "[instr]") {
   // max(a, min(max(a, c), c)): lane 0 a, lane 1 3, lane 2 c, lane 3 a.
   REQUIRE(results[3] ==
           vec128i(0x7FC00001, 0x40400000, 0x7FD00004, 0x7FC00002));
-#if XE_ARCH_ARM64
-  const bool in_tail = cvars::a64_vmx_fma_minmax_nan_in_tail;
-  cvars::a64_vmx_fma_minmax_nan_in_tail = !in_tail;
-  const std::vector<vec128_t> other = run();
-  cvars::a64_vmx_fma_minmax_nan_in_tail = in_tail;
-  REQUIRE(other == results);
-#endif
+  RequireSameWithoutInputFlush(run, results);
 }

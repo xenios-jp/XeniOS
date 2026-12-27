@@ -420,10 +420,9 @@ typedef struct alignas(64) PPCContext_s {
   // Thread ID assigned to this context.
   uint32_t thread_id;
 
-  // FPSCR FX, FEX, VX and OX (bits 31 to 28, shifted down) while the
-  // fpscr_summary_byte cvar is set; fpscr.value then keeps those four bits
-  // zero. Zero while the cvar is clear. Use fpscr_value and set_fpscr_value
-  // outside of generated code.
+  // FPSCR FX, FEX, VX and OX (bits 31 to 28, shifted down); fpscr.value keeps
+  // those four bits zero. Use fpscr_value and set_fpscr_value outside of
+  // generated code.
   uint8_t fpscr_summary;
 
   // Global interrupt lock, held while interrupts are disabled or interrupts are

@@ -23,12 +23,6 @@
 
 #include "xbyak_aarch64.h"
 
-DECLARE_bool(a64_lfs_exponent_test);
-DECLARE_bool(a64_stfs_skip_quiet_test);
-DECLARE_bool(a64_lfs_quiet_unobserved);
-DECLARE_bool(a64_vmx_nan_fixup_in_tail);
-DECLARE_bool(a64_vmx_fma_minmax_nan_in_tail);
-
 #if XE_COMPILER_MSVC
 #include <intrin.h>
 constexpr uint32_t DCZID_EL0 = ARM64_SYSREG(0b11, 0b011, 0b0000, 0b0000, 0b111);
@@ -724,26 +718,17 @@ inline void FixupVmxNan_V128_Fma(A64Emitter& e, int a, int c, int b, int tmp,
                                  int qs, bool negated) {
   using namespace Xbyak_aarch64;
   auto& done = e.NewCachedLabel();
-  if (cvars::a64_vmx_fma_minmax_nan_in_tail) {
-    // FMINV returns a NaN if any lane is one, which one compare of it with
-    // itself tells, and the fixup, which changes nothing unless some lane is
-    // a NaN, sits in the tail.
-    auto& nan_lane = e.AddToTail([a, c, b, tmp, qs, negated, &done](
-                                     A64Emitter& e, Xbyak_aarch64::Label&) {
-      FixupVmxNanLanes_V128_Fma(e, a, c, b, tmp, qs, negated);
-      e.b(done);
-    });
-    e.fminv(SReg(tmp), VReg(2).s4);
-    e.fcmp(SReg(tmp), SReg(tmp));
-    e.b(VS, nan_lane);
-    e.L(done);
-    return;
-  }
-  e.fcmeq(VReg(tmp).s4, VReg(2).s4, VReg(2).s4);  // all-ones where not NaN
-  e.uminv(SReg(tmp), VReg(tmp).s4);               // 0 iff any lane is NaN
-  e.fmov(WReg(0), SReg(tmp));
-  e.cbnz_near(WReg(0), done);
-  FixupVmxNanLanes_V128_Fma(e, a, c, b, tmp, qs, negated);
+  // FMINV returns a NaN if any lane is one, which one compare of it with
+  // itself tells, and the fixup, which changes nothing unless some lane is
+  // a NaN, sits in the tail.
+  auto& nan_lane = e.AddToTail(
+      [a, c, b, tmp, qs, negated, &done](A64Emitter& e, Xbyak_aarch64::Label&) {
+        FixupVmxNanLanes_V128_Fma(e, a, c, b, tmp, qs, negated);
+        e.b(done);
+      });
+  e.fminv(SReg(tmp), VReg(2).s4);
+  e.fcmp(SReg(tmp), SReg(tmp));
+  e.b(VS, nan_lane);
   e.L(done);
 }
 
@@ -826,8 +811,7 @@ inline void EmitVmxFpBinOp_V128(A64Emitter& e, int dest_idx, const T1& src1,
       }
     };
 
-    if (cvars::a64_vmx_nan_fixup_in_tail &&
-        e.IsFeatureEnabled(xe::arm64::kA64FZFlushesInputs)) {
+    if (e.IsFeatureEnabled(xe::arm64::kA64FZFlushesInputs)) {
       // FPCR.FZ flushes the inputs and the result, so the operands are used
       // where they are. A NaN operand always makes its lane of the result a
       // NaN, and the fixup changes nothing in a lane that is not one, so a
@@ -869,12 +853,7 @@ inline void EmitVmxFpBinOp_V128(A64Emitter& e, int dest_idx, const T1& src1,
     // PPC NaN propagation fixup.
     FixupVmxNan_V128(e);
 
-    // Flush output denormals. FPCR.FZ guarantees output flushing per the
-    // ARM spec, so skip when FZ is known to also handle inputs (implying
-    // the core fully supports FZ denormal handling).
-    if (!e.IsFeatureEnabled(xe::arm64::kA64FZFlushesInputs)) {
-      FlushDenormals_V128(e, 2, 0, 1);
-    }
+    FlushDenormals_V128(e, 2, 0, 1);
 
     // Move to dest.
     e.mov(VReg(dest_idx).b16, VReg(2).b16);
@@ -894,8 +873,7 @@ inline void EmitVmxFpMaxMin_V128(A64Emitter& e, int dest_idx, const T1& src1,
       e.fmax(VReg(result).s4, VReg(s1).s4, VReg(s2).s4);
     }
   };
-  if (cvars::a64_vmx_fma_minmax_nan_in_tail &&
-      e.IsFeatureEnabled(xe::arm64::kA64FZFlushesInputs)) {
+  if (e.IsFeatureEnabled(xe::arm64::kA64FZFlushesInputs)) {
     // FPCR.FZ flushes the inputs and the result, so the operands are used
     // where they are. fmax and fmin make a NaN only out of a NaN operand, and
     // the fixup replaces only the result's NaN lanes, so a result with no NaN
@@ -938,9 +916,7 @@ inline void EmitVmxFpMaxMin_V128(A64Emitter& e, int dest_idx, const T1& src1,
   emit_op(2, s1, s2);
   // PPC vmaxfp and vminfp: a NaN input is returned quieted, vA before vB.
   FixupVmxMaxMinNan(e);
-  if (!e.IsFeatureEnabled(xe::arm64::kA64FZFlushesInputs)) {
-    FlushDenormals_V128(e, 2, 0, 1);
-  }
+  FlushDenormals_V128(e, 2, 0, 1);
   e.mov(VReg(dest_idx).b16, VReg(2).b16);
 }
 

@@ -481,32 +481,27 @@ void PPCHIRBuilder::UpdateCR6(Value* src_value) {
 }
 
 bool PPCHIRBuilder::HasOrderedFloatCompares() const {
-  return cvars::fcmp_ordered_compares && frontend_->processor()
-                                             ->backend()
-                                             ->machine_info()
-                                             ->supports_ordered_float_compare;
+  return frontend_->processor()
+      ->backend()
+      ->machine_info()
+      ->supports_ordered_float_compare;
 }
 
-// With fpscr_summary_byte, FX, FEX, VX and OX live in a byte of their own and
-// the fpscr field keeps them zero, so that clearing them, which every float
+// FX, FEX, VX and OX live in a byte of their own, fpscr_summary, and the fpscr
+// field keeps them zero, so that clearing them, which every float
 // instruction without Rc does, is one store of a constant.
 Value* PPCHIRBuilder::LoadFPSCR() {
   Value* value = LoadContext(offsetof(PPCContext, fpscr), INT32_TYPE);
-  if (cvars::fpscr_summary_byte) {
-    Value* summary =
-        LoadContext(offsetof(PPCContext, fpscr_summary), INT8_TYPE);
-    value = Or(value, Shl(ZeroExtend(summary, INT32_TYPE), 28));
-  }
+  Value* summary = LoadContext(offsetof(PPCContext, fpscr_summary), INT8_TYPE);
+  value = Or(value, Shl(ZeroExtend(summary, INT32_TYPE), 28));
   return value;
 }
 
 void PPCHIRBuilder::StoreFPSCR(Value* value) {
   assert_true(value->type == INT32_TYPE);
-  if (cvars::fpscr_summary_byte) {
-    StoreContext(offsetof(PPCContext, fpscr_summary),
-                 Truncate(Shr(value, 28), INT8_TYPE));
-    value = And(value, LoadConstantUint32(0x0FFFFFFF));
-  }
+  StoreContext(offsetof(PPCContext, fpscr_summary),
+               Truncate(Shr(value, 28), INT8_TYPE));
+  value = And(value, LoadConstantUint32(0x0FFFFFFF));
   StoreContext(offsetof(PPCContext, fpscr), value);
 }
 
@@ -535,22 +530,10 @@ void PPCHIRBuilder::StoreFPSCRSummary(Value* raised, bool update_cr1) {
     StoreContext(offsetof(PPCContext, cr1.cr1_ox), ox);
   }
 
-  if (cvars::fpscr_summary_byte) {
-    // Each instruction keeps its own value (below), so the byte is replaced.
-    StoreContext(offsetof(PPCContext, fpscr_summary),
-                 Or(Shl(fx, 3), Or(Shl(vx, 1), ox)));
-    return;
-  }
-
-  Value* new_bits = Or(Shl(ZeroExtend(fx, INT32_TYPE), 31),
-                       Or(Shl(ZeroExtend(vx, INT32_TYPE), 29),
-                          Shl(ZeroExtend(ox, INT32_TYPE), 28)));
-
   // Hardware accumulates these until software clears them, but the host status
   // is read per instruction, so each instruction keeps its own value.
-  Value* bits = LoadFPSCR();
-  bits = Or(And(bits, LoadConstantUint32(0x0FFFFFFF)), new_bits);
-  StoreFPSCR(bits);
+  StoreContext(offsetof(PPCContext, fpscr_summary),
+               Or(Shl(fx, 3), Or(Shl(vx, 1), ox)));
 }
 
 void PPCHIRBuilder::ClearFPSCRExceptions(bool update_cr1) {

@@ -9,6 +9,7 @@
 
 #include "xenia/cpu/testing/util.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -17,7 +18,6 @@
 #include "xenia/cpu/compiler/passes/control_flow_analysis_pass.h"
 #include "xenia/cpu/compiler/passes/control_flow_simplification_pass.h"
 #include "xenia/cpu/compiler/passes/simplification_pass.h"
-#include "xenia/cpu/cpu_flags.h"
 #include "xenia/cpu/raw_module.h"
 #include "xenia/cpu/thread_state.h"
 #include "xenia/memory.h"
@@ -181,16 +181,10 @@ struct Outcome {
   uint64_t f[32];
   uint64_t cr;
   uint32_t fpscr;
-  bool operator==(const Outcome& other) const {
-    return !std::memcmp(this, &other, sizeof(*this));
-  }
 };
 
-// Runs every snippet over the operand and FPSCR matrix with the cvar as given.
-std::vector<Outcome> RunMatrix(bool summary_byte, bool* byte_used,
-                               bool* field_clean) {
-  const bool saved = cvars::fpscr_summary_byte;
-  cvars::fpscr_summary_byte = summary_byte;
+// Runs every snippet over the operand and FPSCR matrix.
+std::vector<Outcome> RunMatrix() {
   std::vector<Outcome> outcomes;
   {
     auto memory = std::make_unique<xe::Memory>();
@@ -249,9 +243,8 @@ std::vector<Outcome> RunMatrix(bool summary_byte, bool* byte_used,
               outcome.cr = ctx->cr();
               outcome.fpscr = ctx->fpscr_value();
               outcomes.push_back(outcome);
-              *byte_used |= ctx->fpscr_summary != 0;
-              *field_clean &= !(ctx->fpscr.value >> 28);
               CAPTURE(s, a, b, image, r3, outcome.f[31], outcome.f[3]);
+              REQUIRE(!(ctx->fpscr.value >> 28));
               // What mffs read is the FPSCR the context reports.
               REQUIRE(uint32_t(outcome.f[31]) == outcome.fpscr);
             }
@@ -264,7 +257,6 @@ std::vector<Outcome> RunMatrix(bool summary_byte, bool* byte_used,
     thread_state.reset();
     memory->SystemHeapFree(stack_address);
   }
-  cvars::fpscr_summary_byte = saved;
   return outcomes;
 }
 
@@ -316,57 +308,32 @@ size_t StoresLeft(void (*emit)(HIRBuilder& b), bool merge = false,
 
 }  // namespace
 
-// The FPSCR, CR and every FPR after each snippet are the same wherever the
-// summary bits are kept.
-TEST_CASE("FPSCR_SUMMARY_BYTE_MATRIX", "[instr]") {
-  bool byte_used_off = false, field_clean_off = true;
-  bool byte_used_on = false, field_clean_on = true;
-  const auto off = RunMatrix(false, &byte_used_off, &field_clean_off);
-  const auto on = RunMatrix(true, &byte_used_on, &field_clean_on);
-  REQUIRE(off.size() == on.size());
-  REQUIRE(off.size() == Snippets().size() * 10 * 10 * 10 * 2);
-  size_t differing = 0, summary_set = 0;
-  for (size_t i = 0; i < off.size(); ++i) {
-    differing += !(off[i] == on[i]);
-    summary_set += (off[i].fpscr >> 28) != 0;
-  }
-  REQUIRE(differing == 0);
-  // The matrix does leave summary bits set and clear, and each mode keeps
-  // them where it says.
-  REQUIRE(summary_set > 0);
-  REQUIRE(summary_set < off.size());
-  REQUIRE_FALSE(byte_used_off);
-  REQUIRE_FALSE(field_clean_off);
-  REQUIRE(byte_used_on);
-  REQUIRE(field_clean_on);
-}
-
 TEST_CASE("FPSCR_SUMMARY_FIXED_VALUES", "[instr]") {
   // Snippet 4 is fdiv. f3, f1, f2: 1 / 0 raises only the zero divide, which
   // sets FX, and 0 / 0 is invalid as well, whatever the caller left.
-  for (bool mode : {false, true}) {
-    bool used = false, clean = true;
-    const auto out = RunMatrix(mode, &used, &clean);
-    const size_t per_snippet = 10 * 10 * 10 * 2;
-    const auto at = [&](size_t snippet, size_t a, size_t b, size_t image) {
-      return out[snippet * per_snippet + ((a * 10 + b) * 10 + image) * 2];
-    };
-    REQUIRE((at(4, 0, 1, 0).fpscr >> 28) == 0x8);
-    REQUIRE((at(4, 0, 1, 1).fpscr >> 28) == 0x8);
-    REQUIRE((at(4, 1, 1, 0).fpscr >> 28) == 0xA);
-    REQUIRE((at(4, 0, 0, 1).fpscr >> 28) == 0x0);
-    REQUIRE(((at(4, 1, 1, 0).cr >> 24) & 0xF) == 0xA);
-    // fadd without Rc clears the caller's summary and nothing else.
-    REQUIRE(at(0, 0, 0, 9).fpscr == 0x0FFFFFF8);
-    // Untouched, it reads back whole.
-    REQUIRE(at(11, 0, 0, 9).fpscr == 0xFFFFFFF8);
-    REQUIRE(at(11, 0, 0, 2).fpscr == 0x90000000);
-  }
+  const auto out = RunMatrix();
+  // The matrix leaves summary bits set and clear.
+  const size_t set = std::count_if(
+      out.begin(), out.end(), [](const Outcome& o) { return o.fpscr >> 28; });
+  REQUIRE(set > 0);
+  REQUIRE(set < out.size());
+  const size_t per_snippet = 10 * 10 * 10 * 2;
+  const auto at = [&](size_t snippet, size_t a, size_t b, size_t image) {
+    return out[snippet * per_snippet + ((a * 10 + b) * 10 + image) * 2];
+  };
+  REQUIRE((at(4, 0, 1, 0).fpscr >> 28) == 0x8);
+  REQUIRE((at(4, 0, 1, 1).fpscr >> 28) == 0x8);
+  REQUIRE((at(4, 1, 1, 0).fpscr >> 28) == 0xA);
+  REQUIRE((at(4, 0, 0, 1).fpscr >> 28) == 0x0);
+  REQUIRE(((at(4, 1, 1, 0).cr >> 24) & 0xF) == 0xA);
+  // fadd without Rc clears the caller's summary and nothing else.
+  REQUIRE(at(0, 0, 0, 9).fpscr == 0x0FFFFFF8);
+  // Untouched, it reads back whole.
+  REQUIRE(at(11, 0, 0, 9).fpscr == 0xFFFFFFF8);
+  REQUIRE(at(11, 0, 0, 2).fpscr == 0x90000000);
 }
 
 TEST_CASE("FPSCR_SUMMARY_REPEATED_CLEARS", "[instr]") {
-  const bool saved = cvars::fpscr_summary_byte;
-  cvars::fpscr_summary_byte = true;
   // The entry says nothing, so the first clear stays and the second goes.
   REQUIRE(StoresLeft([](HIRBuilder& b) {
             ClearSummary(b);
@@ -456,12 +423,4 @@ TEST_CASE("FPSCR_SUMMARY_REPEATED_CLEARS", "[instr]") {
               },
               true, &mid_block_branch) == 3);
   REQUIRE(mid_block_branch);
-  // With the cvar clear the pass leaves every store.
-  cvars::fpscr_summary_byte = false;
-  REQUIRE(StoresLeft([](HIRBuilder& b) {
-            ClearSummary(b);
-            ClearSummary(b);
-            b.Return();
-          }) == 2);
-  cvars::fpscr_summary_byte = saved;
 }

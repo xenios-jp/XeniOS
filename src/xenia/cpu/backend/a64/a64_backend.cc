@@ -69,36 +69,6 @@ DEFINE_bool(a64_enable_host_guest_stack_synchronization, true,
             "impact, but fixes crashes in games that use setjmp/longjmp.",
             "a64");
 
-DEFINE_bool(a64_lfs_quiet_unobserved, true,
-            "lfs: skip the test that keeps a NaN's signalling bit when every "
-            "reader of the loaded value is arithmetic, a rounding to single, "
-            "a compare or a NaN test, none of which can tell a signalling NaN "
-            "from the same NaN quieted. Same results.",
-            "a64");
-DEFINE_bool(a64_stfs_skip_quiet_test, true,
-            "stfs: skip the test that keeps a NaN's signalling bit when the "
-            "stored value can never be a signalling NaN, such as the result "
-            "of arithmetic. Same results.",
-            "a64");
-DEFINE_bool(a64_lfs_exponent_test, true,
-            "lfs while the FPCR holds a VMX mode: send every single with a "
-            "zero exponent field to the tail, which tells a zero from a "
-            "denormal, instead of telling them apart before every load. Same "
-            "results.",
-            "a64");
-DEFINE_bool(a64_vmx_nan_fixup_in_tail, true,
-            "Test the result of a VMX float add, subtract, multiply or divide "
-            "for a NaN and apply PowerPC's NaN operand order in the function "
-            "tail, instead of applying it to every result. Same results, "
-            "fewer instructions; only where FPCR.FZ flushes denormal inputs.",
-            "a64");
-
-DEFINE_bool(a64_vmx_fma_minmax_nan_in_tail, true,
-            "Test the result of a VMX float multiply-add, maximum or minimum "
-            "for a NaN with one reduction and apply PowerPC's NaN operand "
-            "order in the function tail. Same results, fewer instructions.",
-            "a64");
-
 DECLARE_bool(record_mmio_access_exceptions);
 
 namespace xe {
