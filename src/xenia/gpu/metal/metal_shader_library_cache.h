@@ -13,24 +13,26 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "xenia/base/mapped_memory.h"
 #include "xenia/gpu/shader.h"
-#include "xenia/gpu/spirv_shader.h"
 
 namespace xe {
 namespace gpu {
 namespace metal {
 
-// The Metal libraries a title's guest shaders were translated to, kept on disk
-// so a later launch loads them instead of translating the guest microcode again
-// (to SPIR-V, then to AIR). Each record also holds the shader's texture and
-// sampler bindings, the only other result of the translation that draws read,
-// so a hit skips the translation entirely. The shader storage only keeps the
-// microcode and the pipeline descriptions, which every backend shares.
+// What a title's guest shaders were translated to, kept on disk so a later
+// launch loads it instead of translating the guest microcode again (to SPIR-V,
+// then to AIR): the Metal libraries, and the shaders' texture and sampler
+// bindings, the only other result of a translation that draws read. The shader
+// storage only keeps the microcode and the pipeline descriptions, which every
+// backend shares.
 //
 // One file per title. A fingerprint of the translation code, its compilers and
 // the translator's settings heads it: a file made by a build that translates
@@ -40,111 +42,42 @@ namespace metal {
 class MetalShaderLibraryCache {
  public:
   struct Key {
-    uint64_t low = 0;
-    uint64_t high = 0;
-    bool operator==(const Key& other) const {
-      return low == other.low && high == other.high;
-    }
+    uint64_t low;
+    uint64_t high;
+    bool operator==(const Key& other) const = default;
   };
-
-  struct Entry {
-    // Empty in a bindings record (StoreBindings).
-    std::vector<uint8_t> metallib;
-    std::string entry_point_name;
-    // MetalShader::MetalTranslation::used_buffer_mask of the translation.
-    uint32_t used_buffer_mask = ~uint32_t(0);
-    std::vector<SpirvShader::TextureBinding> texture_bindings;
-    std::vector<SpirvShader::SamplerBinding> sampler_bindings;
+  struct KeyHash {
+    size_t operator()(const Key& key) const { return size_t(key.low); }
   };
 
   ~MetalShaderLibraryCache() { Close(); }
 
   // Reads the file at |path|, or starts it when it is missing or was made with
-  // another |fingerprint|. Closes any file open before.
-  void Open(const std::filesystem::path& path, const std::string& fingerprint);
+  // another fingerprint, of which |translator| is the caller's part. Closes any
+  // file open before.
+  void Open(const std::filesystem::path& path, const std::string& translator);
   void Close();
-  bool is_open() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return file_ != nullptr;
-  }
 
   // Identifies the translation of |translation|'s shader: its microcode, the
-  // host modification and the memory export specialization.
-  static Key MakeKey(const Shader::Translation& translation);
+  // host modification and the memory export specialization. Without |states|,
+  // the key of the bindings. With them, that of the library with those fetch
+  // state constants compiled in, so that creating its function needs no
+  // specialization by Metal: that is a compile of its own, which the system
+  // shader cache only keeps until the app is updated or the device restarts.
+  static Key MakeKey(const Shader::Translation& translation,
+                     const std::vector<uint32_t>* states = nullptr);
 
-  // Thread-safe.
-  bool Find(const Key& key, Entry& entry_out);
-  // |shader| gives the bindings; its translation must have published them.
-  void Store(const Key& key, const std::vector<uint8_t>& metallib,
-             const std::string& entry_point_name, uint32_t used_buffer_mask,
-             const SpirvShader& shader);
-
-  // A shader's library with the fetch-state function constants |states|
-  // (|count| uint4 values) compiled into it, so that creating its function
-  // needs no specialization by Metal: that is a compile of its own, which the
-  // system shader cache only keeps until the app is updated or the device
-  // restarts. Stored as a record without bindings under a key made from the
-  // shader's |shader_key| and the values.
-  static Key MakeVariantKey(const Key& shader_key, const uint32_t* states,
-                            uint32_t count);
-  bool FindVariant(const Key& variant_key, Entry& entry_out);
-  void StoreVariant(const Key& variant_key,
-                    const std::vector<uint8_t>& metallib,
-                    const std::string& entry_point_name,
-                    uint32_t used_buffer_mask);
-
-  // For a shader whose functions are all variants, which has no library of its
-  // own: a record of its bindings and buffer mask alone, under the shader's
-  // key. It makes the shader ready at a later launch without translating it.
-  // Find returns such a record with an empty metallib.
-  void StoreBindings(const Key& key, uint32_t used_buffer_mask,
-                     const SpirvShader& shader);
-
-  // A fingerprint of what the stored libraries depend on: the translation
-  // sources and compilers (XE_METAL_SHADER_CACHE_SOURCE, generated by
-  // shader_cache_version.cmake), the Metal shader converter's build, the GPU
-  // and Metal options, and the |translator| description the caller gives.
-  static std::string MakeFingerprint(const std::string& translator);
-
-  uint32_t hits() const;
-  uint32_t misses() const;
-  uint32_t variant_hits() const;
-  uint32_t variant_stores() const;
+  // Thread-safe. Only what the file held at Open is found: what is stored later
+  // stays loaded for the rest of the run.
+  bool Find(const Key& key, std::vector<uint8_t>& data_out);
+  void Store(const Key& key, const void* data, size_t size);
 
  private:
-  struct KeyHash {
-    size_t operator()(const Key& key) const { return size_t(key.low); }
-  };
-  struct Location {
-    size_t entry_point_offset;
-    uint32_t entry_point_length;
-    size_t bindings_offset;
-    uint32_t texture_binding_count;
-    uint32_t sampler_binding_count;
-    size_t metallib_offset;
-    uint32_t metallib_length;
-    uint32_t used_buffer_mask;
-  };
-
-  mutable std::mutex mutex_;
+  std::mutex mutex_;
   std::FILE* file_ = nullptr;
-  // The records read at Open. Records stored later aren't looked up: the
-  // translation they came from stays loaded for the rest of the run.
-  std::vector<uint8_t> data_;
-  std::unordered_map<Key, Location, KeyHash> locations_;
-  std::unordered_map<Key, bool, KeyHash> stored_;
-  uint32_t hits_ = 0;
-  uint32_t misses_ = 0;
-  uint32_t variant_hits_ = 0;
-  uint32_t variant_stores_ = 0;
-
-  // Both need the lock held.
-  bool FindLocked(const Key& key, Entry& entry_out) const;
-  void AppendLocked(const Key& key, const std::vector<uint8_t>& metallib,
-                    const std::string& entry_point_name,
-                    uint32_t used_buffer_mask,
-                    const std::vector<SpirvShader::TextureBinding>& textures,
-                    const std::vector<SpirvShader::SamplerBinding>& samplers);
+  std::unique_ptr<MappedMemory> mapping_;
+  // Into mapping_, null for those stored since.
+  std::unordered_map<Key, std::span<const uint8_t>, KeyHash> records_;
 };
 
 }  // namespace metal

@@ -46,7 +46,7 @@ class TraceViewer {
 
   // Attachment load and store actions, as shown.
   enum class Load : uint8_t { kNone, kLoad, kClear, kDontCare };
-  enum class Store : uint8_t { kNone, kStore, kDontCare, kResolve };
+  enum class Store : uint8_t { kNone, kStore, kDontCare };
 
   struct Pass {
     uint32_t width = 0;

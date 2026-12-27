@@ -88,6 +88,7 @@
 #include "xenia/vfs/devices/xcontent_container_device.h"
 
 // Graphics system.
+#include "xenia/gpu/metal/metal_command_processor.h"
 #include "xenia/gpu/metal/metal_compile_activity.h"
 #include "xenia/gpu/metal/metal_graphics_system.h"
 #if defined(XE_IOS_MOLTENVK_ENABLED)
@@ -2519,7 +2520,8 @@ void EmulatorAppIOS::PauseEmulationNow() {
       // iOS does not allow GPU work to be in flight after the app backgrounds.
       processor->CallInThread([hold, metal, processor]() {
         if (metal) {
-          gpu::metal::MetalGraphicsSystem::AwaitGpuIdleOnWorkerThread(processor);
+          static_cast<gpu::metal::MetalCommandProcessor*>(processor)
+              ->AwaitAllQueueOperationsCompletion();
         }
         std::unique_lock<std::mutex> lock(hold->mutex);
         hold->reached = true;
@@ -2650,9 +2652,9 @@ void EmulatorAppIOS::ApplyCompileThreadBoost() {
     return;
   }
   const bool hot = [NSProcessInfo processInfo].thermalState >= NSProcessInfoThermalStateSerious;
-  gpu::metal::MetalGraphicsSystem::SetCompileBoostAllowed(graphics->command_processor(), !hot);
-  gpu::metal::MetalGraphicsSystem::SetShaderWaitCompileBoost(
-      graphics->command_processor(), shader_wait_boost_requested_.load(std::memory_order_acquire));
+  auto* processor = static_cast<gpu::metal::MetalCommandProcessor*>(graphics->command_processor());
+  processor->SetCompileThreadBoostAllowed(!hot);
+  processor->SetCompileThreadBoost(shader_wait_boost_requested_.load(std::memory_order_acquire));
 }
 
 void EmulatorAppIOS::ArmStopWatchdog() {

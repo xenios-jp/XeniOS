@@ -33,11 +33,7 @@ inline int64_t GetSteadyTimeNs() {
 class ScopedAutoreleasePool {
  public:
   ScopedAutoreleasePool() : pool_(NS::AutoreleasePool::alloc()->init()) {}
-  ~ScopedAutoreleasePool() {
-    if (pool_) {
-      pool_->release();
-    }
-  }
+  ~ScopedAutoreleasePool() { pool_->release(); }
 
   ScopedAutoreleasePool(const ScopedAutoreleasePool&) = delete;
   ScopedAutoreleasePool& operator=(const ScopedAutoreleasePool&) = delete;
@@ -49,10 +45,6 @@ class ScopedAutoreleasePool {
 inline MTL::Library* CreateLibraryFromEmbeddedMetallib(
     MTL::Device* device, const void* metallib_data, size_t metallib_size,
     const char* debug_name) {
-  if (!device || !metallib_data || !metallib_size) {
-    return nullptr;
-  }
-
   NS::Error* error = nullptr;
   dispatch_data_t data = dispatch_data_create(
       metallib_data, metallib_size, nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
@@ -61,7 +53,6 @@ inline MTL::Library* CreateLibraryFromEmbeddedMetallib(
   if (!lib) {
     XELOGE("Metal: failed to create {} library: {}", debug_name,
            error ? error->localizedDescription()->utf8String() : "unknown");
-    return nullptr;
   }
   return lib;
 }
@@ -70,8 +61,8 @@ inline MTL::ComputePipelineState* CreateComputePipelineFromEmbeddedLibrary(
     MTL::Device* device, const void* metallib_data, size_t metallib_size,
     const char* debug_name, const char* entry_point_name = "entry_xe",
     MTL::FunctionConstantValues* constant_values = nullptr) {
-  MTL::Library* lib = CreateLibraryFromEmbeddedMetallib(
-      device, metallib_data, metallib_size, debug_name);
+  auto lib = NS::TransferPtr(CreateLibraryFromEmbeddedMetallib(
+      device, metallib_data, metallib_size, debug_name));
   if (!lib) {
     return nullptr;
   }
@@ -79,23 +70,20 @@ inline MTL::ComputePipelineState* CreateComputePipelineFromEmbeddedLibrary(
   NS::Error* error = nullptr;
   NS::String* entry_name =
       NS::String::string(entry_point_name, NS::UTF8StringEncoding);
-  MTL::Function* fn =
+  auto fn = NS::TransferPtr(
       constant_values ? lib->newFunction(entry_name, constant_values, &error)
-                      : lib->newFunction(entry_name);
+                      : lib->newFunction(entry_name));
   if (!fn) {
     XELOGE("Metal: failed to find entry '{}' in {} library", entry_point_name,
            debug_name);
-    lib->release();
     return nullptr;
   }
 
-  MTL::ComputePipelineState* pso = device->newComputePipelineState(fn, &error);
-  fn->release();
-  lib->release();
+  MTL::ComputePipelineState* pso =
+      device->newComputePipelineState(fn.get(), &error);
   if (!pso) {
     XELOGE("Metal: failed to create {} compute pipeline: {}", debug_name,
            error ? error->localizedDescription()->utf8String() : "unknown");
-    return nullptr;
   }
   return pso;
 }

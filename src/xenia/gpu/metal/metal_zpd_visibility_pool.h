@@ -12,13 +12,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
-namespace MTL {
-class BlitCommandEncoder;
-class Buffer;
-class Device;
-}  // namespace MTL
+#include "xenia/ui/metal/metal_api.h"
 
 namespace xe {
 namespace gpu {
@@ -29,23 +26,15 @@ namespace metal {
 // ZPD query segment, never to a guest ZPD address.
 class MetalZPDVisibilityPool {
  public:
-  MetalZPDVisibilityPool() = default;
-  MetalZPDVisibilityPool(const MetalZPDVisibilityPool&) = delete;
-  MetalZPDVisibilityPool& operator=(const MetalZPDVisibilityPool&) = delete;
-  ~MetalZPDVisibilityPool() { Shutdown(); }
+  // Null if the buffers can't be allocated.
+  static std::unique_ptr<MetalZPDVisibilityPool> Create(MTL::Device* device,
+                                                        uint32_t capacity);
 
-  bool EnsureInitialized(MTL::Device* device, uint32_t requested_capacity);
-  void Shutdown();
-
-  bool is_initialized() const {
-    return visibility_buffer_ != nullptr && visibility_mapping_ != nullptr &&
-           capacity_ != 0;
+  static size_t GetOffset(uint32_t index) { return index * sizeof(uint64_t); }
+  MTL::Buffer* visibility_buffer() const { return visibility_buffer_.get(); }
+  bool uses_accumulation() const {
+    return results_buffer_.get() == visibility_buffer_.get();
   }
-
-  uint32_t capacity() const { return capacity_; }
-
-  MTL::Buffer* visibility_buffer() const { return visibility_buffer_; }
-  bool uses_accumulation() const { return readback_buffer_ == nullptr; }
 
   // Call after ending every render pass that acquired slots. Without
   // accumulation, preserve its results before the next pass resets them.
@@ -55,30 +44,25 @@ class MetalZPDVisibilityPool {
   void EndRenderPass(MTL::BlitCommandEncoder* blit);
 
   bool has_free_indices() const { return !free_indices_.empty(); }
+  // Only with free indices.
+  uint32_t Acquire();
+  void Release(uint32_t index) { free_indices_.push_back(index); }
 
-  bool Acquire(uint32_t& index, uint32_t& generation, size_t& offset);
-  void Release(uint32_t index, uint32_t generation);
-  bool IsGenerationCurrent(uint32_t index, uint32_t generation) const;
-
-  // Read the 64-bit sample count from the shared buffer at the given index.
-  // The command buffer containing this slot's work must have completed before
-  // calling this.
-  // False if preserving this pass's results failed; the caller uses its normal
-  // conservative query fallback rather than treating missing results as zero.
-  bool Read(uint32_t index, uint64_t& samples) const;
+  // The sample count of the slot. The command buffer containing its work must
+  // have completed.
+  uint64_t Read(uint32_t index) const { return results()[index]; }
 
  private:
-  MTL::Buffer* visibility_buffer_ = nullptr;
-  MTL::Buffer* readback_buffer_ = nullptr;
-  uint64_t* visibility_mapping_ = nullptr;
-  uint32_t capacity_ = 0;
+  MetalZPDVisibilityPool() = default;
+  uint64_t* results() const {
+    return static_cast<uint64_t*>(results_buffer_->contents());
+  }
 
+  NS::SharedPtr<MTL::Buffer> visibility_buffer_;
+  // What the CPU reads: the visibility buffer itself with accumulation.
+  NS::SharedPtr<MTL::Buffer> results_buffer_;
   std::vector<uint32_t> free_indices_;
   std::vector<uint32_t> render_pass_indices_;
-  std::vector<bool> failed_results_;
-
-  // Bumped on release so stale readbacks from a recycled slot get dropped.
-  std::vector<uint32_t> generations_;
 };
 
 }  // namespace metal

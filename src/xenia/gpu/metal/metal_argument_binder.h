@@ -12,10 +12,9 @@
 
 #include <array>
 #include <cstdint>
-#include <utility>
+#include <cstring>
 #include <vector>
 
-#include "xenia/gpu/metal/metal_upload_cache.h"
 #include "xenia/gpu/spirv_shader.h"
 #include "xenia/ui/metal/metal_api.h"
 
@@ -25,47 +24,43 @@ namespace metal {
 
 class MetalCommandProcessor;
 
-// Binds one draw's resources for the spirv2air (and MSC fallback) guest path.
+// Binds one draw's resources for the spirv2air guest path.
 // Shaders take every root parameter from a top-level argument buffer at
-// buffer(2) and reach textures and samplers by indexing two descriptor heaps
-// at buffer(0) and buffer(1), so nothing lands in a Metal texture or sampler
-// slot.
+// buffer(2) and reach textures and samplers by indexing the descriptor heaps
+// at buffer(0) and buffer(1), here the same one, so nothing lands in a Metal
+// texture or sampler slot.
 class MetalArgumentBinder {
  public:
-  // Buffer bind points shared by spirv2air's default graphics layout and MSC.
+  // Buffer bind points of spirv2air's default graphics layout.
   static constexpr uint32_t kDescriptorHeapBufferIndex = 0;
   static constexpr uint32_t kSamplerHeapBufferIndex = 1;
   static constexpr uint32_t kArgumentBufferIndex = 2;
 
   // Top-level argument buffer slots (each an 8-byte GPU virtual address at
-  // byte offset index * 8), matching spirv2air/docs/bindings.md and MSC's
-  // guest root signature.
-  enum class ArgumentSlot : uint32_t {
+  // byte offset index * 8), matching spirv2air/docs/bindings.md. Nothing
+  // is read from byte 40.
+  enum ArgumentSlot : uint32_t {
     kSystemConstants = 0,       // byte 0  (CBV b0, space1)
     kFloatConstantsVertex = 1,  // byte 8  (CBV b1, space1)
     kFloatConstantsPixel = 2,   // byte 16 (CBV b2, space1)
     kBoolLoopConstants = 3,     // byte 24 (CBV b3, space1)
     kFetchConstants = 4,        // byte 32 (CBV b4, space1)
-    kRuntimeData = 5,           // byte 40 (CBV b0, space31)
+    kConstantCount = 5,
     kSharedMemorySrv = 6,       // byte 48 (SRV t0, space0)
     kSharedMemoryUav = 7,       // byte 56 (UAV u0, space0)
     kTextureIndicesVertex = 8,  // byte 64 (SRV t2, space0)
     kTextureIndicesPixel = 9,   // byte 72 (SRV t3, space0)
-    kTextureRangeVertex = 10,   // byte 80 (SRV table, space2)
-    kTextureRangePixel = 11,    // byte 88 (SRV table, space3)
-    kSamplerRangeVertex = 12,   // byte 96 (Sampler table, space2)
-    kSamplerRangePixel = 13,    // byte 104 (Sampler table, space3)
-    kCount = 14,
+    kArgumentCount = 10,
   };
 
-  // 24-byte descriptor heap record shared by spirv2air and MSC.
+  // 24-byte descriptor heap record of spirv2air, with a sampler's ID in gpu_va.
   struct DescriptorEntry {
     uint64_t gpu_va = 0;
     uint64_t texture_view_id = 0;
     uint64_t metadata = 0;
   };
   static_assert(sizeof(DescriptorEntry) == 24,
-                "DescriptorEntry must match spirv2air/MSC 24-byte record");
+                "DescriptorEntry must match spirv2air's 24-byte record");
 
   // One constant buffer's contents, copied into a transient slice whose GPU
   // address goes into the argument buffer.
@@ -73,53 +68,31 @@ class MetalArgumentBinder {
     const void* data = nullptr;
     uint32_t size = 0;
     uint64_t revision = 0;
-    // If set, writes the size bytes straight into the upload slice in place
-    // of copying them from data.
-    void (*fill)(const void* context, uint8_t* out, uint32_t size) = nullptr;
-    const void* fill_context = nullptr;
+    // With float constants, the shader that uses some of them: data is the
+    // first register of its stage, and size the size of those it uses.
+    const SpirvShader* packed_for = nullptr;
   };
-  // The guest constant buffers. The runtime data buffer is not here: the guest
-  // shaders never read it, so it gets a zeroed placeholder.
-  struct Constants {
-    ConstantBlock system;
-    ConstantBlock float_vertex;
-    ConstantBlock float_pixel;
-    ConstantBlock bool_loop;
-    ConstantBlock fetch;
-  };
+  // The guest constant buffers, by their argument slots.
+  using Constants = std::array<ConstantBlock, kConstantCount>;
+
+  // Writes the float constants the shader of a block uses, in register order.
+  static void PackFloatConstants(const ConstantBlock& block, uint8_t* out);
 
   explicit MetalArgumentBinder(MetalCommandProcessor& command_processor);
-  ~MetalArgumentBinder();
 
-  // Writes this draw's descriptor heaps, per-stage index buffers and top-level
-  // argument buffer, binds them to the stages the pipeline runs and makes
-  // everything they reference resident.
-  bool Bind(MTL::RenderCommandEncoder* encoder,
-            const SpirvShader* vertex_shader, const SpirvShader* pixel_shader,
+  // Writes this draw's descriptor heap and top-level argument buffer, binds
+  // them to the stages the pipeline runs and makes everything they reference
+  // resident. encoder_unchanged is whether the encoder is still as the last
+  // Bind left it.
+  bool Bind(const SpirvShader* vertex_shader, const SpirvShader* pixel_shader,
             const Constants& constants, bool memexport_used,
-            uint32_t vertex_buffer_mask, uint32_t pixel_buffer_mask);
+            bool encoder_unchanged);
 
   // Drops every reused upload slice. Call before the transient argument pages
   // they live in can be recycled.
   void ResetUploadCaches();
 
  private:
-  // Resource IDs of the textures and samplers gathered, held until
-  // ResetUploadCaches. Each entry retains its object, so its address can't be
-  // reused by another one while the entry stays.
-  struct ResourceIdEntry {
-    NS::Object* object = nullptr;
-    uint64_t id = 0;
-  };
-  static constexpr uint32_t kResourceIdEntryCountLog2 = 9;
-  static constexpr uint32_t kResourceIdEntryCount =
-      uint32_t(1) << kResourceIdEntryCountLog2;
-  std::array<ResourceIdEntry, kResourceIdEntryCount> resource_ids_;
-  template <typename T>
-  uint64_t GetResourceId(T* object);
-  void ReleaseResourceIds();
-
-  static constexpr uint32_t kStageVertex = 0;
   static constexpr uint32_t kStagePixel = 1;
   static constexpr uint32_t kStageCount = 2;
   // Slices are bound as buffer offsets and read back as constant buffer
@@ -132,91 +105,120 @@ class MetalArgumentBinder {
     // buffer->gpuAddress() + offset, taken once when the slice is written.
     uint64_t gpu_address = 0;
   };
-  static constexpr uint32_t kConstantCount = 5;
-  // Keyed by the block size and the revision the command processor bumps
-  // whenever the contents change.
-  using ConstantKey = std::pair<uint32_t, uint64_t>;
-  std::array<UploadCache<Slice, ConstantKey>, kConstantCount> constant_slices_;
-  // Complete heap starts and binding counts for one stage. Equal keys imply
-  // equal index-buffer bytes, including the all-zero no-binding placeholder.
-  using StageIndexKey = std::array<uint32_t, 4>;
-  std::array<UploadCache<Slice, StageIndexKey>, kStageCount>
-      stage_index_slices_;
-  bool descriptor_heap_slices_valid_ = false;
-  std::vector<DescriptorEntry> cached_texture_heap_entries_;
-  std::vector<DescriptorEntry> cached_sampler_heap_entries_;
-  Slice cached_texture_heap_slice_;
-  Slice cached_sampler_heap_slice_;
-  using ArgumentBufferKey = std::array<uint64_t, size_t(ArgumentSlot::kCount)>;
-  UploadCache<Slice, ArgumentBufferKey> argument_buffer_slices_;
 
-  // Where a stage's descriptors start in the heaps both stages share.
-  struct StageRange {
-    uint32_t texture_start = 0;
-    uint32_t texture_count = 0;
-    uint32_t sampler_start = 0;
-    uint32_t sampler_count = 0;
+  // The last upload of immutable data, reused while the key is the same. Equal
+  // keys must imply identical uploaded bytes.
+  template <typename Key>
+  struct CachedSlice {
+    Key key{};
+    // Without a buffer, nothing is uploaded.
+    Slice slice;
+    // Upload is bool(Slice& out). Without a buffer in the result, it failed.
+    template <typename Upload>
+    const Slice& GetOrUpload(const Key& new_key, Upload&& upload) {
+      if ((!slice.buffer || !(key == new_key)) && upload(slice)) {
+        key = new_key;
+      }
+      return slice;
+    }
   };
+
+  struct ConstantKey {
+    uint32_t size = 0;
+    // Bumped by the command processor whenever the contents change.
+    uint64_t revision = 0;
+    bool operator==(const ConstantKey&) const = default;
+  };
+  std::array<CachedSlice<ConstantKey>, kConstantCount> constant_slices_;
+  struct DescriptorHeap : std::vector<DescriptorEntry> {
+    bool operator==(const DescriptorHeap& other) const {
+      return size() == other.size() &&
+             !std::memcmp(data(), other.data(),
+                          size() * sizeof(DescriptorEntry));
+    }
+  };
+  CachedSlice<DescriptorHeap> heap_slice_;
+  using ArgumentBuffer = std::array<uint64_t, kArgumentCount>;
+  CachedSlice<ArgumentBuffer> argument_buffer_slice_;
+
+  // Shaders look up the heap indices of a SPIR-V binding, textures' first, then
+  // samplers', in a table of their stage. Both stages' bindings follow each
+  // other in the heap in that order, so entry N of the one table is N, and a
+  // stage's begins at the stage's first descriptor. That is counted from a
+  // multiple of kMaxHeapEntries in the upload page, which the heap is bound at,
+  // so most new heaps need no new binding.
+  struct BindingIndices {
+    uint32_t texture;
+    uint32_t sampler;
+  };
+  static constexpr uint32_t kMaxHeapEntries = 1024;
+  // Written once per submission, next to what else a draw binds, so passes have
+  // no buffer more to declare.
+  Slice binding_indices_;
+  std::array<uint32_t, kStageCount> stage_heap_starts_{};
+
+  // What the descriptors were gathered for.
   struct GatherKey {
     const SpirvShader* vertex_shader = nullptr;
     const SpirvShader* pixel_shader = nullptr;
     uint64_t binding_state_generation = 0;
+    // Textures the effects have the title read instead change without the
+    // binding state.
+    uint32_t replace_generation = 0;
     bool operator==(const GatherKey&) const = default;
   };
-  bool gather_cache_valid_ = false;
-  uint32_t gather_cache_replaced_ = 0;
-  GatherKey gather_cache_key_;
-  std::array<StageRange, kStageCount> gather_cache_ranges_;
+  GatherKey gather_key_;
   // The fetch constants the gathered stages' textures and samplers use, and
   // their words at the gather, which the descriptors (the samplers in
   // particular) are a function of.
-  uint32_t gather_cache_fetch_mask_ = 0;
+  uint32_t gathered_fetch_mask_ = 0;
   std::array<uint32_t, xenos::kTextureFetchConstantCount * 6>
-      gather_cache_fetch_words_{};
+      gathered_fetch_words_{};
   // The generations of their texture bindings at the gather.
   std::array<uint64_t, xenos::kTextureFetchConstantCount>
-      gather_cache_binding_generations_{};
+      gathered_binding_generations_{};
 
-  // Copies size bytes into a fresh transient slice, zero filling when there is
-  // nothing to copy so the slot still points at readable memory.
-  bool Upload(const void* data, uint32_t size, Slice& slice_out);
-  bool Upload(const ConstantBlock& block, Slice& slice_out);
+  // Copies the block into a fresh transient slice, of a zero byte when it's
+  // empty so the slot still points at readable memory.
+  bool Upload(const ConstantBlock& block, Slice& slice_out,
+              uint32_t alignment = kSliceAlignment);
+  // Lays out the heap for the stages' bindings.
+  void LayOutStages(const SpirvShader* const (&shaders)[kStageCount]);
   // Gathers the textures and samplers of a stage's bindings of the fetch
-  // constants in fetch_mask into its heap entries, appended first if append.
-  bool GatherStage(const SpirvShader* shader, StageRange& range,
-                   uint32_t fetch_mask, bool append);
+  // constants in fetch_mask into its heap entries, which start at index.
+  void GatherStage(const SpirvShader& shader, uint32_t index,
+                   uint32_t fetch_mask);
   // Takes the gathered fetch constants' current words and binding generations,
   // returning the mask of those that changed.
   uint32_t UpdateGatheredFetchConstants();
 
   MetalCommandProcessor& command_processor_;
 
-  // GPU addresses of the two buffers every draw references, taken once per
-  // buffer object rather than asked of Metal per draw.
-  MTL::Buffer* runtime_data_buffer_ = nullptr;
-  uint64_t runtime_data_address_ = 0;
-  MTL::Buffer* shared_memory_buffer_ = nullptr;
-  uint64_t shared_memory_address_ = 0;
+  // All that what Bind leaves on the encoder is made of, as of the last one,
+  // with no vertex shader if it failed.
+  struct Bound {
+    GatherKey gather_key;
+    std::array<uint64_t, kConstantCount> constant_revisions{};
+    uint64_t binding_update_count = 0;
+    bool memexport_used = false;
+    bool operator==(const Bound&) const = default;
+  };
+  Bound bound_;
 
   // The buffers the last Bind declared on the render encoder, with the
   // encoder's resource epoch then. Declaring the same set again, with the same
   // textures, is a no-op, so it's skipped.
-  static constexpr size_t kResidentBufferCount = 12;
-  using ResidentBuffers = std::array<MTL::Resource*, kResidentBufferCount>;
+  using ResidentBuffers = std::array<MTL::Buffer*, 3 + kConstantCount>;
   ResidentBuffers declared_buffers_{};
   uint64_t declared_epoch_ = 0;
-  bool declared_valid_ = false;
   bool declared_shared_memory_write_ = false;
   // Set whenever resident_textures_ changes.
   bool resident_textures_changed_ = true;
 
   // The gathered stages' descriptors and the textures they reference, kept
   // with the gather cache and patched in place for the bindings that change.
-  std::vector<DescriptorEntry> texture_heap_entries_;
-  std::vector<DescriptorEntry> sampler_heap_entries_;
+  DescriptorHeap heap_;
   std::vector<MTL::Texture*> resident_textures_;
-  // Scratch for the stage index upload, a member to keep the allocation.
-  std::vector<uint32_t> stage_indices_;
 };
 
 }  // namespace metal

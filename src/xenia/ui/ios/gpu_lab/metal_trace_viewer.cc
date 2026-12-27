@@ -62,20 +62,6 @@ TraceViewer::Load ToLoad(MTL::LoadAction action) {
   }
 }
 
-TraceViewer::Store ToStore(MTL::StoreAction action) {
-  switch (action) {
-    case MTL::StoreActionStore:
-      return TraceViewer::Store::kStore;
-    case MTL::StoreActionMultisampleResolve:
-    case MTL::StoreActionStoreAndMultisampleResolve:
-      return TraceViewer::Store::kResolve;
-    case MTL::StoreActionDontCare:
-      return TraceViewer::Store::kDontCare;
-    default:
-      return TraceViewer::Store::kNone;
-  }
-}
-
 // A texture the view can draw: written by the pass and readable by shaders.
 bool Viewable(MTL::Texture* texture) {
   return texture && (texture->usage() & MTL::TextureUsageShaderRead) &&
@@ -306,8 +292,6 @@ class TraceViewer::Impl : public MetalPassObserver {
       attachment->setStartOfFragmentSampleIndex(base + 2);
       attachment->setEndOfFragmentSampleIndex(base + 3);
       live_slots_.back().push_back(samples_used_++);
-    } else {
-      attachment->setSampleBuffer(nullptr);
     }
   }
 
@@ -319,30 +303,23 @@ class TraceViewer::Impl : public MetalPassObserver {
     }
   }
 
-  void EndPass(MTL::RenderPassDescriptor* descriptor) override {
+  void EndPass(MTL::RenderPassDescriptor* descriptor,
+               uint32_t stored_targets) override {
     std::lock_guard<std::mutex> lock(observer_mutex_);
     if (!live_.empty()) {
       Pass& pass = live_.back();
-      // What the render target cache will decide for the undecided ones.
-      auto store = [&](MTL::RenderPassAttachmentDescriptor* attachment) {
-        MTL::StoreAction action = attachment->storeAction();
-        if (action == MTL::StoreActionUnknown) {
-          MetalRenderTargetCache* cache = cp_->render_target_cache();
-          action = cache && cache->IsStoreDead(attachment->texture())
-                       ? MTL::StoreActionDontCare
-                       : MTL::StoreActionStore;
-        }
-        return ToStore(action);
+      auto store = [&](uint32_t target) {
+        return stored_targets & (uint32_t(1) << target) ? Store::kStore
+                                                        : Store::kDontCare;
       };
       for (uint32_t i = 0; i < 4; ++i) {
-        auto* color = descriptor->colorAttachments()->object(i);
-        if (color->texture()) {
-          pass.color_store = store(color);
+        if (descriptor->colorAttachments()->object(i)->texture()) {
+          pass.color_store = store(i + 1);
           break;
         }
       }
       if (descriptor->depthAttachment()->texture()) {
-        pass.depth_store = store(descriptor->depthAttachment());
+        pass.depth_store = store(0);
       }
     }
     // The targets of the pass that ended last are the ones the view shows.

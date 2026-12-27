@@ -1248,8 +1248,7 @@ void AddMemExportStream(std::vector<MemExportRange>& ranges,
 
 bool AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
                         std::vector<MemExportRange>& ranges_out,
-                        const VertexIndexRange* vertex_indices,
-                        std::vector<MemExportRange>* vertex_ranges_out) {
+                        const VertexIndexRange* vertex_indices) {
   if (!shader.memexport_eM_written()) {
     // The shader has eA writes, but no real exports.
     return false;
@@ -1288,16 +1287,13 @@ bool AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
     // Mask to physical like the shader - the guest may use a mirror window.
     uint32_t stream_base_address_dwords =
         xenos::CpuToGpu(uint32_t(stream.base_address) << 2) >> 2;
-    AddMemExportStream(ranges_out, stream_base_address_dwords,
-                       stream_size_bytes);
-    if (!vertex_indices) {
-      continue;
-    }
-    if (shader.vertex_indexed_memexport_offset_added() &&
-        !IsMemExportStreamFetched(regs, shader, stream_base_address_dwords << 2,
-                                  stream_size_bytes)) {
-      // Moving memory elsewhere usually fills the stream, not worth a proof.
-      AddMemExportStream(*vertex_ranges_out, stream_base_address_dwords,
+    if (!vertex_indices ||
+        (shader.vertex_indexed_memexport_offset_added() &&
+         // Moving memory elsewhere usually fills the stream, not worth a proof.
+         !IsMemExportStreamFetched(regs, shader,
+                                   stream_base_address_dwords << 2,
+                                   stream_size_bytes))) {
+      AddMemExportStream(ranges_out, stream_base_address_dwords,
                          stream_size_bytes);
       continue;
     }
@@ -1311,21 +1307,21 @@ bool AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
             regs, shader, sites.data() + site_index, float_constants_base,
             constant_index, stream, *vertex_indices, first_element, end_element,
             vertex_stride, vertex_elements)) {
-      narrowed = true;
+      uint32_t element_size_bytes = format_info.bits_per_pixel >> 3;
+      narrowed |= end_element - first_element < stream.index_count;
       if (first_element != end_element) {
-        uint32_t element_size_bytes = format_info.bits_per_pixel >> 3;
         uint32_t first_byte = (stream_base_address_dwords << 2) +
                               first_element * element_size_bytes;
         uint32_t end_byte = (stream_base_address_dwords << 2) +
                             end_element * element_size_bytes;
-        vertex_ranges_out->emplace_back(
+        ranges_out.emplace_back(
             first_byte >> 2, end_byte - (first_byte & ~uint32_t(3)),
             vertex_stride * element_size_bytes,
             vertex_elements * element_size_bytes + (first_byte & 3));
       }
       continue;
     }
-    AddMemExportStream(*vertex_ranges_out, stream_base_address_dwords,
+    AddMemExportStream(ranges_out, stream_base_address_dwords,
                        stream_size_bytes);
   }
   return narrowed;
@@ -2106,60 +2102,6 @@ bool ResolveInfo::CopyDestRowsAlias() const {
   }
   return ((offset_x + width - 1) >> xenos::kTextureTileWidthHeightLog2) >=
          copy_dest_coordinate_info.pitch_aligned_div_32;
-}
-
-void ResolveInfo::GetCopyShaderConstantsForRows(
-    const ResolveCopyShaderConstants& constants, uint32_t row_start,
-    ResolveCopyShaderConstants& constants_out) const {
-  constants_out = constants;
-  if (!row_start) {
-    return;
-  }
-  // The source: whole EDRAM tile rows go into the base, the rest into the
-  // offset. A tile holds 16 rows of samples, 8 rows of pixels with 2x and 4x
-  // MSAA.
-  ResolveEdramInfo& edram_info = constants_out.dest_relative.edram_info;
-  ResolveCoordinateInfo& source_coordinates =
-      constants_out.dest_relative.coordinate_info;
-  uint32_t tile_height_pixels =
-      xenos::kEdramTileHeightSamples >>
-      uint32_t(edram_info.msaa_samples >= xenos::MsaaSamples::k2X);
-  uint32_t source_y = (source_coordinates.edram_offset_y_div_8
-                       << xenos::kResolveAlignmentPixelsLog2) +
-                      row_start;
-  edram_info.base_tiles =
-      (edram_info.base_tiles +
-       source_y / tile_height_pixels * edram_info.pitch_tiles) &
-      ((uint32_t(1) << source_coordinates.edram_tile_count_log2) - 1);
-  source_coordinates.edram_offset_y_div_8 =
-      (source_y % tile_height_pixels) >> xenos::kResolveAlignmentPixelsLog2;
-  // The destination: whole periods of the tiled address function, 128 rows, go
-  // into the base, where they add a constant, the rest into the offset.
-  ResolveCopyDestCoordinateInfo& dest_coordinates =
-      constants_out.dest_relative.dest_coordinate_info;
-  uint32_t dest_y =
-      (dest_coordinates.offset_y_div_8 << xenos::kResolveAlignmentPixelsLog2) +
-      row_start;
-  constexpr uint32_t kDestPeriodRows = 128;
-  uint32_t dest_period_y = dest_y & ~(kDestPeriodRows - 1);
-  dest_coordinates.offset_y_div_8 =
-      (dest_y & (kDestPeriodRows - 1)) >> xenos::kResolveAlignmentPixelsLog2;
-  if (dest_period_y) {
-    uint32_t pitch_aligned = dest_coordinates.pitch_aligned_div_32
-                             << xenos::kTextureTileWidthHeightLog2;
-    uint32_t bytes_per_block_log2 =
-        GetResolveDownscalePixelSizeLog2(copy_dest_info);
-    if (copy_dest_info.copy_dest_array) {
-      uint32_t height_aligned = dest_coordinates.height_aligned_div_32
-                                << xenos::kTextureTileWidthHeightLog2;
-      constants_out.dest_base += uint32_t(
-          texture_address::Tiled3D(0, int32_t(dest_period_y), 0, pitch_aligned,
-                                   height_aligned, bytes_per_block_log2));
-    } else {
-      constants_out.dest_base += uint32_t(texture_address::Tiled2D(
-          0, int32_t(dest_period_y), pitch_aligned, bytes_per_block_log2));
-    }
-  }
 }
 
 uint32_t GetResolveDownscalePixelSizeLog2(

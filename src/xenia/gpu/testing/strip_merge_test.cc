@@ -39,7 +39,6 @@
 #include "xenia/memory.h"
 
 DECLARE_bool(occlusion_query_viz);
-DECLARE_bool(strip_merge);
 
 namespace xe {
 namespace gpu {
@@ -241,13 +240,11 @@ class Game : public StripMerge::Backend {
     saves.clear();
     return refusal;
   }
-  void StripMergeEnd(uint32_t band, bool carry,
-                     uint32_t band_tile_rows) override {
+  void StripMergeEnd(uint32_t band, bool carry) override {
     ++ends;
     last_end_band = band;
     last_end_carry = carry;
     carry_frame = carry ? frame_number : 0;
-    last_end_band_tile_rows = band_tile_rows;
     if (!carry) {
       // The first band alone becomes the EDRAM: the later strips draw theirs.
       covered.erase(std::remove_if(covered.begin(), covered.end(),
@@ -619,7 +616,7 @@ class Game : public StripMerge::Backend {
     const uint32_t ends_before = ends;
     Tiling(scene);
     const bool merged = ends != ends_before && last_end_carry;
-    if (!strip_merge->failure_reason().empty()) {
+    if (strip_merge->failure_reason()) {
       failure = strip_merge->failure_reason();
     }
     Swap();
@@ -654,6 +651,10 @@ class Game : public StripMerge::Backend {
     Swap();
     return result;
   }
+  // Without a backend nothing merges.
+  void SetMerging(bool merging) {
+    strip_merge->SetBackend(merging ? this : nullptr);
+  }
   // The frame number (from 1) of the first merged one, 0 if none.
   uint32_t FramesUntilMerged(const Scene& scene, uint32_t limit = 2000) {
     for (uint32_t i = 1; i <= limit; ++i) {
@@ -667,9 +668,9 @@ class Game : public StripMerge::Backend {
   // Covers what the scene drawn unmerged does.
   void RequireCovered(const Scene& scene) {
     const std::vector<Covered> got = covered, got_counted = counted;
-    cvars::strip_merge = false;
+    SetMerging(false);
     Frame(scene);
-    cvars::strip_merge = true;
+    SetMerging(true);
     REQUIRE(got == covered);
     REQUIRE(got_counted == counted);
   }
@@ -684,9 +685,9 @@ class Game : public StripMerge::Backend {
     };
     const auto got = later_strips();
     REQUIRE(!got.empty());
-    cvars::strip_merge = false;
+    SetMerging(false);
     Frame(scene);
-    cvars::strip_merge = true;
+    SetMerging(true);
     REQUIRE(got == later_strips());
   }
 
@@ -736,18 +737,26 @@ class Game : public StripMerge::Backend {
     // Only a merged draw is placed where the strip's band is.
     band_draws += strip_merge->NeedsStripBands();
     const uint32_t index = draw_index_++;
-    bool replicate = false, first_band_only = false;
     const bool fail_here = strip_merge->merging() && index == fail_at;
     if (strip_merge->recording()) {
+      const bool on_strip_surface = own_draws_banded || !draw.own;
+      const bool banded =
+          on_strip_surface &&
+          strip_merge->IsBanded(
+              StripMerge::SurfacePitchTiles(regs.Get<reg::RB_SURFACE_INFO>()),
+              regs.Get<reg::RB_SURFACE_INFO>().msaa_samples);
       StripMerge::DrawInfo info;
       info.vertex_shader = draw.vertex_shader;
       info.pixel_shader = draw.pixel_shader;
-      info.banded = strip_merge->IsSurfaceBanded();
-      info.frame_space = strip_merge->IsFrameSpace();
+      info.is_rasterization_done = on_strip_surface;
       info.memexport = draw.memexport || (fail_here && !fail_in_update);
       info.tessellated = draw.tessellated;
-      info.pixel_position = draw.pixel_position;
+      info.counted_by_query = counting_;
+      regs[XE_GPU_REG_SQ_PROGRAM_CNTL] = draw.pixel_position ? 1 << 18 : 0;
       strip_merge->CheckDraw(info);
+      if (strip_merge->draw_plan().is_every_strips) {
+        every_strips_draws.push_back(draw.id);
+      }
       if (!draw.own && !draw.depth_clear) {
         // 80x8 pixels a tile with 2x, 80x16 without.
         const uint32_t tile_rows =
@@ -764,24 +773,18 @@ class Game : public StripMerge::Backend {
                  : std::min({rows - std::min(rows, strip_ * band_rows_),
                              band_rows_, draw_rows})) /
                 tile_rows * (1280 / 80),
-            info.banded);
+            banded);
       }
-      if (strip_merge->merging() && !strip_merge->failed()) {
-        first_band_only = strip_merge->first_strip_only_draw();
-        replicate = info.banded && (!info.frame_space || first_band_only);
-      }
-      strip_merge->TakeBackFailedDraw();
-      if (strip_merge->merging() && info.banded &&
+      if (strip_merge->merging() && banded &&
           !strip_merge->CheckBandFitsEdram(edram_base)) {
-        replicate = false;
         strip_merge->TakeBackFailedDraw();
       }
       if (fail_here && fail_in_update) {
         strip_merge->Fail("the update failed");
-        replicate = false;
         strip_merge->TakeBackFailedDraw();
       }
     }
+    const uint32_t band_count = strip_merge->draw_plan().band_count;
     uint32_t clear_bands = 1;
     if (draw.depth_clear && strip_merge->merging() && !strip_merge->failed()) {
       // RenderTargetCache::GetDepthClearRetarget, else a 4x render target takes
@@ -789,7 +792,7 @@ class Game : public StripMerge::Backend {
       // if they were the strips' before (CheckStripMergeTransfers) or the clear
       // is at one place in the frame (NoteStripMergePlacedDraw).
       if ((strip_merge->current_packet_own() && !strip_merge->IsFrameSpace()) ||
-          (!index && !strip_merge->IsPlacedInFrame())) {
+          (!index && !strip_merge->draw_plan().is_placed)) {
         clear_bands = strip_merge->first_strip_only_draw()
                           ? 1
                           : strip_merge->layout().strip_count;
@@ -800,16 +803,6 @@ class Game : public StripMerge::Backend {
       }
     }
     merged_draws += strip_merge->merging() && !strip_merge->failed();
-    if (strip_merge->merging()) {
-      StripMerge::DrawInfo info;
-      info.vertex_shader = draw.vertex_shader;
-      info.pixel_shader = draw.pixel_shader;
-      info.banded = draws_banded && strip_merge->IsSurfaceBanded();
-      info.frame_space = strip_merge->IsFrameSpace();
-      if (strip_merge->IsEveryStripsOwnDraw(info, counting_)) {
-        every_strips_draws.push_back(draw.id);
-      }
-    }
     if (draw.samples_picture &&
         !(strip_merge->merging() && !strip_merge->failed())) {
       // How old what each strip sees in its rows is, in frames.
@@ -855,10 +848,7 @@ class Game : public StripMerge::Backend {
     }
     const uint32_t top = tl >> 16 & 0x3FFF, bottom = br >> 16 & 0x3FFF;
     if (draw.own) {
-      for (uint32_t k = 0; k < (replicate && !first_band_only
-                                    ? strip_merge->layout().strip_count
-                                    : 1);
-           ++k) {
+      for (uint32_t k = 0; k < std::max(band_count, 1u); ++k) {
         cover(strip_ + k, top, std::min(bottom, band_rows_));
       }
       return;
@@ -968,8 +958,8 @@ class Game : public StripMerge::Backend {
   std::vector<Covered> covered, counted;
   std::vector<uint32_t> resolved_rows, resolve_window_bottoms;
   std::vector<uint32_t> every_strips_draws;
-  // If not, every_strips_draws takes the draws for ones on another surface.
-  bool draws_banded = true;
+  // If not, the strips' own draws are taken for ones on another surface.
+  bool own_draws_banded = true;
   // The merged first strip's last resolve, and as the strip's own.
   draw_util::ResolveInfo all_strips_resolve, first_strip_resolve;
   // Draw, strip, row and the age of the picture sampled there.
@@ -980,7 +970,7 @@ class Game : public StripMerge::Backend {
   std::string failure;
   // Of all frames.
   uint32_t begins = 0, ends = 0, seeds = 0, carry_drops = 0;
-  uint32_t last_end_band = 0, last_end_band_tile_rows = 0;
+  uint32_t last_end_band = 0;
   bool last_end_carry = false;
   // The frame that left the carry, and how many frames before the last merge.
   uint32_t carry_frame = 0, begin_carry_age = 0;
@@ -1021,8 +1011,6 @@ TEST_CASE("strip_merge_basic", "[strip_merge]") {
   // Once, to the frame's bottom.
   REQUIRE(game.resolved_rows == std::vector<uint32_t>{720});
   REQUIRE(game.last_end_band == 2);
-  // The last strip has 208 of its 256 rows, tiles of 8 rows with 2x MSAA.
-  REQUIRE(game.last_end_band_tile_rows == 26);
   REQUIRE(game.RegistersRestored());
   game.RequireCovered(scene);
 }
@@ -1030,10 +1018,10 @@ TEST_CASE("strip_merge_basic", "[strip_merge]") {
 TEST_CASE("strip_merge_off_and_tracing", "[strip_merge]") {
   Game game;
   const Game::Scene scene = game.BasicScene();
-  cvars::strip_merge = false;
+  game.SetMerging(false);
   REQUIRE(game.FramesUntilMerged(scene, 20) == 0);
   REQUIRE(game.recorded_packets == 0);
-  cvars::strip_merge = true;
+  game.SetMerging(true);
   game.tracing = true;
   REQUIRE(game.FramesUntilMerged(scene, 20) == 0);
   REQUIRE(game.recorded_packets == 0);
@@ -1041,9 +1029,9 @@ TEST_CASE("strip_merge_off_and_tracing", "[strip_merge]") {
   // One less, as the registers have been set by now.
   REQUIRE(game.FramesUntilMerged(scene) == kFirstMerged - 1);
   // Switched off, and a trace begun, while merging.
-  cvars::strip_merge = false;
+  game.SetMerging(false);
   REQUIRE(!game.Frame(scene));
-  cvars::strip_merge = true;
+  game.SetMerging(true);
   game.tracing = true;
   REQUIRE(!game.Frame(scene));
   game.tracing = false;
@@ -1667,7 +1655,7 @@ TEST_CASE("strip_merge_more_passes_than_slots", "[strip_merge]") {
 
 TEST_CASE("strip_merge_every_strips_own_draw", "[strip_merge]") {
   Game game;
-  game.draws_banded = false;
+  game.own_draws_banded = false;
   Game::Scene scene = game.BasicScene();
   SECTION("the same in every strip") {
     scene.draws[0].shared_window = true;
@@ -1685,7 +1673,7 @@ TEST_CASE("strip_merge_every_strips_own_draw", "[strip_merge]") {
     REQUIRE(game.every_strips_draws.empty());
   }
   SECTION("on the strips' surface") {
-    game.draws_banded = true;
+    game.own_draws_banded = true;
     scene.draws[0].shared_window = true;
     REQUIRE(game.FramesUntilMerged(scene));
     REQUIRE(game.every_strips_draws.empty());
@@ -1740,20 +1728,15 @@ TEST_CASE("strip_merge_take_clear", "[strip_merge]") {
   Cache::TestRenderTarget source(key);
   key.msaa_samples = xenos::MsaaSamples::k2X;
   key.strip_merged = 1;
-  Cache::TestRenderTarget dest(key), other(key);
-  // The clear of a quad with this right edge, cut to the scissor.
-  auto set_quad = [](Cache::StripMergeClear& clear, float right,
-                     uint32_t scissor_right = 8192) {
-    draw_util::Scissor scissor = {};
-    scissor.extent[0] = scissor_right;
-    scissor.extent[1] = 8192;
-    clear.covered = {0, 0, std::min(uint32_t(right), scissor_right), 320};
-    clear.touched =
-        Cache::GetTouchedRectangle(0.0f, 0.0f, right, 320.0f, scissor);
+  Cache::TestRenderTarget dest(key);
+  // The clear of a quad with this right edge.
+  auto set_quad = [](Cache::StripMergeClear& clear, float right) {
+    clear.covered = {0, 0, uint32_t(right), 320};
+    clear.touched = Cache::GetTouchedRectangle(0.0f, 0.0f, right, 320.0f);
   };
   Cache::StripMergeClear clear;
   set_quad(clear, 560.0f);
-  clear.taken_from = &dest;
+  clear.taken_from = dest.key();
   clear.taken = {{736, 1336}};
   Cache::Transfer transfer(736, 1336, &source, nullptr);
   transfer.band_first = 1;
@@ -1778,7 +1761,7 @@ TEST_CASE("strip_merge_take_clear", "[strip_merge]") {
   }
   SECTION("all of it") {
     set_quad(clear, 600.0f);
-    clear.taken_from = nullptr;
+    clear.taken_from = {};
     clear.taken.clear();
     REQUIRE(take());
     REQUIRE(out.size() == 1);
@@ -1802,36 +1785,21 @@ TEST_CASE("strip_merge_take_clear", "[strip_merge]") {
     REQUIRE(clear.covered.width_pixels == 560);
     REQUIRE(clear.touched.width_pixels == 561);
     REQUIRE(!take());
-    // Unless the scissor leaves them out.
-    set_quad(clear, 560.5f, 560);
-    REQUIRE(clear.touched.width_pixels == 560);
-    REQUIRE(take());
-    REQUIRE(out.size() == 40);
   }
   SECTION("with a left edge inside a pixel at a tile's edge") {
-    draw_util::Scissor scissor = {};
-    scissor.offset[0] = 0;
-    scissor.extent[0] = scissor.extent[1] = 8192;
     clear.covered = {40, 0, 560, 320};
-    clear.touched =
-        Cache::GetTouchedRectangle(39.5f, 0.0f, 600.0f, 320.0f, scissor);
+    clear.touched = Cache::GetTouchedRectangle(39.5f, 0.0f, 600.0f, 320.0f);
     REQUIRE(clear.touched.x_pixels == 39);
     REQUIRE(!take());
-    clear.touched =
-        Cache::GetTouchedRectangle(40.0f, 0.0f, 600.0f, 320.0f, scissor);
-    REQUIRE(take());
-    scissor.offset[0] = 40;
-    clear.touched =
-        Cache::GetTouchedRectangle(39.5f, 0.0f, 600.0f, 320.0f, scissor);
-    REQUIRE(clear.touched.x_pixels == 40);
+    clear.touched = Cache::GetTouchedRectangle(40.0f, 0.0f, 600.0f, 320.0f);
     REQUIRE(take());
   }
   SECTION("a tile left alone from elsewhere") {
-    clear.taken_from = &other;
+    clear.taken_from = source.key();
     REQUIRE(!take());
-    clear.taken_from = nullptr;
+    clear.taken_from = {};
     REQUIRE(!take());
-    clear.taken_from = &dest;
+    clear.taken_from = dest.key();
     clear.taken = {{736, 1335}};
     REQUIRE(!take());
     clear.taken = {{736, 1000}, {1000, 1336}};
@@ -1877,6 +1845,7 @@ struct Content {
 // The render targets of the cache, with what is in each of their tiles.
 class EdramCache : public RenderTargetCache {
  public:
+  using RenderTargetCache::Update;
   using Bands = std::vector<std::vector<Content>>;
   struct Target : RenderTarget {
     Target(RenderTargetKey key, uint32_t bands)
@@ -1904,10 +1873,9 @@ class EdramCache : public RenderTargetCache {
       xenos::DepthRenderTargetFormat format) const override {
     return false;
   }
-  bool PerformStripMergeTransfers(
+  void PerformStripMergeTransfers(
       RenderTarget* dest, const std::vector<Transfer>& transfers) override {
     Copy(dest, transfers);
-    return true;
   }
   static void Copy(RenderTarget* dest, const std::vector<Transfer>& transfers) {
     Bands& to = static_cast<Target*>(dest)->bands;
@@ -1953,9 +1921,7 @@ class EdramCache : public RenderTargetCache {
   std::vector<Content> Resolve(uint32_t base, uint32_t rows, uint32_t bottom,
                                uint32_t row_tiles = 16) {
     constexpr uint32_t kPitch = 16;
-    if (IsStripMergeTwinPendingInResolve(base, row_tiles, rows, kPitch)) {
-      MaterializeStripMergeTwinsInResolve(base, row_tiles, rows, kPitch);
-    }
+    MaterializeStripMergeTwinsInResolve(base, row_tiles, rows, kPitch);
     SetStripMergeResolveBottom(bottom);
     CheckStripMergeSharedResolve(base, row_tiles, rows, kPitch);
     std::vector<ResolveCopyDumpRectangle> rectangles;
@@ -2024,24 +1990,17 @@ class EdramGame : public Game {
 
   const char* StripMergeBegin(const StripMerge::Layout& layout) override {
     Game::StripMergeBegin(layout);
-    return cache.BeginStripMerge(
-        layout.strip_count, layout.band_tile_rows(),
-        layout.last_band_clipped()
-            ? layout.last_band_rows() / layout.tile_height()
-            : 0);
+    return cache.BeginStripMerge(layout);
   }
   void StripMergeFinishResolves() override { cache.CheckStripMergeEnd(); }
-  void StripMergeEnd(uint32_t band, bool carry,
-                     uint32_t band_tile_rows) override {
-    Game::StripMergeEnd(band, carry, band_tile_rows);
-    cache.EndStripMerge(band, carry, band_tile_rows);
+  void StripMergeEnd(uint32_t band, bool carry) override {
+    Game::StripMergeEnd(band, carry);
+    cache.EndStripMerge(band, carry);
   }
   bool StripMergeSeedCarry(const StripMerge::Layout& layout,
                            uint32_t band) override {
     Game::StripMergeSeedCarry(layout, band);
-    return seeded_ = cache.SeedStripMergeCarry(
-               band, layout.strip_count, layout.band_tile_rows(),
-               layout.pitch_tiles_at_32bpp, layout.msaa_samples);
+    return seeded_ = cache.SeedStripMergeCarry(layout, band);
   }
   void StripMergeDropCarry() override {
     Game::StripMergeDropCarry();
@@ -2084,7 +2043,7 @@ class EdramGame : public Game {
     Select(~uint64_t(0));
     strip_ = 0;
     const bool merged = ends != ends_before && last_end_carry;
-    if (!strip_merge->failure_reason().empty()) {
+    if (strip_merge->failure_reason()) {
       failure = strip_merge->failure_reason();
     }
     // Not merged after all, the later strips have read it anew.
@@ -2348,7 +2307,6 @@ class EdramGame : public Game {
     }
     const bool recording = strip_merge->recording();
     if (regs.Get<reg::RB_MODECONTROL>().edram_mode == xenos::EdramMode::kCopy) {
-      cache.SetStripMergeKeepCarries(false);
       uint32_t bottom = 0, clear_bottom = 0;
       if (recording) {
         bottom = strip_merge->NoteResolve(trace_writer_, clear_bottom);
@@ -2372,36 +2330,23 @@ class EdramGame : public Game {
               op_.row_tiles);
       return;
     }
-    bool banded = false, first = false, placed = false;
     if (recording) {
       StripMerge::DrawInfo info;
       info.vertex_shader = draw.vertex_shader;
       info.pixel_shader = draw.pixel_shader;
-      info.banded = banded = strip_merge->IsSurfaceBanded();
-      info.frame_space = strip_merge->IsFrameSpace();
+      info.is_rasterization_done = true;
       strip_merge->CheckDraw(info);
-      if (strip_merge->merging() && !strip_merge->failed()) {
-        first = strip_merge->first_strip_only_draw();
-        placed = !banded && (first || strip_merge->IsPlacedInFrame());
-      }
-      strip_merge->TakeBackFailedDraw();
     }
-    cache.SetStripMergeKeepCarries(first && !banded);
     cache.SetDepthClearRetargetCandidate(op_.surface == 'y');
     EdramCache::Bands& bands =
         cache.Load(*draw.vertex_shader, Width(op_),
                    op_.kind == Op::kDraw ? op_.rows * RowHeight(op_) : 0);
-    if (placed) {
-      cache.NoteStripMergePlacedDraw(first && !banded);
-    }
-    if (strip_merge->merging() && strip_merge->failed()) {
-      strip_merge->TakeBackFailedDraw();
-    }
-    const uint32_t count = bands.size() > 1 && !first &&
-                                   strip_merge->merging() &&
-                                   !strip_merge->failed()
-                               ? 3
-                               : 1;
+    strip_merge->TakeBackFailedDraw();
+    const uint32_t count =
+        bands.size() > 1 && !strip_merge->first_strip_only_draw() &&
+                strip_merge->merging() && !strip_merge->failed()
+            ? 3
+            : 1;
     for (uint32_t k = 0; k < count; ++k) {
       Compare(op_.id, strip_ + k, Rows(op_, strip_ + k),
               bands[k].data() + Base(op_), Base(op_), op_.row_tiles);
@@ -2582,6 +2527,9 @@ TEST_CASE("strip_merge_edram", "[strip_merge][edram]") {
     run(game, {{}, {clear, {4, 'a', kLook, kEvery}, look}}, false, kTaken);
     run_until_merged({clear, look});
     run(game, {{}, {clear, {4, 'c', kDraw, kPlaced}, look}}, false, kLeft);
+    // What the strips of the failed one left there is every later strip's.
+    run_until_merged({clear, {5, 'c', kResolve, kEvery}, look});
+    run_until_merged({clear, look});
     // What the first strip starts with.
     run_until_merged({clear, {2, 'd'}, look});
     run(game, {{}, {clear, {4, 'c', kLook, kEvery}, look}}, false, kLeft);
@@ -3377,6 +3325,36 @@ TEST_CASE("strip_merge_edram_view_clear", "[strip_merge][edram]") {
   }
 }
 
+// A draw leaves a render target alone that is only bound for others.
+TEST_CASE("render_target_of_other_draws", "[edram]") {
+  EdramGame game;
+  RegisterFile& regs = game.regs;
+  regs[XE_GPU_REG_PA_SC_SCREEN_SCISSOR_BR] = 8192 | 8192 << 16;
+  regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR] = 640 | 64 << 16;
+  regs[XE_GPU_REG_RB_SURFACE_INFO] = 640;
+  regs[XE_GPU_REG_RB_COLOR_INFO] = 0;
+  auto update = [&](uint32_t depth_base, uint32_t color_1_base) {
+    regs[XE_GPU_REG_RB_DEPTH_INFO] = depth_base;
+    regs[XE_GPU_REG_RB_COLOR1_INFO] = color_1_base;
+    reg::RB_DEPTHCONTROL depth_control{};
+    depth_control.z_enable = depth_control.z_write_enable = 1;
+    depth_control.stencil_enable = 1;
+    uint32_t color_mask = 0x3F;
+    REQUIRE(game.cache.Update(true, depth_control, color_mask,
+                              game.vertex_shader, 0));
+    REQUIRE(game.cache.GetLastUpdateBoundRenderTargets() == 0b111);
+    game.cache.KeepUsedRenderTargets(depth_control, color_mask);
+    return std::pair(bool(depth_control.z_enable) &&
+                         depth_control.z_write_enable &&
+                         depth_control.stencil_enable,
+                     color_mask);
+  };
+  REQUIRE(update(512, 1024) == std::pair(true, 0x3Fu));
+  // Those with the base of the first color render target aren't the draw's.
+  REQUIRE(update(512, 0) == std::pair(true, 0xFu));
+  REQUIRE(update(0, 1024) == std::pair(false, 0x3Fu));
+}
+
 // MayReadFloatConstant goes by it.
 TEST_CASE("strip_merge_a0_not_negative", "[strip_merge]") {
   for (const auto opcode :
@@ -3572,7 +3550,10 @@ TEST_CASE("strip_merge_draws", "[strip_merge]") {
   Refused("a tessellated draw addressing the strip's band",
           [](Game&, Scene& s) { s.draws[0].tessellated = true; });
   Refused("a draw addressing the strip's band reads the pixel position",
-          [](Game&, Scene& s) { s.draws[0].pixel_position = true; });
+          [](Game& g, Scene& s) {
+            s.draws[0].pixel_shader = &g.pixel_shader;
+            s.draws[0].pixel_position = true;
+          });
   Refused("a draw of the last strip past the frame",
           [](Game&, Scene& s) { s.draws[1].whole_band = true; });
 
@@ -3934,9 +3915,9 @@ TEST_CASE("strip_merge_depth_clears", "[strip_merge]") {
     clear.scissor_only = c.scissor_only;
     clear.window = Game::Window{0, c.top, 1280, c.bottom};
     scene.draws.insert(scene.draws.begin() + (first ? 0 : 2), clear);
-    cvars::strip_merge = false;
+    game.SetMerging(false);
     game.Frame(scene);
-    cvars::strip_merge = true;
+    game.SetMerging(true);
     const std::vector<Covered> expected = game.covered;
     uint32_t merged = 0;
     for (uint32_t j = 0; j < 40; ++j) {
@@ -3968,9 +3949,9 @@ TEST_CASE("strip_merge_depth_clears", "[strip_merge]") {
   scene.draws.insert(scene.draws.begin() + 2, clear);
   REQUIRE(game.FramesUntilMerged(scene) == kFirstMerged);
   scene.draws[2].placed = true;
-  cvars::strip_merge = false;
+  game.SetMerging(false);
   game.Frame(scene);
-  cvars::strip_merge = true;
+  game.SetMerging(true);
   const std::vector<Covered> expected = game.covered;
   game.Frame(scene);
   for (uint32_t i = 0; i < 40; ++i) {

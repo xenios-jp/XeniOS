@@ -27,8 +27,6 @@
 #include "xenia/gpu/trace_writer.h"
 #include "xenia/gpu/xenos.h"
 
-DECLARE_bool(strip_merge_log);
-
 DEFINE_bool(
     depth_clear_retarget_4x, true,
     "When the guest clears depth, stencil or both by drawing one rectangle "
@@ -427,7 +425,8 @@ void RenderTargetCache::Transfer::Append(std::vector<Transfer>& transfers,
         other.band_count == transfer.band_count &&
         other.source_band_shift == transfer.source_band_shift &&
         other.host_depth_source_band_shift ==
-            transfer.host_depth_source_band_shift) {
+            transfer.host_depth_source_band_shift &&
+        other.source_strip_differences == transfer.source_strip_differences) {
       other.end_tiles = transfer.end_tiles;
       return;
     }
@@ -460,63 +459,23 @@ uint32_t RenderTargetCache::Transfer::GetRangeRectangles(
       (uint32_t(msaa_samples >= xenos::MsaaSamples::k4X) + uint32_t(is_64bpp));
   uint32_t tile_height = xenos::kEdramTileHeightSamples >>
                          uint32_t(msaa_samples >= xenos::MsaaSamples::k2X);
-  // If the first and / or the last rows have the same X spans as the middle
-  // part, merge them with it.
-  uint32_t rectangle_count = 0;
   uint32_t local_start =
       key.GetNonWrappedTileIndex(start_tiles, edram_tile_count) - base_tiles;
   uint32_t local_end = local_start + (end_tiles - start_tiles);
-  // Inclusive.
-  uint32_t rows_start = local_start / pitch_tiles;
-  // Exclusive.
-  uint32_t rows_end = (local_end + (pitch_tiles - 1)) / pitch_tiles;
-  uint32_t row_first_start = local_start - rows_start * pitch_tiles;
-  uint32_t row_last_end = pitch_tiles - (rows_end * pitch_tiles - local_end);
-  uint32_t rows = rows_end - rows_start;
-  if (rows == 1 || row_first_start) {
-    Rectangle rectangle_first;
-    rectangle_first.x_pixels = row_first_start * tile_width;
-    rectangle_first.y_pixels = rows_start * tile_height;
-    rectangle_first.width_pixels =
-        ((rows == 1 ? row_last_end : pitch_tiles) - row_first_start) *
-        tile_width;
-    rectangle_first.height_pixels = tile_height;
-    rectangle_count += AddRectangle(
-        rectangle_first,
-        rectangles_out ? rectangles_out + rectangle_count : nullptr, cutout);
-    if (rows == 1) {
-      return rectangle_count;
-    }
-  }
-  uint32_t mid_rows_start = rows_start + 1;
-  uint32_t mid_rows = rows - 2;
-  if (!row_first_start) {
-    --mid_rows_start;
-    ++mid_rows;
-  }
-  if (row_last_end == pitch_tiles) {
-    ++mid_rows;
-  }
-  if (mid_rows) {
-    Rectangle rectangle_mid;
-    rectangle_mid.x_pixels = 0;
-    rectangle_mid.y_pixels = mid_rows_start * tile_height;
-    rectangle_mid.width_pixels = pitch_tiles * tile_width;
-    rectangle_mid.height_pixels = mid_rows * tile_height;
-    rectangle_count += AddRectangle(
-        rectangle_mid,
-        rectangles_out ? rectangles_out + rectangle_count : nullptr, cutout);
-  }
-  if (row_last_end != pitch_tiles) {
-    Rectangle rectangle_last;
-    rectangle_last.x_pixels = 0;
-    rectangle_last.y_pixels = (rows_end - 1) * tile_height;
-    rectangle_last.width_pixels = row_last_end * tile_width;
-    rectangle_last.height_pixels = tile_height;
-    rectangle_count += AddRectangle(
-        rectangle_last,
-        rectangles_out ? rectangles_out + rectangle_count : nullptr, cutout);
-  }
+  uint32_t row_first = local_start / pitch_tiles;
+  uint32_t row_last = (local_end - 1) / pitch_tiles;
+  uint32_t rectangle_count = 0;
+  ResolveCopyDumpRectangle(nullptr, row_first, row_last - row_first + 1,
+                           local_start - row_first * pitch_tiles,
+                           local_end - row_last * pitch_tiles)
+      .ForEachPart(pitch_tiles, [&](uint32_t row, uint32_t x, uint32_t width,
+                                    uint32_t height) {
+        rectangle_count += AddRectangle(
+            {x * tile_width, row * tile_height, width * tile_width,
+             height * tile_height},
+            rectangles_out ? rectangles_out + rectangle_count : nullptr,
+            cutout);
+      });
   assert_true(rectangle_count <= (cutout ? kMaxRectanglesWithCutout
                                          : kMaxRectanglesWithoutCutout));
   return rectangle_count;
@@ -1270,7 +1229,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     draw_key.scale_native = uint32_t(scale_native);
     // The estimate leaves out draws in a window smaller than Direct3D 9's open
     // one, and merging strips has to know what a clear of theirs covers.
-    if (strip_merge_active_ && !strip_merge_carries_.empty() &&
+    if (strip_merge_active_ && HasStripMergeCarries() &&
         !draw_extent_estimator_.last_vertex_positions().valid &&
         strip_merge_->current_packet_own() &&
         regs.Get<reg::VGT_DRAW_INITIATOR>().num_indices == 3) {
@@ -1288,6 +1247,9 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     if (retargeted) {
       last_update_draw_target_ = depth_clear_retarget_draw_target_before;
       last_update_depth_clear_owner_ = retarget.owner;
+      if (strip_merge_active_) {
+        NoteStripMergePlacedDraw(*retarget.owner);
+      }
       depth_clear_retarget_last_ = draw_key;
       return true;
     }
@@ -1433,6 +1395,8 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
             : RenderTargetKey();
   }
 
+  const bool keeps_carries =
+      strip_merge_ && strip_merge_->draw_plan().keeps_carries;
   // TODO(xenios-jp): claim only the tiles the draw's box or scissor touches.
   for (uint32_t i = 0; i < edram_bases_sorted_count; ++i) {
     const std::pair<uint32_t, uint32_t>& rt_base_index = edram_bases_sorted[i];
@@ -1440,14 +1404,12 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     RenderTargetKey rt_key = rt_keys[rt_bit_index];
     bool keep_depth_bits = rts_keep_depth_bits[rt_bit_index];
     OwnershipClaim& claim = last_update_claims_[rt_bit_index];
-    // A claim also uses up the carries of the merged strips, so with any left
-    // it's made even if the tiles are owned already.
     if (claim.ownership_changes == ownership_changes_ &&
-        !(strip_merge_active_ && !strip_merge_carries_.empty()) &&
         claim.render_target == rt_key &&
         claim.start_tiles == rt_starts_tiles[i] &&
         claim.length_tiles == rt_lengths_tiles[i] &&
-        claim.keep_depth_bits == keep_depth_bits) {
+        claim.keep_depth_bits == keep_depth_bits &&
+        claim.keeps_carries == keeps_carries) {
       continue;
     }
     ChangeOwnership(rt_key, rt_starts_tiles[i], rt_lengths_tiles[i],
@@ -1459,6 +1421,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     claim.start_tiles = rt_starts_tiles[i];
     claim.length_tiles = rt_lengths_tiles[i];
     claim.keep_depth_bits = keep_depth_bits;
+    claim.keeps_carries = keeps_carries;
     claim.ownership_changes = ownership_changes_;
   }
 
@@ -1486,9 +1449,6 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
           // render pass anyway, no much need to try to re-enable previously
           // disabled render targets in other slots as well, even though that
           // would be valid.
-          // TODO(xenios-jp): bind the render targets a pass grew into from
-          // its start the next frame, once each draw's
-          // pipeline variant with them attached compiles with its own.
           are_accumulated_render_targets_valid_ = false;
           break;
         }
@@ -2025,6 +1985,21 @@ std::string RenderTargetCache::GetLastUpdateDrawTargetName() const {
              : last_update_draw_target_.GetDebugName();
 }
 
+void RenderTargetCache::KeepUsedRenderTargets(
+    reg::RB_DEPTHCONTROL& normalized_depth_control,
+    uint32_t& normalized_color_mask) const {
+  if (!last_update_used_render_targets_[0]) {
+    normalized_depth_control.z_enable = 0;
+    normalized_depth_control.z_write_enable = 0;
+    normalized_depth_control.stencil_enable = 0;
+  }
+  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    if (!last_update_used_render_targets_[1 + i]) {
+      normalized_color_mask &= ~(uint32_t(0b1111) << (4 * i));
+    }
+  }
+}
+
 uint32_t RenderTargetCache::GetLastUpdateBoundRenderTargets(
     uint32_t* depth_and_color_formats_out) const {
   if (GetPath() != Path::kHostRenderTargets) {
@@ -2182,25 +2157,6 @@ void RenderTargetCache::GetResolveCopyRectanglesToDump(
       return;
     }
     if (strip_merge_) {
-      if (cvars::strip_merge_log) {
-        // What the resolve reads, to tell the cases apart in logs.
-        uint32_t first_tile = base & (edram_tile_count_ - 1);
-        auto owner_it = ownership_ranges_.upper_bound(first_tile);
-        std::string owner = "nothing";
-        if (owner_it != ownership_ranges_.cbegin()) {
-          --owner_it;
-          if (owner_it->second.end_tiles > first_tile) {
-            RenderTargetKey owner_key = owner_it->second.render_target;
-            owner = fmt::format("{}{} (tiles {}-{})", owner_key.GetDebugName(),
-                                owner_key.strip_merged ? " strip-merged" : "",
-                                owner_it->first, owner_it->second.end_tiles);
-          }
-        }
-        XELOGI(
-            "Strip merge: the resolve reads tiles {} for {} rows of {} (pitch "
-            "{}, band rows {}); its first tile belongs to {}",
-            base, rows, row_length, pitch, strip_merge_bands_.tile_rows, owner);
-      }
       strip_merge_->Fail(
           "a strip-own resolve not from one strip-merged render target");
     }
@@ -2327,38 +2283,9 @@ bool RenderTargetCache::IsResolveSourceNativeOnly(uint32_t base,
 RenderTargetCache::DirectResolveEligibility
 RenderTargetCache::GetDirectResolveEligibility(
     const draw_util::ResolveInfo& resolve_info,
-    draw_util::ResolveCopyShaderIndex copy_shader, bool metal_paths,
-    bool allow_from_render_targets) const {
+    draw_util::ResolveCopyShaderIndex copy_shader) const {
   if (GetPath() != Path::kHostRenderTargets) {
     return DirectResolveEligibility::kNotHostRenderTargets;
-  }
-  // The generic copies can read the samples of the render targets owning all
-  // of the source, other than 8_8_8_8_GAMMA ones, wherever the EDRAM layout
-  // places them, rather than their dump.
-  if (allow_from_render_targets) {
-    uint32_t base, row_length_used, rows, pitch;
-    resolve_info.GetCopyEdramTileSpan(base, row_length_used, rows, pitch);
-    std::vector<ResolveCopyDumpRectangle> rectangles;
-    GetResolveCopyRectanglesToDump(base, row_length_used, rows, pitch,
-                                   rectangles);
-    uint64_t owned_tiles = 0;
-    bool owned = !rectangles.empty() && rectangles.size() <= 4;
-    for (const ResolveCopyDumpRectangle& rectangle : rectangles) {
-      // A strip-merged render target's bands are past the EDRAM size, which
-      // the copies' EDRAM addresses don't reach.
-      if (!rectangle.render_target ||
-          rectangle.render_target->key().strip_merged ||
-          (!rectangle.render_target->key().is_depth &&
-           rectangle.render_target->key().GetColorFormat() ==
-               xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA)) {
-        owned = false;
-        break;
-      }
-      owned_tiles += rectangle.GetTileCount(row_length_used);
-    }
-    if (owned && owned_tiles == uint64_t(row_length_used) * rows) {
-      return DirectResolveEligibility::kEligible;
-    }
   }
   switch (copy_shader) {
     case draw_util::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA:
@@ -2366,102 +2293,6 @@ RenderTargetCache::GetDirectResolveEligibility(
     case draw_util::ResolveCopyShaderIndex::kFast64bpp1x2xMSAA:
     case draw_util::ResolveCopyShaderIndex::kFast64bpp4xMSAA:
       break;
-    case draw_util::ResolveCopyShaderIndex::kFull32bpp: {
-      if (resolve_info.IsCopyingDepth()) {
-        return DirectResolveEligibility::kConvertingCopyShader;
-      }
-      bool dest_unsigned_fraction =
-          resolve_info.copy_dest_info.copy_dest_number ==
-          xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction;
-      auto source_format =
-          xenos::ColorRenderTargetFormat(resolve_info.color_edram_info.format);
-      xenos::ColorFormat dest_format =
-          resolve_info.copy_dest_info.copy_dest_format;
-      xenos::MsaaSamples msaa_samples =
-          resolve_info.color_edram_info.msaa_samples;
-      xenos::CopySampleSelect sample_select =
-          resolve_info.copy_dest_coordinate_info.copy_sample_select;
-      // The four-sample average of an unsigned normalized 8_8_8_8 or
-      // 2_10_10_10 source into a destination of the same layout, or the
-      // two-sample one of an 8_8_8_8 source.
-      bool full32_4x_average =
-          metal_paths && dest_unsigned_fraction &&
-          !resolve_info.copy_dest_info.copy_dest_exp_bias &&
-          ((msaa_samples == xenos::MsaaSamples::k4X &&
-            sample_select == xenos::CopySampleSelect::k0123 &&
-            ((source_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
-              dest_format == xenos::ColorFormat::k_8_8_8_8) ||
-             ((source_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
-               source_format == xenos::ColorRenderTargetFormat::
-                                    k_2_10_10_10_AS_10_10_10_10) &&
-              dest_format == xenos::ColorFormat::k_2_10_10_10))) ||
-           (msaa_samples == xenos::MsaaSamples::k2X &&
-            sample_select == xenos::CopySampleSelect::k01 &&
-            source_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
-            dest_format == xenos::ColorFormat::k_8_8_8_8));
-      // The single-sample conversion of a 2_10_10_10_FLOAT source into an
-      // unsigned normalized 2_10_10_10 destination, exponent bias included.
-      bool full32_rgb10f_1x =
-          metal_paths && dest_unsigned_fraction &&
-          msaa_samples == xenos::MsaaSamples::k1X &&
-          sample_select == xenos::CopySampleSelect::k0 &&
-          (source_format ==
-               xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT ||
-           source_format == xenos::ColorRenderTargetFormat::
-                                k_2_10_10_10_FLOAT_AS_16_16_16_16) &&
-          dest_format == xenos::ColorFormat::k_2_10_10_10;
-      // The single-sample conversion of an unsigned normalized 8_8_8_8 or
-      // 2_10_10_10, or a 2_10_10_10_FLOAT, source into any 32bpp destination,
-      // exponent bias and number format included.
-      bool full32_1x_conversion =
-          metal_paths && msaa_samples == xenos::MsaaSamples::k1X &&
-          sample_select == xenos::CopySampleSelect::k0 &&
-          (source_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
-           source_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
-           source_format ==
-               xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10 ||
-           source_format ==
-               xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT ||
-           source_format == xenos::ColorRenderTargetFormat::
-                                k_2_10_10_10_FLOAT_AS_16_16_16_16);
-      if (!full32_4x_average && !full32_rgb10f_1x && !full32_1x_conversion) {
-        return DirectResolveEligibility::kConvertingCopyShader;
-      }
-    } break;
-    case draw_util::ResolveCopyShaderIndex::kFull64bpp: {
-      // The single-sample conversion of a 16_16_16_16 source into a
-      // 16_16_16_16 destination, or of a 2_10_10_10_FLOAT source into a
-      // 16_16_16_16 or 16_16_16_16_FLOAT one, exponent bias and number format
-      // included - for 2_10_10_10_FLOAT, also the average of all samples of a
-      // 2x or 4x source.
-      auto source_format =
-          xenos::ColorRenderTargetFormat(resolve_info.color_edram_info.format);
-      xenos::MsaaSamples msaa_samples =
-          resolve_info.color_edram_info.msaa_samples;
-      xenos::CopySampleSelect sample_select =
-          resolve_info.copy_dest_coordinate_info.copy_sample_select;
-      bool one_sample = msaa_samples == xenos::MsaaSamples::k1X &&
-                        sample_select == xenos::CopySampleSelect::k0;
-      bool average = (msaa_samples == xenos::MsaaSamples::k2X &&
-                      sample_select == xenos::CopySampleSelect::k01) ||
-                     (msaa_samples == xenos::MsaaSamples::k4X &&
-                      sample_select == xenos::CopySampleSelect::k0123);
-      bool rgba16 =
-          metal_paths && one_sample &&
-          source_format == xenos::ColorRenderTargetFormat::k_16_16_16_16;
-      bool rgb10f = metal_paths && (one_sample || average) &&
-                    (source_format ==
-                         xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT ||
-                     source_format == xenos::ColorRenderTargetFormat::
-                                          k_2_10_10_10_FLOAT_AS_16_16_16_16);
-      if ((!rgba16 && !rgb10f) || resolve_info.IsCopyingDepth() ||
-          (resolve_info.copy_dest_info.copy_dest_format !=
-               xenos::ColorFormat::k_16_16_16_16 &&
-           (!rgb10f || resolve_info.copy_dest_info.copy_dest_format !=
-                           xenos::ColorFormat::k_16_16_16_16_FLOAT))) {
-        return DirectResolveEligibility::kConvertingCopyShader;
-      }
-    } break;
     default:
       return DirectResolveEligibility::kConvertingCopyShader;
   }
@@ -2485,30 +2316,9 @@ RenderTargetCache::GetDirectResolveEligibility(
     // reads them back in the resolve's, so only matching layouts can drop the
     // buffer in between. Formats within a layout may still differ - the fast
     // copy is bitwise and only picks a red/blue swap from the format.
-    // A tile holds 80x16 samples at any sample count, so a bitwise 1x copy
-    // can also read a 4x render target, one sample per resolve pixel.
-    bool samples_as_pixels =
-        metal_paths &&
-        (copy_shader == draw_util::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA ||
-         copy_shader ==
-             draw_util::ResolveCopyShaderIndex::kFast64bpp1x2xMSAA) &&
-        edram_info.msaa_samples == xenos::MsaaSamples::k1X &&
-        rt_key.msaa_samples == xenos::MsaaSamples::k4X;
-    // And the 64bpp copy's 2_10_10_10_FLOAT four-sample average can read a 1x
-    // render target's pixels as the samples the layout places them at.
-    bool pixels_as_samples =
-        metal_paths &&
-        copy_shader == draw_util::ResolveCopyShaderIndex::kFull64bpp &&
-        edram_info.msaa_samples == xenos::MsaaSamples::k4X &&
-        rt_key.msaa_samples == xenos::MsaaSamples::k1X;
-    if ((rt_key.msaa_samples != edram_info.msaa_samples && !samples_as_pixels &&
-         !pixels_as_samples) ||
+    if (rt_key.is_depth != uint32_t(is_depth) ||
+        rt_key.msaa_samples != edram_info.msaa_samples ||
         uint32_t(rt_key.Is64bpp()) != edram_info.format_is_64bpp) {
-      return DirectResolveEligibility::kSourceLayoutMismatch;
-    }
-    if (rt_key.is_depth != uint32_t(is_depth) &&
-        (!metal_paths || rt_key.Is64bpp() ||
-         copy_shader == draw_util::ResolveCopyShaderIndex::kFull32bpp)) {
       return DirectResolveEligibility::kSourceLayoutMismatch;
     }
     owned_tiles += rectangle.GetTileCount(row_length_used);
@@ -2520,104 +2330,20 @@ RenderTargetCache::GetDirectResolveEligibility(
   return DirectResolveEligibility::kEligible;
 }
 
-bool RenderTargetCache::IsRenderTargetDataOnlyInRectangle(
-    RenderTargetKey key, bool is_64bpp,
-    const Transfer::Rectangle& rectangle) const {
-  Transfer::Rectangle outside[kMaxBandedRectanglesWithCutout];
-  for (const auto& range_pair : ownership_ranges_) {
-    const OwnershipRange& range = range_pair.second;
-    if (range.render_target != key && range.depth_bits_target != key &&
-        range.host_depth_render_target_unorm24 != key &&
-        range.host_depth_render_target_float24 != key) {
-      continue;
-    }
-    // GetRangeRectangles takes the parts before and after the base, where the
-    // render target's EDRAM addressing wraps, separately.
-    uint32_t start_tiles = range_pair.first;
-    uint32_t end_tiles = range.end_tiles;
-    uint32_t split_tiles =
-        start_tiles < key.base_tiles && end_tiles > key.base_tiles
-            ? key.base_tiles
-            : end_tiles;
-    if (DropRectanglesWithoutData(
-            key, outside,
-            GetRangeRectangles(start_tiles, split_tiles, key, is_64bpp, outside,
-                               &rectangle)) ||
-        (split_tiles < end_tiles &&
-         DropRectanglesWithoutData(
-             key, outside,
-             GetRangeRectangles(split_tiles, end_tiles, key, is_64bpp, outside,
-                                &rectangle)))) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool RenderTargetCache::AreTilesOwnedOnlyBy(RenderTargetKey key,
-                                            uint32_t start_tiles_base_relative,
-                                            uint32_t length_tiles) const {
-  if (IsStripMergeEnded(key)) {
-    return false;
-  }
-  if (!length_tiles) {
-    return true;
-  }
-  // As ChangeOwnership addresses them, wrapping once at the tile count.
-  uint32_t start_tiles =
-      (key.base_tiles + start_tiles_base_relative) & (edram_tile_count_ - 1);
-  uint32_t end_tiles = start_tiles + std::min(length_tiles, edram_tile_count_);
-  auto owned_only = [&](uint32_t extent_start, uint32_t extent_end) {
-    return ForEachOwnershipRangeInExtent(
-        extent_start, extent_end, [&](uint32_t, const OwnershipRange& range) {
-          return range.render_target.key.IsEmpty() ||
-                 range.render_target == key;
-        });
-  };
-  return owned_only(start_tiles, std::min(end_tiles, edram_tile_count_)) &&
-         (end_tiles <= edram_tile_count_ ||
-          owned_only(
-              0, std::min(end_tiles & (edram_tile_count_ - 1), start_tiles)));
-}
-
-uint32_t RenderTargetCache::GetRenderTargetOwnedHeight(
-    RenderTargetKey key) const {
-  uint32_t height = 0;
-  Transfer::Rectangle rectangles[kMaxBandedRectanglesWithoutCutout];
-  auto add_range = [&](uint32_t start_tiles, uint32_t end_tiles) {
-    uint32_t rectangle_count = GetRangeRectangles(start_tiles, end_tiles, key,
-                                                  key.Is64bpp(), rectangles);
-    for (uint32_t i = 0; i < rectangle_count; ++i) {
-      height = std::max(height,
-                        rectangles[i].y_pixels + rectangles[i].height_pixels);
-    }
-  };
-  for (const auto& range_pair : ownership_ranges_) {
-    const OwnershipRange& range = range_pair.second;
-    if (range.render_target != key && range.depth_bits_target != key &&
-        range.host_depth_render_target_unorm24 != key &&
-        range.host_depth_render_target_float24 != key) {
-      continue;
-    }
-    // The parts before and after the base, where the render target's EDRAM
-    // addressing wraps, separately, as GetRangeRectangles takes them.
-    uint32_t start_tiles = range_pair.first;
-    uint32_t end_tiles = range.end_tiles;
-    uint32_t split_tiles =
-        start_tiles < key.base_tiles && end_tiles > key.base_tiles
-            ? key.base_tiles
-            : end_tiles;
-    add_range(start_tiles, split_tiles);
-    if (split_tiles < end_tiles) {
-      add_range(split_tiles, end_tiles);
-    }
-  }
-  return height;
-}
-
-bool RenderTargetCache::GetHostRenderTargetsResolveClearPlan(
+bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
     const draw_util::ResolveInfo& resolve_info,
-    ResolveClearPlan& plan_out) const {
+    Transfer::Rectangle& clear_rectangle_out,
+    RenderTarget*& depth_render_target_out,
+    std::vector<Transfer>& depth_transfers_out,
+    RenderTarget*& color_render_target_out,
+    std::vector<Transfer>& color_transfers_out) {
+  assert_true(GetPath() == Path::kHostRenderTargets);
+
+  // These transfers precede a clear rather than a draw, so drop the last
+  // draw's blending and keep IsTransferValueConverted7e3And8888 bit-exact.
+  std::memset(last_update_blend_reading_color_rts_, 0,
+              sizeof(last_update_blend_reading_color_rts_));
+
   uint32_t pitch_tiles_at_32bpp;
   uint32_t base_offset_tiles_at_32bpp;
   xenos::MsaaSamples msaa_samples;
@@ -2811,74 +2537,23 @@ bool RenderTargetCache::GetHostRenderTargetsResolveClearPlan(
                  render_target_height_pixels) -
         clear_rectangle.y_pixels;
   }
-  plan_out.clear_rectangle = clear_rectangle;
-  plan_out.depth_render_target_key = RenderTargetKey();
-  plan_out.depth_clear_start_tiles_base_relative =
-      depth_clear_start_tiles_base_relative;
-  plan_out.depth_clear_length_tiles = depth_clear_length_tiles;
-  if (depth_clear_length_tiles) {
-    RenderTargetKey& depth_key = plan_out.depth_render_target_key;
-    depth_key.base_tiles = resolve_info.depth_original_base;
-    depth_key.pitch_tiles_at_32bpp = pitch_tiles_at_32bpp;
-    depth_key.msaa_samples = msaa_samples;
-    depth_key.is_depth = 1;
-    depth_key.resource_format = resolve_info.depth_edram_info.format;
-    depth_key.scale_native = uint32_t(scale_native);
-    depth_key.strip_merged = uint32_t(strip_merge_band_rows != 0);
-    if (strip_merge_band_rows) {
-      // The one the session draws to: the clear going to its twin would move
-      // every band there first (GetStripMergeSessionKey).
-      depth_key = GetStripMergeSessionKey(depth_key);
-    }
-  }
-  plan_out.color_render_target_key = RenderTargetKey();
-  plan_out.color_clear_start_tiles_base_relative =
-      color_clear_start_tiles_base_relative;
-  plan_out.color_clear_length_tiles = color_clear_length_tiles;
-  if (color_clear_length_tiles) {
-    RenderTargetKey& color_key = plan_out.color_render_target_key;
-    color_key.base_tiles = resolve_info.color_original_base;
-    color_key.pitch_tiles_at_32bpp = pitch_tiles_at_32bpp;
-    color_key.msaa_samples = msaa_samples;
-    color_key.is_depth = 0;
-    color_key.resource_format = uint32_t(GetColorResourceFormat(
-        xenos::ColorRenderTargetFormat(resolve_info.color_edram_info.format)));
-    color_key.scale_native = uint32_t(scale_native);
-    color_key.strip_merged = uint32_t(strip_merge_band_rows != 0);
-    if (strip_merge_band_rows) {
-      // The one the session draws to: the clear going to its twin would move
-      // every band there first (GetStripMergeSessionKey).
-      color_key = GetStripMergeSessionKey(color_key);
-    }
-  }
-  return true;
-}
-
-bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
-    const draw_util::ResolveInfo& resolve_info,
-    Transfer::Rectangle& clear_rectangle_out,
-    RenderTarget*& depth_render_target_out,
-    std::vector<Transfer>& depth_transfers_out,
-    RenderTarget*& color_render_target_out,
-    std::vector<Transfer>& color_transfers_out) {
-  assert_true(GetPath() == Path::kHostRenderTargets);
-
-  // These transfers precede a clear rather than a draw, so drop the last
-  // draw's blending and keep IsTransferValueConverted7e3And8888 bit-exact.
-  std::memset(last_update_blend_reading_color_rts_, 0,
-              sizeof(last_update_blend_reading_color_rts_));
-
-  ResolveClearPlan plan;
-  if (!GetHostRenderTargetsResolveClearPlan(resolve_info, plan)) {
-    return false;
-  }
-  const Transfer::Rectangle& clear_rectangle = plan.clear_rectangle;
-  uint32_t depth_clear_length_tiles = plan.depth_clear_length_tiles;
-  uint32_t color_clear_length_tiles = plan.color_clear_length_tiles;
   RenderTargetKey depth_render_target_key;
   RenderTarget* depth_render_target = nullptr;
   if (depth_clear_length_tiles) {
-    depth_render_target_key = plan.depth_render_target_key;
+    depth_render_target_key.base_tiles = resolve_info.depth_original_base;
+    depth_render_target_key.pitch_tiles_at_32bpp = pitch_tiles_at_32bpp;
+    depth_render_target_key.msaa_samples = msaa_samples;
+    depth_render_target_key.is_depth = 1;
+    depth_render_target_key.resource_format =
+        resolve_info.depth_edram_info.format;
+    depth_render_target_key.scale_native = uint32_t(scale_native);
+    depth_render_target_key.strip_merged = uint32_t(strip_merge_band_rows != 0);
+    if (strip_merge_band_rows) {
+      // The one the session draws to: the clear going to its twin would move
+      // every band there first (GetStripMergeSessionKey).
+      depth_render_target_key =
+          GetStripMergeSessionKey(depth_render_target_key);
+    }
     depth_render_target = GetOrCreateRenderTarget(depth_render_target_key);
     if (!depth_render_target) {
       // Failed to create the depth render target, don't clear it.
@@ -2889,7 +2564,20 @@ bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
   RenderTargetKey color_render_target_key;
   RenderTarget* color_render_target = nullptr;
   if (color_clear_length_tiles) {
-    color_render_target_key = plan.color_render_target_key;
+    color_render_target_key.base_tiles = resolve_info.color_original_base;
+    color_render_target_key.pitch_tiles_at_32bpp = pitch_tiles_at_32bpp;
+    color_render_target_key.msaa_samples = msaa_samples;
+    color_render_target_key.is_depth = 0;
+    color_render_target_key.resource_format = uint32_t(GetColorResourceFormat(
+        xenos::ColorRenderTargetFormat(resolve_info.color_edram_info.format)));
+    color_render_target_key.scale_native = uint32_t(scale_native);
+    color_render_target_key.strip_merged = uint32_t(strip_merge_band_rows != 0);
+    if (strip_merge_band_rows) {
+      // The one the session draws to: the clear going to its twin would move
+      // every band there first (GetStripMergeSessionKey).
+      color_render_target_key =
+          GetStripMergeSessionKey(color_render_target_key);
+    }
     color_render_target = GetOrCreateRenderTarget(color_render_target_key);
     if (!color_render_target) {
       // Failed to create the color render target, don't clear it.
@@ -2907,14 +2595,14 @@ bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
   depth_transfers_out.clear();
   if (depth_render_target) {
     ChangeOwnership(
-        depth_render_target_key, plan.depth_clear_start_tiles_base_relative,
+        depth_render_target_key, depth_clear_start_tiles_base_relative,
         depth_clear_length_tiles, &depth_transfers_out, &clear_rectangle);
   }
   color_render_target_out = color_render_target;
   color_transfers_out.clear();
   if (color_render_target) {
     ChangeOwnership(
-        color_render_target_key, plan.color_clear_start_tiles_base_relative,
+        color_render_target_key, color_clear_start_tiles_base_relative,
         color_clear_length_tiles, &color_transfers_out, &clear_rectangle);
   }
   return true;
@@ -2927,7 +2615,7 @@ bool RenderTargetCache::InitializeTraceSubmitDownloads() {
   }
   if (GetPath() == Path::kHostRenderTargets) {
     // The dump reads the EDRAM's rows of every owner.
-    MaterializeStripMergeTwins("the EDRAM snapshot");
+    MaterializeStripMergeTwins();
     DumpAllRenderTargetsToEdram();
   }
   return BeginEdramSnapshotReadback();
@@ -3000,21 +2688,20 @@ RenderTargetCache::PrepareFullEdram1280xRenderTargetForSnapshotRestoration(
   }
   // Change ownership, but don't transfer the contents - they will be replaced
   // anyway.
-  ++ownership_changes_;
-  ownership_ranges_.clear();
-  ownership_ranges_.emplace(
-      std::piecewise_construct, std::forward_as_tuple(uint32_t(0)),
-      std::forward_as_tuple(uint32_t(xenos::kEdramTileCount), render_target_key,
-                            RenderTargetKey(), RenderTargetKey()));
   // TODO(xenios-jp): Restore the rest of a snapshot of the extended EDRAM, a
   // render target is only as tall as the EDRAM of the console.
-  if (edram_tile_count_ > xenos::kEdramTileCount) {
-    ownership_ranges_.emplace(
-        std::piecewise_construct,
-        std::forward_as_tuple(uint32_t(xenos::kEdramTileCount)),
-        std::forward_as_tuple(edram_tile_count_, RenderTargetKey(),
-                              RenderTargetKey(), RenderTargetKey()));
+  ++ownership_changes_;
+  SplitOwnershipRange(xenos::kEdramTileCount);
+  for (auto& [start_tiles, range] : ownership_ranges_) {
+    OwnershipRange restored(range.end_tiles,
+                            start_tiles < xenos::kEdramTileCount
+                                ? render_target_key
+                                : RenderTargetKey(),
+                            RenderTargetKey(), RenderTargetKey());
+    restored.strip_merge_carry = range.strip_merge_carry;
+    range = restored;
   }
+  MergeSameOwnershipRanges();
   return render_target;
 }
 
@@ -3303,30 +2990,6 @@ bool RenderTargetCache::IsHostDepthCurrent(RenderTargetKey depth_target,
          is_current_in_extent(0, end_tiles & (edram_tile_count_ - 1));
 }
 
-bool RenderTargetCache::IsRenderTargetOwnershipFullyCoveredByTransfer(
-    RenderTargetKey key, uint32_t transfer_start_tiles,
-    uint32_t transfer_end_tiles) const {
-  if (key.IsEmpty() || transfer_start_tiles >= transfer_end_tiles ||
-      transfer_end_tiles > edram_tile_count_) {
-    return false;
-  }
-  bool has_owned_tiles = false;
-  for (const auto& ownership_range_pair : ownership_ranges_) {
-    const OwnershipRange& range = ownership_range_pair.second;
-    if (range.render_target != key && range.depth_bits_target != key &&
-        range.host_depth_render_target_unorm24 != key &&
-        range.host_depth_render_target_float24 != key) {
-      continue;
-    }
-    has_owned_tiles = true;
-    if (ownership_range_pair.first < transfer_start_tiles ||
-        range.end_tiles > transfer_end_tiles) {
-      return false;
-    }
-  }
-  return has_owned_tiles;
-}
-
 void RenderTargetCache::ChangeOwnership(
     RenderTargetKey dest, uint32_t start_tiles_base_relative,
     uint32_t length_tiles, std::vector<Transfer>* transfers_append_out,
@@ -3357,7 +3020,8 @@ void RenderTargetCache::ChangeOwnership(
     if (!range.IsOwnedBy(dest, host_depth_encoding_different)) {
       return true;
     }
-    return dest_writes_depth_bits && range.depth_bits_target != dest;
+    return (dest_writes_depth_bits && range.depth_bits_target != dest) ||
+           IsStripMergeCarryTaken(range, dest);
   };
   auto change_ownership_in_extent = [&](uint32_t extent_start,
                                         uint32_t extent_end) {
@@ -3397,18 +3061,17 @@ void RenderTargetCache::ChangeOwnership(
         ownership_ranges_.emplace_hint(std::next(it), extent_end, it->second);
         it->second.end_tiles = extent_end;
       }
+      bool is_overwritten = false;
       if (transfers_append_out) {
         RenderTargetKey transfer_source = it->second.render_target;
+        is_overwritten = resolve_clear_cutout &&
+                         !IsRangeOutside(it->first, it->second.end_tiles, dest,
+                                         *resolve_clear_cutout);
         // Only perform the copying when actually changing the latest owner, not
         // just the latest host depth owner - the transfer source is expected to
         // be different than the destination.
         if (!transfer_source.IsEmpty() && transfer_source != dest) {
-          uint32_t transfer_end_tiles =
-              std::min(it->second.end_tiles, extent_end);
-          if (!resolve_clear_cutout ||
-              GetRangeRectangles(it->first, transfer_end_tiles, dest,
-                                 dest.Is64bpp(), nullptr,
-                                 resolve_clear_cutout)) {
+          if (!is_overwritten) {
             RangeOwner transfer_host_depth_source =
                 host_depth_encoding_different
                     ? it->second.GetHostDepthRenderTarget(dest.GetDepthFormat())
@@ -3433,24 +3096,19 @@ void RenderTargetCache::ChangeOwnership(
                     transfer_host_depth_source_rt_it != render_targets_.end()
                         ? transfer_host_depth_source_rt_it->second
                         : nullptr;
-                const int32_t source_ended_band =
-                    it->second.render_target.ended_band;
-                const int32_t host_depth_source_ended_band =
-                    transfer_host_depth_source.ended_band;
+                Transfer transfer(it->first, it->second.end_tiles,
+                                  transfer_source_rt_it->second,
+                                  transfer_host_depth_source_rt);
+                transfer.source_band_shift =
+                    std::max(it->second.render_target.ended_band, int8_t(0));
+                transfer.host_depth_source_band_shift =
+                    std::max(transfer_host_depth_source.ended_band, int8_t(0));
+                transfer.source_strip_differences =
+                    it->second.strip_differences;
                 if (dest.strip_merged) {
-                  AppendStripMergeTransfers(
-                      *transfers_append_out, it->first, transfer_end_tiles,
-                      dest, transfer_source_rt_it->second, source_ended_band,
-                      transfer_host_depth_source_rt,
-                      host_depth_source_ended_band);
+                  AppendStripMergeTransfers(*transfers_append_out, transfer,
+                                            it->second.strip_merge_carry);
                 } else {
-                  Transfer transfer(it->first, transfer_end_tiles,
-                                    transfer_source_rt_it->second,
-                                    transfer_host_depth_source_rt);
-                  transfer.source_band_shift =
-                      int8_t(std::max(source_ended_band, 0));
-                  transfer.host_depth_source_band_shift =
-                      int8_t(std::max(host_depth_source_ended_band, 0));
                   Transfer::Append(*transfers_append_out, transfer);
                 }
               }
@@ -3460,6 +3118,9 @@ void RenderTargetCache::ChangeOwnership(
       }
       // Claim the current range.
       ++ownership_changes_;
+      if (strip_merge_active_) {
+        ClaimStripMergeTiles(it->second, dest, is_overwritten);
+      }
       it->second.render_target = dest;
       if (dest_writes_depth_bits) {
         it->second.depth_bits_target = dest;
@@ -3505,17 +3166,6 @@ void RenderTargetCache::ChangeOwnership(
     // The ownership change extent goes to the next EDRAM addressing period.
     change_ownership_in_extent(
         0, std::min(end_tiles & (edram_tile_count_ - 1), start_tiles));
-  }
-  if (strip_merge_active_ && !strip_merge_carries_.empty() &&
-      !(strip_merge_keep_carries_ && !dest.strip_merged)) {
-    ConsumeStripMergeCarries(dest, start_tiles,
-                             std::min(end_tiles, edram_tile_count_),
-                             resolve_clear_cutout);
-    if (end_tiles > edram_tile_count_) {
-      ConsumeStripMergeCarries(
-          dest, 0, std::min(end_tiles & (edram_tile_count_ - 1), start_tiles),
-          resolve_clear_cutout);
-    }
   }
 }
 

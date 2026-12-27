@@ -9,7 +9,7 @@
 #   header, by content (uncommitted edits included);
 # - the compilers they call (spirv2air, glslang's SPIR-V builder, SPIRV-Tools,
 #   SPIRV-Headers), by commit and uncommitted diff.
-# The runtime adds the GPU and Metal options (MetalShaderLibraryCache::MakeFingerprint).
+# The runtime adds the GPU and Metal options (MakeFileHeader).
 # The header is rewritten only when the hash changes, so an unchanged hash
 # rebuilds nothing.
 

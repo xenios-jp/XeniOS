@@ -12,10 +12,9 @@
 
 #include <atomic>
 #include <cstdint>
-#include <string>
+#include <mutex>
 #include <vector>
 
-#include "xenia/gpu/metal/draw_exactness_cache.h"
 #include "xenia/gpu/spirv_shader.h"
 #include "xenia/gpu/spirv_shader_translator.h"
 #include "xenia/ui/metal/metal_api.h"
@@ -24,112 +23,100 @@ namespace xe {
 namespace gpu {
 namespace metal {
 
+// The DrawExactAnalysis flags every draw of a vertex shader has had. Only for
+// the thread that draws.
+class ProvenDrawFlags {
+ public:
+  // Draws in a row that must agree before their flags key pipelines.
+  static constexpr uint32_t kSettledDraws = 32;
+
+  // The flags pipelines are keyed by after a draw that proved |draw_flags|.
+  // They only ever lose bits.
+  uint32_t NoteDraw(uint32_t draw_flags) {
+    if (flags_ & ~draw_flags) {
+      flags_ &= draw_flags;
+      settled_draws_ = 0;
+    } else if (settled_draws_ < kSettledDraws) {
+      ++settled_draws_;
+    }
+    return settled_draws_ >= kSettledDraws ? flags_ : 0;
+  }
+
+  // What the draws of the shader had proven when a pipeline of it was stored:
+  // settled already.
+  void NoteStored(uint32_t stored_flags) {
+    flags_ &= stored_flags;
+    settled_draws_ = kSettledDraws;
+  }
+
+ private:
+  uint32_t flags_ = UINT32_MAX;
+  uint32_t settled_draws_ = 0;
+};
+
 // Metal guest shader compiled directly from SPIR-V to Apple AIR by spirv2air.
 // Resources follow the bindless top-level argument buffer and descriptor heap
 // layout in spirv2air/docs/bindings.md (bound by MetalArgumentBinder).
 class MetalShader : public SpirvShader {
  public:
-  MetalShader(xenos::ShaderType shader_type, uint64_t ucode_data_hash,
-              const uint32_t* ucode_dwords, size_t ucode_dword_count,
-              std::endian ucode_source_endian = std::endian::big);
+  using SpirvShader::SpirvShader;
+
+  enum class CompileStatus : uint8_t {
+    kNotQueued,
+    kPending,
+    kReady,
+    kFailed,
+  };
+
+  // Compiles SPIR-V to a Metal library with one function, named "main", with
+  // the uint4 values |states| of the fetch state constants compiled in, that
+  // may read the color attachments in |color_fetch_mask|.
+  static bool Compile(const std::vector<uint8_t>& spirv,
+                      const std::vector<uint32_t>& states,
+                      uint32_t color_fetch_mask,
+                      std::vector<uint8_t>& metallib_out);
 
   class MetalTranslation : public SpirvTranslation {
    public:
     MetalTranslation(MetalShader& shader, uint64_t modification)
         : SpirvTranslation(shader, modification) {}
-    ~MetalTranslation();
 
-    // Compiles the SPIR-V binary (already in translated_binary()) to a Metal
-    // library with spirv2air and looks up its entry point.
-    bool CompileToAir(MTL::Device* device,
-                      std::vector<uint8_t>* metallib_out = nullptr);
-
-    // Loads a Metal library this translation was compiled to earlier (see
-    // MetalShaderLibraryCache) instead of translating the guest shader.
-    bool LoadMetallib(MTL::Device* device, const std::vector<uint8_t>& metallib,
-                      const std::string& entry_point_name,
-                      uint32_t used_buffer_mask);
-
-    // The same shader with the fetch-state function constants |states| (|count|
-    // uint4 values) compiled into it, as a metallib with one function that
-    // has no function constants left. False when the SPIR-V isn't at hand (the
-    // translation was made ready from the cache) or spirv2air can't translate
-    // the shader.
-    bool CompileWithFetchState(const uint32_t* states, uint32_t count,
-                               std::vector<uint8_t>& metallib_out,
-                               std::string& entry_point_name_out) const;
-
-    // Makes the translation ready with no library of its own: all of its
-    // functions are compiled by CompileWithFetchState, one library per set of
-    // constant values, so a generic library would be compiled to go unused.
-    void SetBakesOnly(uint32_t used_buffer_mask);
-    bool bakes_only() const { return bakes_only_; }
     void SetDynamicLoopConstants(bool dynamic) {
       dynamic_loop_constants_ = dynamic;
     }
     bool dynamic_loop_constants() const { return dynamic_loop_constants_; }
-    // Whether pipelines can be made of it: it has its function, or is one that
-    // bakes only.
-    bool is_ready() const { return metal_function_ != nullptr || bakes_only_; }
-    // used_buffer_mask of a function spirv2air compiles from
-    // translated_binary().
-    uint32_t GetSpirv2airBufferMask() const;
-    // The library CompileToAir would have made for a translation that bakes
-    // only, for constant values spirv2air doesn't compile in (none are known).
-    // The caller owns the library; null if translated_binary() can't be
-    // compiled.
-    MTL::Library* NewGenericLibrary(MTL::Device* device,
-                                    std::string& entry_point_name_out) const;
-
-    // Both null for a translation that bakes only.
-    MTL::Library* metal_library() const { return metal_library_; }
-    MTL::Function* metal_function() const { return metal_function_; }
-    const std::string& entry_point_name() const { return entry_point_name_; }
-    // Which of the spirv2air bind points (descriptor heap 0, sampler heap 1,
-    // top-level argument buffer 2) the compiled function can read, one bit per
-    // buffer index. Other buffer indices aren't described.
-    uint32_t used_buffer_mask() const {
-      return used_buffer_mask_.load(std::memory_order_relaxed);
+    // Set by the thread that translates it.
+    CompileStatus compile_status() const {
+      return compile_status_.load(std::memory_order_acquire);
+    }
+    void set_compile_status(CompileStatus status) {
+      compile_status_.store(status, std::memory_order_release);
     }
 
    private:
-    // A pixel shader that reads its render targets
-    // (host_render_target_feedback).
-    bool ReadsRenderTargets() const {
-      return shader().type() == xenos::ShaderType::kPixel &&
-             SpirvShaderTranslator::Modification(modification())
-                 .pixel.host_render_target_feedback;
-    }
-    // A tessellation evaluation (domain) shader, compiled directly to a Metal
-    // post-tessellation vertex function by spirv2air.
-    bool IsTessellationDomain() const {
-      return shader().type() == xenos::ShaderType::kVertex &&
-             Shader::IsHostVertexShaderTypeDomain(
-                 SpirvShaderTranslator::Modification(modification())
-                     .vertex.host_vertex_shader_type);
-    }
-    // SPIR-V -> AIR directly via spirv2air.
-    bool CompileToAirWithSpirv2air(std::vector<uint8_t>& metallib_out,
-                                   std::string& entry_point_name_out) const;
-
-    MTL::Library* metal_library_ = nullptr;
-    MTL::Function* metal_function_ = nullptr;
-    std::string entry_point_name_;
-    bool bakes_only_ = false;
+    std::atomic<CompileStatus> compile_status_{CompileStatus::kNotQueued};
     bool dynamic_loop_constants_ = false;
-    // Atomic for NewGenericLibrary, which a pipeline thread calls while draws
-    // read the mask.
-    mutable std::atomic<uint32_t> used_buffer_mask_{~uint32_t(0)};
   };
 
-  // Only for the thread that draws.
-  DrawExactnessCache::Kept& draw_exactness() { return draw_exactness_; }
+  // What MetalPipelineCache::GetArithmetic works out for the first thread that
+  // asks.
+  struct Arithmetic {
+    std::once_flag once;
+    SpirvShaderTranslator::DrawExactAnalysis draw_exact;
+    // SpirvShaderTranslator::FiniteMultiplyAnalysis::dynamic_inputs and
+    // direct_constants.
+    uint64_t finite_multiply_inputs = 0;
+    uint64_t finite_multiply_constants[4] = {};
+  };
+  Arithmetic& arithmetic() const { return arithmetic_; }
+  ProvenDrawFlags& proven_draw_flags() { return proven_draw_flags_; }
 
  protected:
   Translation* CreateTranslationInstance(uint64_t modification) override;
 
  private:
-  DrawExactnessCache::Kept draw_exactness_;
+  mutable Arithmetic arithmetic_;
+  ProvenDrawFlags proven_draw_flags_;
 };
 
 }  // namespace metal

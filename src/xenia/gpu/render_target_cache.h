@@ -307,6 +307,11 @@ class RenderTargetCache {
   // each.
   uint32_t GetLastUpdateBoundRenderTargets(
       uint32_t* depth_and_color_formats_out = nullptr) const;
+  // Takes away what isn't of the render targets the last updated draw uses.
+  // Update leaves out one with the EDRAM base of another, but its slot may have
+  // a render target that only other draws of the pass use.
+  void KeepUsedRenderTargets(reg::RB_DEPTHCONTROL& normalized_depth_control,
+                             uint32_t& normalized_color_mask) const;
 
   // Why a draw has to wait for its real pipeline rather than use an async
   // stand-in (a placeholder, or skipping the draw), or nullptr if a stand-in is
@@ -347,21 +352,18 @@ class RenderTargetCache {
   bool WriteEdramSnapshotToFile(const std::filesystem::path& path);
 
   // Strip merge (strip_merge.h). The controller decides; the backend calls
-  // these. Begin: render targets at the strip surface become strip-merged
-  // ones, band_count bands of band_tile_rows tile rows. Every strip-merged
-  // render target has the same band shape: another one than the last session's
-  // needs all of them gone (SetStripMergeBands). Null if merging, else why
-  // not.
+  // these.
   void SetStripMerge(StripMerge* strip_merge) {
     strip_merge_ = strip_merge;
     if (strip_merge) {
       strip_merge->set_edram_tile_count(edram_tile_count_);
     }
   }
-  // With last_band_tile_rows nonzero, the frame clips the last strip to its
-  // first last_band_tile_rows tile rows (StripMerge::Layout::last_band_rows).
-  const char* BeginStripMerge(uint32_t band_count, uint32_t band_tile_rows,
-                              uint32_t last_band_tile_rows = 0);
+  // Render targets at the strip surface become strip-merged ones, with a band
+  // for each strip. All of them have the same band shape: another one than the
+  // last session's needs all of those gone (SetStripMergeBands). Null if
+  // merging, else why not.
+  const char* BeginStripMerge(const StripMerge::Layout& layout);
   // Merging, after all of the first strip: the later strips' draws are done,
   // but not into tiles another surface has now. What the last strip would have
   // left there has to be the same, and nothing can have started with what was
@@ -374,12 +376,9 @@ class RenderTargetCache {
   // strip-merged render targets start their bands 1 to N-1 with bands 0 to
   // N-2 of the owners of the tiles they first take, read in place: those keys
   // alternate between two render targets (strip_merge_alt), so nothing writes
-  // the owner's before then. The backend has ended its passes. With
-  // band_tile_rows nonzero (band > 0), band `band` is the EDRAM only in its
-  // first band_tile_rows tile rows, and band - 1 below them: a last strip
-  // clipped by the frame leaves the rows past it as the strip before did
-  // (StripMerge::Layout::last_band_rows).
-  void EndStripMerge(uint32_t band, bool carry, uint32_t band_tile_rows = 0);
+  // the owner's before then. The backend has ended its passes. Below the
+  // frame's bottom, the last band leaves what the band before has.
+  void EndStripMerge(uint32_t band, bool carry);
   // Strip `band` (not the last) of an unmerged session ended: what the render
   // targets at the strip surface hold of the EDRAM is copied into band `band`
   // of their strip-merged counterparts, which become the carry the next
@@ -387,20 +386,13 @@ class RenderTargetCache {
   // Band 0 replaces any carry there was. False (and no carry is left) if it
   // can't be done, or if the strips don't leave the same ranges to the same
   // render targets. The backend has ended its passes.
-  bool SeedStripMergeCarry(uint32_t band, uint32_t band_count,
-                           uint32_t band_tile_rows,
-                           uint32_t pitch_tiles_at_32bpp,
-                           xenos::MsaaSamples msaa_samples);
+  bool SeedStripMergeCarry(const StripMerge::Layout& layout, uint32_t band);
   // The carry is not to be used (the session that seeded it wasn't verified).
-  void DropStripMergeCarries() { strip_merge_carries_.clear(); }
-  // A draw only the first strip does, on another surface than the strips',
-  // takes its tiles for the first strip alone: the later bands of the merged
-  // render targets that take them back still start from the carry.
-  void SetStripMergeKeepCarries(bool keep) { strip_merge_keep_carries_ = keep; }
-  // Merging, the render targets of the current draw, at another surface than
-  // the strips', got it where it is in the frame (StripMerge::IsPlacedInFrame).
-  // The strips drew it at other rows of theirs, or only the first one did.
-  void NoteStripMergePlacedDraw(bool first_strip_only);
+  void DropStripMergeCarries() {
+    for (auto& [start_tiles, range] : ownership_ranges_) {
+      range.strip_merge_carry = RenderTargetKey();
+    }
+  }
   // A strip-own resolve of the merged first strip, which covers the rows of
   // every strip down to this frame row; 0 otherwise.
   // Its clear (if it clears) covers the bands down to clear_bottom.
@@ -410,7 +402,7 @@ class RenderTargetCache {
   }
   // Every strip-merged render target an ended session left in the EDRAM
   // ownership moves into its twin. The backend has ended its passes.
-  void MaterializeStripMergeTwins(const char* reason);
+  void MaterializeStripMergeTwins();
 
  protected:
   RenderTargetCache(const RegisterFile& register_file, const Memory& memory,
@@ -628,6 +620,8 @@ class RenderTargetCache {
     // band written.
     int8_t source_band_shift = 0;
     int8_t host_depth_source_band_shift = 0;
+    // The StripDifference flags of the tiles in the source.
+    uint8_t source_strip_differences = 0;
     // Appends the transfer, or extends the one it continues.
     static void Append(std::vector<Transfer>& transfers,
                        const Transfer& transfer);
@@ -676,7 +670,9 @@ class RenderTargetCache {
              band_count == other_transfer.band_count &&
              source_band_shift == other_transfer.source_band_shift &&
              host_depth_source_band_shift ==
-                 other_transfer.host_depth_source_band_shift;
+                 other_transfer.host_depth_source_band_shift &&
+             source_strip_differences ==
+                 other_transfer.source_strip_differences;
     }
 
    private:
@@ -722,6 +718,7 @@ class RenderTargetCache {
     HostDepthStoreRenderTargetConstant render_target;
   };
 
+ public:
   struct ResolveCopyDumpRectangle {
     RenderTarget* render_target;
     // If rows == 1:
@@ -754,45 +751,42 @@ class RenderTargetCache {
       uint32_t height_tiles;
     };
     static constexpr uint32_t kMaxDispatches = 3;
-    uint32_t GetDispatches(uint32_t pitch_tiles, uint32_t row_length_used,
-                           Dispatch* dispatches_out) const {
+    // Calls add(row, x, width, height) for each part, in tiles.
+    template <typename Add>
+    void ForEachPart(uint32_t row_length_used, Add add) const {
       if (!rows) {
-        return 0;
+        return;
       }
       // If the first and / or the last rows have the same X spans as the middle
       // part, merge them with it.
-      uint32_t dispatch_count = 0;
-      if (rows == 1 || row_first_start) {
-        Dispatch& dispatch_first = dispatches_out[dispatch_count++];
-        dispatch_first.offset = row_first * pitch_tiles + row_first_start;
-        dispatch_first.width_tiles =
-            (rows == 1 ? row_last_end : row_length_used) - row_first_start;
-        dispatch_first.height_tiles = 1;
-        if (rows == 1) {
-          return dispatch_count;
-        }
+      if (rows == 1) {
+        add(row_first, row_first_start, row_last_end - row_first_start, 1);
+        return;
       }
-      uint32_t mid_row_first = row_first + 1;
-      uint32_t mid_rows = rows - 2;
-      if (!row_first_start) {
-        --mid_row_first;
-        ++mid_rows;
+      uint32_t mid_row_first = row_first;
+      uint32_t mid_rows = rows;
+      if (row_first_start) {
+        add(row_first, row_first_start, row_length_used - row_first_start, 1);
+        ++mid_row_first;
+        --mid_rows;
       }
-      if (row_last_end == row_length_used) {
-        ++mid_rows;
-      }
+      const bool last_shorter = row_last_end != row_length_used;
+      mid_rows -= last_shorter;
       if (mid_rows) {
-        Dispatch& dispatch_mid = dispatches_out[dispatch_count++];
-        dispatch_mid.offset = mid_row_first * pitch_tiles;
-        dispatch_mid.width_tiles = row_length_used;
-        dispatch_mid.height_tiles = mid_rows;
+        add(mid_row_first, 0, row_length_used, mid_rows);
       }
-      if (row_last_end != row_length_used) {
-        Dispatch& dispatch_last = dispatches_out[dispatch_count++];
-        dispatch_last.offset = (row_first + rows - 1) * pitch_tiles;
-        dispatch_last.width_tiles = row_last_end;
-        dispatch_last.height_tiles = 1;
+      if (last_shorter) {
+        add(row_first + rows - 1, 0, row_last_end, 1);
       }
+    }
+    uint32_t GetDispatches(uint32_t pitch_tiles, uint32_t row_length_used,
+                           Dispatch* dispatches_out) const {
+      uint32_t dispatch_count = 0;
+      ForEachPart(row_length_used, [&](uint32_t row, uint32_t x, uint32_t width,
+                                       uint32_t height) {
+        dispatches_out[dispatch_count++] = {row * pitch_tiles + x, width,
+                                            height};
+      });
       return dispatch_count;
     }
     // A dispatch with the tile of the render target its first tile is, counted
@@ -820,6 +814,7 @@ class RenderTargetCache {
     }
   };
 
+ protected:
   // Whether a resolve could read the host render targets straight into shared
   // memory, skipping the dump to the EDRAM buffer and the copy back out of it,
   // and if not, what stands in the way.
@@ -924,18 +919,13 @@ class RenderTargetCache {
   }
 
   // Strip merge: performs transfers into one render target for
-  // MaterializeStripMergeTwin, outside any pass. Backends without strip
-  // merging never get called.
-  virtual bool PerformStripMergeTransfers(
-      RenderTarget* dest, const std::vector<Transfer>& transfers) {
-    return false;
-  }
+  // MaterializeStripMergeTwin. Backends without strip merging never get called.
+  virtual void PerformStripMergeTransfers(
+      RenderTarget* dest, const std::vector<Transfer>& transfers) {}
   StripMerge* strip_merge() const { return strip_merge_; }
   // Strip merge: a resolve reads the owners of its tiles in the EDRAM's rows,
   // so the render targets an ended session left owning some move into their
-  // twins first, outside any pass.
-  bool IsStripMergeTwinPendingInResolve(uint32_t base, uint32_t row_length,
-                                        uint32_t rows, uint32_t pitch) const;
+  // twins first.
   void MaterializeStripMergeTwinsInResolve(uint32_t base, uint32_t row_length,
                                            uint32_t rows, uint32_t pitch);
   // Merging, the transfers of the draw just updated: another surface that
@@ -961,18 +951,16 @@ class RenderTargetCache {
     Transfer::Rectangle touched;
     // The strip-merged render target the tiles were taken from for its draw,
     // and which ones (start and end), but for those covered whole.
-    RenderTarget* taken_from = nullptr;
+    RenderTargetKey taken_from;
     std::vector<std::pair<uint32_t, uint32_t>> taken;
   };
   virtual const StripMergeClear* FindStripMergeClear(
-      const RenderTarget* render_target) const {
+      const RenderTarget& render_target) const {
     return nullptr;
   }
-  // The pixels a quad with these edges writes any sample of at most, cut to the
-  // scissor.
-  static Transfer::Rectangle GetTouchedRectangle(
-      float left, float top, float right, float bottom,
-      const draw_util::Scissor& scissor);
+  // The pixels a quad with these edges writes any sample of at most.
+  static Transfer::Rectangle GetTouchedRectangle(float left, float top,
+                                                 float right, float bottom);
   // The clear for a render target of the draw just updated, given the pixels
   // it overwrites and touches.
   StripMergeClear GetStripMergeClear(const RenderTarget& render_target,
@@ -1000,9 +988,6 @@ class RenderTargetCache {
   uint32_t strip_merge_resolve_clear_bottom() const {
     return strip_merge_resolve_clear_bottom_;
   }
-  uint64_t strip_merge_frame_clipped_drops() const {
-    return strip_merge_frame_clipped_drops_;
-  }
   // The band shape of strip-merged render targets, count 0 before any.
   struct StripMergeBands {
     uint32_t count = 0;
@@ -1017,30 +1002,29 @@ class RenderTargetCache {
   uint32_t GetStripMergeBandTiles(RenderTargetKey key) const {
     return strip_merge_bands_.tile_rows * key.GetPitchTiles();
   }
-  // Transfer::GetRangeRectangles, but a strip-merged key gets the rectangles
-  // in each of the bands from band_first, band_count of them (0 for all), up
-  // to kMaxBandedRectanglesWith(out)Cutout.
-  static constexpr uint32_t kMaxBandedRectanglesWithoutCutout =
-      Transfer::kMaxRectanglesWithoutCutout * StripMerge::kMaxStrips;
-  static constexpr uint32_t kMaxBandedRectanglesWithCutout =
-      Transfer::kMaxRectanglesWithCutout * StripMerge::kMaxStrips;
-  uint32_t GetRangeRectangles(uint32_t start_tiles, uint32_t end_tiles,
-                              RenderTargetKey key, bool is_64bpp,
-                              Transfer::Rectangle* rectangles_out,
-                              const Transfer::Rectangle* cutout = nullptr,
-                              uint32_t band_first = 0,
-                              uint32_t band_count = 0) const;
-  uint32_t GetTransferRectangles(
-      const Transfer& transfer, RenderTargetKey key, bool is_64bpp,
-      Transfer::Rectangle* rectangles_out,
-      const Transfer::Rectangle* cutout = nullptr) const {
-    return GetRangeRectangles(transfer.start_tiles, transfer.end_tiles, key,
-                              is_64bpp, rectangles_out, cutout,
-                              transfer.band_first, transfer.band_count);
+  // Whether a later strip still starts with tiles of it.
+  bool IsStripMergeCarried(const RenderTarget& render_target) const {
+    const RenderTargetKey key = render_target.key();
+    return key.strip_merged &&
+           std::any_of(ownership_ranges_.cbegin(), ownership_ranges_.cend(),
+                       [key](const auto& range_pair) {
+                         return range_pair.second.strip_merge_carry == key;
+                       });
   }
+  // Whether anything of the range is outside the cutout, in any of the bands of
+  // a strip-merged key.
+  bool IsRangeOutside(uint32_t start_tiles, uint32_t end_tiles,
+                      RenderTargetKey key,
+                      const Transfer::Rectangle& cutout) const;
   RenderTarget* const* last_update_accumulated_render_targets() const {
     assert_true(GetPath() == Path::kHostRenderTargets);
     return last_update_accumulated_render_targets_;
+  }
+  // May have null for those that couldn't be created.
+  const auto& render_targets() const { return render_targets_; }
+  // Binds another one compatible with those of the last update, or none.
+  void SetAccumulatedRenderTarget(uint32_t index, RenderTarget* render_target) {
+    last_update_accumulated_render_targets_[index] = render_target;
   }
 
   const std::vector<Transfer>* last_update_transfers() const {
@@ -1088,65 +1072,51 @@ class RenderTargetCache {
 
   // copy_shader is the one ResolveInfo::GetCopyShader picked for this resolve.
   // Both destination layouts are covered - the caller decides which by what it
-  // binds and by EdramDumpShaderKey::native_layout. metal_paths admits what
-  // the Metal backend copies directly besides bitwise copies: the unsigned
-  // 8_8_8_8 and 2_10_10_10 four-sample and 8_8_8_8 two-sample averages into the
-  // same format; 32bpp copies from the other kind of source, compensating for
-  // the depth tile-column swap; single-sample copies of 16_16_16_16 or
-  // 2_10_10_10_FLOAT into 16_16_16_16, and the latter's 2x and 4x averages;
-  // single-sample copies of 8_8_8_8, 2_10_10_10 or 2_10_10_10_FLOAT into any
-  // 32bpp destination; and 4x render targets read with each sample as a pixel,
-  // or pixels as 4x samples.
+  // binds and by EdramDumpShaderKey::native_layout.
   DirectResolveEligibility GetDirectResolveEligibility(
       const draw_util::ResolveInfo& resolve_info,
-      draw_util::ResolveCopyShaderIndex copy_shader, bool metal_paths = false,
-      bool allow_from_render_targets = false) const;
+      draw_util::ResolveCopyShaderIndex copy_shader) const;
 
-  // What a resolve clear will write, without creating render targets or
-  // changing ownership: the rectangle (in the render targets' pixels) and the
-  // keys and tile ranges of the targets cleared. Empty keys for targets not
-  // cleared. Returns false if nothing would be cleared.
-  struct ResolveClearPlan {
-    Transfer::Rectangle clear_rectangle;
-    RenderTargetKey depth_render_target_key;
-    uint32_t depth_clear_start_tiles_base_relative;
-    uint32_t depth_clear_length_tiles;
-    RenderTargetKey color_render_target_key;
-    uint32_t color_clear_start_tiles_base_relative;
-    uint32_t color_clear_length_tiles;
-  };
-  bool GetHostRenderTargetsResolveClearPlan(
-      const draw_util::ResolveInfo& resolve_info,
-      ResolveClearPlan& plan_out) const;
-  // Whether every EDRAM range the render target with the key holds, in any of
-  // the ownership roles, lies inside the rectangle (in its pixels), so nothing
-  // will read the rest of its backing. A render target is as tall as the
-  // EDRAM, so a clear of a guest-sized rectangle may then clear all of it.
-  bool IsRenderTargetDataOnlyInRectangle(
-      RenderTargetKey key, bool is_64bpp,
-      const Transfer::Rectangle& rectangle) const;
-  // Whether every ownership range in the tiles from the key's base that has an
-  // owner has the key's render target as it, and the key isn't a strip-merged
-  // one of an ended session, so claiming the tiles for it transfers nothing
-  // into it and moves nothing into a twin (ChangeOwnership).
-  bool AreTilesOwnedOnlyBy(RenderTargetKey key,
-                           uint32_t start_tiles_base_relative,
-                           uint32_t length_tiles) const;
-  // Drops the rectangles, of a render target with the key, that hold no EDRAM
-  // data though its ownership covers them, returning how many are left: in a
-  // strip-merged render target of the active session, the rows of the last
-  // band below a frame that clips the last strip. The last strip neither
-  // draws, resolves nor clears them (StripMerge::DeriveLayout,
-  // NoteDrawTiles), the bands of the carry before the last are what the next
-  // session reads, and the ended session's last band holds the EDRAM only
-  // above them (EndStripMerge).
-  uint32_t DropRectanglesWithoutData(RenderTargetKey key,
-                                     Transfer::Rectangle* rectangles,
-                                     uint32_t rectangle_count) const;
-  // The rows from the top of the render target with the key that hold every
-  // EDRAM range it holds in any of the ownership roles (in its pixels, at 1x
-  // resolution scale), 0 if it holds none.
-  uint32_t GetRenderTargetOwnedHeight(RenderTargetKey key) const;
+  // Calls the function with every rectangle of the render target with the key,
+  // in its pixels at 1x resolution scale, that it holds in any ownership role,
+  // and whether it has the latest contents of the tiles. A strip-merged one has
+  // a single rectangle with all it holds.
+  template <typename Function>
+  void ForEachOwnedRectangle(RenderTargetKey key, Function function) const {
+    if (key.strip_merged) {
+      if (const uint32_t rows = GetStripMergedOwnedRows(key)) {
+        function(Transfer::Rectangle{0, 0, key.GetWidth(), rows}, true);
+      }
+      return;
+    }
+    for (const auto& [start_tiles, range] : ownership_ranges_) {
+      const bool is_latest = range.render_target == key;
+      if (!is_latest && range.depth_bits_target != key &&
+          range.host_depth_render_target_unorm24 != key &&
+          range.host_depth_render_target_float24 != key) {
+        continue;
+      }
+      // The render target's EDRAM addressing wraps at its base.
+      const uint32_t before_base =
+          std::min(range.end_tiles, uint32_t(key.base_tiles));
+      const uint32_t after_base =
+          std::max(start_tiles, uint32_t(key.base_tiles));
+      Transfer::Rectangle rectangles[2 * Transfer::kMaxRectanglesWithoutCutout];
+      uint32_t rectangle_count = 0;
+      if (start_tiles < before_base) {
+        rectangle_count += Transfer::GetRangeRectangles(
+            start_tiles, before_base, key, edram_tile_count_, rectangles);
+      }
+      if (after_base < range.end_tiles) {
+        rectangle_count += Transfer::GetRangeRectangles(
+            after_base, range.end_tiles, key, edram_tile_count_,
+            rectangles + rectangle_count);
+      }
+      for (uint32_t i = 0; i < rectangle_count; ++i) {
+        function(rectangles[i], is_latest);
+      }
+    }
+  }
 
   // Sets up the needed render targets and transfers to perform a clear in a
   // resolve operation via a host render target clear. resolve_info is expected
@@ -1200,15 +1170,6 @@ class RenderTargetCache {
   // decoding applies only where those bytes are actually seen, a matched
   // same-base/pitch/MSAA reuse into a render target of the last update whose
   // blending reads the destination. Everything else stays bit-exact.
-  // For transfers encoded after later updates: exchanges the blend-reading
-  // color render targets IsTransferValueConverted7e3And8888 checks with the
-  // ones of the update that gathered the transfers.
-  void SwapLastUpdateBlendReadingColorRTs(
-      RenderTargetKey (&rts)[xenos::kMaxColorRenderTargets]) {
-    for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-      std::swap(last_update_blend_reading_color_rts_[i], rts[i]);
-    }
-  }
   bool IsTransferValueConverted7e3And8888(RenderTargetKey source,
                                           RenderTargetKey dest) const;
 
@@ -1217,12 +1178,6 @@ class RenderTargetCache {
                     RenderTarget* const* render_targets,
                     const std::vector<Transfer>* render_target_transfers,
                     const Transfer::Rectangle* resolve_clear_rectangle) const;
-
-  // Whether one transfer overwrites every tile whose guest value, depth bits or
-  // retained host depth value is represented by this render target.
-  bool IsRenderTargetOwnershipFullyCoveredByTransfer(
-      RenderTargetKey key, uint32_t transfer_start_tiles,
-      uint32_t transfer_end_tiles) const;
 
  private:
   const RegisterFile& register_file_;
@@ -1249,6 +1204,22 @@ class RenderTargetCache {
     bool operator!=(RenderTargetKey other_key) const {
       return key != other_key;
     }
+  };
+
+  // Strip merge: how what an ordinary render target has in tiles during a
+  // session differs from what each of the strips would find there.
+  enum StripDifference : uint8_t {
+    // The first strip's rows alone: taken from a strip-merged one, or drawn by
+    // the first strip alone.
+    kStripDifferenceFirstRows = 1 << 0,
+    // Drawn at one place in the frame (StripMerge::DrawPlan::is_placed).
+    kStripDifferencePlaced = 1 << 1,
+    // Taken ahead of the strip-merged ones: around what was drawn, what the
+    // first strip started with, where a later one would have found the carry.
+    kStripDifferenceFirstStart = 1 << 2,
+    // Every band took the tiles as they were before the pass, for want of a
+    // carry. The only one that also stays with strip-merged ones.
+    kStripDifferenceNoCarry = 1 << 3,
   };
 
   struct OwnershipRange {
@@ -1279,6 +1250,11 @@ class RenderTargetCache {
     // empty too.
     RangeOwner host_depth_render_target_unorm24;
     RangeOwner host_depth_render_target_float24;
+    // Strip merge: the carry, the strip-merged render target of the previous
+    // session whose bands the later strips start with. Until this one claims
+    // the tiles.
+    RenderTargetKey strip_merge_carry;
+    uint8_t strip_differences = 0;
     OwnershipRange(uint32_t end_tiles, RenderTargetKey render_target,
                    RenderTargetKey host_depth_render_target_unorm24,
                    RenderTargetKey host_depth_render_target_float24)
@@ -1332,7 +1308,9 @@ class RenderTargetCache {
              is_same(host_depth_render_target_unorm24,
                      other_range.host_depth_render_target_unorm24) &&
              is_same(host_depth_render_target_float24,
-                     other_range.host_depth_render_target_float24);
+                     other_range.host_depth_render_target_float24) &&
+             strip_merge_carry == other_range.strip_merge_carry &&
+             strip_differences == other_range.strip_differences;
     }
   };
 
@@ -1377,15 +1355,17 @@ class RenderTargetCache {
       const Transfer::Rectangle* resolve_clear_cutout = nullptr,
       bool keep_depth_bits = false);
   // Calls the function with the key of every render target owning an EDRAM
-  // range, holding the only copy of its tiles, possibly repeatedly for one.
+  // range, holding the only copy of its tiles, or of a strip merge carry,
+  // possibly repeatedly for one.
   template <typename Function>
   void ForEachEdramOwner(Function function) const {
     for (const auto& ownership_range_pair : ownership_ranges_) {
       const OwnershipRange& range = ownership_range_pair.second;
-      for (RenderTargetKey owner :
-           {range.render_target, range.depth_bits_target,
-            range.host_depth_render_target_unorm24,
-            range.host_depth_render_target_float24}) {
+      for (const RenderTargetKey owner : std::initializer_list<RenderTargetKey>{
+               range.render_target, range.depth_bits_target,
+               range.host_depth_render_target_unorm24,
+               range.host_depth_render_target_float24,
+               range.strip_merge_carry}) {
         if (!owner.IsEmpty()) {
           function(owner);
         }
@@ -1422,6 +1402,8 @@ class RenderTargetCache {
     uint32_t start_tiles = 0;
     uint32_t length_tiles = 0;
     bool keep_depth_bits = false;
+    // StripMerge::DrawPlan::keeps_carries.
+    bool keeps_carries = false;
     uint64_t ownership_changes = 0;
   };
   OwnershipClaim last_update_claims_[1 + xenos::kMaxColorRenderTargets];
@@ -1515,20 +1497,29 @@ class RenderTargetCache {
       last_update_transfers_[1 + xenos::kMaxColorRenderTargets];
 
   // Strip merge.
-  // Appends the transfers into a strip-merged destination for one range, each
-  // source out of its band if it is of an ended session (-1 if not).
+  // Appends a transfer into a strip-merged destination, band by band where its
+  // sources aren't the same for all of them, the later bands from the carry.
   void AppendStripMergeTransfers(std::vector<Transfer>& transfers,
-                                 uint32_t start_tiles, uint32_t end_tiles,
-                                 RenderTargetKey dest, RenderTarget* source,
-                                 int32_t source_ended_band,
-                                 RenderTarget* host_depth_source,
-                                 int32_t host_depth_source_ended_band);
-  // The ranges an active session claimed for dest no longer start from the
-  // previous session's carry. Notes those another surface took
-  // (strip_merge_first_strip_starts_), but for what clear_cutout overwrites.
-  void ConsumeStripMergeCarries(RenderTargetKey dest, uint32_t start_tiles,
-                                uint32_t end_tiles,
-                                const Transfer::Rectangle* clear_cutout);
+                                 const Transfer& transfer,
+                                 RenderTargetKey carry);
+  bool HasStripMergeCarries() const {
+    return std::any_of(ownership_ranges_.cbegin(), ownership_ranges_.cend(),
+                       [](const auto& range_pair) {
+                         return !range_pair.second.strip_merge_carry.IsEmpty();
+                       });
+  }
+  // Notes for the tiles of a render target of the draw that has been taken into
+  // it where the plan of the draw makes them differ between the strips.
+  void NoteStripMergePlacedDraw(const RenderTarget& render_target);
+  // Whether a claim in the active session uses up the carry of the range.
+  bool IsStripMergeCarryTaken(const OwnershipRange& range,
+                              RenderTargetKey dest) const {
+    return strip_merge_active_ && !range.strip_merge_carry.IsEmpty() &&
+           (dest.strip_merged || !strip_merge_->draw_plan().keeps_carries);
+  }
+  // Updates the carry and the differences of a range that dest is about to own.
+  void ClaimStripMergeTiles(OwnershipRange& range, RenderTargetKey dest,
+                            bool is_overwritten);
   // A strip-own resolve of the merged first strip
   // (strip_merge_resolve_bottom_): one rectangle, rows past the first band
   // reading the strip-merged render target's later bands. False if the first
@@ -1558,38 +1549,10 @@ class RenderTargetCache {
   StripMerge* strip_merge_ = nullptr;
   bool strip_merge_active_ = false;
   // Of the active session, the tile rows of the last band above the frame
-  // bottom, 0 if the frame doesn't clip the last strip.
+  // bottom. The last strip has nothing below them.
   uint32_t strip_merge_last_band_tile_rows_ = 0;
-  // For backend statistics: the DropRectanglesWithoutData calls that dropped
-  // any.
-  mutable uint64_t strip_merge_frame_clipped_drops_ = 0;
-  bool strip_merge_keep_carries_ = false;
   uint32_t strip_merge_resolve_bottom_ = 0;
   uint32_t strip_merge_resolve_clear_bottom_ = 0;
-  // Of the active session, the render targets at other surfaces that took
-  // tiles from a strip-merged one, or from another of these
-  // (CheckStripMergeTransfers), or that the first strip alone drew into: they
-  // hold the first strip's rows alone.
-  std::vector<RenderTarget*> strip_merge_first_strip_copies_;
-  // And the ones with draws placed in the frame (NoteStripMergePlacedDraw), or
-  // with tiles from another of these.
-  std::vector<RenderTarget*> strip_merge_placed_targets_;
-  // And the tiles that render targets at other surfaces took ahead of the
-  // strip-merged ones, unless a draw overwrote all of them there: around what
-  // was drawn they hold what the first strip started with, where a later strip
-  // would have found what the strip before it left (the carry).
-  struct StripMergeFirstStripStart {
-    RenderTargetKey render_target;
-    uint32_t start_tiles;
-    uint32_t end_tiles;
-  };
-  std::vector<StripMergeFirstStripStart> strip_merge_first_strip_starts_;
-  // And the tiles, from the start to the end, that all bands of a strip-merged
-  // one took as they were before the pass, for want of a carry.
-  std::vector<std::pair<uint32_t, uint32_t>> strip_merge_starts_without_carry_;
-  // Whether the render target has any of them in the range.
-  bool HasStripMergeFirstStripStart(RenderTargetKey key, uint32_t start_tiles,
-                                    uint32_t end_tiles) const;
   // Whether the active session's strip-merged render target `key` can have the
   // tiles as every strip starts with them: it owns them, or they still have the
   // carry of its other render target.
@@ -1598,22 +1561,16 @@ class RenderTargetCache {
   // Gives the strip-merged render targets another band shape, destroying the
   // ones there are. False if there is a carry or the backend still uses one.
   bool SetStripMergeBands(uint32_t band_count, uint32_t band_tile_rows);
-  struct StripMergeCarry {
-    uint32_t start_tiles;
-    uint32_t end_tiles;
-    // The previous session's strip-merged owner of the tiles, and the render
-    // target it was, so one reused for another key in between isn't read.
-    RenderTargetKey owner;
-    RenderTarget* render_target;
-  };
-  // Not yet claimed in this session, never wrapping around the EDRAM end.
-  std::vector<StripMergeCarry> strip_merge_carries_;
   // The strip-merged keys of the active session that use their other render
   // target: the carried ones, the other one than the carry's.
   std::vector<RenderTargetKey> strip_merge_alt_keys_;
   // The strip-merged key an active session draws to, strip_merge_alt set for
   // the carried keys.
   RenderTargetKey GetStripMergeSessionKey(RenderTargetKey key) const;
+  // The rows from the top of a strip-merged render target with all it holds. In
+  // a session those of the frame, as the later bands keep tiles that the first
+  // strip alone took to another surface.
+  uint32_t GetStripMergedOwnedRows(RenderTargetKey key) const;
   // Whether a strip-merged render target is one an ended session left in the
   // EDRAM ownership. An active session never draws to one.
   bool IsStripMergeEnded(RenderTargetKey key) const {
@@ -1622,15 +1579,14 @@ class RenderTargetCache {
   }
   // Those owning tiles or holding depth, each once.
   std::vector<RenderTargetKey> GetStripMergeEnded() const;
-  // And only those a resolve of the tiles reads.
-  std::vector<RenderTargetKey> GetStripMergeEndedInResolve(
-      uint32_t base, uint32_t row_length, uint32_t rows, uint32_t pitch) const;
   // Copies the band into the twin, which takes the key's place in the
   // ownership.
-  void MaterializeStripMergeTwin(RenderTargetKey key, const char* reason);
+  void MaterializeStripMergeTwin(RenderTargetKey key);
   // Puts replacement wherever the key is an owner of an EDRAM range, without
   // merging the ranges.
   void ReplaceOwnershipKey(RenderTargetKey key, RenderTargetKey replacement);
+  // Makes a range start at the tile.
+  void SplitOwnershipRange(uint32_t tile);
   // Merges the adjacent ranges with the same owners.
   void MergeSameOwnershipRanges();
 };

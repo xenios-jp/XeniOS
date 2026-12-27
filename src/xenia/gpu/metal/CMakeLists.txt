@@ -2,6 +2,10 @@ add_library(xenia-gpu-metal STATIC
   metal_argument_binder.cc
   metal_argument_binder.h
   deferred_resolve.h
+  draw_coverage.cc
+  draw_coverage.h
+  edram_model.cc
+  edram_model.h
   metal_buffer_hazards.cc
   metal_buffer_hazards.h
   metal_command_processor.cc
@@ -22,12 +26,12 @@ add_library(xenia-gpu-metal STATIC
   metal_primitive_processor.cc
   metal_primitive_processor.h
   metal_render_encoder_proxy.h
-  metal_render_pass_planner.cc
+  metal_render_passes.cc
   metal_render_target_cache.cc
+  metal_render_target_resolve.cc
   metal_render_target_cache.h
   metal_resolve_encoder.cc
   metal_resolve_encoder.h
-  metal_resolve_refresh_watch_log.h
   metal_scene_upscale.cc
   metal_scene_upscale.h
   metal_shader.cc
@@ -40,7 +44,6 @@ add_library(xenia-gpu-metal STATIC
   metal_texture_cache.h
   metal_transfer_encoder.cc
   metal_transfer_encoder.h
-  metal_upload_cache.h
   metal_util.h
   metal_zpd_visibility_pool.cc
   metal_zpd_visibility_pool.h

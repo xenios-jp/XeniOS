@@ -34,6 +34,16 @@ namespace xe {
 namespace gpu {
 namespace draw_util {
 
+// Whether the draw is tessellated. The path stays set in draws after
+// tessellated ones, which it only applies to with an explicit major mode.
+inline bool IsTessellated(const RegisterFile& regs) {
+  const auto initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
+  return xenos::IsMajorModeExplicit(initiator.major_mode,
+                                    initiator.prim_type) &&
+         regs.Get<reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
+             xenos::VGTOutputPath::kTessellationEnable;
+}
+
 constexpr bool IsPrimitiveLine(bool vgt_output_path_is_tessellation_enable,
                                xenos::PrimitiveType type) {
   if (vgt_output_path_is_tessellation_enable &&
@@ -628,16 +638,14 @@ struct VertexIndexRange {
 
 // Gathers memory ranges involved in memexports in the shader with the float
 // constants from the registers, adding them to ranges_out. With the draw's
-// vertex indices, also adds them to vertex_ranges_out, there with the ranges of
-// streams whose every export site the vertex shader proves to be addressed by
-// the vertex index narrowed to the elements those indices can reach. Streams at
-// an offset added to the scaled index are narrowed only if they touch a buffer
-// the shader fetches from. Returns whether any was narrowed.
-bool AddMemExportRanges(
-    const RegisterFile& regs, const Shader& shader,
-    std::vector<MemExportRange>& ranges_out,
-    const VertexIndexRange* vertex_indices = nullptr,
-    std::vector<MemExportRange>* vertex_ranges_out = nullptr);
+// vertex indices, the ranges of streams whose every export site the vertex
+// shader proves to be addressed by the vertex index are narrowed to the
+// elements those indices can reach. Streams at an offset added to the scaled
+// index are narrowed only if they touch a buffer the shader fetches from.
+// Returns whether any got smaller than its stream.
+bool AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
+                        std::vector<MemExportRange>& ranges_out,
+                        const VertexIndexRange* vertex_indices = nullptr);
 
 // How many consecutive vertices of a draw exporting to ranges, narrowed to its
 // vertex indices from first_vertex on, can run in any order: none of them
@@ -897,16 +905,8 @@ struct ResolveInfo {
   // the pitch land in the macro tiles of the rows below, which the copy writes
   // again. The console resolves rows in order, so the lower rows win there. A
   // host dispatch doesn't order its writes, so such a copy has to run in
-  // ordered bands of destination macro tile rows
-  // (GetCopyShaderConstantsForRows).
+  // ordered bands of destination macro tile rows.
   bool CopyDestRowsAlias() const;
-
-  // Constants for the rows of the copy from row_start (relative to the copy's
-  // origin, a multiple of 8) on, with the dispatch's Y starting at row_start:
-  // the source and destination origins moved down by row_start rows.
-  void GetCopyShaderConstantsForRows(
-      const ResolveCopyShaderConstants& constants, uint32_t row_start,
-      ResolveCopyShaderConstants& constants_out) const;
 
   bool IsClearingDepth() const {
     return rb_copy_control.depth_clear_enable != 0;

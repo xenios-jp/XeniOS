@@ -12,13 +12,12 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
-#include <iterator>
-#include <span>
-#include <tuple>
+#include <ranges>
 #include <utility>
 #include <vector>
+
+#include <simd/simd.h>
 
 #include "xenia/base/math.h"
 #include "xenia/gpu/metal/metal_command_processor.h"
@@ -30,17 +29,6 @@
 namespace xe {
 namespace gpu {
 namespace metal {
-
-void MetalSceneUpscale::ResetTracking() {
-  last_arrivals_ = last_opaque_arrivals_ = 0;
-  last_2d_arrival_ = 0;
-  is_finished_after_2d_ = false;
-  last_frontbuffer_copies_ = 0;
-  frontbuffer_copies_ = {};
-  active_ = has_surface_ = false;
-  jitter_[0] = jitter_[1] = 0.0f;
-  draw_jitter_ = {};
-}
 
 namespace {
 
@@ -64,87 +52,71 @@ double ZoomOf(const double* rows) {
 // How far a camera is from the one of the picture before: under 1 for one that
 // can have turned and moved there.
 double ChangeOf(const double* rows, const double* last, double near_plane) {
-  const double* const matrices[] = {rows, last};
-  double eyes[2][3];
-  for (int i = 0; i < 2; ++i) {
-    const double* const x = matrices[i];
-    const double* const y = x + 4;
-    const double* const w = x + 12;
-    double det = 0.0;
-    for (int j = 0; j < 3; ++j) {
-      const int k = (j + 1) % 3, l = (j + 2) % 3;
-      det += x[j] * (y[k] * w[l] - y[l] * w[k]);
-      eyes[i][j] = -(x[3] * (y[k] * w[l] - y[l] * w[k]) +
-                     y[3] * (w[k] * x[l] - w[l] * x[k]) +
-                     w[3] * (x[k] * y[l] - x[l] * y[k]));
-    }
-    for (double& part : eyes[i]) {
-      part /= det;
-    }
-  }
-  double turned = 0.0, moved = 0.0;
-  for (int j = 0; j < 3; ++j) {
-    turned += (rows[12 + j] - last[12 + j]) * (rows[12 + j] - last[12 + j]);
-    moved += (eyes[0][j] - eyes[1][j]) * (eyes[0][j] - eyes[1][j]);
-  }
+  // Where x, y and w are 0.
+  const auto eye_of = [](const double* m) {
+    const simd_double3x3 axes =
+        simd_matrix_from_rows(simd_make_double3(m[0], m[1], m[2]),
+                              simd_make_double3(m[4], m[5], m[6]),
+                              simd_make_double3(m[12], m[13], m[14]));
+    return simd_mul(simd_inverse(axes),
+                    simd_make_double3(-m[3], -m[7], -m[15]));
+  };
+  const double turned =
+      simd_distance_squared(simd_make_double3(rows[12], rows[13], rows[14]),
+                            simd_make_double3(last[12], last[13], last[14]));
   return std::sqrt(turned / scene_matrix::Dot(last + 12, last + 12)) +
-         0.05 * std::sqrt(moved) / near_plane;
+         0.05 * simd_distance(eye_of(rows), eye_of(last)) / near_plane;
+}
+
+// Only the last few are of use.
+template <typename T>
+void PushRecent(std::vector<T>& list, const T& item) {
+  if (list.size() == 8) {
+    list.erase(list.begin());
+  }
+  list.push_back(item);
 }
 
 }  // namespace
 
 bool MetalSceneUpscale::IsPictureSurface(const RegisterFile& regs) const {
   const auto surface_info = regs.Get<reg::RB_SURFACE_INFO>();
-  return has_surface_ &&
+  return active_ &&
          regs.Get<reg::RB_COLOR_INFO>().color_base == surface_.color_base &&
          surface_info.surface_pitch == surface_.surface_pitch &&
          surface_info.msaa_samples == xenos::MsaaSamples::k1X;
 }
 
+bool MetalSceneUpscale::ReadProjection(const RegisterFile& regs,
+                                       uint32_t camera,
+                                       Projection& projection) const {
+  scene_matrix::Read4x4(GetVertexConstants(regs, CameraConstant(camera)),
+                        scene_->camera.columns, projection.rows);
+  double a;
+  if (!scene_matrix::GetDepth(projection.rows, a, projection.b)) {
+    return false;
+  }
+  const double plane = scene_matrix::GetNearPlane(a, projection.b);
+  projection.is_near = IsNear(plane, scene_->near_plane);
+  projection.is_held_near = IsNear(plane, scene_->held_near_plane);
+  return projection.is_near || projection.is_held_near;
+}
+
 bool MetalSceneUpscale::FindCamera(const RegisterFile& regs) {
   const bool has_depth = regs.Get<reg::RB_DEPTHCONTROL>().z_enable;
-  if (!has_depth && !jitter_[0] && !jitter_[1]) {
+  if (!has_depth && !IsJittered()) {
     return false;
   }
-  double m[16];
-  double b = 0.0;
-  bool is_near = false, is_held_near = false;
-  const auto find = [&](uint32_t constant) {
-    if (constant == SceneInfo::kNone) {
-      return false;
-    }
-    scene_matrix::Read4x4(GetVertexConstants(regs, constant),
-                          info_->camera.columns, m);
-    double a;
-    if (!scene_matrix::GetDepth(m, a, b)) {
-      return false;
-    }
-    const double near_plane = scene_matrix::GetNearPlane(a, b);
-    is_near = IsNear(near_plane, info_->near_plane);
-    is_held_near = IsNear(near_plane, info_->held_near_plane);
-    return is_near || is_held_near;
-  };
-  if (!find(info_->camera.constant) &&
-      std::none_of(info_->more_cameras.begin(), info_->more_cameras.end(),
-                   find)) {
+  Projection projection;
+  uint32_t left = camera_mask_;
+  while (left && !ReadProjection(regs, std::countr_zero(left), projection)) {
+    left &= left - 1;
+  }
+  SceneViewport port;
+  if (!left || !port.Read(regs)) {
     return false;
   }
-  const auto transform = regs.Get<reg::PA_CL_VTE_CNTL>();
-  if (!transform.vport_x_scale_ena || !transform.vport_y_scale_ena) {
-    return false;
-  }
-  float viewport[6];
-  for (int i = 0; i < 6; ++i) {
-    viewport[i] = regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_XSCALE + i);
-  }
-  if (!transform.vport_z_scale_ena) {
-    viewport[4] = 1.0f;
-  }
-  if (!transform.vport_z_offset_ena) {
-    viewport[5] = 0.0f;
-  }
-  const uint32_t width = uint32_t(std::lround(std::abs(viewport[0]) * 2.0f));
-  uint32_t height = uint32_t(std::lround(std::abs(viewport[2]) * 2.0f));
+  auto& [viewport, width, height] = port;
   if (width == width_ && height > height_ && height < height_ + 32) {
     // Rounded up to whole tiles: it's cut off at the picture's height, and so
     // is its depth (545407F2 at 1440x1008).
@@ -154,67 +126,53 @@ bool MetalSceneUpscale::FindCamera(const RegisterFile& regs) {
       !scene_matrix::IsWholePicture(width, height, width_, height_)) {
     return false;
   }
-  if (jitter_[0] || jitter_[1]) {
+  if (IsJittered()) {
     // The same part of a pixel of the whole picture for a smaller one, and of
-    // what's drawn without depth. A half beside another has all the
-    // pixels of it.
+    // what's drawn without depth. A half beside another has all the pixels of
+    // it.
     const bool is_half =
-        has_halves_ && width * 3 < width_ * 2 && height * 3 > height_ * 2;
+        last_.has_halves && width * 3 < width_ * 2 && height * 3 > height_ * 2;
     draw_jitter_.x = std::copysign(is_half ? 4.0f : 2.0f, viewport[0]) *
                      jitter_[0] / float(width_);
     draw_jitter_.y =
         std::copysign(2.0f, viewport[2]) * jitter_[1] / float(height_);
     // Other constants may still have a camera from before. Only the shader
     // knows which it reads.
-    double found[16];
-    std::copy(std::begin(m), std::end(m), found);
-    const auto found_with = std::make_tuple(b, is_near, is_held_near);
-    if (find(info_->camera.constant)) {
-      draw_jitter_.cameras |= 1;
-    }
-    for (size_t i = 0; i < info_->more_cameras.size(); ++i) {
-      if (find(info_->more_cameras[i])) {
-        draw_jitter_.cameras |= 2 << i;
+    draw_jitter_.cameras = left & -left;
+    while ((left &= left - 1)) {
+      Projection other;
+      if (ReadProjection(regs, std::countr_zero(left), other)) {
+        draw_jitter_.cameras |= left & -left;
       }
     }
-    std::copy(std::begin(found), std::end(found), m);
-    std::tie(b, is_near, is_held_near) = found_with;
   }
   if (!has_depth) {
     return false;
   }
 
-  double other[12], product[16];
-  if (info_->view.is_set() || info_->place.is_set()) {
-    const bool is_place = info_->place.is_set();
-    const SceneInfo::Matrix& matrix = is_place ? info_->place : info_->view;
-    double rows[12], scale;
+  double* const m = projection.rows;
+  const bool is_place = scene_->place.is_set();
+  if (const SceneInfo::Matrix& matrix = is_place ? scene_->place : scene_->view;
+      matrix.is_set()) {
+    double rows[12], inverse[12], product[16], scale;
     scene_matrix::Read4x3(GetVertexConstants(regs, matrix.constant),
                           matrix.columns, rows);
     if (!scene_matrix::IsPlacing(rows, scale)) {
       return true;
     }
     if (is_place) {
-      scene_matrix::InvertPlacing(rows, scale, other);
-    } else {
-      std::memcpy(other, rows, sizeof(other));
+      scene_matrix::InvertPlacing(rows, scale, inverse);
     }
-    scene_matrix::Multiply(m, other, product);
-    std::memcpy(m, product, sizeof(m));
+    scene_matrix::Multiply(m, is_place ? inverse : rows, product);
+    std::copy_n(product, 16, m);
   }
 
-  // To what the generator takes: the corners of the picture at -1 and 1, and
-  // the depth as it's in the surface, but 1 at the near plane's end of it.
-  const bool near_is_one = viewport[4] * b > 0.0;
-  for (int i = 0; i < 4; ++i) {
-    const double w = m[12 + i];
-    m[i] = m[i] * viewport[0] * 2.0 / width +
-           w * (viewport[1] * 2.0 / width - 1.0);
-    m[4 + i] = -m[4 + i] * viewport[2] * 2.0 / height +
-               w * (1.0 - viewport[3] * 2.0 / height);
-    m[8 + i] = m[8 + i] * viewport[4] + w * viewport[5];
-    if (!near_is_one) {
-      m[8 + i] = w - m[8 + i];
+  port.Apply(m);
+  // The upscaler takes depth with 1 at the near plane.
+  const bool near_is_one = viewport[4] * projection.b > 0.0;
+  if (!near_is_one) {
+    for (int i = 0; i < 4; ++i) {
+      m[8 + i] = m[12 + i] - m[8 + i];
     }
   }
 
@@ -223,71 +181,70 @@ bool MetalSceneUpscale::FindCamera(const RegisterFile& regs) {
   const double range_end =
       near_is_one ? std::min(viewport[5], viewport[4] + viewport[5])
                   : 1.0 - std::max(viewport[5], viewport[4] + viewport[5]);
-  if (is_held_near && (!is_near || range_end > 0.5)) {
-    std::memcpy(held_camera_, m, sizeof(held_camera_));
-    has_held_camera_ = true;
+  if (projection.is_near && range_end <= 0.5) {
+    AddCamera(m, width, height, near_is_one);
+  } else if (projection.is_held_near) {
+    std::copy_n(m, 16, picture_.held_camera);
     Place place = {};
-    if (info_->held_place.is_set()) {
+    if (scene_->held_place.is_set()) {
       std::memcpy(place.constants,
-                  GetVertexConstants(regs, info_->held_place.constant),
-                  sizeof(float) * (info_->held_place.columns ? 16 : 12));
+                  GetVertexConstants(regs, scene_->held_place.constant),
+                  sizeof(float) * (scene_->held_place.columns ? 16 : 12));
     }
-    uint32_t i = 0;
-    while (i < place_count_ &&
-           std::memcmp(places_[i].constants, place.constants,
-                       sizeof(place.constants))) {
-      ++i;
-    }
-    if (i < place_count_) {
-      ++places_[i].draws;
-    } else if (i < places_.size()) {
+    auto& places = picture_.places;
+    const auto found = std::ranges::find_if(places, [&](const Place& other) {
+      return !std::memcmp(other.constants, place.constants,
+                          sizeof(place.constants));
+    });
+    if (found != places.end()) {
+      ++found->draws;
+    } else if (places.size() < 8) {
       place.draws = 1;
-      places_[place_count_++] = place;
+      places.push_back(place);
     }
-    return true;
   }
-  if (!is_near || range_end > 0.5) {
-    return true;
-  }
-  for (uint32_t i = 0; i < camera_count_; ++i) {
-    Camera& camera = cameras_[i];
+  return true;
+}
+
+void MetalSceneUpscale::AddCamera(const double* rows, uint32_t width,
+                                  uint32_t height, bool near_is_one) {
+  auto& cameras = picture_.cameras;
+  for (Camera& camera : cameras) {
     if (camera.width == width && camera.height == height &&
         camera.near_is_one == near_is_one &&
-        scene_matrix::Same(camera.rows, m)) {
+        scene_matrix::Same(camera.rows, rows)) {
       ++camera.draws;
-      for (int j = 0; j < 16; ++j) {
-        camera.sum[j] += m[j];
+      for (int i = 0; i < 16; ++i) {
+        camera.sum[i] += rows[i];
       }
-      return true;
+      return;
     }
   }
-  if (camera_count_ == cameras_.size()) {
+  if (cameras.size() == 12) {
     // Makes room for another by what the fewest draws had.
-    const uint32_t world = uint32_t(GetWorld() - cameras_.data());
-    uint32_t least = world ? 0 : 1;
-    for (uint32_t i = least + 1; i < camera_count_; ++i) {
-      if (i != world && cameras_[i].draws <= cameras_[least].draws) {
-        least = i;
+    const Camera* const world = GetWorld();
+    Camera* least = nullptr;
+    for (Camera& camera : cameras) {
+      if (&camera != world && (!least || camera.draws <= least->draws)) {
+        least = &camera;
       }
     }
-    cameras_[least] = cameras_[--camera_count_];
+    *least = cameras.back();
+    cameras.pop_back();
   }
-  Camera& camera = cameras_[camera_count_++];
-  std::memcpy(camera.rows, m, sizeof(camera.rows));
-  std::memcpy(camera.sum, m, sizeof(camera.sum));
+  Camera& camera = cameras.emplace_back();
+  std::copy_n(rows, 16, camera.rows);
+  std::copy_n(rows, 16, camera.sum);
   camera.draws = 1;
   camera.width = width;
   camera.height = height;
   camera.near_is_one = near_is_one;
-  return true;
 }
 
 bool MetalSceneUpscale::IsHalf(const Camera& camera) const {
-  return std::any_of(cameras_.begin(), cameras_.begin() + camera_count_,
-                     [&camera](const Camera& other) {
-                       return other.height == camera.height &&
-                              other.width == camera.width * 2;
-                     });
+  return std::ranges::any_of(picture_.cameras, [&](const Camera& other) {
+    return other.height == camera.height && other.width == camera.width * 2;
+  });
 }
 
 const MetalSceneUpscale::Camera* MetalSceneUpscale::GetWorld() const {
@@ -295,7 +252,7 @@ const MetalSceneUpscale::Camera* MetalSceneUpscale::GetWorld() const {
   // plane, with its own field of view: of those with many, the widest.
   // A world drawn in two halves beside each other (45410950) has a camera for
   // each, and one for what's drawn to both at once.
-  const std::span<const Camera> cameras(cameras_.data(), camera_count_);
+  const auto& cameras = picture_.cameras;
   uint32_t most = 0;
   for (const Camera& camera : cameras) {
     if (!IsHalf(camera)) {
@@ -316,8 +273,8 @@ const MetalSceneUpscale::Camera* MetalSceneUpscale::GetWorld() const {
   // (54540861), any of them shows how the world moves, but only next to the
   // same one's in the last picture.
   constexpr std::ptrdiff_t kObjects = 4;
-  if (!world || !has_last_world_ ||
-      std::count_if(cameras.begin(), cameras.end(), [&](const Camera& camera) {
+  if (!last_.world || cameras.size() < kObjects ||
+      std::ranges::count_if(cameras, [&](const Camera& camera) {
         const double zoom = ZoomOf(camera.rows) / ZoomOf(world->rows);
         return zoom > 0.99 && zoom < 1.01;
       }) < kObjects) {
@@ -325,8 +282,12 @@ const MetalSceneUpscale::Camera* MetalSceneUpscale::GetWorld() const {
   }
   double least = 1.0;
   for (const Camera& camera : cameras) {
-    const double change = ChangeOf(camera.rows, last_world_, info_->near_plane);
-    if (change < least && camera.draws * 64 >= most && !IsHalf(camera)) {
+    if (camera.draws * 64 < most || IsHalf(camera)) {
+      continue;
+    }
+    const double change =
+        ChangeOf(camera.rows, last_.world->rows, scene_->near_plane);
+    if (change < least) {
       least = change;
       world = &camera;
     }
@@ -334,26 +295,29 @@ const MetalSceneUpscale::Camera* MetalSceneUpscale::GetWorld() const {
   return world;
 }
 
-bool MetalSceneUpscale::TrackDraw(
-    const RegisterFile& regs, xenos::PrimitiveType primitive_type,
-    uint32_t index_count, const Shader::ConstantRegisterMap* constants) {
-  draw_jitter_ = {};
-  if (!active_) {
-    return false;
+void MetalSceneUpscale::FollowDraw(const RegisterFile& regs,
+                                   xenos::PrimitiveType primitive_type,
+                                   uint32_t index_count,
+                                   Shader* vertex_shader) {
+  if (frame_effects_ && frame_effects_->OnDraw(regs)) {
+    frame_effects_->Run(command_processor_);
   }
-  is_world_draw_ = !scene_taken_ && FindCamera(regs) &&
-                   regs.Get<reg::RB_DEPTHCONTROL>().z_enable &&
-                   IsPictureSurface(regs);
-  if (!camera_count_ || !depth_copy_count_ || !IsPictureSurface(regs) ||
-      !(regs[XE_GPU_REG_RB_COLOR_MASK] & 0b0111)) {
-    return false;
+  if (!active_) {
+    return;
+  }
+  draw_jitter_ = {};
+  Picture& picture = picture_;
+  const bool world = !picture.scene_taken && FindCamera(regs);
+  if (picture.cameras.empty() || picture.depth_copies.empty() ||
+      !IsPictureSurface(regs) || !(regs[XE_GPU_REG_RB_COLOR_MASK] & 0b0111)) {
+    return;
   }
   const auto blend =
       regs.Get<reg::RB_BLENDCONTROL>(XE_GPU_REG_RB_BLENDCONTROL0);
   const bool opaque = blend.color_srcblend == xenos::BlendFactor::kOne &&
                       blend.color_destblend == xenos::BlendFactor::kZero &&
                       blend.color_comb_fcn == xenos::BlendOp::kAdd;
-  const bool is_first = !std::exchange(is_picture_begun_, true);
+  const bool is_first = !std::exchange(picture.is_begun, true);
   // Assassin's Creed has the test on for its last pass over the picture, but as
   // one that always passes (555307D4). A sky can be drawn so too, with more.
   const auto depth_control = regs.Get<reg::RB_DEPTHCONTROL>();
@@ -362,233 +326,162 @@ bool MetalSceneUpscale::TrackDraw(
       (index_count > 6 || depth_control.z_write_enable ||
        depth_control.zfunc != xenos::CompareFunction::kAlways);
   if (opaque ||
-      (is_first && !last_opaque_arrivals_ && index_count <= 6 && !uses_depth)) {
+      (is_first && !last_.opaque_arrivals && index_count <= 6 && !uses_depth)) {
     // Titles also draw the rectangle as a few triangles, as a few strips of
     // them (4 in Source), or as a fine mesh to bend the picture with. Strips
     // nothing is drawn over have the 2D in them already (4E4D07DC).
     const bool is_strips = is_first && index_count > 6 && index_count <= 24;
-    are_strips_last_ |= is_strips;
+    picture.are_strips_last |= is_strips;
     if (primitive_type == xenos::PrimitiveType::kRectangleList ||
         ((index_count <= 6 || index_count >= 1024 ||
-          (is_strips && are_strips_drawn_over_)) &&
+          (is_strips && last_.drawn_over_strips)) &&
          !uses_depth)) {
       // The last pass over what was taken before the 2D isn't the world again.
-      world_drawn_ = !scene_taken_ || !is_finished_after_2d_;
-      ++arrivals_;
-      opaque_arrivals_ += opaque;
-      const auto format = regs.Get<reg::RB_COLOR_INFO>().color_format;
-      packed_float_ =
-          (format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT ||
-           format == xenos::ColorRenderTargetFormat::
-                         k_2_10_10_10_FLOAT_AS_16_16_16_16) &&
-          (surface_.format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
-           surface_.format ==
-               xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10);
+      picture.world_drawn =
+          !picture.scene_taken || !last_.is_finished_after_2d();
+      ++picture.arrivals;
+      picture.opaque_arrivals += opaque;
+      using Format = xenos::ColorRenderTargetFormat;
+      const Format format = regs.Get<reg::RB_COLOR_INFO>().color_format;
+      picture.packed_float =
+          (format == Format::k_2_10_10_10_FLOAT ||
+           format == Format::k_2_10_10_10_FLOAT_AS_16_16_16_16) &&
+          (surface_.format == Format::k_2_10_10_10 ||
+           surface_.format == Format::k_2_10_10_10_AS_10_10_10_10);
     }
-    return false;
+    return;
   }
-  drawn_over_strips_ |= are_strips_last_;
+  picture.drawn_over_strips |= picture.are_strips_last;
   // Not the fog and the light of the world, which can come before the last pass
   // too (4D5308AB).
-  const bool is_2d = !is_world_draw_ || (constants && !ReadsCamera(*constants));
+  if (world && vertex_shader && !vertex_shader->is_ucode_analyzed()) {
+    vertex_shader->AnalyzeUcode(command_processor_.ucode_disasm_buffer_);
+  }
+  const bool is_2d =
+      !world || (vertex_shader && !ReadCameras(*vertex_shader, camera_mask_));
   // One rectangle alone is an effect on the world, such as rays of light.
   if (is_2d && !(is_first && index_count <= 6)) {
-    last_2d_arrival_ = arrivals_;
+    picture.last_2d_arrival = picture.arrivals;
   }
-  if (!world_drawn_ ||
-      arrivals_ + uint32_t(is_2d && is_finished_after_2d_) < last_arrivals_) {
-    return false;
+  if (picture.world_drawn &&
+      picture.arrivals + uint32_t(is_2d && last_.is_finished_after_2d()) >=
+          last_.arrivals) {
+    TakeScene();
   }
-  world_drawn_ = false;
-  scene_taken_ = true;
-  return true;
 }
 
-MetalSceneUpscale::AtCopy MetalSceneUpscale::TrackCopy(
-    const RegisterFile& regs) {
-  if (!info_) {
-    return AtCopy::kNothing;
+void MetalSceneUpscale::OnCopy(const RegisterFile& regs) {
+  if (frame_effects_ && frame_effects_->OnCopy(regs)) {
+    frame_effects_->Run(command_processor_);
   }
-  const uint32_t source = regs.Get<reg::RB_COPY_CONTROL>().copy_src_select;
-  const uint32_t address = regs[XE_GPU_REG_RB_COPY_DEST_BASE] & 0x1FFFFFFF;
-  const bool is_over_depth = IsOverDepth(regs, address);
+  if (!upscaler_) {
+    return;
+  }
+  Picture& picture = picture_;
+  const auto control = regs.Get<reg::RB_COPY_CONTROL>();
+  const auto pitch = regs.Get<reg::RB_COPY_DEST_PITCH>();
+  const auto info = regs.Get<reg::RB_COPY_DEST_INFO>();
+  const uint32_t source = control.copy_src_select;
+  const bool is_color = source < xenos::kMaxColorRenderTargets;
+  const bool copies = control.copy_command != xenos::CopyCommand::kNull;
+  DepthCopy copy = {regs[XE_GPU_REG_RB_COPY_DEST_BASE] & 0x1FFFFFFF,
+                    pitch.copy_dest_pitch, pitch.copy_dest_height};
+  // Another copy of the depth to the same place takes over from it.
+  DepthCopy depth;
+  const bool is_over_depth = active_ && !picture.scene_taken && copies &&
+                             FindDepth(depth) && !depth.is_gone &&
+                             copy.address < depth.address + depth.length() &&
+                             depth.address < copy.address + copy.length() &&
+                             (is_color || copy.pitch != depth.pitch);
   // What comes to the picture's surface next may be the world, from the copy.
-  is_picture_begun_ = false;
-  are_strips_last_ = false;
-  if (source < xenos::kMaxColorRenderTargets) {
-    if (source == 0) {
-      const auto color_info = regs.Get<reg::RB_COLOR_INFO>();
-      Copy& copy = copies_[copy_count_++ % copies_.size()];
-      copy.address = address;
-      copy.color_base = color_info.color_base;
-      copy.surface_pitch = regs.Get<reg::RB_SURFACE_INFO>().surface_pitch;
-      copy.format = color_info.color_format;
-      copy.scale = std::ldexp(
-          1.0f, regs.Get<reg::RB_COPY_DEST_INFO>().copy_dest_exp_bias);
+  picture.is_begun = false;
+  picture.are_strips_last = false;
+  if (!source) {
+    const auto color_info = regs.Get<reg::RB_COLOR_INFO>();
+    PushRecent(picture.copies, {copy.address, color_info.color_base,
+                                regs.Get<reg::RB_SURFACE_INFO>().surface_pitch,
+                                color_info.color_format,
+                                std::ldexp(1.0f, info.copy_dest_exp_bias)});
+    if (IsPictureSurface(regs)) {
+      // Some titles also copy here for effects before the picture is done.
+      const auto front = std::ranges::find(frontbuffers_, copy.address);
+      const bool finished =
+          front != frontbuffers_.end() && copies &&
+          ++picture.frontbuffer_copies[front - frontbuffers_.begin()] ==
+              std::max(last_.shown_copies, 1u);
+      if (!picture.depth_copies.empty() && !picture.cameras.empty()) {
+        if (picture.is_finished) {
+          return;
+        }
+        if (finished) {
+          picture.is_finished = true;
+          FinishScene();
+          return;
+        }
+        if (picture.world_drawn && picture.arrivals >= last_.arrivals) {
+          TakeScene();
+          return;
+        }
+      }
     }
-    const auto frontbuffer =
-        std::find(frontbuffers_.begin(), frontbuffers_.end(), address);
-    bool is_finished = false;
-    if (source == 0 && frontbuffer != frontbuffers_.end() &&
-        IsPictureSurface(regs) &&
-        regs.Get<reg::RB_COPY_CONTROL>().copy_command !=
-            xenos::CopyCommand::kNull) {
-      // Some titles copy it there for effects too, before it's finished
-      // (434307D3: 10 times a frame).
-      const uint32_t copies =
-          ++frontbuffer_copies_[frontbuffer - frontbuffers_.begin()];
-      is_finished = copies == std::max(last_frontbuffer_copies_, 1u);
+  } else if (!is_color) {
+    // One drawn in several parts is copied in as many, each to its place in
+    // the same texture.
+    const uint32_t top = uint32_t(
+        std::max(-regs.Get<reg::PA_SC_WINDOW_OFFSET>().window_y_offset, 0));
+    if (!active_ || picture.scene_taken || (top & 31) || !copies) {
+      return;
     }
-    if (source || !active_ || !depth_copy_count_ || !camera_count_ ||
-        !IsPictureSurface(regs)) {
-      return is_over_depth ? AtCopy::kKeepDepth : AtCopy::kNothing;
-    }
-    if (is_finished) {
-      return std::exchange(is_finished_, true) ? AtCopy::kNothing
-                                               : AtCopy::kFinished;
-    }
-    if (is_finished_) {
-      return AtCopy::kNothing;
-    }
-    if (!world_drawn_ || arrivals_ < last_arrivals_) {
-      return is_over_depth ? AtCopy::kKeepDepth : AtCopy::kNothing;
-    }
-    world_drawn_ = false;
-    scene_taken_ = true;
-    return AtCopy::kTakeScene;
-  }
-  // One drawn in several parts is copied in as many, each to its place in the
-  // same texture.
-  const uint32_t top = uint32_t(
-      std::max(-regs.Get<reg::PA_SC_WINDOW_OFFSET>().window_y_offset, 0));
-  if (active_ && !scene_taken_ && !(top & 31) &&
-      regs.Get<reg::RB_COPY_CONTROL>().copy_command !=
-          xenos::CopyCommand::kNull) {
-    const auto pitch = regs.Get<reg::RB_COPY_DEST_PITCH>();
-    const uint32_t row =
-        xe::align(uint32_t(pitch.copy_dest_pitch), uint32_t(32)) * 4;
-    DepthCopy copy;
-    copy.address = address - top * row;
-    copy.pitch = pitch.copy_dest_pitch;
-    copy.height = pitch.copy_dest_height;
-    copy.parts_height = pitch.copy_dest_height + top;
+    const uint32_t row = xe::align(copy.pitch, 32u) * 4;
+    copy.address -= top * row;
+    copy.parts_height = copy.height + top;
     copy.is_float = regs.Get<reg::RB_DEPTH_INFO>().depth_format ==
                     xenos::DepthRenderTargetFormat::kD24FS8;
-    copy.endian = xenos::Endian(
-        uint32_t(regs.Get<reg::RB_COPY_DEST_INFO>().copy_dest_endian) & 3);
-    copy.is_gone = false;
-    const AtCopy at_copy =
-        is_over_depth ? AtCopy::kKeepDepth : AtCopy::kNothing;
-    if (copy.pitch * 4 < width_) {
-      return at_copy;
-    }
-    if (depth_copy_count_) {
+    copy.endian = uint32_t(info.copy_dest_endian) & 3;
+    if (copy.pitch * 4 >= width_) {
+      auto& depth_copies = picture.depth_copies;
       // Parts beside each other are less than a row of tiles apart.
-      DepthCopy& last =
-          depth_copies_[(depth_copy_count_ - 1) % depth_copies_.size()];
-      if (last.pitch == copy.pitch &&
-          std::max(last.address, copy.address) -
-                  std::min(last.address, copy.address) <
-              row * 32) {
+      if (!depth_copies.empty() && depth_copies.back().pitch == copy.pitch &&
+          std::abs(int32_t(depth_copies.back().address - copy.address)) <
+              int32_t(row * 32)) {
+        const DepthCopy& last = depth_copies.back();
         copy.address = std::min(last.address, copy.address);
         copy.height = std::max(last.height, copy.height);
         copy.parts_height = std::max(last.parts_height, copy.parts_height);
-        last = copy;
-        return at_copy;
+        depth_copies.pop_back();
+      }
+      PushRecent(depth_copies, copy);
+    }
+  }
+  if (is_over_depth) {
+    KeepSceneDepth(depth);
+  }
+}
+
+uint32_t MetalSceneUpscale::ReadCameras(const Shader& shader,
+                                        uint32_t mask) const {
+  const auto& constants = shader.constant_register_map();
+  for (uint32_t left = mask; left; left &= left - 1) {
+    const uint32_t index = std::countr_zero(left);
+    const uint32_t constant = CameraConstant(index);
+    for (uint32_t row = 0; row < 4; ++row) {
+      if (constants.GetPackedFloatConstantIndex(constant + row) == UINT32_MAX) {
+        mask &= ~(1u << index);
+        break;
       }
     }
-    depth_copies_[depth_copy_count_++ % depth_copies_.size()] = copy;
-    return at_copy;
   }
-  return AtCopy::kNothing;
+  return mask;
 }
 
-bool MetalSceneUpscale::IsOverDepth(const RegisterFile& regs,
-                                    uint32_t address) {
-  if (!active_ || scene_taken_ || !depth_copy_count_ || !camera_count_ ||
-      regs.Get<reg::RB_COPY_CONTROL>().copy_command ==
-          xenos::CopyCommand::kNull ||
-      !FindDepth() || depth_is_gone_) {
-    return false;
-  }
-  const auto pitch = regs.Get<reg::RB_COPY_DEST_PITCH>();
-  const uint32_t length =
-      xe::align(uint32_t(pitch.copy_dest_pitch), uint32_t(32)) *
-      xe::align(uint32_t(pitch.copy_dest_height), uint32_t(32)) * 4;
-  if (address >= depth_address_ + depth_length() ||
-      depth_address_ >= address + length) {
-    return false;
-  }
-  // Another copy of the depth to the same place takes over from it.
-  return regs.Get<reg::RB_COPY_CONTROL>().copy_src_select <
-             xenos::kMaxColorRenderTargets ||
-         pitch.copy_dest_pitch != depth_pitch_;
-}
-
-namespace {
-bool ReadsMatrix(const Shader::ConstantRegisterMap& constants,
-                 uint32_t constant) {
-  for (uint32_t i = 0; i < 4; ++i) {
-    if (constants.GetPackedFloatConstantIndex(constant + i) == UINT32_MAX) {
-      return false;
-    }
-  }
-  return true;
-}
-}  // namespace
-
-bool MetalSceneUpscale::ReadsCamera(
-    const Shader::ConstantRegisterMap& constants) const {
-  return ReadsMatrix(constants, info_->camera.constant) ||
-         std::any_of(info_->more_cameras.begin(), info_->more_cameras.end(),
-                     [&constants](uint32_t constant) {
-                       return ReadsMatrix(constants, constant);
-                     });
-}
-
-void MetalSceneUpscale::OnVertexShader(const Shader& vertex_shader) {
-  if (!draw_jitter_) {
-    return;
-  }
-  const Shader::ConstantRegisterMap& constants =
-      vertex_shader.constant_register_map();
-  if (!draw_jitter_.cameras) {
-    draw_jitter_ = {};
-    return;
-  }
-  if (!ReadsMatrix(constants, info_->camera.constant)) {
-    draw_jitter_.cameras &= ~uint32_t(1);
-  }
-  for (size_t i = 0; i < info_->more_cameras.size(); ++i) {
-    if (!ReadsMatrix(constants, info_->more_cameras[i])) {
-      draw_jitter_.cameras &= ~(uint32_t(2) << i);
-    }
-  }
-  if (!draw_jitter_.cameras) {
-    draw_jitter_ = {};
-  }
-}
-
-std::pair<float, float> MetalSceneUpscale::GetDepthJitter(
-    const RegisterFile& regs, const Shader* pixel_shader_ptr) {
-  if (!pixel_shader_ptr || !info_ || !active_ || !(jitter_[0] || jitter_[1]) ||
-      !depth_copy_count_ || scene_taken_ ||
-      !regs.Get<reg::SQ_PROGRAM_CNTL>().param_gen) {
+std::pair<float, float> MetalSceneUpscale::DepthJitter(
+    const RegisterFile& regs, const Shader& pixel_shader) const {
+  SceneViewport port;
+  if (!regs.Get<reg::SQ_PROGRAM_CNTL>().param_gen || !port.Read(regs) ||
+      port.width != width_ || port.height != height_) {
     return {};
   }
-  const Shader& pixel_shader = *pixel_shader_ptr;
-  const auto transform = regs.Get<reg::PA_CL_VTE_CNTL>();
-  if (!transform.vport_x_scale_ena || !transform.vport_y_scale_ena ||
-      std::lround(std::abs(regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_XSCALE)) *
-                  2.0f) != long(width_) ||
-      std::lround(std::abs(regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_YSCALE)) *
-                  2.0f) != long(height_)) {
-    return {};
-  }
-  const std::span<const DepthCopy> depth_copies(
-      depth_copies_.data(),
-      std::min(depth_copy_count_, uint32_t(depth_copies_.size())));
-  uint32_t depth_constants = 0;
+  bool reads_depth = false;
   for (const Shader::TextureBinding& binding :
        pixel_shader.texture_bindings()) {
     const xenos::xe_gpu_texture_fetch_t fetch =
@@ -613,432 +506,228 @@ std::pair<float, float> MetalSceneUpscale::GetDepthJitter(
       return {};
     }
     // Read as a color, it's only copied.
-    if (fetch.format != xenos::TextureFormat::k_24_8 &&
-        fetch.format != xenos::TextureFormat::k_24_8_FLOAT) {
-      continue;
-    }
-    if (std::ranges::any_of(depth_copies,
-                            [address = uint32_t(fetch.base_address)
-                                       << 12](const DepthCopy& copy) {
-                              return !copy.is_gone && copy.address == address;
-                            })) {
-      depth_constants |= uint32_t(1) << binding.fetch_constant;
-    }
+    reads_depth |=
+        (fetch.format == xenos::TextureFormat::k_24_8 ||
+         fetch.format == xenos::TextureFormat::k_24_8_FLOAT) &&
+        std::ranges::any_of(picture_.depth_copies, [&](const DepthCopy& copy) {
+          return !copy.is_gone && copy.address == uint32_t(fetch.base_address)
+                                                      << 12;
+        });
   }
-  if (!depth_constants) {
+  if (!reads_depth) {
     return {};
   }
   return {jitter_[0], jitter_[1]};
 }
 
-bool MetalSceneUpscale::FindDepth() {
+const MetalSceneUpscale::Camera* MetalSceneUpscale::FindDepth(
+    DepthCopy& depth) const {
   const Camera* const world = GetWorld();
-  return world && FindDepthCopy(*world);
-}
-
-bool MetalSceneUpscale::FindDepthCopy(const Camera& world) {
-  for (uint32_t i = 0;
-       i < std::min(depth_copy_count_, uint32_t(depth_copies_.size())); ++i) {
-    const DepthCopy& copy =
-        depth_copies_[(depth_copy_count_ - 1 - i) % depth_copies_.size()];
-    const auto is_height = [&world](uint32_t height) {
-      return height >= world.height && height < world.height + 32;
-    };
-    if (copy.pitch >= world.width && copy.pitch < world.width + 32 &&
+  if (!world) {
+    return nullptr;
+  }
+  const auto is_height = [world](uint32_t height) {
+    return height >= world->height && height < world->height + 32;
+  };
+  for (const DepthCopy& copy : std::views::reverse(picture_.depth_copies)) {
+    if (copy.pitch >= world->width && copy.pitch < world->width + 32 &&
         (is_height(copy.height) || is_height(copy.parts_height))) {
-      depth_address_ = copy.address;
-      depth_is_gone_ = copy.is_gone;
-      depth_pitch_ = copy.pitch;
-      depth_height_ = is_height(copy.height) ? copy.height : copy.parts_height;
-      depth_width_ = world.width;
-      depth_picture_height_ = world.height;
-      near_is_one_ = world.near_is_one;
-      depth_is_float_ = copy.is_float;
-      depth_endian_ = copy.endian;
-      return true;
+      depth = copy;
+      if (!is_height(copy.height)) {
+        depth.height = copy.parts_height;
+      }
+      return world;
     }
   }
-  return false;
+  return nullptr;
 }
 
-void MetalSceneUpscale::TrackSwap(uint32_t frontbuffer_ptr, uint32_t width,
+bool MetalSceneUpscale::TrackSwap(uint32_t frontbuffer_ptr, uint32_t width,
                                   uint32_t height) {
-  if (!info_) {
-    return;
-  }
-  has_surface_ = false;
+  Picture& picture = picture_;
+  active_ = false;
+  draw_jitter_ = {};
   const uint32_t address = frontbuffer_ptr & 0x1FFFFFFF;
   // The last of them, where several go to the same place in turns.
-  const uint32_t kept_copies = std::min(copy_count_, uint32_t(copies_.size()));
-  for (uint32_t i = copy_count_ - kept_copies; i < copy_count_; ++i) {
-    const Copy& copy = copies_[i % copies_.size()];
+  for (const Copy& copy : picture.copies) {
     if (copy.address == address) {
       surface_ = copy;
-      has_surface_ = true;
+      active_ = true;
     }
   }
-  const auto frontbuffer =
-      std::find(frontbuffers_.begin(), frontbuffers_.end(), address);
-  uint32_t copies = 0;
-  if (frontbuffer == frontbuffers_.end()) {
+  const auto front = std::ranges::find(frontbuffers_, address);
+  if (front == frontbuffers_.end()) {
     frontbuffers_[frontbuffer_count_++ % frontbuffers_.size()] = address;
     // Not followed yet, so this counts those that aren't of its surface too. If
     // that's wrong, it's right a frame later.
-    for (uint32_t i = 0; i < std::min(copy_count_, uint32_t(copies_.size()));
-         ++i) {
-      copies += copies_[i].address == address;
-    }
+    picture.shown_copies =
+        uint32_t(std::ranges::count(picture.copies, address, &Copy::address));
   } else {
-    copies = frontbuffer_copies_[frontbuffer - frontbuffers_.begin()];
+    picture.shown_copies =
+        picture.frontbuffer_copies[front - frontbuffers_.begin()];
   }
-  was_finished_last_ =
-      is_finished_ && copies == std::max(last_frontbuffer_copies_, 1u);
-  last_frontbuffer_copies_ = copies;
-  frontbuffer_copies_ = {};
+  const bool was_finished =
+      picture.is_finished &&
+      picture.shown_copies == std::max(last_.shown_copies, 1u);
   width_ = width;
   height_ = height;
-  active_ = has_surface_;
-  const Camera* const world = GetWorld();
-  has_last_world_ = world != nullptr;
-  if (world) {
-    std::copy_n(world->rows, 16, last_world_);
+  if (const Camera* const world = GetWorld()) {
+    picture.world = *world;
   }
-  // Some titles finish the picture with one more pass after the 2D (434307D3).
-  // Then what's there after it has the 2D in it, and the world is taken before.
-  is_finished_after_2d_ = last_2d_arrival_ && last_2d_arrival_ + 1 == arrivals_;
-  last_2d_arrival_ = 0;
-  last_arrivals_ = arrivals_;
-  arrivals_ = 0;
-  last_opaque_arrivals_ = opaque_arrivals_;
-  opaque_arrivals_ = 0;
-  is_picture_begun_ = false;
-  are_strips_last_ = false;
-  are_strips_drawn_over_ = std::exchange(drawn_over_strips_, false);
-  has_halves_ =
-      std::any_of(cameras_.begin(), cameras_.begin() + camera_count_,
-                  [this](const Camera& camera) { return IsHalf(camera); });
-  copy_count_ = 0;
-  place_count_ = 0;
-  camera_count_ = 0;
-  has_held_camera_ = false;
-  depth_copy_count_ = 0;
-  world_drawn_ = scene_taken_ = is_finished_ = false;
+  picture.has_halves = std::ranges::any_of(
+      picture.cameras, [this](const Camera& camera) { return IsHalf(camera); });
+  last_ = std::exchange(picture_, {});
+  return was_finished;
 }
 
-uint32_t MetalSceneUpscale::depth_length() const {
-  return xe::align(depth_pitch_, uint32_t(32)) *
-         xe::align(depth_height_, uint32_t(32)) * 4;
-}
-
-ui::metal::MetalSceneUpscaler::View MetalSceneUpscale::GetView() const {
+ui::metal::MetalSceneUpscaler::View MetalSceneUpscale::GetView(
+    const Camera& world) const {
   ui::metal::MetalSceneUpscaler::View view = {};
-  const Camera* const world = GetWorld();
-  for (int i = 0; world && i < 16; ++i) {
-    view.camera[i] = world->sum[i] / world->draws;
+  for (int i = 0; i < 16; ++i) {
+    view.camera[i] = world.sum[i] / world.draws;
   }
-  view.cut_distance = info_->cut_distance;
-  view.jitter[0] = jitter_[0];
-  view.jitter[1] = jitter_[1];
-  if (has_held_camera_ && place_count_) {
+  view.cut_distance = scene_->cut_distance;
+  std::copy_n(jitter_, 2, view.jitter);
+  if (!picture_.places.empty()) {
     // Several parts can be held, such as the arms too. Most draws are of the
     // thing itself.
-    uint32_t most = 0;
-    for (uint32_t i = 1; i < place_count_; ++i) {
-      if (places_[i].draws > places_[most].draws) {
-        most = i;
-      }
-    }
     view.has_held = true;
-    std::memcpy(view.held_camera, held_camera_, sizeof(view.held_camera));
-    if (info_->held_place.is_set()) {
-      scene_matrix::Read4x3(places_[most].constants, info_->held_place.columns,
+    std::copy_n(picture_.held_camera, 16, view.held_camera);
+    if (scene_->held_place.is_set()) {
+      const auto most =
+          std::ranges::max_element(picture_.places, {}, &Place::draws);
+      scene_matrix::Read4x3(most->constants, scene_->held_place.columns,
                             view.held_place);
     } else {
       view.held_place[0] = view.held_place[5] = view.held_place[10] = 1.0;
     }
-    view.held_depth = info_->held_depth;
+    view.held_depth = scene_->held_depth;
   }
   return view;
 }
 
 void MetalSceneUpscale::SetSceneInfo(const std::optional<SceneInfo>& scene) {
   scene_ = scene;
+  camera_mask_ = 0;
+  if (scene_) {
+    for (uint32_t i = 0; i <= scene_->more_cameras.size(); ++i) {
+      camera_mask_ |= uint32_t(CameraConstant(i) != SceneInfo::kNone) << i;
+    }
+  }
   // Followed from the next swap on, if it's wanted.
   SetTemporal(false);
 }
 
 void MetalSceneUpscale::SetTemporal(bool on) {
-  info_ = on ? scene_ : std::nullopt;
-  ResetTracking();
-  enlarged_picture_ = nullptr;
-  picture_surface_ = nullptr;
-  has_scene_ = false;
+  follow_draws_ = on || frame_effects_;
+  active_ = false;
+  jitter_[0] = jitter_[1] = 0.0f;
+  draw_jitter_ = {};
+  picture_ = {};
+  last_ = {};
   upscale_size_ = {};
-  upscale_size_frames_ = 0;
-  jitter_index_ = 0;
-  if (on) {
-    upscaler_ = std::make_unique<ui::metal::MetalSceneUpscaler>(
-        command_processor_.device_);
-  } else {
-    upscaler_.reset();
-    scene_depth_.reset();
-  }
+  scene_depth_.reset();
+  upscaler_ = on ? std::make_unique<ui::metal::MetalSceneUpscaler>(
+                       command_processor_.device_)
+                 : nullptr;
 }
 
-void MetalSceneUpscale::DropFrameEffects() {
-  frame_effects_.reset();
-  // HDR is wanted again by the swap only if new effects make it.
-  if (auto* presenter = static_cast<ui::metal::MetalPresenter*>(
-          command_processor_.graphics_system_
-              ? command_processor_.graphics_system_->presenter()
-              : nullptr)) {
-    presenter->SetHdrWanted(false);
-  }
+ui::metal::MetalPresenter* MetalSceneUpscale::presenter() const {
+  return static_cast<ui::metal::MetalPresenter*>(
+      command_processor_.graphics_system_->presenter());
 }
 
 void MetalSceneUpscale::SetFrameEffects(const FrameEffects& effects) {
-  DropFrameEffects();
-  if (effects.empty() || !scene_) {
-    return;
+  frame_effects_.reset();
+  if (!effects.empty() && scene_) {
+    frame_effects_ = std::make_unique<MetalFrameEffects>(
+        command_processor_.device_, effects, *scene_);
   }
-  frame_effects_ = std::make_unique<MetalFrameEffects>(
-      command_processor_.device_, effects, *scene_);
-}
-
-void MetalSceneUpscale::RunFrameEffects() {
-  if (command_processor_.render_target_cache_->draw_resolution_scale_x() != 1 ||
-      command_processor_.render_target_cache_->draw_resolution_scale_y() != 1) {
-    frame_effects_.reset();
-    return;
-  }
-  if (frame_effects_->NeedsClear()) {
-    command_processor_.EndRenderEncoder();
-    MTL::CommandBuffer* const command_buffer =
-        command_processor_.EnsureCommandBuffer();
-    if (!command_buffer) {
-      return;
-    }
-    frame_effects_->ClearNewTextures(command_buffer);
-  }
-  for (;;) {
-    if (frame_effects_->HasKernelsDue()) {
-      // Their targets as the last draw left them, and the depth after them.
-      MTL::Texture* colors[5] = {};
-      for (uint32_t i = 0; i < 4; ++i) {
-        if (auto* const target =
-                command_processor_.render_target_cache_->GetColorRenderTarget(
-                    i)) {
-          colors[i] = target->texture();
-        }
-      }
-      colors[4] =
-          command_processor_.render_target_cache_->GetDepthTargetForDraw();
-      if (colors[4] && colors[4]->textureType() != MTL::TextureType2D) {
-        colors[4] = nullptr;
-      }
-      command_processor_.EndRenderEncoder();
-      MTL::CommandBuffer* const command_buffer =
-          command_processor_.EnsureCommandBuffer();
-      if (!command_buffer) {
-        return;
-      }
-      MTL::ComputeCommandEncoder* const encoder =
-          command_processor_.NewComputeEncoder(command_buffer,
-                                               MetalWork::kEffects);
-      encoder->setLabel(NS::String::string("Effects", NS::UTF8StringEncoding));
-      MetalBufferHazards::Encoder hazards;
-      if (command_processor_.shared_memory_->hazards()) {
-        hazards.Begin(*command_processor_.shared_memory_->hazards(),
-                      command_buffer, encoder);
-        frame_effects_->ForEachGuestRange(
-            [&](uint32_t address, uint32_t length) {
-              hazards.Access(address, length, false);
-            });
-      }
-      frame_effects_->SetDepthTargetScale(
-          command_processor_.render_target_cache_
-              ->GetDepthTargetForDrawScale());
-      frame_effects_->EncodeKernels(
-          encoder, command_processor_.shared_memory_->GetBuffer(), colors,
-          *command_processor_.register_file_);
-      if (hazards.is_active()) {
-        hazards.End();
-      }
-      encoder->endEncoding();
-    }
-    if (!frame_effects_->HasDrawDue()) {
-      return;
-    }
-    // In the title's own pass if it's still open, so the GPU doesn't have to
-    // store and load the targets for it.
-    const reg::RB_COLOR_INFO color_info =
-        command_processor_.register_file_->Get<reg::RB_COLOR_INFO>();
-    MetalRenderTargetCache::MetalRenderTarget* targets[4];
-    for (uint32_t i = 0; i < 4; ++i) {
-      targets[i] =
-          command_processor_.render_target_cache_->GetColorRenderTarget(i);
-    }
-    const bool has_targets =
-        targets[0] && targets[0]->texture() &&
-        targets[0]->key().base_tiles == color_info.color_base &&
-        !targets[0]->needs_initial_clear();
-    bool drawn = false;
-    if (has_targets && command_processor_.current_render_encoder_ &&
-        !command_processor_.RenderEncoderResolveOnly() &&
-        command_processor_.current_render_pass_descriptor_->colorAttachments()
-                ->object(0)
-                ->texture() == targets[0]->texture()) {
-      // The encode thread may still be encoding the title's draws into it.
-      command_processor_.DrainEncodeQueue();
-      drawn = frame_effects_->EncodeDraw(
-          command_processor_.current_render_encoder_,
-          command_processor_.current_render_pass_descriptor_,
-          *command_processor_.register_file_);
-      command_processor_.ResetMslRenderEncoderStateCache();
-    } else if (has_targets) {
-      command_processor_.EndRenderEncoder();
-      MTL::CommandBuffer* const command_buffer =
-          command_processor_.EnsureCommandBuffer();
-      if (!command_buffer) {
-        return;
-      }
-      MTL::RenderPassDescriptor* const pass =
-          MTL::RenderPassDescriptor::renderPassDescriptor();
-      for (uint32_t i = 0; i < 4; ++i) {
-        if (!targets[i] || !targets[i]->texture() ||
-            targets[i]->needs_initial_clear()) {
-          continue;
-        }
-        auto* const attachment = pass->colorAttachments()->object(i);
-        attachment->setTexture(targets[i]->texture());
-        attachment->setLoadAction(MTL::LoadActionLoad);
-        attachment->setStoreAction(MTL::StoreActionStore);
-      }
-      MTL::RenderCommandEncoder* const encoder =
-          command_processor_.NewRenderEncoder(command_buffer, pass,
-                                              MetalWork::kEffects);
-      encoder->setLabel(NS::String::string("Effects", NS::UTF8StringEncoding));
-      drawn = frame_effects_->EncodeDraw(encoder, pass,
-                                         *command_processor_.register_file_);
-      encoder->endEncoding();
-    } else {
-      frame_effects_->EncodeDraw(nullptr, nullptr,
-                                 *command_processor_.register_file_);
-    }
-    if (drawn) {
-      for (MetalRenderTargetCache::MetalRenderTarget* const target : targets) {
-        if (target) {
-          command_processor_.render_target_cache_->NoteContentChanged(target);
-        }
-      }
-    }
+  follow_draws_ = upscaler_ || frame_effects_;
+  // HDR is wanted again by the swap only if new effects make it.
+  if (presenter()) {
+    presenter()->SetHdrWanted(false);
   }
 }
 
 void MetalSceneUpscale::TakeScene() {
-  MTL::Texture* const surface = picture_surface_;
-  if (!surface || !FindDepth() || surface->sampleCount() != 1 ||
-      surface->width() < width_ || surface->height() < height_ ||
-      command_processor_.render_target_cache_->draw_resolution_scale_x() != 1 ||
-      command_processor_.render_target_cache_->draw_resolution_scale_y() != 1) {
+  picture_.world_drawn = false;
+  picture_.scene_taken = true;
+  MTL::Texture* const surface =
+      picture_.surface ? picture_.surface->texture() : nullptr;
+  DepthCopy depth;
+  const Camera* const world = surface ? FindDepth(depth) : nullptr;
+  if (!world || surface->width() < width_ || surface->height() < height_) {
     return;
   }
+  command_processor_.render_target_cache_->MakeContent(*picture_.surface);
   command_processor_.EndRenderEncoder();
-  MTL::CommandBuffer* const command_buffer =
-      command_processor_.EnsureCommandBuffer();
-  if (!command_buffer) {
-    return;
-  }
-  MTL::ComputeCommandEncoder* const encoder =
+  auto* const command_buffer = command_processor_.EnsureCommandBuffer();
+  auto* const encoder =
       command_processor_.NewComputeEncoder(command_buffer, MetalWork::kEffects);
-  encoder->setLabel(
-      NS::String::string("Scene for upscaling", NS::UTF8StringEncoding));
+  auto& memory = *command_processor_.shared_memory_;
   MetalBufferHazards::Encoder hazards;
-  const bool is_kept = depth_is_gone_;
-  if (command_processor_.shared_memory_->hazards() && !is_kept) {
-    hazards.Begin(*command_processor_.shared_memory_->hazards(), command_buffer,
-                  encoder);
-    hazards.Access(depth_address_, depth_length(), false);
+  if (!depth.is_gone) {
+    hazards.Begin(memory.hazards(), command_buffer, encoder);
+    hazards.Access(depth.address, depth.length(), false);
   }
-  has_scene_ = upscaler_->TakeScene(
-      encoder, surface, width_, height_, packed_float_, surface_.scale,
-      {is_kept ? scene_depth_.get()
-               : command_processor_.shared_memory_->GetBuffer(),
-       is_kept ? 0 : depth_address_, depth_pitch_, depth_is_float_,
-       uint32_t(depth_endian_), depth_width_, depth_picture_height_,
-       !near_is_one_},
-      GetView());
-  if (hazards.is_active()) {
-    hazards.End();
-  }
+  picture_.has_scene = upscaler_->TakeScene(
+      encoder, surface, width_, height_, picture_.packed_float, surface_.scale,
+      {depth.is_gone ? scene_depth_.get() : memory.GetBuffer(),
+       depth.is_gone ? 0 : depth.address, depth.pitch, depth.is_float,
+       depth.endian, world->width, world->height, !world->near_is_one},
+      GetView(*world));
+  hazards.End();
   encoder->endEncoding();
 }
 
-void MetalSceneUpscale::KeepSceneDepth() {
-  const uint32_t length = depth_length();
+void MetalSceneUpscale::KeepSceneDepth(const DepthCopy& depth) {
+  const uint32_t length = depth.length();
   if (!scene_depth_ || scene_depth_->length() < length) {
     scene_depth_ = NS::TransferPtr(command_processor_.device_->newBuffer(
         length, MTL::ResourceStorageModePrivate));
   }
   command_processor_.EndRenderEncoder();
-  MTL::CommandBuffer* const command_buffer =
-      command_processor_.EnsureCommandBuffer();
-  if (!scene_depth_ || !command_buffer) {
-    return;
-  }
-  MTL::BlitCommandEncoder* const encoder =
+  auto* const command_buffer = command_processor_.EnsureCommandBuffer();
+  auto* const encoder =
       command_processor_.NewBlitEncoder(command_buffer, MetalWork::kEffects);
-  encoder->setLabel(
-      NS::String::string("Depth for upscaling", NS::UTF8StringEncoding));
+  auto& memory = *command_processor_.shared_memory_;
   MetalBufferHazards::Encoder hazards;
-  if (command_processor_.shared_memory_->hazards()) {
-    hazards.Begin(*command_processor_.shared_memory_->hazards(), command_buffer,
-                  encoder);
-    hazards.Access(depth_address_, length, false);
-  }
-  encoder->copyFromBuffer(command_processor_.shared_memory_->GetBuffer(),
-                          depth_address_, scene_depth_.get(), 0, length);
-  if (hazards.is_active()) {
-    hazards.End();
-  }
+  hazards.Begin(memory.hazards(), command_buffer, encoder);
+  hazards.Access(depth.address, length, false);
+  encoder->copyFromBuffer(memory.GetBuffer(), depth.address, scene_depth_.get(),
+                          0, length);
+  hazards.End();
   encoder->endEncoding();
-  for (DepthCopy& copy : depth_copies_) {
-    copy.is_gone |= copy.address == depth_address_;
+  for (DepthCopy& copy : picture_.depth_copies) {
+    copy.is_gone |= copy.address == depth.address;
   }
 }
 
 void MetalSceneUpscale::FinishScene() {
-  const bool pending = world_drawn_ || !scene_taken_;
-  world_drawn_ = false;
-  scene_taken_ = true;
-  if (pending) {
+  if (picture_.world_drawn || !picture_.scene_taken) {
     // No 2D was drawn over the world.
     TakeScene();
   }
-  if (!picture_surface_) {
+  if (!picture_.surface) {
     return;
   }
-  command_processor_.EndRenderEncoder();
-  if (MTL::CommandBuffer* const command_buffer =
-          command_processor_.EnsureCommandBuffer()) {
-    const auto* const presenter = static_cast<const ui::metal::MetalPresenter*>(
-        command_processor_.graphics_system_->presenter());
-    UpscaleSize size = {width_, height_};
-    if (presenter) {
-      presenter->GetUpscaleSize(size.output_width, size.output_height);
-    }
-    if (size != upscale_size_) {
-      upscale_size_ = size;
-      upscale_size_frames_ = 0;
-    } else {
-      ++upscale_size_frames_;
-    }
-    const bool upscale = upscale_size_frames_ >= kUpscaleSettleFrames;
-    upscaler_->FinishScene(command_buffer, picture_surface_,
-                           upscale ? size.output_width : 0,
-                           upscale ? size.output_height : 0);
-    enlarged_picture_ = upscaler_->enlarged();
+  UpscaleSize size = {width_, height_};
+  presenter()->GetUpscaleSize(size.output_width, size.output_height);
+  if (size != upscale_size_) {
+    upscale_size_ = size;
+    upscale_size_frames_ = 0;
+  } else {
+    ++upscale_size_frames_;
   }
+  if (upscale_size_frames_ < kUpscaleSettleFrames) {
+    size.output_width = size.output_height = 0;
+  }
+  command_processor_.render_target_cache_->MakeContent(*picture_.surface);
+  command_processor_.EndRenderEncoder();
+  upscaler_->FinishScene(command_processor_.EnsureCommandBuffer(),
+                         picture_.surface->texture(), size.output_width,
+                         size.output_height);
 }
 
 void MetalSceneUpscale::JitterNextFrame(bool enlarged) {
@@ -1068,14 +757,11 @@ void MetalSceneUpscale::JitterPackedCamera(const Shader& vertex_shader,
                                            const RegisterFile& regs,
                                            float* packed, size_t packed_size,
                                            const DrawJitter& jitter) const {
-  const SceneInfo& info = *info_;
   const float by[2] = {jitter.x, jitter.y};
   for (uint32_t left = jitter.cameras; left; left &= left - 1) {
-    const uint32_t which = uint32_t(std::countr_zero(left));
-    const uint32_t constant =
-        which ? info.more_cameras[which - 1] : info.camera.constant;
-    const float* const in = &reinterpret_cast<const float*>(
-        regs.values)[XE_GPU_REG_SHADER_CONSTANT_000_X + constant * 4];
+    const uint32_t constant = CameraConstant(std::countr_zero(left));
+    const float* const in = reinterpret_cast<const float*>(
+        &regs.values[XE_GPU_REG_SHADER_CONSTANT_000_X + constant * 4]);
     for (uint32_t i = 0; i < 4; ++i) {
       const uint32_t index =
           vertex_shader.constant_register_map().GetPackedFloatConstantIndex(
@@ -1083,7 +769,7 @@ void MetalSceneUpscale::JitterPackedCamera(const Shader& vertex_shader,
       if (index == UINT32_MAX || (index + 1) * 16 > packed_size) {
         continue;
       }
-      if (info.camera.columns) {
+      if (scene_->camera.columns) {
         for (uint32_t j = 0; j < 2; ++j) {
           packed[index * 4 + j] = in[i * 4 + j] + by[j] * in[i * 4 + 3];
         }
@@ -1096,66 +782,22 @@ void MetalSceneUpscale::JitterPackedCamera(const Shader& vertex_shader,
   }
 }
 
-void MetalSceneUpscale::FollowDraw(const RegisterFile& regs,
-                                   xenos::PrimitiveType primitive_type,
-                                   uint32_t index_count,
-                                   Shader* vertex_shader) {
-  if (frame_effects_ && frame_effects_->OnDraw(regs)) {
-    RunFrameEffects();
-  }
-  if (!info_) {
-    return;
-  }
-  const Shader::ConstantRegisterMap* scene_constants = nullptr;
-  if (vertex_shader && active_) {
-    if (!vertex_shader->is_ucode_analyzed()) {
-      vertex_shader->AnalyzeUcode(command_processor_.ucode_disasm_buffer_);
-    }
-    scene_constants = &vertex_shader->constant_register_map();
-  }
-  if (TrackDraw(regs, primitive_type, index_count, scene_constants)) {
-    TakeScene();
-  }
-}
-
 void MetalSceneUpscale::FollowTargets(const RegisterFile& regs,
                                       uint32_t normalized_color_mask) {
   if (normalized_color_mask && IsPictureSurface(regs)) {
-    if (const auto* const target =
+    if (auto* const target =
             command_processor_.render_target_cache_->GetColorRenderTarget(0)) {
-      picture_surface_ = target->texture();
+      picture_.surface = target;
     }
-  }
-}
-
-void MetalSceneUpscale::OnCopy(const RegisterFile& regs) {
-  if (frame_effects_ && frame_effects_->OnCopy(regs)) {
-    RunFrameEffects();
-  }
-  if (!info_) {
-    return;
-  }
-  switch (TrackCopy(regs)) {
-    case AtCopy::kNothing:
-      break;
-    case AtCopy::kTakeScene:
-      TakeScene();
-      break;
-    case AtCopy::kKeepDepth:
-      KeepSceneDepth();
-      break;
-    case AtCopy::kFinished:
-      FinishScene();
-      break;
   }
 }
 
 void MetalSceneUpscale::BeforeSwap() {
   if (frame_effects_) {
     frame_effects_->SetRamp(command_processor_.gamma_ramp_pwl_rgb());
-  }
-  if (frame_effects_ && frame_effects_->OnSwapDue()) {
-    RunFrameEffects();
+    if (frame_effects_->OnSwapDue()) {
+      frame_effects_->Run(command_processor_);
+    }
   }
 }
 
@@ -1163,33 +805,26 @@ MetalSceneUpscale::Swapped MetalSceneUpscale::OnSwap(
     uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
     uint32_t frontbuffer_height, ui::metal::MetalPresenter* presenter) {
   Swapped swapped;
-  swapped.enlarged = std::exchange(enlarged_picture_, nullptr);
   if (frame_effects_) {
-    swapped.hdr_gain = frame_effects_->TakeHdr();
-    // For the next frame: made only while the screen shows it.
-    frame_effects_->SetWantsHdr(presenter && presenter->IsHdrOn());
-    frame_effects_->OnSwap();
+    swapped.hdr_gain =
+        frame_effects_->OnSwap(presenter && presenter->IsHdrOn());
   }
   if (presenter) {
     presenter->SetHdrWanted(frame_effects_ && frame_effects_->MakesHdr());
   }
   const bool temporal = scene_ && presenter && presenter->WantsEnlarged();
-  if (temporal != info_.has_value()) {
+  if (temporal != bool(upscaler_)) {
     SetTemporal(temporal);
-    swapped.enlarged = nullptr;
   }
-  if (info_) {
-    TrackSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
-    if (!was_finished_last_) {
-      // Made from a picture that wasn't finished, or not at all.
-      swapped.enlarged = nullptr;
-      if (has_scene_) {
-        upscaler_->Forget();
-      }
+  if (upscaler_) {
+    const bool has_scene = picture_.has_scene;
+    if (TrackSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height)) {
+      swapped.enlarged = upscaler_->enlarged();
+    } else if (has_scene) {
+      // Made from a picture that wasn't finished.
+      upscaler_->Forget();
     }
     JitterNextFrame(swapped.enlarged != nullptr);
-    has_scene_ = false;
-    picture_surface_ = nullptr;
   }
   return swapped;
 }

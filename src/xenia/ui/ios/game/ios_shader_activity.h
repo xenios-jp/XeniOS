@@ -36,17 +36,18 @@ struct ShaderActivity {
 };
 
 inline ShaderActivity DescribeShaderActivity(
-    const gpu::metal::CompileActivitySample& sample) {
+    const gpu::metal::CompileActivity& compiles) {
   ShaderActivity activity;
-  activity.backlog =
-      sample.queued > sample.finished ? sample.queued - sample.finished : 0;
-  if (sample.storage_loading && !sample.storage_empty) {
+  // Read first, so that a request finishing meanwhile still counts as pending.
+  const uint64_t finished = compiles.finished;
+  activity.backlog = compiles.queued - finished;
+  if (compiles.storage_loading && !compiles.storage_empty) {
     // The rebuild's own counts: the game's compiles go ahead of it, so the
     // global ones would run ahead and end it early.
     activity.phase = ShaderActivityPhase::kLoadingCache;
-    if (sample.storage_requests) {
-      activity.progress = std::min(1.0, double(sample.storage_requests_done) /
-                                            double(sample.storage_requests));
+    if (const uint64_t requests = compiles.storage_requests) {
+      activity.progress = std::min(
+          1.0, double(compiles.storage_requests_done) / double(requests));
     }
   } else if (activity.backlog) {
     activity.phase = ShaderActivityPhase::kCompiling;

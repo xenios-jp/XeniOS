@@ -48,13 +48,6 @@ vertex VSOut transfer_rect_vs(uint vid [[vertex_id]], uint iid [[instance_id]],
   return out;
 }
 
-vertex VSOut transfer_clear_vs(uint vid [[vertex_id]]) {
-  float2 pt = float2((vid << 1) & 2, vid & 2);
-  VSOut out;
-  out.position = float4(pt * 2.0f - 1.0f, 0.0f, 1.0f);
-  return out;
-}
-
 // One for each color attachment of a pass: an output without a color attribute
 // goes to attachment 0.
 #define TRANSFER_CLEAR_COLOR_PS(index)                                         \
@@ -91,20 +84,5 @@ fragment TransferDepthOut transfer_clear_depth_ps(
     constant TransferClearDepthConstants& constants [[buffer(0)]]) {
   TransferDepthOut out;
   out.depth = constants.depth.x;
-  return out;
-}
-
-// Startup probe for fragment [[stencil]] output support.
-vertex float4 xe_stencil_probe_vs() {
-  return float4(0.0f, 0.0f, 0.0f, 1.0f);
-}
-
-struct XeStencilProbeOut {
-  uint stencil [[stencil]];
-};
-
-fragment XeStencilProbeOut xe_stencil_probe_ps() {
-  XeStencilProbeOut out;
-  out.stencil = 0u;
   return out;
 }

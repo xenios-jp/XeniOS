@@ -14,9 +14,9 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -25,6 +25,7 @@
 #include "third_party/metal-cpp/Metal/Metal.hpp"
 #include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/metal/metal_texture_cache.h"
+#include "xenia/gpu/render_target_cache.h"
 
 namespace xe {
 namespace gpu {
@@ -33,8 +34,9 @@ namespace metal {
 class MetalCommandProcessor;
 class MetalRenderTargetCache;
 
-// Laid out as XeTileResolveConstants in shaders/metal_tile_resolve.cs.metal.
-struct TileResolveConstants {
+// Laid out as XeTileResolveConstants in shaders/metal_tile_resolve.cs.metal,
+// with its uint2 alignment.
+struct alignas(8) TileResolveConstants {
   // The render target pixel of resolve pixel (0, 0).
   uint32_t origin[2];
   // The resolve rectangle, in pixels.
@@ -47,265 +49,193 @@ struct TileResolveConstants {
   uint32_t dest_array;
   uint32_t dest_slice;
   // 0 for none, 1 for XeResolveSwapRedBlue_8_8_8_8, 2 for
-  // XeResolveSwapRedBlue_2_10_10_10, 3 for XeResolveSwap4PixelsRedBlue64bpp.
+  // XeResolveSwapRedBlue_2_10_10_10, 3 for XeResolveSwap4PixelsRedBlue64bpp,
+  // 4 for a conversion's exchange of red and blue before it packs them.
   uint32_t swap;
   // XeEndianSwap32, of each dword at 64bpp.
   uint32_t swap_bytes_in_16;
   uint32_t swap_halves_in_32;
   // XeEndianSwap64's dword exchange for 8in64, before the 32-bit swaps.
   uint32_t exchange_dwords;
-  // 2 for 32bpp, 3 for 64bpp.
+  // Of the destination, 0 for 8bpp to 3 for 64bpp.
   uint32_t bytes_per_block_log2;
   // The refreshed texture-cache textures' size, and the texel of resolve
   // pixel (0, 0).
   uint32_t refresh_size[2];
   uint32_t refresh_offset[2];
-  // The 16_16_16_16 conversion: the destination's number format, and the
-  // exponent bias factor's float bits, as XeResolveGetInfo decodes them.
-  uint32_t num_format;
+  // For conversions: the exponent bias factor's float bits, as XeResolveGetInfo
+  // decodes them.
   uint32_t exp_bias_factor_bits;
   // The host sample a one-sample copy reads: 0 at 1x, the guest sample's
   // host index at 2x.
   uint32_t sample;
   uint32_t skip_guest_store;
 };
-// The shader struct's size, a multiple of its uint2 alignment.
 static_assert(sizeof(TileResolveConstants) == 96);
 
-// What a tile resolve leaves to the end of the pass. Its refresh of textures an
-// earlier draw of the pass sampled, written to a scratch texture of their shape
-// in the pass and copied into them when it ends (or swapped in directly when
-// every texel was written), and its output, when draws of the pass read the
-// destination.
-struct PostPassTileResolveCopy {
-  // Retained, back to refresh_scratch_pool_ after the copy is encoded.
-  MTL::Texture* scratch = nullptr;
-  std::vector<NS::SharedPtr<MTL::Texture>> destinations;
-  uint32_t origin_x = 0;
-  uint32_t origin_y = 0;
-  uint32_t width = 0;
-  uint32_t height = 0;
-  struct Swap {
+// What a tile resolve leaves to the end of the pass, as earlier draws of the
+// pass sampled textures it refreshes or accessed the memory it writes.
+struct TileResolveRest {
+  TileResolveConstants constants;
+  struct Refresh {
     // The texture's refresh write view, by which it is found.
-    NS::SharedPtr<MTL::Texture> write_view;
-    std::unique_ptr<MetalTextureCache::ResolveRefreshStorage> storage;
+    NS::SharedPtr<MTL::Texture> view;
+    MetalTextureCache::TextureImage image;
   };
-  std::vector<Swap> swaps;
-  // A tile resolve whose destination draws of the pass read writes its output
-  // to this buffer (retained, back to the encoder's pool after the copy), at
-  // its offsets from staging_start, and it is stored to the destination when
-  // the pass ends, with the tile kernel's constants.
+  // Each takes its image if the dispatch wrote all of it, otherwise the
+  // rectangle of the first one's image, the only one, is copied into them.
+  std::vector<Refresh> refreshes;
+  bool is_whole = false;
+  // The output, at its offsets from staging_start, of the open submission.
   MTL::Buffer* staging = nullptr;
+  NS::UInteger staging_offset = 0;
   uint32_t staging_start = 0;
   uint32_t staging_length = 0;
-  TileResolveConstants staging_constants{};
-  // The resolves left to the pass end before it, which run first.
-  size_t post_pass_resolves_before = 0;
 };
 
 // Stateless-with-respect-to-pass-state encoder for Metal EDRAM resolves:
 //   - Direct compute resolves reading host render targets directly.
 //   - Open-pass tile-shader resolves reading on-chip tile memory via
 //     imageblocks.
-//   - EDRAM buffer compute resolves (generic + specialized pipelines).
 class MetalResolveEncoder {
  public:
   MetalResolveEncoder(MetalRenderTargetCache& render_target_cache,
                       MetalCommandProcessor& command_processor);
   ~MetalResolveEncoder();
 
-  bool Initialize(MTL::Device* device, bool draw_resolution_scaled);
-  void Shutdown();
-  void InitializeResolveHistory(const std::filesystem::path& directory);
+  bool Initialize(MTL::Device* device);
 
-  // Read the render targets directly into shared memory (and optional texture
-  // cache refresh views) without dumping to the EDRAM buffer. Returns false if
-  // the caller should fall back to the EDRAM round trip.
-  bool DirectResolveRenderTargets(
-      const draw_util::ResolveInfo& resolve_info,
-      draw_util::ResolveCopyShaderIndex copy_shader,
-      const draw_util::ResolveCopyShaderConstants& copy_shader_constants,
-      uint32_t dump_base, uint32_t dump_row_length_used, uint32_t dump_rows,
-      uint32_t dump_pitch, uint32_t group_count_x, uint32_t group_count_y,
-      MTL::CommandBuffer* command_buffer,
-      std::span<MTL::Texture* const> refresh_textures = {},
-      uint32_t refresh_offset_x = 0, uint32_t refresh_offset_y = 0,
-      bool refresh_depth_float = false, uint32_t refresh_raw_count = 0);
+  // EDRAM tiles to read.
+  struct Tiles {
+    uint32_t base = 0;
+    uint32_t row_length_used;
+    uint32_t rows;
+    uint32_t pitch;
+    // What the kernel counts the one at the base as.
+    uint32_t first = 0;
+    // The render targets owning them.
+    std::vector<RenderTargetCache::ResolveCopyDumpRectangle> rectangles;
+  };
+  // What a resolve copies, for each of the ways to do it.
+  struct Copy : Tiles {
+    explicit Copy(const draw_util::ResolveInfo& resolve_info);
+
+    draw_util::ResolveInfo info;
+    draw_util::ResolveCopyShaderConstants constants;
+    draw_util::ResolveCopyShaderIndex shader;
+    // Every tile has an owner.
+    bool is_owned = false;
+    // A later one may replace all it writes, so the GPU needn't store it then.
+    bool is_complete = false;
+    // The textures it writes along with guest memory.
+    MetalTextureCache::ResolveTextureRefreshTarget refresh_target;
+  };
+
+  // Reads the render targets into shared memory (and optional texture cache
+  // refresh views). Tiles none of them owns are read as zeros.
+  bool DirectResolveRenderTargets(const Copy& copy);
+  // Writes the contents of the render targets to where they are in the EDRAM.
+  void StoreEdram(MTL::Buffer* edram, MTL::CommandBuffer* command_buffer);
 
   // Executes a color resolve as a tile dispatch in the guest's open render
   // pass, reading pixels from tile memory instead of ending the pass.
-  // Returns nullptr on success, or a static reason string on fallback (having
-  // encoded nothing). If the dispatch requires a post-pass refresh copy/swap,
-  // it is returned via |refresh_copy_out| and |has_refresh_copy_out|.
-  const char* TileResolveInOpenPass(
-      const draw_util::ResolveInfo& resolve_info,
-      draw_util::ResolveCopyShaderIndex copy_shader,
-      const draw_util::ResolveCopyShaderConstants& copy_shader_constants,
-      uint32_t dump_base, uint32_t dump_row_length_used, uint32_t dump_rows,
-      uint32_t dump_pitch, std::span<MTL::Texture* const> refresh_textures,
-      uint32_t refresh_offset_x, uint32_t refresh_offset_y,
-      size_t post_pass_resolves_count,
-      PostPassTileResolveCopy* refresh_copy_out, bool* has_refresh_copy_out,
-      bool& keep_source_out);
-
-  // Stores the output of a tile resolve left in a staging buffer to its
-  // destination, and gives the buffer back.
-  void CopyStagedTileResolve(MTL::CommandBuffer* command_buffer,
-                             PostPassTileResolveCopy& copy);
-  void ReleaseTileResolveStaging(MTL::Buffer* staging);
-  // Frees the staging buffers no tile resolve took in the last frame.
-  void TrimTileResolveStaging();
+  // Returns false if it can't, having encoded nothing.
+  bool TileResolveInOpenPass(const Copy& copy);
+  // Encodes the dispatch held back, before anything else in the pass.
   void FlushTileResolve(MTL::RenderCommandEncoder* encoder);
-
-  // Selects the compute pipeline for resolving out of the EDRAM buffer.
-  MTL::ComputePipelineState* GetEdramResolvePipeline(
-      draw_util::ResolveCopyShaderIndex copy_shader,
-      const draw_util::ResolveCopyShaderConstants& copy_constants,
-      bool draw_resolution_scaled) const;
-
-  static bool SupportsDirectResolveRefreshExpBias(
-      draw_util::ResolveCopyShaderIndex copy_shader,
-      const draw_util::ResolveCopyShaderConstants& copy_constants);
-  static bool IsFull32RGB10FourSampleAverage(
-      draw_util::ResolveCopyShaderIndex copy_shader,
-      const draw_util::ResolveCopyShaderConstants& copy_constants);
+  bool HasHeldTileResolve() const { return held_tile_resolve_.has_value(); }
+  // After the pass, what its tile resolves left to its end.
+  void FinishTileResolves();
+  bool HasUnfinishedTileResolves() const {
+    return !tile_resolve_rests_.empty();
+  }
 
  private:
-  MTL::Library* GetTileResolveLibrary();
-  MTL::ComputePipelineState* GetStagedCopyPipeline();
-  // A private buffer of at least the length, from the free ones if one fits.
-  MTL::Buffer* AcquireTileResolveStaging(uint32_t length);
-  enum class TileResolveKernel : uint32_t {
-    // Bit copies of one sample, as the dump shader packs them, last of
-    // 8_8_8_8_GAMMA (RGBA16Unorm), 2_10_10_10 (RGB10A2Unorm) and
-    // 2_10_10_10_FLOAT (RGBA16Float) render targets.
-    k8888,
-    k16_16Float,
-    k32Float,
-    k16_16_16_16Float,
-    k32_32Float,
-    k8888Gamma,
-    kRGB10,
-    kRGB10Float,
-    // The conversions, from kFirstConversion, each for one copy only.
-    // IsFull64RGBA16OneSample's.
-    k16_16_16_16,
-    // IsFull32RGBA8FourSampleAverage's average, of an 8_8_8_8 or an
-    // 8_8_8_8_GAMMA (RGBA16Unorm) render target.
-    k8888Average4,
-    k8888GammaAverage4,
-    // IsFull32RGB10FourSampleAverage's average, of a 2_10_10_10 render target
-    // (RGB10A2Unorm).
-    kRGB10Average4,
-    // IsFull32RGB10FloatOneSample's, of a 2_10_10_10_FLOAT render target into
-    // 2_10_10_10.
-    kRGB10FloatToRGB10,
-    // IsFull32RGB10FourSampleAverage's average of a 2_10_10_10_FLOAT render
-    // target (RGBA16Float) resolved as 2_10_10_10: each sample's 7e3 bits, as
-    // the dump packs them, read as unsigned fractions.
-    kRGB10FloatAsRGB10Average4,
-    // IsFull32RGBA8TwoSampleAverage's average, of an 8_8_8_8 render target.
-    k8888Average2,
-    // IsFull64RGB10FloatToRGBA16OneSample's conversion of a 2_10_10_10_FLOAT
-    // render target into 16_16_16_16_FLOAT.
-    kRGB10FloatToRGBA16Float,
-    // IsFull32RGB10FloatFourSampleAverage's average of a 2_10_10_10_FLOAT
-    // render target (RGBA16Float) into 2_10_10_10, of the unpacked 7e3 values.
-    kRGB10FloatAverage4,
-    kRGBA16FloatToFixed,
-    kRGB10Average2,
-    kFloatToHalf2,
-    kRG16ToR16F,
-    kFloatToHalf4,
-    k8888Pair,
-    // Any other one-sample copy of a color format into an 8, 32 or 64bpp one,
-    // with the arithmetic of the generic copies, compiled for its formats.
-    kConvertTo8,
-    kConvertTo32,
-    kConvertTo64,
-    kCount,
-    kFirstConversion = k16_16_16_16,
+  // The destination format of a tile resolve storing the render target's own
+  // bits, as the dump shader packs them.
+  static constexpr xenos::ColorFormat kTileResolveBits = xenos::ColorFormat(63);
+  // What a tile kernel is compiled for.
+  struct TileResolveKernel {
+    // The render target's format, without the "as" ones.
+    xenos::ColorRenderTargetFormat source;
+    // The format the pixels are converted to with the arithmetic of the generic
+    // copies, or kTileResolveBits.
+    xenos::ColorFormat dest = kTileResolveBits;
+    // Averaged, 1, 2 or 4.
+    uint32_t samples = 1;
+    // Of a fixed-point destination of a conversion, 0 to 3, a
+    // xenos::SurfaceNumberFormat. XePackFixed takes the others as 0.
+    uint32_t num_format = 0;
+    // The bits of two 8_8_8_8 render targets in one dispatch.
+    bool pair = false;
+    auto operator<=>(const TileResolveKernel&) const = default;
+
+    // The imageblock member type is half4 for the 16-bit float formats, float4
+    // for the rest.
+    bool IsHalfMember() const {
+      return source == xenos::ColorRenderTargetFormat::k_16_16_FLOAT ||
+             source == xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT;
+    }
   };
+  // The kernel for a copy from the render target, or nothing where no kernel
+  // gives the bits of the copy.
+  std::optional<TileResolveKernel> GetTileResolveKernel(
+      draw_util::ResolveCopyShaderIndex copy_shader,
+      const draw_util::ResolveCopyShaderConstants& constants,
+      xenos::MsaaSamples msaa_samples,
+      xenos::ColorRenderTargetFormat owner) const;
 
-  enum class DirectResolveKind : uint32_t {
-    kRgb10_4x,
-    kFull32_1x,
-    kRgb10f_1x,
-    kRgba16_1x,
-    kRgb10fRgba16_1x,
-    kRgb10fRgba16_Msaa,
-    kRgb10fRgba16_4xFrom1x,
-    kCount,
-  };
+  // Null if it can't be created or run on the tiles of the pass.
+  MTL::RenderPipelineState* GetTileResolvePipeline(
+      MTL::RenderCommandEncoder* encoder, uint32_t color_index,
+      const TileResolveKernel& kernel, uint32_t sample_count,
+      uint32_t refresh_count);
+  void DispatchTileResolve(MTL::RenderCommandEncoder* encoder);
 
-  MTL::RenderPipelineState* GetOrCreateTileResolvePipeline(
-      MTL::RenderPassDescriptor* pass_descriptor, uint32_t color_index,
-      TileResolveKernel kernel, uint32_t sample_count, uint32_t refresh_count,
-      uint32_t conversion);
-
-  // The first resolve has bound its resources. Only the dispatch is pending,
-  // and only in a pass that must end before another draw.
-  struct PendingTileResolve {
-    MTL::RenderCommandEncoder* encoder = nullptr;
-    MTL::Buffer* dest = nullptr;
+  // A resolve with everything but its dispatch encoded, which the next one may
+  // share.
+  struct HeldTileResolve {
+    TileResolveConstants constants;
     NS::SharedPtr<MTL::Texture> refresh;
-    TileResolveConstants constants{};
-  } pending_tile_;
+  };
+  std::optional<HeldTileResolve> held_tile_resolve_;
+  std::vector<TileResolveRest> tile_resolve_rests_;
 
   MetalRenderTargetCache& render_target_cache_;
   MetalCommandProcessor& command_processor_;
   MTL::Device* device_ = nullptr;
 
-  // Generic EDRAM resolve compute pipelines indexed by ResolveCopyShaderIndex.
-  std::array<MTL::ComputePipelineState*,
-             size_t(draw_util::ResolveCopyShaderIndex::kCount)>
-      resolve_pipelines_{};
-  std::array<MTL::ComputePipelineState*,
-             size_t(draw_util::ResolveCopyShaderIndex::kCount)>
-      resolve_scaled_pipelines_{};
-  // Direct render-target resolve pipelines: [kind * 2 + (refresh ? 1 : 0)].
-  std::array<MTL::ComputePipelineState*, size_t(DirectResolveKind::kCount) * 2>
-      direct_resolve_pipelines_{};
-  // The generic copies reading render targets rather than their dump
-  // (resolve_from_rt.slang), created on first use.
-  enum FromRenderTargetPipeline : int32_t {
-    kFromRenderTargetFull8bpp,
-    kFromRenderTargetFull16bpp,
-    kFromRenderTargetFull32bpp,
-    kFromRenderTargetFull32bppRefresh,
-    kFromRenderTargetFull64bpp,
-    kFromRenderTargetFull64bppRefresh,
-    kFromRenderTargetFull128bpp,
-    kFromRenderTargetFast32bpp1x2x,
-    kFromRenderTargetFast32bpp4x,
-    kFromRenderTargetFast64bpp1x2x,
-    kFromRenderTargetFast64bpp4x,
-    // At the end, as the resolve history has the indices of the others.
-    kFromRenderTargetFull8bppRefresh,
-    kFromRenderTargetFull16bppRefresh,
-    kFromRenderTargetPipelineCount,
-  };
   static constexpr size_t kFromRenderTargetMaxSources = 4;
-  // Two each of float, integer, multisampled float and multisampled integer
-  // color, then depth and stencil, 1x and multisampled.
-  static constexpr uint32_t kFromRenderTargetTextureDepth = 8;
-  static constexpr uint32_t kFromRenderTargetTextureCount = 12;
-  // The pipeline of the source table, for any formats.
-  MTL::ComputePipelineState* GetFromRenderTargetPipeline(size_t index);
-  // The pipeline compiled for the formats, swap and sample selection of the
-  // copy, or null until it's ready, or if it can't be created - the general one
-  // copies the same then.
-  // index: a FromRenderTargetPipeline, or kFromRenderTargetPipelineCount + an
-  // index in direct_resolve_pipelines_.
+  // Two each of float, integer, multisampled float and multisampled integer.
+  static constexpr uint32_t kFromRenderTargetTextureCount = 8;
+  struct Source;
+  std::vector<Source> GetSources(const Tiles& tiles) const;
+  // The constants and the textures of resolve_from_rt.slang.
+  struct SourceTable {
+    std::array<uint32_t, 4 + 4 * kFromRenderTargetMaxSources> constants{};
+    // Those of the sources, then the ones to refresh.
+    std::array<MTL::Texture*,
+               kFromRenderTargetTextureCount +
+                   MetalTextureCache::ResolveTextureRefreshTarget::kMaxAliases +
+                   1>
+        textures{};
+  };
+  // For as many of the sources as fit, which it takes from the front.
+  SourceTable GetSourceTable(const Tiles& tiles,
+                             std::span<const Source>& sources) const;
+  // The pipelines of kResolveKernels for all formats, null for those not
+  // needed.
+  static constexpr size_t kKernelCount = 14;
+  std::array<NS::SharedPtr<MTL::ComputePipelineState>, kKernelCount> pipelines_;
+  // A kernel's pipeline compiled for the formats, swap and sample selection of
+  // the copy, or until that is ready, the one for all formats.
   // single_source: 0 for the source table, else the info dword of the only
   // source | 1 << 16.
-  MTL::ComputePipelineState* GetSpecializedPipeline(
-      size_t index, uint32_t single_source,
+  MTL::ComputePipelineState* GetPipeline(
+      size_t kernel_index, uint32_t single_source,
       const draw_util::ResolveCopyShaderConstants& constants);
-  std::unordered_map<uint32_t, MTL::ComputePipelineState*>
-      from_render_target_pipelines_;
   struct SpecializedPipelineKey {
-    uint32_t index;
+    uint32_t kernel_index;
     uint32_t single_source;
     // The function constants 1 and 2 of resolve.xesli.
     uint32_t formats;
@@ -317,21 +247,19 @@ class MetalResolveEncoder {
            std::unique_ptr<std::atomic<MTL::ComputePipelineState*>>>
       specialized_pipelines_;
   std::atomic<uint32_t> specialized_compiles_{0};
-  size_t resolve_tables_created_ = 0;
-  struct Preparation;
-  std::unique_ptr<Preparation> preparation_;
-  // One per kResolveSpecializations entry, in its order.
-  std::vector<MTL::ComputePipelineState*> resolve_specialized_pipelines_;
 
   // Tile resolve library and pipelines (on-chip open-pass resolves).
-  MTL::Library* tile_resolve_library_ = nullptr;
-  bool tile_resolve_library_failed_ = false;
-  MTL::ComputePipelineState* staged_copy_pipeline_ = nullptr;
-  bool staged_copy_pipeline_failed_ = false;
-  // Free staging buffers, with the frame each was given back in.
-  std::vector<std::pair<MTL::Buffer*, uint64_t>> staging_pool_;
-  uint64_t staging_frame_ = 0;
-  std::unordered_map<uint64_t, MTL::RenderPipelineState*>
+  NS::SharedPtr<MTL::Library> tile_resolve_library_;
+  NS::SharedPtr<MTL::ComputePipelineState> staged_copy_pipeline_;
+  struct TileResolvePipelineKey {
+    std::array<MTL::PixelFormat, xenos::kMaxColorRenderTargets> color_formats;
+    uint32_t color_index;
+    TileResolveKernel kernel;
+    uint32_t sample_count;
+    uint32_t refresh_count;
+    auto operator<=>(const TileResolvePipelineKey&) const = default;
+  };
+  std::map<TileResolvePipelineKey, NS::SharedPtr<MTL::RenderPipelineState>>
       tile_resolve_pipelines_;
 };
 

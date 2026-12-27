@@ -58,7 +58,7 @@ TEST_CASE("Resolve pipeline for one kind of copy averages like the general one",
       xenos::CopySampleSelect::k0123;
   // resolve_from_rt.slang: one source owning the tile, packed as 7e3.
   constexpr uint32_t kSourceInfo = 6;
-  const std::array<uint32_t, 16> source_constants = {
+  const std::array<uint32_t, 20> source_constants = {
       2048 << 16, 1 | (1 << 20), 0, 0, 1 << 16, 1 << 16, kSourceInfo};
 
   auto* desc = MTL::TextureDescriptor::texture2DDescriptor(

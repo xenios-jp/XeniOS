@@ -160,12 +160,6 @@ class TextureCache {
         GetValidTextureBinding(fetch_constant_index);
     return binding ? binding->swizzled_signs : kSwizzledSignsUnsigned;
   }
-  // GetActiveIntegerScaleBits of the current fetch constant, before
-  // RequestTextures binds it.
-  uint32_t GetFetchIntegerScaleBits(uint32_t fetch_constant_index) const;
-  // GetActiveTextureSwizzledSigns (bits 0:7) and exp_adjust (bits 8:13) of the
-  // current fetch constant, before RequestTextures binds it.
-  uint32_t GetFetchDecodeBits(uint32_t fetch_constant_index) const;
   uint32_t GetActiveIntegerScaleBits(uint32_t fetch_constant_index) const {
     const TextureBinding* binding =
         GetValidTextureBinding(fetch_constant_index);
@@ -300,10 +294,10 @@ class TextureCache {
       bool hash_valid = false;
       // The texture cache's GPU write sequence when the part was hashed.
       uint64_t gpu_write_sequence = 0;
-      // Set once the load of the hashed bytes has run on the GPU. Guest
-      // memory is read then, so an invalidation before it means the load
-      // may have read other bytes than the hashed ones.
-      std::shared_ptr<std::atomic<bool>> load_done;
+      // The submission in which the GPU reads the hashed bytes from guest
+      // memory, 0 if they were copied before. An invalidation before it
+      // completes means that the load may have read other bytes.
+      uint64_t read_submission = 0;
     };
     LoadedGuestData loaded_guest_data[2];
 
@@ -339,12 +333,6 @@ class TextureCache {
     bool base_last_invalidated_by_gpu(
         const global_unique_lock_type& global_lock) const {
       return base_last_invalidated_by_gpu_;
-    }
-    // The firing that first made this base outdated, or UINT64_MAX if it has
-    // never been current. Only meaningful while base_outdated.
-    uint64_t base_outdated_fire_sequence(
-        const global_unique_lock_type& global_lock) const {
-      return base_outdated_fire_sequence_;
     }
     bool mips_outdated(const global_unique_lock_type& global_lock) const {
       return mips_outdated_;
@@ -406,7 +394,6 @@ class TextureCache {
     // Whether the recent base level data needs reloading from the memory.
     bool base_outdated_ = false;
     uint64_t base_invalidation_count_ = 0;
-    uint64_t base_outdated_fire_sequence_ = UINT64_MAX;
     bool base_last_invalidated_by_gpu_ = false;
     // Whether the recent mip data needs reloading from the memory.
     bool mips_outdated_ = false;
@@ -582,6 +569,19 @@ class TextureCache {
   static constexpr uint8_t kSwizzledSignsUnsigned =
       uint8_t(xenos::TextureSign::kUnsigned) * uint8_t(0b01010101);
 
+ public:
+  // What the words of a fetch constant say about its texture.
+  struct FetchDecode {
+    xenos::xe_gpu_texture_fetch_t fetch = {};
+    TextureKey key;
+    // As in TextureBinding.
+    uint32_t integer_scale_bits = 0;
+    uint8_t swizzled_signs = kSwizzledSignsUnsigned;
+  };
+  // Of the current words, whether RequestTextures has bound them yet or not.
+  const FetchDecode& GetFetchDecode(uint32_t fetch_constant_index) const;
+
+ protected:
   struct TextureBinding {
     TextureKey key;
     // Packed integer scale, 6 bits per component.
@@ -802,9 +802,11 @@ class TextureCache {
                               bool& load_mips);
   void LoadFailedForUnchangedSkip(Texture& texture, bool load_base,
                                   bool load_mips);
-  // Whether the implementation sets Texture::LoadedGuestData::load_done of
-  // the parts it loads once the load has run on the GPU.
+  // Whether the implementation sets Texture::LoadedGuestData::read_submission
+  // of the parts it loads and overrides GetCompletedSubmission.
   bool TracksLoadCompletion() const { return tracks_load_completion_; }
+  // From any thread.
+  virtual uint64_t GetCompletedSubmission() const { return 0; }
   static void GpuWriteGlobalWatchCallbackThunk(
       const global_unique_lock_type& global_lock, void* context,
       uint32_t address_first, uint32_t address_last, bool invalidated_by_gpu);
@@ -877,24 +879,9 @@ class TextureCache {
   // Bit vector with bits reset on fetch constant writes to avoid parsing fetch
   // constants again and again.
   uint32_t texture_bindings_in_sync_ = 0;
-  // The fetch constant words each binding was last synced from, meaningful
-  // while its texture_bindings_in_sync_ bit is set.
-  std::array<xenos::xe_gpu_texture_fetch_t, xenos::kTextureFetchConstantCount>
-      texture_bindings_synced_fetch_ = {};
-
-  // GetFetchIntegerScaleBits and GetFetchDecodeBits run for every texture of
-  // every draw's pipeline key, before RequestTextures. Both are functions of
-  // the fetch constant's words alone, so the last decoding is kept along with
-  // the words it came from.
-  struct FetchDecodeBits {
-    xenos::xe_gpu_texture_fetch_t fetch;
-    uint32_t integer_scale_bits;
-    uint32_t decode_bits;
-    bool valid;
-  };
-  const FetchDecodeBits& GetFetchDecode(uint32_t fetch_constant_index) const;
-  mutable std::array<FetchDecodeBits, xenos::kTextureFetchConstantCount>
-      fetch_decode_bits_ = {};
+  // Also what each binding in sync was made from.
+  mutable std::array<FetchDecode, xenos::kTextureFetchConstantCount>
+      fetch_decodes_;
 };
 
 }  // namespace gpu

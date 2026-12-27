@@ -10,8 +10,9 @@
 #ifndef XENIA_GPU_METAL_METAL_PRIMITIVE_PROCESSOR_H_
 #define XENIA_GPU_METAL_METAL_PRIMITIVE_PROCESSOR_H_
 
-#include <memory>
-#include <unordered_map>
+#include <utility>
+#include <vector>
+
 #include "third_party/metal-cpp/Metal/Metal.hpp"
 
 #include "xenia/gpu/primitive_processor.h"
@@ -29,22 +30,20 @@ class MetalPrimitiveProcessor : public PrimitiveProcessor {
                           const RegisterFile& register_file, Memory& memory,
                           TraceWriter& trace_writer,
                           SharedMemory& shared_memory);
-  ~MetalPrimitiveProcessor();
 
   bool Initialize();
-  void Shutdown(bool from_destructor = false);
 
-  void CompletedSubmissionUpdated();
-  void BeginSubmission();
   void BeginFrame();
   void EndFrame();
 
-  MTL::Buffer* GetBuiltinIndexBuffer() const { return builtin_index_buffer_; }
-  MTL::Buffer* GetExpansionTriangleListIndexBuffer() const {
-    return expansion_triangle_list_index_buffer_;
+  MTL::Buffer* GetBuiltinIndexBuffer() const {
+    return builtin_index_buffer_.get();
   }
   MTL::Buffer* GetConvertedIndexBuffer(size_t handle,
-                                       uint64_t& offset_bytes_out) const;
+                                       uint64_t& offset_bytes_out) const {
+    offset_bytes_out = converted_index_buffers_[handle].second;
+    return converted_index_buffers_[handle].first;
+  }
 
  protected:
   bool InitializeBuiltinIndexBuffer(
@@ -58,23 +57,14 @@ class MetalPrimitiveProcessor : public PrimitiveProcessor {
  private:
   MetalCommandProcessor& command_processor_;
 
-  struct ConvertedIndexBufferBinding {
-    MTL::Buffer* buffer = nullptr;
-    uint64_t offset_bytes = 0;
-  };
-
-  std::vector<ConvertedIndexBufferBinding> converted_index_buffers_;
+  // With the offsets in bytes.
+  std::vector<std::pair<MTL::Buffer*, uint64_t>> converted_index_buffers_;
 
   // Built-in index buffer for primitive type conversion
-  MTL::Buffer* builtin_index_buffer_ = nullptr;
-  uint64_t builtin_index_buffer_gpu_address_ = 0;
-  size_t builtin_index_buffer_size_ = 0;
-  // Fallback index buffer for SPIRV-Cross point/rectangle VS expansion.
-  // Uses triangle-list topology to avoid relying on primitive restart.
-  MTL::Buffer* expansion_triangle_list_index_buffer_ = nullptr;
+  NS::SharedPtr<MTL::Buffer> builtin_index_buffer_;
 
   // Pages are tagged with frame indices.
-  std::unique_ptr<ui::metal::MetalUploadBufferPool> frame_index_buffer_pool_;
+  ui::metal::MetalUploadBufferPool frame_index_buffer_pool_;
 };
 
 }  // namespace metal

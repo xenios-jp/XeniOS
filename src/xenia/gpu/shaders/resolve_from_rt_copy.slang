@@ -7,11 +7,28 @@
  ******************************************************************************
  */
 
-// The generic resolve copies (resolve_full_*bpp.xesli) of tiles one color
-// render target owns, read from the render target instead of the EDRAM buffer
-// (resolve_from_rt.slang). XE_RESOLVE_FROM_RT_BPP selects the destination
-// size; with XE_RESOLVE_DIRECT_REFRESH (not for 128bpp), the destination's
-// texture-cache image is refreshed too.
+// The resolve copies of tiles render targets own, read from the render targets
+// instead of the EDRAM buffer (resolve_from_rt.slang). XE_RESOLVE_FROM_RT_BPP is
+// the destination's size. With XE_RESOLVE_FROM_RT_BITS (32 and 64bpp), the
+// source's bits are copied, as by resolve_fast_*.xesli, or else converted, as by
+// resolve_full_*.xesli. With XE_RESOLVE_FROM_RT_REFRESH (not for 128bpp), the
+// destination's texture-cache image is refreshed too.
+
+#if XE_RESOLVE_FROM_RT_BPP == 8
+#define XE_RESOLVE_FROM_RT_PIXELS_LOG2 3u
+#elif XE_RESOLVE_FROM_RT_BPP == 128 || \
+    (XE_RESOLVE_FROM_RT_BPP == 64 && defined(XE_RESOLVE_FROM_RT_BITS))
+#define XE_RESOLVE_FROM_RT_PIXELS_LOG2 1u
+#else
+#define XE_RESOLVE_FROM_RT_PIXELS_LOG2 2u
+#endif
+#define XE_RESOLVE_FROM_RT_PIXELS (1u << XE_RESOLVE_FROM_RT_PIXELS_LOG2)
+
+// The up to four pixels of a thread are in one EDRAM tile. Eight pixels of a
+// 64bpp source with four samples may not be.
+#if XE_RESOLVE_FROM_RT_BPP != 8
+#define XE_RESOLVE_FROM_RT_ONE_TILE 1
+#endif
 
 #include "resolve_from_rt.slang"
 
@@ -25,166 +42,143 @@ entry_bindings_end_inputs_begin_compute_xe
   entry_in_global_thread_id_xe
 entry_inputs_end_code_begin_compute_xe
 {
-#ifdef XE_RESOLVE_DIRECT_REFRESH
-  if ((XeResolveFromRTConstant(12u) & 0x400000u) != 0u) return;
+  uint skip = xe_resolve_from_rt_constants[0].w;
+#ifdef XE_RESOLVE_FROM_RT_REFRESH
+  if ((skip & XE_RESOLVE_FROM_RT_SKIP_REFRESH) != 0u) return;
 #else
   // Without a refresh this dispatch has no other output.
-  if ((XeResolveFromRTConstant(12u) & 0x800000u) != 0u) return;
+  if ((skip & XE_RESOLVE_FROM_RT_SKIP_STORE) != 0u) return;
 #endif
   XeResolveInfo resolve_info = XeResolveGetInfo(pass_push_consts_xe);
-#if XE_RESOLVE_FROM_RT_BPP == 8
-  dont_flatten_xe
-  if (in_global_thread_id_xe.x >= resolve_info.width_div_8_scaled) {
+  uint2 pixel_index =
+      in_global_thread_id_xe.xy << uint2(XE_RESOLVE_FROM_RT_PIXELS_LOG2, 0u);
+  if (pixel_index.x >= resolve_info.width_div_8_scaled << 3u) {
     return;
   }
-  uint2_xe pixel_index = in_global_thread_id_xe.xy << uint2_xe(3u, 0u);
-  float4_xe pixels_0123, pixels_4567;
+  pixel_index.y += xe_resolve_from_rt_constants[0].z >> 16u;
+
+  // The destination's dwords, before the endian swap.
+#ifdef XE_RESOLVE_FROM_RT_BITS
+  uint addresses[XE_RESOLVE_FROM_RT_PIXELS];
+  [unroll] for (uint i = 0u; i < XE_RESOLVE_FROM_RT_PIXELS; ++i) {
+    addresses[i] = XeResolveCopySourceFirstSampleAddressBytes(
+        resolve_info, pixel_index + uint2(i, 0u));
+  }
+  XeResolveFromRTSelectTile(addresses[0]);
+#if XE_RESOLVE_FROM_RT_BPP == 64
+  uint4 packed = uint4(XeResolveFromRTLoad2(addresses[0]),
+                       XeResolveFromRTLoad2(addresses[1]));
+  uint4 unused = 0u;
+  XeResolveSwap4PixelsRedBlue64bpp(resolve_info, packed, unused);
+#else
+  uint4 packed = uint4(
+      XeResolveFromRTLoad(addresses[0]), XeResolveFromRTLoad(addresses[1]),
+      XeResolveFromRTLoad(addresses[2]), XeResolveFromRTLoad(addresses[3]));
+  uint4 unused = 0u;
+  XeResolveSwap8PixelsRedBlue32bpp(resolve_info, packed, unused);
+#endif
+#else
+#ifdef XE_RESOLVE_FROM_RT_ONE_TILE
+  XeResolveFromRTSelectTile(XeResolveColorCopySourceSampleAddressBytes(
+      resolve_info, pixel_index, 0u));
+#endif
+#if XE_RESOLVE_FROM_RT_BPP == 8
+  float4 pixels_0123, pixels_4567;
   XeResolveLoad8ScalarColors(
       pass_byte_buffer_xe(xe_resolve_edram) pass_next_after_byte_buffer_xe
       resolve_info, pixel_index, pixels_0123, pixels_4567);
-  dont_flatten_xe
-  if (pixel_index.x == 0u &&
-      resolve_info.half_pixel_offset_fill_source.x != 0u) {
-    if (resolve_info.half_pixel_offset_fill_source.x >= 2u) {
-      if (resolve_info.half_pixel_offset_fill_source.x >= 3u) {
-        pixels_0123.z = pixels_0123.w;
-      }
-      pixels_0123.y = pixels_0123.z;
-    }
-    pixels_0123.x = pixels_0123.y;
-  }
-  uint2_xe packed =
-      uint2_xe(XePackR8G8B8A8(pixels_0123, resolve_info.dest_num_format),
-               XePackR8G8B8A8(pixels_4567, resolve_info.dest_num_format));
-#ifdef XE_RESOLVE_DIRECT_REFRESH
-  for (uint i = 0u; i < 8u; ++i) {
-    XeResolveFromRTRefreshWrite(
-        pixel_index, i, (packed[i >> 2u] >> ((i & 3u) * 8u)) & 0xFFu);
-  }
-  if ((XeResolveFromRTConstant(12u) & 0x800000u) != 0u) return;
-#endif
-  byte_buffer_align8_store8_xe(
-      xe_resolve_dest, XeResolveDestPixelAddress(resolve_info, pixel_index, 0u),
-      packed);
+  uint2 packed = uint2(XePackR8G8B8A8(pixels_0123, resolve_info.dest_num_format),
+                       XePackR8G8B8A8(pixels_4567, resolve_info.dest_num_format));
 #elif XE_RESOLVE_FROM_RT_BPP == 128
-  uint2_xe pixel_index = in_global_thread_id_xe.xy << uint2_xe(1u, 0u);
-  dont_flatten_xe
-  if (pixel_index.x >= resolve_info.width_div_8_scaled << 3u) {
-    return;
-  }
-  float4_xe pixel_0, pixel_1;
+  float4 pixel_0, pixel_1;
   XeResolveLoad2RGBAColors(
       pass_byte_buffer_xe(xe_resolve_edram) pass_next_after_byte_buffer_xe
-      resolve_info,
-      uint2_xe(max(pixel_index.x, resolve_info.half_pixel_offset_fill_source.x),
-               pixel_index.y), pixel_0, pixel_1);
-  dont_flatten_xe
-  if (pixel_index.x < resolve_info.half_pixel_offset_fill_source.x) {
-    pixel_1 = pixel_0;
-  }
-  uint dest_address = XeResolveDestPixelAddress(resolve_info, pixel_index, 4u);
-  byte_buffer_align16_store16_xe(
-      xe_resolve_dest, dest_address,
-      XeEndianSwap128(float_bits_to_uint_xe(pixel_0),
-                      resolve_info.dest_endian_128));
-  dest_address += XeResolveLocalXAddressXor(1u, 4u);
-  byte_buffer_align16_store16_xe(
-      xe_resolve_dest, dest_address,
-      XeEndianSwap128(float_bits_to_uint_xe(pixel_1),
-                      resolve_info.dest_endian_128));
+      resolve_info, pixel_index, pixel_0, pixel_1);
+  uint4 packed = asuint(pixel_0), packed_1 = asuint(pixel_1);
 #else
-  uint2_xe pixel_index = in_global_thread_id_xe.xy << uint2_xe(2u, 0u);
-  dont_flatten_xe
-  if (pixel_index.x >= resolve_info.width_div_8_scaled << 3u) {
-    return;
-  }
-  float4_xe pixel_0, pixel_1, pixel_2, pixel_3;
+  float4 pixel_0, pixel_1, pixel_2, pixel_3;
   XeResolveLoad4RGBAColors(
       pass_byte_buffer_xe(xe_resolve_edram) pass_next_after_byte_buffer_xe
       resolve_info, pixel_index, pixel_0, pixel_1, pixel_2, pixel_3);
 #if XE_RESOLVE_FROM_RT_BPP == 16
-  uint2_xe packed = XePack16bpp4PixelsInUInt2(
+  uint2 packed = XePack16bpp4PixelsInUInt2(
       pixel_0, pixel_1, pixel_2, pixel_3, resolve_info.dest_format,
       resolve_info.dest_num_format);
-  dont_flatten_xe
-  if (pixel_index.x == 0u &&
-      resolve_info.half_pixel_offset_fill_source.x != 0u) {
-    if (resolve_info.half_pixel_offset_fill_source.x >= 2u) {
-      if (resolve_info.half_pixel_offset_fill_source.x >= 3u) {
-        packed.y = (packed.y >> 16u) | (packed.y & 0xFFFF0000u);
-      }
-      packed.x = (packed.x & 0xFFFFu) | (packed.y << 16u);
-    }
-    packed.x = (packed.x >> 16u) | (packed.x & 0xFFFF0000u);
-  }
-#ifdef XE_RESOLVE_DIRECT_REFRESH
-  XeResolveFromRTRefreshWrite(pixel_index, 0u, packed.x & 0xFFFFu);
-  XeResolveFromRTRefreshWrite(pixel_index, 1u, packed.x >> 16u);
-  XeResolveFromRTRefreshWrite(pixel_index, 2u, packed.y & 0xFFFFu);
-  XeResolveFromRTRefreshWrite(pixel_index, 3u, packed.y >> 16u);
-  if ((XeResolveFromRTConstant(12u) & 0x800000u) != 0u) return;
+#elif XE_RESOLVE_FROM_RT_BPP == 32
+  uint4 packed = XePack32bpp4Pixels(pixel_0, pixel_1, pixel_2, pixel_3,
+                                    resolve_info.dest_format,
+                                    resolve_info.dest_num_format);
+#elif XE_RESOLVE_FROM_RT_BPP == 64
+  uint4 packed, packed_1;
+  XePack64bpp4Pixels(pixel_0, pixel_1, pixel_2, pixel_3,
+                     resolve_info.dest_format, resolve_info.dest_num_format,
+                     packed, packed_1);
+#else
+#error Unsupported XE_RESOLVE_FROM_RT_BPP
 #endif
+#endif
+#endif  // XE_RESOLVE_FROM_RT_BITS
+  if (!xe_resolve_from_rt_any_owned &&
+      (xe_resolve_from_rt_constants[0].z & XE_RESOLVE_FROM_RT_ONLY_OWNED) !=
+          0u) {
+    return;
+  }
+
+#ifdef XE_RESOLVE_FROM_RT_REFRESH
+  XeResolveFromRTTexel texels[XE_RESOLVE_FROM_RT_PIXELS];
+#if XE_RESOLVE_FROM_RT_BPP == 64
+  texels[0] = packed.xy;
+  texels[1] = packed.zw;
+#ifndef XE_RESOLVE_FROM_RT_BITS
+  texels[2] = packed_1.xy;
+  texels[3] = packed_1.zw;
+#endif
+#else
+  [unroll] for (uint j = 0u; j < XE_RESOLVE_FROM_RT_PIXELS; ++j) {
+#if XE_RESOLVE_FROM_RT_BPP == 32
+    texels[j] = packed[j];
+#elif XE_RESOLVE_FROM_RT_BPP == 16
+    texels[j] = (packed[j >> 1u] >> ((j & 1u) * 16u)) & 0xFFFFu;
+#else
+    texels[j] = (packed[j >> 2u] >> ((j & 3u) * 8u)) & 0xFFu;
+#endif
+  }
+#endif
+  XeResolveFromRTRefresh(resolve_info, pixel_index, texels);
+  if ((skip & XE_RESOLVE_FROM_RT_SKIP_STORE) != 0u) return;
+#endif  // XE_RESOLVE_FROM_RT_REFRESH
+
+#if XE_RESOLVE_FROM_RT_BPP == 8
+  byte_buffer_align8_store8_xe(
+      xe_resolve_dest, XeResolveDestPixelAddress(resolve_info, pixel_index, 0u),
+      packed);
+#elif XE_RESOLVE_FROM_RT_BPP == 16
   byte_buffer_align8_store8_xe(
       xe_resolve_dest, XeResolveDestPixelAddress(resolve_info, pixel_index, 1u),
       XeEndianSwap16(packed, resolve_info.dest_endian_128));
 #elif XE_RESOLVE_FROM_RT_BPP == 32
-  uint4_xe packed = XePack32bpp4Pixels(pixel_0, pixel_1, pixel_2, pixel_3,
-                                       resolve_info.dest_format,
-                                       resolve_info.dest_num_format);
-  dont_flatten_xe
-  if (pixel_index.x == 0u &&
-      resolve_info.half_pixel_offset_fill_source.x != 0u) {
-    if (resolve_info.half_pixel_offset_fill_source.x >= 2u) {
-      if (resolve_info.half_pixel_offset_fill_source.x >= 3u) {
-        packed.z = packed.w;
-      }
-      packed.y = packed.z;
-    }
-    packed.x = packed.y;
-  }
-#ifdef XE_RESOLVE_DIRECT_REFRESH
-  XeResolveFromRTRefreshWrite(pixel_index, 0u, packed.x);
-  XeResolveFromRTRefreshWrite(pixel_index, 1u, packed.y);
-  XeResolveFromRTRefreshWrite(pixel_index, 2u, packed.z);
-  XeResolveFromRTRefreshWrite(pixel_index, 3u, packed.w);
-  if ((XeResolveFromRTConstant(12u) & 0x800000u) != 0u) return;
-#endif
   byte_buffer_align16_store16_xe(
       xe_resolve_dest, XeResolveDestPixelAddress(resolve_info, pixel_index, 2u),
       XeEndianSwap32(packed, resolve_info.dest_endian_128));
-#elif XE_RESOLVE_FROM_RT_BPP == 64
-  uint4_xe packed_01, packed_23;
-  XePack64bpp4Pixels(pixel_0, pixel_1, pixel_2, pixel_3,
-                     resolve_info.dest_format,
-                     resolve_info.dest_num_format, packed_01, packed_23);
-  dont_flatten_xe
-  if (pixel_index.x == 0u &&
-      resolve_info.half_pixel_offset_fill_source.x != 0u) {
-    if (resolve_info.half_pixel_offset_fill_source.x >= 2u) {
-      if (resolve_info.half_pixel_offset_fill_source.x >= 3u) {
-        packed_23.xy = packed_23.zw;
-      }
-      packed_01.zw = packed_23.xy;
-    }
-    packed_01.xy = packed_01.zw;
-  }
-#ifdef XE_RESOLVE_DIRECT_REFRESH
-  XeResolveFromRTRefreshWrite(pixel_index, 0u, packed_01.xy);
-  XeResolveFromRTRefreshWrite(pixel_index, 1u, packed_01.zw);
-  XeResolveFromRTRefreshWrite(pixel_index, 2u, packed_23.xy);
-  XeResolveFromRTRefreshWrite(pixel_index, 3u, packed_23.zw);
-  if ((XeResolveFromRTConstant(12u) & 0x800000u) != 0u) return;
-#endif
-  uint dest_address = XeResolveDestPixelAddress(resolve_info, pixel_index, 3u);
-  byte_buffer_align16_store16_xe(
-      xe_resolve_dest, dest_address,
-      XeEndianSwap64(packed_01, resolve_info.dest_endian_128));
-  dest_address += XeResolveLocalXAddressXor(2u, 3u);
-  byte_buffer_align16_store16_xe(
-      xe_resolve_dest, dest_address,
-      XeEndianSwap64(packed_23, resolve_info.dest_endian_128));
 #else
-#error Unsupported XE_RESOLVE_FROM_RT_BPP
+#if XE_RESOLVE_FROM_RT_BPP == 64
+#define XE_RESOLVE_FROM_RT_ENDIAN_SWAP XeEndianSwap64
+  const uint bytes_log2 = 3u;
+#else
+#define XE_RESOLVE_FROM_RT_ENDIAN_SWAP XeEndianSwap128
+  const uint bytes_log2 = 4u;
+#endif
+  uint dest_address =
+      XeResolveDestPixelAddress(resolve_info, pixel_index, bytes_log2);
+  byte_buffer_align16_store16_xe(
+      xe_resolve_dest, dest_address,
+      XE_RESOLVE_FROM_RT_ENDIAN_SWAP(packed, resolve_info.dest_endian_128));
+#ifndef XE_RESOLVE_FROM_RT_BITS
+  byte_buffer_align16_store16_xe(
+      xe_resolve_dest,
+      dest_address +
+          XeResolveLocalXAddressXor(XE_RESOLVE_FROM_RT_PIXELS >> 1u, bytes_log2),
+      XE_RESOLVE_FROM_RT_ENDIAN_SWAP(packed_1, resolve_info.dest_endian_128));
 #endif
 #endif
 }

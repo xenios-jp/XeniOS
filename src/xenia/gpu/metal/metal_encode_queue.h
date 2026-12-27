@@ -12,7 +12,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
+#include <new>
 #include <thread>
+#include <type_traits>
 
 #include "third_party/metal-cpp/Metal/Metal.hpp"
 
@@ -29,54 +32,10 @@ namespace metal {
 // thread changes later.
 class MetalEncodeQueue {
  public:
-  enum class Op : uint8_t {
-    kViewport,
-    kScissor,
-    kPipeline,
-    kCullMode,
-    kWinding,
-    kFillMode,
-    kDepthClipMode,
-    kDepthBias,
-    kDepthStencil,
-    kStencilReferences,
-    kBlendColor,
-    kVertexBuffer,
-    kVertexBufferOffset,
-    kFragmentBuffer,
-    kFragmentBufferOffset,
-    kTessellationFactorBuffer,
-    kUseResource,
-    kWaitForFence,
-    kUpdateFence,
-    kMemoryBarrier,
-    kVisibilityResultMode,
-    kDrawPrimitives,
-    kDrawIndexedPrimitives,
-    kDrawPatches,
-  };
-  struct Packet {
-    Op op;
-    uint32_t u32[3];
-    union {
-      MTL::Viewport viewport;
-      MTL::ScissorRect scissor;
-      float f[4];
-      struct {
-        void* object;
-        uint64_t a, b, c, d;
-      } o;
-    };
-  };
-  static_assert(sizeof(Packet) <= 64);
-
   MetalEncodeQueue();
   ~MetalEncodeQueue();
   MetalEncodeQueue(const MetalEncodeQueue&) = delete;
   MetalEncodeQueue& operator=(const MetalEncodeQueue&) = delete;
-
-  // Makes one packet's call on the encoder.
-  static void Execute(MTL::RenderCommandEncoder* encoder, const Packet& packet);
 
   // Command thread only, from here on.
 
@@ -85,14 +44,20 @@ class MetalEncodeQueue {
     Drain();
     encoder_ = encoder;
   }
-  Packet& Record(Op op) {
+  // CALL is made on the encoder later. It captures values and Metal objects.
+  template <typename Call>
+  void Record(const Call& call) {
+    static_assert(sizeof(Call) <= sizeof(Packet::call) &&
+                  std::is_trivially_copyable_v<Call>);
     if (local_tail_ - head_cached_ >= kCapacity) {
       WaitForSpace();
     }
     Packet& packet = ring_[local_tail_ & (kCapacity - 1)];
-    packet.op = op;
+    packet.execute = [](const void* call, MTL::RenderCommandEncoder* encoder) {
+      (*static_cast<const Call*>(call))(encoder);
+    };
+    new (packet.call) Call(call);
     ++local_tail_;
-    return packet;
   }
   // Hands the packets recorded so far to the encode thread.
   void Publish() {
@@ -118,6 +83,10 @@ class MetalEncodeQueue {
   }
 
  private:
+  struct Packet {
+    void (*execute)(const void* call, MTL::RenderCommandEncoder* encoder);
+    alignas(8) uint8_t call[56];
+  };
   static constexpr uint32_t kCapacity = 16384;
   static constexpr uint32_t kWakePackets = 512;
 
@@ -128,7 +97,7 @@ class MetalEncodeQueue {
   uint32_t ExecuteLocked(uint32_t tail);
   void ThreadMain();
 
-  Packet* ring_;
+  std::unique_ptr<Packet[]> ring_{new Packet[kCapacity]};
   MTL::RenderCommandEncoder* encoder_ = nullptr;
   // Command thread only.
   uint32_t local_tail_ = 0;

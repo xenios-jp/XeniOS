@@ -206,19 +206,6 @@ union EdramTransferShaderKey {
     static_assert(size_t(EdramTransferMode::kCount) <= (size_t(1) << 4));
     EdramTransferMode mode : 4;
 
-    // Strip merge (render targets taller than the EDRAM): the source, or the
-    // host depth source, tile index is the destination one plus the 12 bits
-    // of source_to_dest and source_next_period minus kEdramTileCount, not
-    // wrapped (see EdramTransferAddressConstant).
-    uint32_t source_unwrapped : 1;
-    uint32_t host_depth_source_unwrapped : 1;
-    // With the unwrapped bit, the offset in the 12 bits isn't biased: the
-    // source is kEdramTileCount to 2 * kEdramTileCount - 1 tiles past the
-    // destination (the last band of four strips of 1280x720 2x is 2496 tiles
-    // past the first).
-    uint32_t source_unwrapped_far : 1;
-    uint32_t host_depth_source_unwrapped_far : 1;
-
     // Addresses wrap at kEdramTileCountMax rather than kEdramTileCount.
     uint32_t extended_edram : 1;
   };
@@ -261,10 +248,6 @@ union EdramTransferAddressConstant {
     uint32_t source_to_dest : xenos::kEdramBaseTilesBits;
     // The source render target is in the next period (64bpp color only).
     uint32_t source_next_period : 1;
-    // With source_unwrapped or host_depth_source_unwrapped in the shader key,
-    // source_to_dest | (source_next_period << 13) is instead the source tile
-    // index minus the destination tile index plus kEdramTileCount (not plus
-    // it with the matching _far bit).
   };
   EdramTransferAddressConstant() : constant(0) {
     static_assert_size(*this, sizeof(constant));
@@ -305,6 +288,14 @@ struct EdramTransferShaderOptions {
   // the 32-bit formats. For a backend that has proven its float view keeps
   // every bit pattern of the format.
   bool dest_color_float_bits = false;
+
+  // Whether source_to_dest and source_next_period of the address constants
+  // together are the source tile index minus the destination one, each counted
+  // from the first tile in its texture, modulo 2 * kEdramTileCountMax, which no
+  // texture has more tiles than. For a backend that splits transfers where a
+  // render target wraps around the EDRAM, so the shader needn't, and that has
+  // ones taller than the EDRAM (strip merge).
+  bool unwrapped_tile_offsets = false;
 
   // Whether the host can write the stencil reference from the fragment shader,
   // which turns the 8 per-bit stencil passes into part of the depth draw.

@@ -30,7 +30,7 @@ DEFINE_bool(
     "keeps memexport and resolve output coherent with the CPU for free. "
     "Default on for ARM64 (unified-memory) builds, off for x86-64. "
     "Turn off on discrete GPUs, where shared-memory fetches cross PCIe "
-    "and are slow.",
+    "and are slow. Metal always works this way.",
     "GPU");
 #undef XE_GPU_ZERO_COPY_DEFAULT
 

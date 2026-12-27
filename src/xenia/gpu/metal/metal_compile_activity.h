@@ -24,7 +24,8 @@ namespace metal {
 // UI that warns about stutter and missing effects while it lasts. Written only
 // where the compile threads take or finish a request and around the shader
 // storage load, never per draw; readers poll it. Fields are read independently,
-// so a reader may see them a moment apart.
+// so a reader may see them a moment apart, a finished count ahead of what it is
+// counted against included.
 struct CompileActivity {
   // Requests ever queued to the compile threads, and ever finished or dropped
   // by them. The difference is the backlog.
@@ -58,42 +59,6 @@ struct CompileActivity {
 };
 
 inline CompileActivity compile_activity;
-
-// One reading of compile_activity, for UI that polls it.
-struct CompileActivitySample {
-  uint64_t queued = 0;
-  uint64_t finished = 0;
-  uint32_t storage_generation = 0;
-  bool storage_loading = false;
-  bool storage_empty = false;
-  uint64_t storage_requests = 0;
-  uint64_t storage_requests_done = 0;
-  uint64_t storage_total = 0;
-  uint64_t storage_seed_us_per_stored = 0;
-};
-
-// Each finished count is read before what it is counted against, so a request
-// finishing between the loads reads as still pending, never as more done than
-// asked for.
-inline CompileActivitySample SampleCompileActivity(
-    const CompileActivity& activity = compile_activity) {
-  CompileActivitySample sample;
-  sample.finished = activity.finished.load(std::memory_order_relaxed);
-  sample.queued = activity.queued.load(std::memory_order_relaxed);
-  sample.storage_generation =
-      activity.storage_generation.load(std::memory_order_relaxed);
-  sample.storage_loading =
-      activity.storage_loading.load(std::memory_order_relaxed);
-  sample.storage_empty = activity.storage_empty.load(std::memory_order_relaxed);
-  sample.storage_requests_done =
-      activity.storage_requests_done.load(std::memory_order_relaxed);
-  sample.storage_requests =
-      activity.storage_requests.load(std::memory_order_relaxed);
-  sample.storage_total = activity.storage_total.load(std::memory_order_relaxed);
-  sample.storage_seed_us_per_stored =
-      activity.storage_seed_us_per_stored.load(std::memory_order_relaxed);
-  return sample;
-}
 
 // Guest frames handed to the presenter, for UI that waits for a title's first
 // picture. Bumped once per swap with an image.

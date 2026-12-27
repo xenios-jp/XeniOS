@@ -10,9 +10,12 @@
 #ifndef XENIA_GPU_METAL_METAL_BUFFER_HAZARDS_H_
 #define XENIA_GPU_METAL_METAL_BUFFER_HAZARDS_H_
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "third_party/metal-cpp/Metal/Metal.hpp"
@@ -40,6 +43,15 @@ class DeferredResolveWrites;
 // open one is ordered against it only by the queue.
 class MetalBufferHazards {
  public:
+  // The object and mesh stages are the emulated tessellation's, the tile stage
+  // that of resolves dispatched inside the guest's render pass.
+  // TODO(xenios-jp): object, mesh and tile stages are named on every encoder;
+  // not checked with the validation layer on a device without mesh shaders.
+  static constexpr MTL::RenderStages kVertexStages =
+      MTL::RenderStageVertex | MTL::RenderStageObject | MTL::RenderStageMesh;
+  static constexpr MTL::RenderStages kRenderStages =
+      kVertexStages | MTL::RenderStageFragment | MTL::RenderStageTile;
+
   class Encoder {
    public:
     Encoder() = default;
@@ -47,34 +59,37 @@ class MetalBufferHazards {
     Encoder& operator=(const Encoder&) = delete;
     ~Encoder() { assert_ended(); }
 
+    // A render, compute or blit command encoder.
+    template <typename CommandEncoder>
     void Begin(MetalBufferHazards& hazards, MTL::CommandBuffer* command_buffer,
-               MTL::RenderCommandEncoder* encoder);
-    void Begin(MetalBufferHazards& hazards, MTL::CommandBuffer* command_buffer,
-               MTL::ComputeCommandEncoder* encoder);
-    void Begin(MetalBufferHazards& hazards, MTL::CommandBuffer* command_buffer,
-               MTL::BlitCommandEncoder* encoder);
+               CommandEncoder* encoder) {
+      assert_ended();
+      hazards_ = &hazards;
+      command_buffer_ = command_buffer;
+      encoder_ = encoder;
+    }
     // Fences of a render encoder go through the draw calls' proxy, in order
     // with the draws.
-    void SetRenderProxy(MetalRenderEncoderProxy* proxy) {
-      render_proxy_ = proxy;
-    }
-    bool is_active() const { return hazards_ != nullptr; }
+    void SetRenderProxy(MetalRenderEncoderProxy* proxy) { encoder_ = proxy; }
     // Accesses already encoded in this still-open encoder.
-    bool HasAccess(uint32_t start, uint32_t length) const;
+    bool HasAccess(uint32_t start, uint32_t length) const {
+      return HasReadAccess(start, length) || HasWriteAccess(start, length);
+    }
     // Writes already encoded in this still-open encoder.
-    bool HasWriteAccess(uint32_t start, uint32_t length) const;
-    // Reads already encoded in this still-open encoder, other than the coarse
-    // ones.
-    bool HasReadAccess(uint32_t start, uint32_t length) const;
+    bool HasWriteAccess(uint32_t start, uint32_t length) const {
+      return writes_.Overlaps(start, length);
+    }
+    // Reads already encoded in this still-open encoder.
+    bool HasReadAccess(uint32_t start, uint32_t length) const {
+      return reads_.Overlaps(start, length);
+    }
 
     // Encodes the waits for the earlier encoders whose accesses conflict with
     // this one. Returns whether it conflicts with an earlier access by this
     // encoder, which only a barrier within the encoder can order.
-    // A coarse read is an upper bound of what a command reads, given when its
-    // owner orders the command within the encoder by a tighter range of its
-    // own: other encoders wait for it as usual, HasReadAccess leaves it out.
+    // Of a render encoder, only the stages given wait.
     bool Access(uint32_t start, uint32_t length, bool write,
-                bool coarse_read = false);
+                MTL::RenderStages stages = kRenderStages);
     // Orders a fence publication after the preceding buffer accesses without
     // recording a fictitious whole-buffer access. Report its actual write with
     // Access afterwards so unrelated future ranges may proceed independently.
@@ -82,8 +97,6 @@ class MetalBufferHazards {
     // Encodes the fence update for the encoders after this one. Call right
     // before ending the encoder.
     void End();
-    // For an encoder abandoned before anything was encoded into it.
-    void Abandon();
 
    private:
     struct Range {
@@ -97,8 +110,8 @@ class MetalBufferHazards {
       bool empty() const { return sorted_.empty() && added_.empty(); }
       void Clear();
       void Add(uint32_t start, uint32_t end);
-      bool Overlaps(uint32_t start, uint32_t end) const {
-        return !empty() && OverlapsAny(start, end);
+      bool Overlaps(uint32_t start, uint32_t length) const {
+        return length && !empty() && OverlapsAny(start, length);
       }
       // Sorted and disjoint.
       const std::vector<Range>& Get() const;
@@ -107,32 +120,26 @@ class MetalBufferHazards {
       // Up to this many added ranges are inserted one by one.
       static constexpr size_t kMaxInsertedRanges = 8;
 
-      bool OverlapsAny(uint32_t start, uint32_t end) const;
+      bool OverlapsAny(uint32_t start, uint32_t length) const;
 
       mutable std::vector<Range> sorted_;
       mutable std::vector<Range> added_;
     };
-    void BeginCommon(MetalBufferHazards& hazards,
-                     MTL::CommandBuffer* command_buffer);
-    void Wait(MTL::Fence* fence);
-    void Deactivate();
+    void Wait(MTL::Fence* fence, MTL::RenderStages stages);
     void assert_ended() const;
 
     MetalBufferHazards* hazards_ = nullptr;
     MTL::CommandBuffer* command_buffer_ = nullptr;
-    MTL::RenderCommandEncoder* render_ = nullptr;
-    MetalRenderEncoderProxy* render_proxy_ = nullptr;
-    MTL::ComputeCommandEncoder* compute_ = nullptr;
-    MTL::BlitCommandEncoder* blit_ = nullptr;
+    std::variant<MetalRenderEncoderProxy*, MTL::RenderCommandEncoder*,
+                 MTL::ComputeCommandEncoder*, MTL::BlitCommandEncoder*>
+        encoder_;
     RangeSet reads_;
-    RangeSet coarse_reads_;
     RangeSet writes_;
-    std::vector<MTL::Fence*> waited_fences_;
+    std::vector<std::pair<MTL::Fence*, MTL::RenderStages>> waited_fences_;
   };
 
   MetalBufferHazards(MTL::Device* device, uint32_t buffer_size,
                      DeferredResolveWrites& resolve_writes);
-  ~MetalBufferHazards();
   MetalBufferHazards(const MetalBufferHazards&) = delete;
   MetalBufferHazards& operator=(const MetalBufferHazards&) = delete;
 
@@ -144,15 +151,18 @@ class MetalBufferHazards {
   bool TryCollectPendingAccesses(uint32_t start, uint32_t length,
                                  std::vector<MTL::CommandBuffer*>& out) const;
   // Includes writes in command buffers that have not been committed.
-  bool HasPendingWrite(uint32_t start, uint32_t length) const;
+  bool HasPendingWrite(uint32_t start, uint32_t length) const {
+    return HasWriteBefore(MTL::CommandBufferStatusCompleted, start, length);
+  }
   // Writes by ended encoders of command buffers not committed yet. A command
   // buffer committed before them would read the range too early; writes of
   // committed ones are waited for with their fences.
-  bool HasUncommittedWrite(uint32_t start, uint32_t length) const;
+  bool HasUncommittedWrite(uint32_t start, uint32_t length) const {
+    return HasWriteBefore(MTL::CommandBufferStatusCommitted, start, length);
+  }
   // The command buffers with recorded accesses that are committed and not
-  // finished, other than `except`. They stay retained until Retire.
-  void GetCommittedUnfinished(MTL::CommandBuffer* except,
-                              std::vector<MTL::CommandBuffer*>& out) const;
+  // finished. They stay retained until Retire.
+  void GetCommittedUnfinished(std::vector<MTL::CommandBuffer*>& out) const;
 
   // For a command buffer released without a commit - nothing in it will run.
   void Discard(MTL::CommandBuffer* command_buffer);
@@ -166,34 +176,41 @@ class MetalBufferHazards {
     MTL::Fence* fence;
   };
   struct Group {
-    // Retained.
-    MTL::CommandBuffer* command_buffer;
+    NS::SharedPtr<MTL::CommandBuffer> command_buffer;
     bool committed = false;
     std::vector<Record> reads;
     std::vector<Record> writes;
-    std::vector<MTL::Fence*> fences;
+    std::vector<NS::SharedPtr<MTL::Fence>> fences;
   };
 
   Group& GetGroup(MTL::CommandBuffer* command_buffer);
   bool IsVisible(Group& group, MTL::CommandBuffer* command_buffer);
+  // The end of the part of the range within the buffer, 0 if there is none.
+  uint32_t GetEnd(uint32_t start, uint32_t length) const {
+    return length && start < buffer_size_
+               ? start + std::min(length, buffer_size_ - start)
+               : 0;
+  }
+  // In a command buffer that hasn't reached the status yet.
+  bool HasWriteBefore(MTL::CommandBufferStatus status, uint32_t start,
+                      uint32_t length) const;
+  static bool Overlaps(const std::vector<Record>& records, uint32_t start,
+                       uint32_t end);
   static bool AnyBlock(const std::vector<uint32_t>& blocks, uint32_t start,
                        uint32_t end);
   void CountBlocks(std::vector<uint32_t>& blocks, uint32_t start, uint32_t end,
                    int32_t delta);
-  MTL::Fence* AcquireFence();
   void ReleaseGroup(Group& group);
 
   MTL::Device* device_;
   uint32_t buffer_size_;
   DeferredResolveWrites& resolve_writes_;
   std::vector<std::unique_ptr<Group>> groups_;
-  // Group lookup for the command buffer the last encoder used.
-  Group* last_group_ = nullptr;
   // Recorded accesses touching each block, to skip the scans of the records
   // for the ranges nothing has accessed recently.
   std::vector<uint32_t> read_blocks_;
   std::vector<uint32_t> write_blocks_;
-  std::vector<MTL::Fence*> free_fences_;
+  std::vector<NS::SharedPtr<MTL::Fence>> free_fences_;
 };
 
 }  // namespace metal

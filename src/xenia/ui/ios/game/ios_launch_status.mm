@@ -488,7 +488,7 @@ NSString* ElapsedString(CFTimeInterval seconds) {
   // Shaders compiled before the first frame: the stored ones rebuilt, or a deep
   // backlog the game waits for.
   const xe::ui::ios::ShaderActivity activity =
-      xe::ui::ios::DescribeShaderActivity(xe::gpu::metal::SampleCompileActivity());
+      xe::ui::ios::DescribeShaderActivity(xe::gpu::metal::compile_activity);
   const bool loading_cache = activity.phase == xe::ui::ios::ShaderActivityPhase::kLoadingCache;
   const double progress = loading_cache ? activity.progress : -1.0;
   const bool shaders = snapshot.stage != LaunchStage::kJit &&

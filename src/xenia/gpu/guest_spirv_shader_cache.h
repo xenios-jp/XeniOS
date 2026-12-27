@@ -68,7 +68,6 @@ class GuestSpirvShaderCache {
     virtual bool depth_float24_convert_in_pixel_shader() const = 0;
 
     // Optional capability hooks (defaults match D3D12/Vulkan behavior).
-    virtual bool supports_draw_scale_native() const { return true; }
     virtual bool allow_early_depth_stencil_hint() const { return false; }
   };
 

@@ -65,9 +65,9 @@ TEST_CASE("Encode queue keeps every packet in order", "[metal_encode_queue]") {
         const uint32_t length = kLengths[random() % 17];
         const uint32_t publish = 1 + random() % 40;
         for (uint32_t i = 0; i < length; ++i) {
-          auto& packet = queue.Record(MetalEncodeQueue::Op::kStencilReferences);
-          packet.u32[0] = recorded++;
-          packet.u32[1] = 0;
+          queue.Record([front = recorded++](MTL::RenderCommandEncoder* e) {
+            e->setStencilReferenceValues(front, 0);
+          });
           if (!(i % publish)) {
             queue.Publish();
           }

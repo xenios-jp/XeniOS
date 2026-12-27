@@ -58,7 +58,8 @@ class MetalPassMetrics : public MetalPassObserver, public MetalSwapObserver {
 
   void BeginPass(MTL::RenderPassDescriptor* descriptor) override;
   void Draw(uint32_t host_vertices) override;
-  void EndPass(MTL::RenderPassDescriptor* descriptor) override;
+  void EndPass(MTL::RenderPassDescriptor* descriptor,
+               uint32_t stored_targets) override;
   void AddCommandBuffer(MTL::CommandBuffer* command_buffer) override;
   void DiscardCommandBuffer(MTL::CommandBuffer* command_buffer) override;
   MTL::CounterSampleBuffer* SampleWork(MetalWork work, uint32_t count,
@@ -68,14 +69,14 @@ class MetalPassMetrics : public MetalPassObserver, public MetalSwapObserver {
   using PassStats = MetalRenderTargetCache::PassStats;
   // Events counted by the render target cache, from the pass's start to the
   // next pass's.
-  static constexpr size_t kEventCount = 13;
+  static constexpr size_t kEventCount = 6;
   using Events = std::array<uint64_t, kEventCount>;
   static Events CountEvents(const PassStats& stats);
 
   struct Attachment {
     MTL::PixelFormat format;
     uint8_t load;   // 'L'oad, 'C'lear, 'D'ont care
-    uint8_t store;  // 'S'tore, 'R'esolve, 'D'ont care
+    uint8_t store;  // 'S'tore, 'D'ont care
   };
   struct Pass {
     uint32_t width = 0, height = 0, samples = 1;

@@ -190,27 +190,6 @@ class PipelineCreationQueue {
     return promoted;
   }
 
-  // Removes the first queued request matching |match| so the caller can build
-  // it synchronously instead. Returns false if it was not queued (already
-  // taken by a worker or not present).
-  template <typename Match>
-  bool TakeQueued(Match match) {
-    std::lock_guard<std::mutex> lock(lock_);
-    for (size_t lane = kPriorityCount; lane > 0; --lane) {
-      auto& q = queues_[lane - 1];
-      auto it = std::find_if(q.begin(), q.end(),
-                             [&](const std::pair<uint32_t, TRequest>& entry) {
-                               return match(entry.second);
-                             });
-      if (it != q.end()) {
-        q.erase(it);
-        ReportBusyLocked();
-        return true;
-      }
-    }
-    return false;
-  }
-
   // Wakes a creation thread without waiting for it.
   void Notify() { cond_.notify_one(); }
 

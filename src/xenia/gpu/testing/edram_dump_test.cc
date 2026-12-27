@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -23,6 +24,7 @@ class EdramDumpRenderTargetCache : public RenderTargetCache {
  public:
   using RenderTargetCache::RenderTargetKey;
   using RenderTargetCache::ResolveCopyDumpRectangle;
+  using RenderTargetCache::Transfer;
   class TestRenderTarget : public RenderTarget {
    public:
     TestRenderTarget(RenderTargetKey key) : RenderTarget(key) {}
@@ -136,6 +138,44 @@ TEST_CASE("edram_dump_every_tile", "[edram_dump]") {
               }
             }
           }
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("transfer_rectangles_every_tile", "[edram_dump]") {
+  // Each tile of a range is in one rectangle, at its place in the target.
+  using Transfer = Cache::Transfer;
+  for (uint32_t base : {0, 7, 2000}) {
+    for (uint32_t pitch : {1, 2, 5}) {
+      Cache::RenderTargetKey key;
+      key.base_tiles = base;
+      key.pitch_tiles_at_32bpp = pitch;
+      key.msaa_samples = xenos::MsaaSamples::k4X;
+      for (uint32_t local_start = 0; local_start < 60; ++local_start) {
+        for (uint32_t length = 1; length <= 3 * pitch + 1; ++length) {
+          const uint32_t start = (base + local_start) % xenos::kEdramTileCount;
+          if (start + length > xenos::kEdramTileCount) {
+            continue;
+          }
+          CAPTURE(base, pitch, local_start, length);
+          Transfer::Rectangle parts[Transfer::kMaxRectanglesWithoutCutout];
+          const uint32_t count = Transfer::GetRangeRectangles(
+              start, start + length, key, xenos::kEdramTileCount, parts);
+          std::vector<uint32_t> tiles(local_start + length), expected = tiles;
+          std::fill(expected.begin() + local_start, expected.end(), 1);
+          for (uint32_t i = 0; i < count; ++i) {
+            for (uint32_t y = 0; y < parts[i].height_pixels; y += 8) {
+              for (uint32_t x = 0; x < parts[i].width_pixels; x += 40) {
+                const uint32_t tile = (parts[i].y_pixels + y) / 8 * pitch +
+                                      (parts[i].x_pixels + x) / 40;
+                REQUIRE(tile < tiles.size());
+                ++tiles[tile];
+              }
+            }
+          }
+          REQUIRE(tiles == expected);
         }
       }
     }

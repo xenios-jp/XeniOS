@@ -50,7 +50,6 @@ class SharedMemory {
   uint64_t fire_sequence(const global_unique_lock_type& global_lock) const {
     return fire_sequence_;
   }
-  uint32_t watch_page_size_log2() const { return page_size_log2_; }
 
   typedef void (*WatchCallback)(const global_unique_lock_type& global_lock,
                                 void* context, void* data, uint64_t argument,

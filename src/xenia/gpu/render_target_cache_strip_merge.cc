@@ -21,8 +21,6 @@
 #include "xenia/base/logging.h"
 #include "xenia/gpu/xenos.h"
 
-DECLARE_bool(strip_merge_log);
-
 namespace xe {
 namespace gpu {
 
@@ -82,150 +80,99 @@ bool RenderTargetCache::GetStripMergedResolveRectangle(
 }
 
 void RenderTargetCache::AppendStripMergeTransfers(
-    std::vector<Transfer>& transfers, uint32_t start_tiles, uint32_t end_tiles,
-    RenderTargetKey dest, RenderTarget* source, int32_t source_ended_band,
-    RenderTarget* host_depth_source, int32_t host_depth_source_ended_band) {
-  uint32_t band_count = strip_merge_bands_.count;
-  bool source_merged = source->key().strip_merged && source_ended_band < 0;
-  if (source_merged &&
-      (!host_depth_source || (host_depth_source->key().strip_merged &&
-                              host_depth_source_ended_band < 0))) {
+    std::vector<Transfer>& transfers, const Transfer& transfer,
+    RenderTargetKey carry) {
+  auto has_bands = [this](const RenderTarget* render_target) {
+    return render_target->key().strip_merged &&
+           !IsStripMergeEnded(render_target->key());
+  };
+  const bool source_has_bands = has_bands(transfer.source);
+  if (source_has_bands &&
+      (!transfer.host_depth_source || has_bands(transfer.host_depth_source))) {
     // Each band from the same band.
-    Transfer::Append(
-        transfers, Transfer(start_tiles, end_tiles, source, host_depth_source));
-    return;
-  }
-  // Anything not strip-merged is the same for every strip, but its addressing
-  // wraps around the EDRAM, so it fills one band per transfer. So does a
-  // strip-merged render target of an ended session, in the one band that is the
-  // EDRAM as that session left it.
-  auto append_band = [&](uint32_t band_start_tiles, uint32_t band_end_tiles,
-                         uint32_t band) {
-    Transfer transfer(band_start_tiles, band_end_tiles, source,
-                      host_depth_source);
-    transfer.band_first = uint8_t(band);
-    transfer.band_count = 1;
-    if (source_ended_band >= 0) {
-      transfer.source_band_shift = int8_t(source_ended_band - int32_t(band));
-    }
-    if (host_depth_source_ended_band >= 0) {
-      transfer.host_depth_source_band_shift =
-          int8_t(host_depth_source_ended_band - int32_t(band));
-    }
     Transfer::Append(transfers, transfer);
-  };
-  auto append_bands = [&](uint32_t band_start_tiles, uint32_t band_end_tiles) {
-    for (uint32_t band = 0; band < band_count; ++band) {
-      append_band(band_start_tiles, band_end_tiles, band);
-    }
-  };
-  if (source_merged) {
-    append_bands(start_tiles, end_tiles);
     return;
   }
-  // The first claim of the tiles in a merged session takes the EDRAM as it
-  // was before the session, which is what the first strip starts with. The
-  // later strips start with what the strip before leaves: the carry of the
-  // previous merged session, where there is one, band k - 1 of its
-  // strip-merged owner, unwritten since (strip_merge_alt).
-  uint32_t position = start_tiles;
-  auto append_without_carry = [&](uint32_t range_end_tiles) {
-    append_bands(position, range_end_tiles);
-    strip_merge_starts_without_carry_.emplace_back(position, range_end_tiles);
-    position = range_end_tiles;
-  };
-  for (const StripMergeCarry& carry : strip_merge_carries_) {
-    if (carry.end_tiles <= position || carry.start_tiles >= end_tiles) {
-      continue;
+  // Anything not strip-merged is the same for every strip. So is a strip-merged
+  // render target of an ended session, in the one band that is the EDRAM as
+  // that session left it. The first claim of the tiles in a session takes the
+  // EDRAM as it was before, which is what the first strip starts with. The
+  // later ones start with what the strip before leaves: where there is a carry,
+  // band k - 1 of it, unwritten since (strip_merge_alt).
+  const auto carry_it =
+      source_has_bands ? render_targets_.end() : render_targets_.find(carry);
+  const bool is_carried = carry_it != render_targets_.end();
+  for (uint32_t i = 0; i < (is_carried ? 1 : strip_merge_bands_.count); ++i) {
+    Transfer band = transfer;
+    band.band_first = uint8_t(i);
+    band.band_count = 1;
+    if (IsStripMergeEnded(transfer.source->key())) {
+      band.source_band_shift -= int8_t(i);
     }
-    if (carry.start_tiles > position) {
-      append_without_carry(carry.start_tiles);
+    if (transfer.host_depth_source &&
+        IsStripMergeEnded(transfer.host_depth_source->key())) {
+      band.host_depth_source_band_shift -= int8_t(i);
     }
-    uint32_t piece_end_tiles = std::min(carry.end_tiles, end_tiles);
-    auto carry_it = render_targets_.find(carry.owner);
-    if (carry.owner != dest && carry_it != render_targets_.end() &&
-        carry_it->second && carry_it->second == carry.render_target) {
-      append_band(position, piece_end_tiles, 0);
-      Transfer later_bands(position, piece_end_tiles, carry_it->second,
-                           nullptr);
-      later_bands.band_first = 1;
-      later_bands.band_count = uint8_t(band_count - 1);
-      later_bands.source_band_shift = -1;
-      Transfer::Append(transfers, later_bands);
-      position = piece_end_tiles;
-    } else {
-      append_without_carry(piece_end_tiles);
-    }
+    Transfer::Append(transfers, band);
   }
-  if (position < end_tiles) {
-    append_without_carry(end_tiles);
+  if (is_carried) {
+    Transfer later_bands(transfer.start_tiles, transfer.end_tiles,
+                         carry_it->second, nullptr);
+    later_bands.band_first = 1;
+    later_bands.band_count = uint8_t(strip_merge_bands_.count - 1);
+    later_bands.source_band_shift = -1;
+    Transfer::Append(transfers, later_bands);
   }
 }
 
-void RenderTargetCache::ConsumeStripMergeCarries(
-    RenderTargetKey dest, uint32_t start_tiles, uint32_t end_tiles,
-    const Transfer::Rectangle* clear_cutout) {
-  if (start_tiles >= end_tiles) {
-    return;
+void RenderTargetCache::ClaimStripMergeTiles(OwnershipRange& range,
+                                             RenderTargetKey dest,
+                                             bool is_overwritten) {
+  const RenderTargetKey source = range.render_target;
+  const bool source_has_bands =
+      source.strip_merged && !IsStripMergeEnded(source);
+  if (dest.strip_merged || is_overwritten) {
+    range.strip_differences &= kStripDifferenceNoCarry;
   }
-  std::vector<StripMergeCarry> remaining;
-  remaining.reserve(strip_merge_carries_.size() + 1);
-  for (const StripMergeCarry& carry : strip_merge_carries_) {
-    if (carry.end_tiles <= start_tiles || carry.start_tiles >= end_tiles) {
-      remaining.push_back(carry);
-      continue;
+  if (is_overwritten) {
+    // Nothing of what was there is left.
+  } else if (dest.strip_merged) {
+    if (!source.IsEmpty() && !source_has_bands &&
+        range.strip_merge_carry.IsEmpty()) {
+      range.strip_differences |= kStripDifferenceNoCarry;
     }
-    if (!dest.strip_merged) {
-      const uint32_t taken_start = std::max(carry.start_tiles, start_tiles);
-      const uint32_t taken_end = std::min(carry.end_tiles, end_tiles);
-      if (!clear_cutout ||
-          GetRangeRectangles(taken_start, taken_end, dest, dest.Is64bpp(),
-                             nullptr, clear_cutout)) {
-        strip_merge_first_strip_starts_.push_back(
-            {dest, taken_start, taken_end});
-      }
+  } else {
+    if (source_has_bands) {
+      range.strip_differences |= kStripDifferenceFirstRows;
     }
-    if (carry.start_tiles < start_tiles) {
-      remaining.push_back(
-          {carry.start_tiles, start_tiles, carry.owner, carry.render_target});
-    }
-    if (carry.end_tiles > end_tiles) {
-      remaining.push_back(
-          {end_tiles, carry.end_tiles, carry.owner, carry.render_target});
+    if (IsStripMergeCarryTaken(range, dest)) {
+      range.strip_differences |= kStripDifferenceFirstStart;
     }
   }
-  strip_merge_carries_ = std::move(remaining);
+  if (IsStripMergeCarryTaken(range, dest)) {
+    range.strip_merge_carry = RenderTargetKey();
+  }
 }
 
-const char* RenderTargetCache::BeginStripMerge(uint32_t band_count,
-                                               uint32_t band_tile_rows,
-                                               uint32_t last_band_tile_rows) {
+const char* RenderTargetCache::BeginStripMerge(
+    const StripMerge::Layout& layout) {
   if (GetPath() != Path::kHostRenderTargets) {
     return "the render targets aren't host ones";
   }
   if (IsDrawResolutionScaled()) {
     return "the draw resolution is scaled";
   }
-  if (band_count < 2 || !band_tile_rows) {
-    return "no bands";
-  }
-  if (band_count > StripMerge::kMaxStrips) {
-    return "more strips than merged render targets have bands";
-  }
-  if (!SetStripMergeBands(band_count, band_tile_rows)) {
+  if (!SetStripMergeBands(layout.strip_count, layout.band_tile_rows())) {
     return "bands of another shape than the render targets in use";
   }
-  strip_merge_first_strip_copies_.clear();
-  strip_merge_placed_targets_.clear();
-  strip_merge_first_strip_starts_.clear();
-  strip_merge_starts_without_carry_.clear();
   // The keys whose previous render target holds a carry draw to their other
   // one in this session.
   strip_merge_alt_keys_.clear();
-  for (const StripMergeCarry& carry : strip_merge_carries_) {
-    RenderTargetKey session_key = carry.owner;
+  for (auto& [start_tiles, range] : ownership_ranges_) {
+    RenderTargetKey session_key = range.strip_merge_carry;
     session_key.strip_merge_alt ^= 1;
-    if (std::find(strip_merge_alt_keys_.cbegin(), strip_merge_alt_keys_.cend(),
+    if (!range.strip_merge_carry.IsEmpty() &&
+        std::find(strip_merge_alt_keys_.cbegin(), strip_merge_alt_keys_.cend(),
                   session_key) == strip_merge_alt_keys_.cend()) {
       strip_merge_alt_keys_.push_back(session_key);
     }
@@ -234,12 +181,13 @@ const char* RenderTargetCache::BeginStripMerge(uint32_t band_count,
   // would draw to, moves into its twin first.
   for (RenderTargetKey key : GetStripMergeEnded()) {
     if (GetStripMergeSessionKey(key) == key) {
-      MaterializeStripMergeTwin(key, "drawn again");
+      MaterializeStripMergeTwin(key);
     }
   }
   strip_merge_active_ = true;
   strip_merge_last_band_tile_rows_ =
-      last_band_tile_rows < band_tile_rows ? last_band_tile_rows : 0;
+      layout.last_band_rows() / layout.tile_height();
+  ++ownership_changes_;
   are_accumulated_render_targets_valid_ = false;
   return nullptr;
 }
@@ -254,10 +202,10 @@ bool RenderTargetCache::SetStripMergeBands(uint32_t band_count,
     // The render targets there are were created with the old shape, so none of
     // them may stay: not as the next session's carry, not in the EDRAM
     // ownership, and not in anything the backend still references.
-    if (!strip_merge_carries_.empty()) {
+    if (HasStripMergeCarries()) {
       return false;
     }
-    MaterializeStripMergeTwins("bands of another shape");
+    MaterializeStripMergeTwins();
     for (const auto& render_target_pair : render_targets_) {
       if (render_target_pair.first.strip_merged && render_target_pair.second &&
           !CanReuseRenderTarget(*render_target_pair.second)) {
@@ -275,154 +223,94 @@ bool RenderTargetCache::SetStripMergeBands(uint32_t band_count,
       }
       it = render_targets_.erase(it);
     }
-    strip_merge_first_strip_copies_.clear();
-    strip_merge_placed_targets_.clear();
-    strip_merge_first_strip_starts_.clear();
-    strip_merge_starts_without_carry_.clear();
   }
   strip_merge_bands_.count = band_count;
   strip_merge_bands_.tile_rows = band_tile_rows;
   return true;
 }
 
-bool RenderTargetCache::SeedStripMergeCarry(uint32_t band, uint32_t band_count,
-                                            uint32_t band_tile_rows,
-                                            uint32_t pitch_tiles_at_32bpp,
-                                            xenos::MsaaSamples msaa_samples) {
+bool RenderTargetCache::SeedStripMergeCarry(const StripMerge::Layout& layout,
+                                            uint32_t band) {
   if (!band) {
-    strip_merge_carries_.clear();
+    DropStripMergeCarries();
   }
   auto fail = [this]() {
-    strip_merge_carries_.clear();
+    DropStripMergeCarries();
     return false;
   };
   // As BeginStripMerge refuses.
   if (strip_merge_active_ || GetPath() != Path::kHostRenderTargets ||
-      IsDrawResolutionScaled() || band_count < 2 || !band_tile_rows ||
-      band_count > StripMerge::kMaxStrips || band + 1 >= band_count ||
-      !SetStripMergeBands(band_count, band_tile_rows)) {
+      IsDrawResolutionScaled() ||
+      !SetStripMergeBands(layout.strip_count, layout.band_tile_rows())) {
     return fail();
   }
-  // The ranges the strip leaves to the strip surface's render targets.
-  std::vector<StripMergeCarry> seeds;
-  for (const auto& range_pair : ownership_ranges_) {
-    RenderTargetKey key = range_pair.second.render_target;
-    if (key.IsEmpty() || key.strip_merged ||
-        key.pitch_tiles_at_32bpp != pitch_tiles_at_32bpp ||
-        key.msaa_samples != msaa_samples || key.Is64bpp()) {
-      continue;
-    }
-    auto source_it = render_targets_.find(key);
-    if (source_it == render_targets_.end() || !source_it->second) {
-      continue;
-    }
-    if (!seeds.empty() && seeds.back().owner == key &&
-        seeds.back().end_tiles == range_pair.first) {
-      seeds.back().end_tiles = range_pair.second.end_tiles;
-    } else {
-      seeds.push_back({range_pair.first, range_pair.second.end_tiles, key,
-                       source_it->second});
-    }
-  }
   if (!band) {
-    // The strip-merged render target of each key that isn't the EDRAM of an
-    // ended session takes the carry.
-    const std::vector<RenderTargetKey> ended_keys = GetStripMergeEnded();
-    auto is_ended = [&](RenderTargetKey key) {
-      return std::find(ended_keys.cbegin(), ended_keys.cend(), key) !=
-             ended_keys.cend();
-    };
-    for (const StripMergeCarry& seed : seeds) {
-      RenderTargetKey carry_key = seed.owner;
+    // None of the carry's render targets may be the EDRAM of an ended session.
+    MaterializeStripMergeTwins();
+  }
+  ++ownership_changes_;
+  for (auto& [start_tiles, range] : ownership_ranges_) {
+    // The strip leaves it to a render target of the strips' surface.
+    RenderTargetKey carry_key = range.render_target;
+    const auto source_it = render_targets_.find(carry_key);
+    if (carry_key.strip_merged ||
+        carry_key.pitch_tiles_at_32bpp != layout.pitch_tiles_at_32bpp ||
+        carry_key.msaa_samples != layout.msaa_samples || carry_key.Is64bpp() ||
+        source_it == render_targets_.end() || !source_it->second) {
+      carry_key = RenderTargetKey();
+    } else {
       carry_key.strip_merged = 1;
-      carry_key.strip_merge_alt = 0;
-      if (is_ended(carry_key)) {
-        carry_key.strip_merge_alt = 1;
-        if (is_ended(carry_key)) {
-          MaterializeStripMergeTwin(carry_key, "a carry");
-        }
-      }
-      RenderTarget* carry_rt = GetOrCreateRenderTarget(carry_key, false);
-      if (!carry_rt) {
-        return fail();
-      }
-      strip_merge_carries_.push_back(
-          {seed.start_tiles, seed.end_tiles, carry_key, carry_rt});
     }
-  } else {
+    RenderTarget* const source =
+        carry_key.IsEmpty() ? nullptr : source_it->second;
+    if (!band) {
+      range.strip_merge_carry = carry_key;
+    } else if (!carry_key.IsEmpty()) {
+      // A later strip draws with its window offset in the EDRAM base, so its
+      // render targets differ in the base. The transfers take the tiles
+      // wherever they are in them.
+      carry_key.base_tiles = range.strip_merge_carry.base_tiles;
+      carry_key.next_period = range.strip_merge_carry.next_period;
+    }
     // Every strip leaves the same ranges to the same render targets, or the
-    // bands aren't one strip's each. A later strip draws with its window
-    // offset in the EDRAM base, so its render targets differ in the base
-    // only; the transfers take the tiles wherever they are in them.
-    if (seeds.size() != strip_merge_carries_.size()) {
+    // bands aren't one strip's each.
+    if (carry_key != range.strip_merge_carry) {
       return fail();
     }
-    for (size_t i = 0; i < seeds.size(); ++i) {
-      const StripMergeCarry& carry = strip_merge_carries_[i];
-      RenderTargetKey carry_key = seeds[i].owner;
-      carry_key.base_tiles = carry.owner.base_tiles;
-      carry_key.next_period = carry.owner.next_period;
-      carry_key.strip_merged = 1;
-      carry_key.strip_merge_alt = carry.owner.strip_merge_alt;
-      auto carry_it = render_targets_.find(carry.owner);
-      if (seeds[i].start_tiles != carry.start_tiles ||
-          seeds[i].end_tiles != carry.end_tiles || carry_key != carry.owner ||
-          carry_it == render_targets_.end() ||
-          carry_it->second != carry.render_target) {
-        return fail();
-      }
-    }
-  }
-  // One set of transfers per destination.
-  std::vector<Transfer> transfers;
-  std::vector<bool> done(seeds.size(), false);
-  for (size_t i = 0; i < seeds.size(); ++i) {
-    if (done[i]) {
+    if (carry_key.IsEmpty()) {
       continue;
     }
-    RenderTarget* dest = strip_merge_carries_[i].render_target;
-    transfers.clear();
-    for (size_t j = i; j < seeds.size(); ++j) {
-      if (done[j] || strip_merge_carries_[j].render_target != dest) {
-        continue;
-      }
-      done[j] = true;
-      Transfer& transfer =
-          transfers.emplace_back(seeds[j].start_tiles, seeds[j].end_tiles,
-                                 seeds[j].render_target, nullptr);
+    RenderTarget* const dest = GetOrCreateRenderTarget(carry_key, false);
+    if (!dest) {
+      return fail();
+    }
+    // A band is the first rows from the base, the strip may leave more.
+    const uint32_t first =
+        std::max(start_tiles, uint32_t(carry_key.base_tiles));
+    const uint32_t end =
+        std::min(range.end_tiles,
+                 carry_key.base_tiles + GetStripMergeBandTiles(carry_key));
+    if (first < end) {
+      Transfer transfer(first, end, source, nullptr);
       transfer.band_first = uint8_t(band);
       transfer.band_count = 1;
-    }
-    if (!PerformStripMergeTransfers(dest, transfers)) {
-      XELOGE("Strip merge: failed to seed the carry in {}",
-             dest->key().GetDebugName());
-      return fail();
+      PerformStripMergeTransfers(dest, {transfer});
     }
   }
   return true;
 }
 
-void RenderTargetCache::NoteStripMergePlacedDraw(bool first_strip_only) {
-  if (!strip_merge_active_) {
+void RenderTargetCache::NoteStripMergePlacedDraw(
+    const RenderTarget& render_target) {
+  const StripMerge::DrawPlan& plan = strip_merge_->draw_plan();
+  if (!plan.is_placed || render_target.key().strip_merged) {
     return;
   }
-  std::vector<RenderTarget*>& targets = first_strip_only
-                                            ? strip_merge_first_strip_copies_
-                                            : strip_merge_placed_targets_;
-  auto note = [&](RenderTarget* render_target) {
-    if (render_target && !render_target->key().strip_merged &&
-        std::find(targets.cbegin(), targets.cend(), render_target) ==
-            targets.cend()) {
-      targets.push_back(render_target);
+  for (auto& [start_tiles, range] : ownership_ranges_) {
+    if (range.render_target == render_target.key()) {
+      range.strip_differences |= plan.keeps_carries ? kStripDifferenceFirstRows
+                                                    : kStripDifferencePlaced;
     }
-  };
-  if (last_update_depth_clear_owner_) {
-    // The used ones are still those of the draw before.
-    note(last_update_depth_clear_owner_);
-    return;
-  }
-  for (RenderTarget* render_target : last_update_used_render_targets_) {
-    note(render_target);
   }
 }
 
@@ -434,68 +322,29 @@ bool RenderTargetCache::CanTakeStripMergeTiles(RenderTargetKey key,
   }
   RenderTargetKey carry_key = key;
   carry_key.strip_merge_alt ^= 1;
-  auto carry_it = render_targets_.find(carry_key);
-  auto is_carried = [&](uint32_t position, uint32_t carried_end_tiles) {
-    // Sorted by the start.
-    for (const StripMergeCarry& carry : strip_merge_carries_) {
-      if (carry.end_tiles <= position) {
-        continue;
-      }
-      if (carry.start_tiles > position || carry.owner != carry_key ||
-          carry_it == render_targets_.end() || !carry_it->second ||
-          carry_it->second != carry.render_target) {
-        return false;
-      }
-      position = carry.end_tiles;
-      if (position >= carried_end_tiles) {
-        return true;
-      }
-    }
-    return false;
-  };
   return ForEachOwnershipRangeInExtent(
-      start_tiles, end_tiles,
-      [&](uint32_t range_start_tiles, const OwnershipRange& range) {
+      start_tiles, end_tiles, [&](uint32_t, const OwnershipRange& range) {
         return range.render_target == key ||
-               is_carried(std::max(range_start_tiles, start_tiles),
-                          std::min(range.end_tiles, end_tiles));
+               range.strip_merge_carry == carry_key;
       });
-}
-
-bool RenderTargetCache::HasStripMergeFirstStripStart(RenderTargetKey key,
-                                                     uint32_t start_tiles,
-                                                     uint32_t end_tiles) const {
-  return std::any_of(strip_merge_first_strip_starts_.cbegin(),
-                     strip_merge_first_strip_starts_.cend(),
-                     [&](const StripMergeFirstStripStart& start) {
-                       return start.render_target == key &&
-                              start.start_tiles < end_tiles &&
-                              start.end_tiles > start_tiles;
-                     });
 }
 
 bool RenderTargetCache::TookStripMergeFirstStripStart(
     RenderTarget* const* render_targets) const {
-  if (!strip_merge_active_ || strip_merge_first_strip_starts_.empty()) {
-    return false;
-  }
-  for (uint32_t i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
-    if (!render_targets[i]) {
-      continue;
-    }
-    if (HasStripMergeFirstStripStart(render_targets[i]->key(), 0,
-                                     edram_tile_count_)) {
-      return true;
-    }
-    for (const Transfer& transfer : last_update_transfers_[i]) {
-      if (HasStripMergeFirstStripStart(transfer.source->key(),
-                                       transfer.start_tiles,
-                                       transfer.end_tiles)) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return strip_merge_active_ &&
+         std::any_of(
+             ownership_ranges_.cbegin(), ownership_ranges_.cend(),
+             [&](const auto& range_pair) {
+               const OwnershipRange& range = range_pair.second;
+               return (range.strip_differences & kStripDifferenceFirstStart) &&
+                      std::any_of(
+                          render_targets,
+                          render_targets + 1 + xenos::kMaxColorRenderTargets,
+                          [&](const RenderTarget* render_target) {
+                            return render_target &&
+                                   range.render_target == render_target->key();
+                          });
+             });
 }
 
 void RenderTargetCache::CheckStripMergeTransfers(
@@ -503,153 +352,69 @@ void RenderTargetCache::CheckStripMergeTransfers(
   if (!strip_merge_active_) {
     return;
   }
-  auto is_placed = [this](const RenderTarget* render_target) {
-    return std::find(strip_merge_placed_targets_.cbegin(),
-                     strip_merge_placed_targets_.cend(),
-                     render_target) != strip_merge_placed_targets_.cend();
-  };
-  auto is_first_strip_copy = [this](const RenderTarget* render_target) {
-    return std::find(strip_merge_first_strip_copies_.cbegin(),
-                     strip_merge_first_strip_copies_.cend(),
-                     render_target) != strip_merge_first_strip_copies_.cend();
-  };
   for (uint32_t i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
-    RenderTarget* dest = last_update_accumulated_render_targets_[i];
+    const RenderTarget* dest = last_update_accumulated_render_targets_[i];
     if (!dest) {
       continue;
     }
-    if (!dest->key().strip_merged && !strip_merge_first_strip_starts_.empty()) {
-      // Another surface takes them on, and a draw over all of a range leaves
-      // nothing of it.
-      for (const Transfer& transfer : last_update_transfers_[i]) {
-        const size_t start_count = strip_merge_first_strip_starts_.size();
-        for (size_t j = 0; j < start_count; ++j) {
-          const StripMergeFirstStripStart start =
-              strip_merge_first_strip_starts_[j];
-          if (start.render_target == transfer.source->key() &&
-              start.start_tiles < transfer.end_tiles &&
-              start.end_tiles > transfer.start_tiles) {
-            const uint32_t start_tiles =
-                std::max(start.start_tiles, transfer.start_tiles);
-            const uint32_t end_tiles =
-                std::min(start.end_tiles, transfer.end_tiles);
-            // Once, however often two surfaces take them from each other.
-            if (std::none_of(strip_merge_first_strip_starts_.cbegin(),
-                             strip_merge_first_strip_starts_.cend(),
-                             [&](const StripMergeFirstStripStart& known) {
-                               return known.render_target == dest->key() &&
-                                      known.start_tiles <= start_tiles &&
-                                      known.end_tiles >= end_tiles;
-                             })) {
-              strip_merge_first_strip_starts_.push_back(
-                  {dest->key(), start_tiles, end_tiles});
-            }
+    if (!dest->key().strip_merged) {
+      // Drawn over all of a range, nothing of what differs is left. A draw that
+      // isn't every strip's is noted after this.
+      if (overwritten_mask & (uint32_t(1) << i)) {
+        for (auto& [start_tiles, range] : ownership_ranges_) {
+          if (range.strip_differences && range.render_target == dest->key() &&
+              !IsRangeOutside(start_tiles, range.end_tiles, dest->key(),
+                              overwritten)) {
+            range.strip_differences &= kStripDifferenceNoCarry;
           }
         }
       }
-      if (overwritten_mask & (uint32_t(1) << i)) {
-        std::erase_if(strip_merge_first_strip_starts_,
-                      [&](const StripMergeFirstStripStart& start) {
-                        return start.render_target == dest->key() &&
-                               !GetRangeRectangles(
-                                   start.start_tiles, start.end_tiles,
-                                   start.render_target,
-                                   start.render_target.Is64bpp(), nullptr,
-                                   &overwritten);
-                      });
-      }
-    }
-    std::vector<Transfer>& transfers = last_update_transfers_[i];
-    if (dest->key().strip_merged) {
-      // The first strip's band may take back what the first strip drew through
-      // another surface. The other strips drew their own rows there, which
-      // nothing has, unless they are the same.
-      auto is_later_band = [](const Transfer& transfer) {
-        return transfer.band_first || transfer.band_count != 1;
-      };
-      if (std::none_of(transfers.cbegin(), transfers.cend(), is_later_band)) {
-        continue;
-      }
-      std::vector<Transfer> taken;
-      for (const Transfer& transfer : transfers) {
-        if (!is_later_band(transfer)) {
-          taken.push_back(transfer);
-          continue;
-        }
-        if (HasStripMergeFirstStripStart(transfer.source->key(),
-                                         transfer.start_tiles,
-                                         transfer.end_tiles)) {
-          strip_merge_->Fail(
-              "what the first strip starts with, around a draw through another "
-              "surface");
-          return;
-        }
-        const bool placed = is_placed(transfer.source);
-        if (!placed && !is_first_strip_copy(transfer.source)) {
-          taken.push_back(transfer);
-          continue;
-        }
-        const StripMergeClear* clear =
-            placed ? nullptr : FindStripMergeClear(transfer.source);
-        if (!clear ||
-            !TakeStripMergeClear(*clear, transfer.source->key(), dest,
-                                 edram_tile_count_, transfer, taken)) {
-          strip_merge_->Fail(
-              "a draw over the strip's rows through another surface");
-          return;
-        }
-      }
-      transfers = std::move(taken);
       continue;
     }
+    // The first strip's band may take back what the first strip drew through
+    // another surface. The other strips drew their own rows there, which
+    // nothing has, unless they are the same.
+    std::vector<Transfer>& transfers = last_update_transfers_[i];
+    std::vector<Transfer> taken;
     for (const Transfer& transfer : transfers) {
-      bool source_is_copy = is_first_strip_copy(transfer.source);
-      if (is_placed(transfer.source) && !is_placed(dest)) {
-        strip_merge_placed_targets_.push_back(dest);
+      const uint8_t differences =
+          transfer.source_strip_differences & ~kStripDifferenceNoCarry;
+      if (!differences || (!transfer.band_first && transfer.band_count == 1)) {
+        taken.push_back(transfer);
+        continue;
       }
-      // What an ended session left has every strip's rows as the EDRAM does.
-      RenderTargetKey source_key = transfer.source->key();
-      if ((source_is_copy ||
-           (source_key.strip_merged && !IsStripMergeEnded(source_key))) &&
-          !is_first_strip_copy(dest)) {
-        strip_merge_first_strip_copies_.push_back(dest);
+      if (differences & kStripDifferenceFirstStart) {
+        strip_merge_->Fail(
+            "what the first strip starts with, around a draw through another "
+            "surface");
+        return;
+      }
+      const StripMergeClear* clear =
+          differences & kStripDifferencePlaced
+              ? nullptr
+              : FindStripMergeClear(*transfer.source);
+      if (!clear || !TakeStripMergeClear(*clear, transfer.source->key(), dest,
+                                         edram_tile_count_, transfer, taken)) {
+        strip_merge_->Fail(
+            "a draw over the strip's rows through another surface");
+        return;
       }
     }
-    // Drawn over all of it, nothing of that is left. A draw that isn't every
-    // strip's is noted after this (NoteStripMergePlacedDraw).
-    if ((overwritten_mask & (uint32_t(1) << i)) &&
-        (is_placed(dest) || is_first_strip_copy(dest)) &&
-        std::none_of(ownership_ranges_.cbegin(), ownership_ranges_.cend(),
-                     [&](const auto& range_pair) {
-                       return range_pair.second.render_target == dest->key() &&
-                              GetRangeRectangles(
-                                  range_pair.first, range_pair.second.end_tiles,
-                                  dest->key(), dest->key().Is64bpp(), nullptr,
-                                  &overwritten);
-                     })) {
-      std::erase(strip_merge_placed_targets_, dest);
-      std::erase(strip_merge_first_strip_copies_, dest);
+    transfers = std::move(taken);
+  }
+  for (const RenderTarget* render_target : last_update_used_render_targets_) {
+    if (render_target) {
+      NoteStripMergePlacedDraw(*render_target);
     }
   }
 }
 
 RenderTargetCache::Transfer::Rectangle RenderTargetCache::GetTouchedRectangle(
-    float left, float top, float right, float bottom,
-    const draw_util::Scissor& scissor) {
+    float left, float top, float right, float bottom) {
   // A pixel the edge is inside of may have samples on either side of it.
-  auto cut = [](float low, float high, uint32_t offset, uint32_t extent,
-                uint32_t& start_out, uint32_t& length_out) {
-    const float end = float(offset + extent);
-    const float start = std::clamp(std::floor(low), float(offset), end);
-    start_out = uint32_t(start);
-    length_out = uint32_t(std::clamp(std::ceil(high), start, end) - start);
-  };
-  Transfer::Rectangle touched;
-  cut(left, right, scissor.offset[0], scissor.extent[0], touched.x_pixels,
-      touched.width_pixels);
-  cut(top, bottom, scissor.offset[1], scissor.extent[1], touched.y_pixels,
-      touched.height_pixels);
-  return touched;
+  const uint32_t x = uint32_t(std::floor(left)), y = uint32_t(std::floor(top));
+  return {x, y, uint32_t(std::ceil(right)) - x,
+          uint32_t(std::ceil(bottom)) - y};
 }
 
 RenderTargetCache::StripMergeClear RenderTargetCache::GetStripMergeClear(
@@ -670,10 +435,10 @@ RenderTargetCache::StripMergeClear RenderTargetCache::GetStripMergeClear(
     source_key.strip_merge_alt = 0;
     if (!merged || source_key != render_target.key() ||
         transfer.host_depth_source ||
-        (clear.taken_from && clear.taken_from != transfer.source)) {
+        (!clear.taken.empty() && clear.taken_from != transfer.source->key())) {
       continue;
     }
-    clear.taken_from = transfer.source;
+    clear.taken_from = transfer.source->key();
     clear.taken.emplace_back(transfer.start_tiles, transfer.end_tiles);
   }
   return clear;
@@ -724,7 +489,7 @@ bool RenderTargetCache::TakeStripMergeClear(
     }
     const bool untouched = right <= touched.x_pixels || left >= touched_right ||
                            bottom <= touched.y_pixels || top >= touched_bottom;
-    if (!untouched || dest != clear.taken_from ||
+    if (!untouched || dest->key() != clear.taken_from ||
         std::none_of(clear.taken.cbegin(), clear.taken.cend(),
                      [tile](const std::pair<uint32_t, uint32_t>& range) {
                        return tile >= range.first && tile < range.second;
@@ -743,8 +508,6 @@ void RenderTargetCache::CheckStripMergeSharedResolve(uint32_t base,
       !(strip_merge_->merging() || strip_merge_->learning())) {
     return;
   }
-  std::vector<ResolveCopyDumpRectangle> rectangles;
-  GetResolveCopyRectanglesToDump(base, row_length, rows, pitch, rectangles);
   auto is_read = [&](uint32_t start_tiles, uint32_t end_tiles) {
     for (uint32_t row = 0; row < rows; ++row) {
       const uint32_t row_start = (base + row * pitch) & (edram_tile_count_ - 1);
@@ -757,28 +520,17 @@ void RenderTargetCache::CheckStripMergeSharedResolve(uint32_t base,
     return false;
   };
   // Tiles still in the carry are what the strip before left for the later ones.
-  bool own_rows =
-      strip_merge_active_ &&
-      std::any_of(strip_merge_carries_.cbegin(), strip_merge_carries_.cend(),
-                  [&](const StripMergeCarry& carry) {
-                    return is_read(carry.start_tiles, carry.end_tiles);
-                  });
-  for (const ResolveCopyDumpRectangle& rectangle : rectangles) {
-    RenderTargetKey key = rectangle.render_target->key();
-    own_rows |=
-        strip_merge_->IsBanded(key.pitch_tiles_at_32bpp, key.msaa_samples) ||
-        std::any_of(strip_merge_first_strip_starts_.cbegin(),
-                    strip_merge_first_strip_starts_.cend(),
-                    [&](const StripMergeFirstStripStart& start) {
-                      return start.render_target == key &&
-                             is_read(start.start_tiles, start.end_tiles);
-                    });
-    for (const std::vector<RenderTarget*>* targets :
-         {&strip_merge_first_strip_copies_, &strip_merge_placed_targets_}) {
-      own_rows |= std::find(targets->cbegin(), targets->cend(),
-                            rectangle.render_target) != targets->cend();
-    }
-  }
+  const bool own_rows = std::any_of(
+      ownership_ranges_.cbegin(), ownership_ranges_.cend(),
+      [&](const auto& range_pair) {
+        const OwnershipRange& range = range_pair.second;
+        const RenderTargetKey key = range.render_target;
+        return (strip_merge_->IsBanded(key.pitch_tiles_at_32bpp,
+                                       key.msaa_samples) ||
+                (range.strip_differences & ~kStripDifferenceNoCarry) ||
+                (strip_merge_active_ && !range.strip_merge_carry.IsEmpty())) &&
+               is_read(range_pair.first, range.end_tiles);
+      });
   if (own_rows) {
     strip_merge_->Fail(
         "a resolve in every strip of what the strips draw, through another "
@@ -805,39 +557,22 @@ void RenderTargetCache::CheckStripMergeEnd() {
     if (key.IsEmpty() || key.strip_merged) {
       continue;
     }
-    const uint32_t first = start_tiles, end = range.end_tiles;
-    auto is_target = [key](const RenderTarget* render_target) {
-      return render_target->key() == key;
-    };
-    if (HasStripMergeFirstStripStart(key, first, end) ||
-        std::any_of(strip_merge_first_strip_copies_.cbegin(),
-                    strip_merge_first_strip_copies_.cend(), is_target) ||
-        std::any_of(strip_merge_placed_targets_.cbegin(),
-                    strip_merge_placed_targets_.cend(), is_target)) {
-      strip_merge_->Fail("what the strips leave in another surface");
-      return;
-    }
-    if (std::any_of(strip_merge_starts_without_carry_.cbegin(),
-                    strip_merge_starts_without_carry_.cend(),
-                    [&](const std::pair<uint32_t, uint32_t>& start) {
-                      return start.first < end && start.second > first;
-                    })) {
-      strip_merge_->Fail("what the later strips find of another surface");
+    if (range.strip_differences) {
+      strip_merge_->Fail(range.strip_differences == kStripDifferenceNoCarry
+                             ? "what the later strips find of another surface"
+                             : "what the strips leave in another surface");
       return;
     }
   }
 }
 
-void RenderTargetCache::EndStripMerge(uint32_t band, bool carry,
-                                      uint32_t band_tile_rows) {
+void RenderTargetCache::EndStripMerge(uint32_t band, bool carry) {
   if (!strip_merge_active_) {
     return;
   }
   strip_merge_active_ = false;
-  strip_merge_last_band_tile_rows_ = 0;
+  ++ownership_changes_;
   carry = carry && band + 1 == strip_merge_bands_.count;
-  const bool clipped =
-      band && band_tile_rows && band_tile_rows < strip_merge_bands_.tile_rows;
   // The ones of earlier sessions keep their bands.
   std::vector<RenderTargetKey> merged_keys;
   for (auto& range_pair : ownership_ranges_) {
@@ -849,59 +584,40 @@ void RenderTargetCache::EndStripMerge(uint32_t band, bool carry,
       }
     }
   }
-  auto split_ranges = [this](uint32_t tile) {
-    tile &= edram_tile_count_ - 1;
-    auto it = std::prev(ownership_ranges_.upper_bound(tile));
-    if (it->first != tile) {
-      ownership_ranges_.emplace_hint(std::next(it), tile, it->second);
-      it->second.end_tiles = tile;
-    }
-  };
-  std::vector<StripMergeCarry> carries;
   for (RenderTargetKey key : merged_keys) {
-    auto source_it = render_targets_.find(key);
-    RenderTarget* source =
-        source_it != render_targets_.end() ? source_it->second : nullptr;
-    if (!source) {
+    const auto it = render_targets_.find(key);
+    if (it == render_targets_.end() || !it->second) {
       // Nothing to read.
       ReplaceOwnershipKey(key, RenderTargetKey());
-      continue;
+    } else if (carry) {
+      const uint32_t pitch_tiles = key.GetPitchTiles();
+      SplitOwnershipRange(key.base_tiles +
+                          strip_merge_last_band_tile_rows_ * pitch_tiles);
+      SplitOwnershipRange(key.base_tiles +
+                          strip_merge_bands_.tile_rows * pitch_tiles);
     }
-    const uint32_t pitch_tiles = key.GetPitchTiles();
-    if (clipped) {
-      split_ranges(key.base_tiles + band_tile_rows * pitch_tiles);
-      split_ranges(key.base_tiles + strip_merge_bands_.tile_rows * pitch_tiles);
-    }
-    for (auto& range_pair : ownership_ranges_) {
-      OwnershipRange& range = range_pair.second;
-      const uint32_t tile_row =
-          ((range_pair.first - key.base_tiles) & (edram_tile_count_ - 1)) /
-          pitch_tiles;
-      for (RangeOwner* owner : range.GetOwners()) {
-        if (*owner == key) {
-          owner->ended_band =
-              int8_t(band - uint32_t(clipped && tile_row >= band_tile_rows));
-        }
-      }
-      // The ranges it owns are carried: the next session reads its bands in
-      // place.
-      if (!carry || range.render_target != key) {
+  }
+  for (auto& [start_tiles, range] : ownership_ranges_) {
+    range.strip_differences = 0;
+    // The next session reads the bands of what this one owns in place.
+    const RangeOwner& last_owner = range.render_target;
+    range.strip_merge_carry =
+        carry && last_owner.key.strip_merged && last_owner.ended_band < 0
+            ? last_owner.key
+            : RenderTargetKey();
+    for (RangeOwner* owner : range.GetOwners()) {
+      if (!owner->key.strip_merged || owner->ended_band >= 0) {
         continue;
       }
-      if (!carries.empty() && carries.back().owner == key &&
-          carries.back().end_tiles == range_pair.first) {
-        carries.back().end_tiles = range.end_tiles;
-      } else {
-        carries.push_back({range_pair.first, range.end_tiles, key, source});
-      }
+      const uint32_t tile_row =
+          ((start_tiles - owner->key.base_tiles) & (edram_tile_count_ - 1)) /
+          owner->key.GetPitchTiles();
+      owner->ended_band =
+          int8_t(band - uint32_t(carry &&
+                                 tile_row >= strip_merge_last_band_tile_rows_));
     }
   }
   MergeSameOwnershipRanges();
-  std::sort(carries.begin(), carries.end(),
-            [](const StripMergeCarry& a, const StripMergeCarry& b) {
-              return a.start_tiles < b.start_tiles;
-            });
-  strip_merge_carries_ = std::move(carries);
   // Nothing bound may still refer to a strip-merged render target.
   are_accumulated_render_targets_valid_ = false;
   std::memset(last_update_accumulated_render_targets_, 0,
@@ -922,22 +638,19 @@ RenderTargetCache::GetStripMergeEnded() const {
   return keys;
 }
 
-void RenderTargetCache::MaterializeStripMergeTwin(RenderTargetKey key,
-                                                  const char* reason) {
+void RenderTargetCache::MaterializeStripMergeTwin(RenderTargetKey key) {
   auto source_it = render_targets_.find(key);
   RenderTarget* source =
       source_it != render_targets_.end() ? source_it->second : nullptr;
   // Every range the strip-merged render target is in, as the owner or as the
   // holder of depth, moves to the twin.
   std::vector<Transfer> transfers;
-  uint32_t tile_count = 0;
   for (auto& range_pair : ownership_ranges_) {
     for (const RangeOwner* owner : range_pair.second.GetOwners()) {
       if (*owner == key) {
         Transfer transfer(range_pair.first, range_pair.second.end_tiles, source,
                           nullptr);
         transfer.source_band_shift = owner->ended_band;
-        tile_count += transfer.end_tiles - transfer.start_tiles;
         Transfer::Append(transfers, transfer);
         break;
       }
@@ -951,21 +664,17 @@ void RenderTargetCache::MaterializeStripMergeTwin(RenderTargetKey key,
   twin_key.strip_merge_alt = 0;
   RenderTarget* twin =
       source ? GetOrCreateRenderTarget(twin_key, false) : nullptr;
-  if (cvars::strip_merge_log) {
-    XELOGI("Strip merge: {} moves into its twin for {}, {} tiles",
-           key.GetDebugName(), reason, tile_count);
-  }
-  if (twin && !PerformStripMergeTransfers(twin, transfers)) {
-    XELOGE("Strip merge: failed to move {} into its twin", key.GetDebugName());
+  if (twin) {
+    PerformStripMergeTransfers(twin, transfers);
   }
   // The twin takes the strip-merged render target's place.
   ReplaceOwnershipKey(key, twin ? twin_key : RenderTargetKey());
   MergeSameOwnershipRanges();
 }
 
-void RenderTargetCache::MaterializeStripMergeTwins(const char* reason) {
+void RenderTargetCache::MaterializeStripMergeTwins() {
   for (RenderTargetKey key : GetStripMergeEnded()) {
-    MaterializeStripMergeTwin(key, reason);
+    MaterializeStripMergeTwin(key);
   }
 }
 
@@ -981,62 +690,71 @@ void RenderTargetCache::ReplaceOwnershipKey(RenderTargetKey key,
   }
 }
 
-uint32_t RenderTargetCache::GetRangeRectangles(
-    uint32_t start_tiles, uint32_t end_tiles, RenderTargetKey key,
-    bool is_64bpp, Transfer::Rectangle* rectangles_out,
-    const Transfer::Rectangle* cutout, uint32_t band_first,
-    uint32_t band_count) const {
-  if (!key.strip_merged || strip_merge_bands_.count < 2) {
-    return Transfer::GetRangeRectangles(start_tiles, end_tiles, key, is_64bpp,
-                                        edram_tile_count_, rectangles_out,
-                                        cutout);
-  }
-  // A strip-merged render target owns the first band's tiles, the same tiles
-  // in each band, the cutout being in the whole render target.
-  Transfer::Rectangle band_rectangles[Transfer::kMaxRectanglesWithoutCutout];
-  uint32_t band_rectangle_count =
-      Transfer::GetRangeRectangles(start_tiles, end_tiles, key, is_64bpp,
-                                   edram_tile_count_, band_rectangles);
-  uint32_t band_end =
-      band_count ? std::min(band_first + band_count, strip_merge_bands_.count)
-                 : strip_merge_bands_.count;
-  uint32_t band_rows = GetStripMergeBandRows(key);
-  uint32_t rectangle_count = 0;
-  for (uint32_t band = band_first; band < band_end; ++band) {
-    for (uint32_t i = 0; i < band_rectangle_count; ++i) {
-      Transfer::Rectangle rectangle = band_rectangles[i];
-      rectangle.y_pixels += band * band_rows;
-      rectangle_count += Transfer::AddRectangle(
-          rectangle,
-          rectangles_out ? rectangles_out + rectangle_count : nullptr, cutout);
+uint32_t RenderTargetCache::GetStripMergedOwnedRows(RenderTargetKey key) const {
+  const uint32_t band_tile_rows = strip_merge_bands_.tile_rows;
+  const uint32_t last_band_tile_row =
+      (strip_merge_bands_.count - 1) * band_tile_rows;
+  uint32_t tile_rows = 0;
+  if (!IsStripMergeEnded(key)) {
+    tile_rows = last_band_tile_row + strip_merge_last_band_tile_rows_;
+  } else {
+    for (const auto& [start_tiles, range] : ownership_ranges_) {
+      bool is_held = range.strip_merge_carry == key;
+      for (const RangeOwner& owner :
+           {range.render_target, range.depth_bits_target,
+            range.host_depth_render_target_unorm24,
+            range.host_depth_render_target_float24}) {
+        if (owner == key) {
+          is_held = true;
+          tile_rows =
+              std::max(tile_rows, owner.ended_band * band_tile_rows +
+                                      (range.end_tiles - key.base_tiles - 1) /
+                                          key.GetPitchTiles() +
+                                      1);
+        }
+      }
+      // The bands before the last one are what the later strips start with,
+      // also after another surface took the tiles
+      // (StripMerge::DrawPlan::keeps_carries).
+      if (is_held) {
+        tile_rows = std::max(tile_rows, last_band_tile_row);
+      }
     }
   }
-  return rectangle_count;
+  return tile_rows * (GetStripMergeBandRows(key) / band_tile_rows);
 }
 
-uint32_t RenderTargetCache::DropRectanglesWithoutData(
-    RenderTargetKey key, Transfer::Rectangle* rectangles,
-    uint32_t rectangle_count) const {
-  if (!strip_merge_active_ || !strip_merge_last_band_tile_rows_ ||
-      !key.strip_merged || strip_merge_bands_.count < 2 ||
-      IsStripMergeEnded(key)) {
-    return rectangle_count;
+bool RenderTargetCache::IsRangeOutside(
+    uint32_t start_tiles, uint32_t end_tiles, RenderTargetKey key,
+    const Transfer::Rectangle& cutout) const {
+  if (start_tiles < key.base_tiles && end_tiles > key.base_tiles) {
+    // The render target's EDRAM addressing wraps at its base.
+    return IsRangeOutside(start_tiles, key.base_tiles, key, cutout) ||
+           IsRangeOutside(key.base_tiles, end_tiles, key, cutout);
   }
-  // Each banded rectangle is inside one band.
-  const uint32_t band_rows = GetStripMergeBandRows(key);
-  const uint32_t frame_bottom = (strip_merge_bands_.count - 1) * band_rows +
-                                band_rows / strip_merge_bands_.tile_rows *
-                                    strip_merge_last_band_tile_rows_;
-  uint32_t kept = 0;
-  for (uint32_t i = 0; i < rectangle_count; ++i) {
-    if (rectangles[i].y_pixels < frame_bottom) {
-      rectangles[kept++] = rectangles[i];
+  Transfer::Rectangle rectangles[Transfer::kMaxRectanglesWithoutCutout];
+  const uint32_t rectangle_count = Transfer::GetRangeRectangles(
+      start_tiles, end_tiles, key, edram_tile_count_, rectangles);
+  const uint32_t band_count = key.strip_merged ? strip_merge_bands_.count : 1;
+  for (uint32_t band = 0; band < band_count; ++band) {
+    for (uint32_t i = 0; i < rectangle_count; ++i) {
+      Transfer::Rectangle rectangle = rectangles[i];
+      rectangle.y_pixels += band * GetStripMergeBandRows(key);
+      if (Transfer::AddRectangle(rectangle, nullptr, &cutout)) {
+        return true;
+      }
     }
   }
-  if (kept < rectangle_count) {
-    ++strip_merge_frame_clipped_drops_;
+  return false;
+}
+
+void RenderTargetCache::SplitOwnershipRange(uint32_t tile) {
+  tile &= edram_tile_count_ - 1;
+  auto it = std::prev(ownership_ranges_.upper_bound(tile));
+  if (it->first != tile) {
+    ownership_ranges_.emplace_hint(std::next(it), tile, it->second);
+    it->second.end_tiles = tile;
   }
-  return kept;
 }
 
 void RenderTargetCache::MergeSameOwnershipRanges() {
@@ -1053,24 +771,21 @@ void RenderTargetCache::MergeSameOwnershipRanges() {
   }
 }
 
-std::vector<RenderTargetCache::RenderTargetKey>
-RenderTargetCache::GetStripMergeEndedInResolve(uint32_t base,
-                                               uint32_t row_length,
-                                               uint32_t rows,
-                                               uint32_t pitch) const {
-  std::vector<RenderTargetKey> keys;
+void RenderTargetCache::MaterializeStripMergeTwinsInResolve(uint32_t base,
+                                                            uint32_t row_length,
+                                                            uint32_t rows,
+                                                            uint32_t pitch) {
   if (!row_length || !rows) {
-    return keys;
+    return;
   }
   base &= edram_tile_count_ - 1;
   uint32_t end = base + (rows - 1) * pitch + std::min(row_length, pitch);
+  std::vector<RenderTargetKey> keys;
   auto collect = [&](uint32_t extent_start, uint32_t extent_end) {
     ForEachOwnershipRangeInExtent(
         extent_start, extent_end, [&](uint32_t, const OwnershipRange& range) {
-          RenderTargetKey key = range.render_target;
-          if (IsStripMergeEnded(key) &&
-              std::find(keys.cbegin(), keys.cend(), key) == keys.cend()) {
-            keys.push_back(key);
+          if (IsStripMergeEnded(range.render_target)) {
+            keys.push_back(range.render_target);
           }
           return true;
         });
@@ -1079,23 +794,8 @@ RenderTargetCache::GetStripMergeEndedInResolve(uint32_t base,
   if (end > edram_tile_count_) {
     collect(0, std::min(end - edram_tile_count_, base));
   }
-  return keys;
-}
-
-bool RenderTargetCache::IsStripMergeTwinPendingInResolve(uint32_t base,
-                                                         uint32_t row_length,
-                                                         uint32_t rows,
-                                                         uint32_t pitch) const {
-  return !GetStripMergeEndedInResolve(base, row_length, rows, pitch).empty();
-}
-
-void RenderTargetCache::MaterializeStripMergeTwinsInResolve(uint32_t base,
-                                                            uint32_t row_length,
-                                                            uint32_t rows,
-                                                            uint32_t pitch) {
-  for (RenderTargetKey key :
-       GetStripMergeEndedInResolve(base, row_length, rows, pitch)) {
-    MaterializeStripMergeTwin(key, "a resolve");
+  for (RenderTargetKey key : keys) {
+    MaterializeStripMergeTwin(key);
   }
 }
 

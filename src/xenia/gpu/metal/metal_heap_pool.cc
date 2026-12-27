@@ -18,108 +18,44 @@ namespace xe {
 namespace gpu {
 namespace metal {
 
-namespace {
-
-constexpr size_t kDefaultMaxHeapBytes = 512ull * 1024ull * 1024ull;
-constexpr size_t kMinMaxHeapBytes = 256ull * 1024ull * 1024ull;
-constexpr size_t kMaxMaxHeapBytes = 1024ull * 1024ull * 1024ull;
-
-size_t GetMaxHeapBytes(MTL::Device* device) {
-  if (!device) {
-    return kDefaultMaxHeapBytes;
-  }
-  uint64_t recommended = device->recommendedMaxWorkingSetSize();
-  if (!recommended) {
-    return kDefaultMaxHeapBytes;
-  }
-  uint64_t budget = recommended / 4;
-  budget = std::max<uint64_t>(budget, kMinMaxHeapBytes);
-  budget = std::min<uint64_t>(budget, kMaxMaxHeapBytes);
-  return static_cast<size_t>(budget);
-}
-
-}  // namespace
-
-MetalHeapPool::MetalHeapPool(MTL::Device* device, MTL::StorageMode storage_mode,
-                             size_t min_heap_size, const char* label_prefix)
+MetalHeapPool::MetalHeapPool(MTL::Device* device)
     : device_(device),
-      storage_mode_(storage_mode),
-      min_heap_size_(min_heap_size),
-      max_heap_bytes_(GetMaxHeapBytes(device)),
-      label_prefix_(label_prefix ? label_prefix : "") {}
-
-MetalHeapPool::~MetalHeapPool() { Shutdown(); }
-
-void MetalHeapPool::Shutdown() {
-  for (auto& entry : heaps_) {
-    if (entry.heap) {
-      entry.heap->release();
-      entry.heap = nullptr;
-    }
-  }
-  heaps_.clear();
-  total_heap_bytes_ = 0;
-}
+      // A quarter of what the device recommends.
+      max_heap_bytes_(
+          std::clamp<uint64_t>(device->recommendedMaxWorkingSetSize() / 4,
+                               256ull << 20, 1ull << 30)) {}
 
 MTL::Texture* MetalHeapPool::CreateTexture(MTL::TextureDescriptor* descriptor) {
-  if (!device_ || !descriptor) {
-    return nullptr;
-  }
   MTL::SizeAndAlign size_align = device_->heapTextureSizeAndAlign(descriptor);
   if (!size_align.size || !size_align.align) {
     return nullptr;
   }
-
-  MTL::Heap* heap =
-      GetHeapForSize(size_t(size_align.size), size_t(size_align.align));
-  if (!heap) {
-    return nullptr;
-  }
-  return heap->newTexture(descriptor);
-}
-
-MTL::Heap* MetalHeapPool::GetHeapForSize(size_t size, size_t alignment) {
-  for (auto& entry : heaps_) {
-    if (!entry.heap) {
-      continue;
-    }
-    size_t available = size_t(
-        entry.heap->maxAvailableSize(static_cast<NS::UInteger>(alignment)));
-    if (available >= size) {
-      return entry.heap;
+  for (const NS::SharedPtr<MTL::Heap>& heap : heaps_) {
+    if (heap->maxAvailableSize(size_align.align) >= size_align.size) {
+      return heap->newTexture(descriptor);
     }
   }
 
-  size_t heap_size = std::max(size, min_heap_size_);
-  heap_size = xe::next_pow2(heap_size);
-  heap_size = xe::round_up(heap_size, alignment);
-  if (max_heap_bytes_ && heap_size > max_heap_bytes_) {
+  constexpr size_t kMinHeapSize = 32 << 20;
+  size_t heap_size =
+      xe::next_pow2(std::max(size_t(size_align.size), kMinHeapSize));
+  if (total_heap_bytes_ + heap_size > max_heap_bytes_) {
     return nullptr;
   }
-  if (max_heap_bytes_ && total_heap_bytes_ > max_heap_bytes_ - heap_size) {
-    return nullptr;
-  }
-
-  MTL::HeapDescriptor* desc = MTL::HeapDescriptor::alloc()->init();
-  desc->setStorageMode(storage_mode_);
-  desc->setHazardTrackingMode(MTL::HazardTrackingModeTracked);
-  desc->setSize(heap_size);
-
-  MTL::Heap* heap = device_->newHeap(desc);
-  desc->release();
+  auto heap_descriptor = NS::TransferPtr(MTL::HeapDescriptor::alloc()->init());
+  heap_descriptor->setStorageMode(MTL::StorageModePrivate);
+  heap_descriptor->setHazardTrackingMode(MTL::HazardTrackingModeTracked);
+  heap_descriptor->setSize(heap_size);
+  auto heap = NS::TransferPtr(device_->newHeap(heap_descriptor.get()));
   if (!heap) {
     XELOGE("MetalHeapPool: failed to create heap ({} bytes)", heap_size);
     return nullptr;
   }
-  if (!label_prefix_.empty()) {
-    std::string label =
-        label_prefix_ + "_heap_" + std::to_string(heaps_.size());
-    heap->setLabel(NS::String::string(label.c_str(), NS::UTF8StringEncoding));
-  }
-
-  heaps_.push_back({heap, heap_size});
+  heap->setLabel(
+      NS::String::string("Xenia Texture Heap", NS::UTF8StringEncoding));
   total_heap_bytes_ += heap_size;
-  return heap;
+  heaps_.push_back(std::move(heap));
+  return heaps_.back()->newTexture(descriptor);
 }
 
 }  // namespace metal

@@ -18,54 +18,6 @@ namespace xe {
 namespace gpu {
 namespace metal {
 
-namespace {
-// Every stage that may access the buffer, including the object and mesh
-// stages of the emulated tessellation, and the tile stage of resolves
-// dispatched inside the guest's render pass.
-// TODO(xenios-jp): object, mesh and tile stages are named on every encoder; not
-// checked with the validation layer on a device without mesh shaders.
-constexpr MTL::RenderStages kRenderStages =
-    MTL::RenderStageVertex | MTL::RenderStageFragment | MTL::RenderStageObject |
-    MTL::RenderStageMesh | MTL::RenderStageTile;
-}  // namespace
-
-void MetalBufferHazards::Encoder::BeginCommon(
-    MetalBufferHazards& hazards, MTL::CommandBuffer* command_buffer) {
-  assert_null(hazards_);
-  assert_not_null(command_buffer);
-  hazards_ = &hazards;
-  command_buffer_ = command_buffer;
-  render_ = nullptr;
-  render_proxy_ = nullptr;
-  compute_ = nullptr;
-  blit_ = nullptr;
-  reads_.Clear();
-  coarse_reads_.Clear();
-  writes_.Clear();
-  waited_fences_.clear();
-}
-
-void MetalBufferHazards::Encoder::Begin(MetalBufferHazards& hazards,
-                                        MTL::CommandBuffer* command_buffer,
-                                        MTL::RenderCommandEncoder* encoder) {
-  BeginCommon(hazards, command_buffer);
-  render_ = encoder;
-}
-
-void MetalBufferHazards::Encoder::Begin(MetalBufferHazards& hazards,
-                                        MTL::CommandBuffer* command_buffer,
-                                        MTL::ComputeCommandEncoder* encoder) {
-  BeginCommon(hazards, command_buffer);
-  compute_ = encoder;
-}
-
-void MetalBufferHazards::Encoder::Begin(MetalBufferHazards& hazards,
-                                        MTL::CommandBuffer* command_buffer,
-                                        MTL::BlitCommandEncoder* encoder) {
-  BeginCommon(hazards, command_buffer);
-  blit_ = encoder;
-}
-
 void MetalBufferHazards::Encoder::RangeSet::Clear() {
   sorted_.clear();
   added_.clear();
@@ -85,13 +37,13 @@ void MetalBufferHazards::Encoder::RangeSet::Add(uint32_t start, uint32_t end) {
 }
 
 bool MetalBufferHazards::Encoder::RangeSet::OverlapsAny(uint32_t start,
-                                                        uint32_t end) const {
+                                                        uint32_t length) const {
   const std::vector<Range>& ranges = Get();
   // The first range ending after the start.
   auto it = std::upper_bound(
       ranges.begin(), ranges.end(), start,
       [](uint32_t value, const Range& range) { return value < range.end; });
-  return it != ranges.end() && it->start < end;
+  return it != ranges.end() && it->start < uint64_t(start) + length;
 }
 
 const std::vector<MetalBufferHazards::Encoder::Range>&
@@ -143,94 +95,65 @@ MetalBufferHazards::Encoder::RangeSet::Get() const {
   return sorted_;
 }
 
-void MetalBufferHazards::Encoder::Wait(MTL::Fence* fence) {
-  if (std::find(waited_fences_.begin(), waited_fences_.end(), fence) !=
-      waited_fences_.end()) {
+void MetalBufferHazards::Encoder::Wait(MTL::Fence* fence,
+                                       MTL::RenderStages stages) {
+  if (std::any_of(waited_fences_.begin(), waited_fences_.end(),
+                  [&](const auto& waited) {
+                    return waited.first == fence &&
+                           (waited.second & stages) == stages;
+                  })) {
     return;
   }
-  waited_fences_.push_back(fence);
-  if (render_proxy_) {
-    render_proxy_->waitForFence(fence, kRenderStages);
-  } else if (render_) {
-    render_->waitForFence(fence, kRenderStages);
-  } else if (compute_) {
-    compute_->waitForFence(fence);
-  } else {
-    blit_->waitForFence(fence);
-  }
-}
-
-bool MetalBufferHazards::Encoder::HasAccess(uint32_t start,
-                                            uint32_t length) const {
-  if (!hazards_ || !length || start >= hazards_->buffer_size_) {
-    return false;
-  }
-  uint32_t end = uint32_t(
-      std::min(uint64_t(start) + length, uint64_t(hazards_->buffer_size_)));
-  return reads_.Overlaps(start, end) || coarse_reads_.Overlaps(start, end) ||
-         writes_.Overlaps(start, end);
-}
-
-bool MetalBufferHazards::Encoder::HasWriteAccess(uint32_t start,
-                                                 uint32_t length) const {
-  if (!hazards_ || !length || start >= hazards_->buffer_size_) {
-    return false;
-  }
-  uint32_t end = uint32_t(
-      std::min(uint64_t(start) + length, uint64_t(hazards_->buffer_size_)));
-  return writes_.Overlaps(start, end);
-}
-
-bool MetalBufferHazards::Encoder::HasReadAccess(uint32_t start,
-                                                uint32_t length) const {
-  if (!hazards_ || !length || start >= hazards_->buffer_size_) {
-    return false;
-  }
-  uint32_t end = uint32_t(
-      std::min(uint64_t(start) + length, uint64_t(hazards_->buffer_size_)));
-  return reads_.Overlaps(start, end);
+  waited_fences_.emplace_back(fence, stages);
+  std::visit(
+      [fence, stages](auto* encoder) {
+        if constexpr (requires { encoder->waitForFence(fence, stages); }) {
+          encoder->waitForFence(fence, stages);
+        } else {
+          encoder->waitForFence(fence);
+        }
+      },
+      encoder_);
 }
 
 bool MetalBufferHazards::Encoder::Access(uint32_t start, uint32_t length,
-                                         bool write, bool coarse_read) {
+                                         bool write, MTL::RenderStages stages) {
   assert_not_null(hazards_);
   MetalBufferHazards& hazards = *hazards_;
   if (!write) {
     hazards.resolve_writes_.Read(start, length);
   }
-  if (!length || start >= hazards.buffer_size_) {
+  uint32_t end = hazards.GetEnd(start, length);
+  if (!end) {
     return false;
   }
-  uint32_t end = start + std::min(length, hazards.buffer_size_ - start);
 
-  bool conflict_within = writes_.Overlaps(start, end) ||
-                         (write && (reads_.Overlaps(start, end) ||
-                                    coarse_reads_.Overlaps(start, end)));
-  (write ? writes_ : coarse_read ? coarse_reads_ : reads_).Add(start, end);
+  bool conflict_within =
+      write ? HasAccess(start, length) : HasWriteAccess(start, length);
+  (write ? writes_ : reads_).Add(start, end);
 
   // A read waits for the earlier writes, a write for the earlier reads too.
   bool check_writes = AnyBlock(hazards.write_blocks_, start, end);
   bool check_reads = write && AnyBlock(hazards.read_blocks_, start, end);
-  if (check_writes || check_reads) {
-    for (const std::unique_ptr<Group>& group_ptr : hazards.groups_) {
-      Group& group = *group_ptr;
-      if (!hazards.IsVisible(group, command_buffer_)) {
-        continue;
+  if (!check_writes && !check_reads) {
+    return conflict_within;
+  }
+  auto wait = [&](const std::vector<Record>& records) {
+    for (const Record& record : records) {
+      if (record.start < end && start < record.end) {
+        Wait(record.fence, stages);
       }
-      if (check_writes) {
-        for (const Record& record : group.writes) {
-          if (record.start < end && start < record.end) {
-            Wait(record.fence);
-          }
-        }
-      }
-      if (check_reads) {
-        for (const Record& record : group.reads) {
-          if (record.start < end && start < record.end) {
-            Wait(record.fence);
-          }
-        }
-      }
+    }
+  };
+  for (const std::unique_ptr<Group>& group : hazards.groups_) {
+    if (!hazards.IsVisible(*group, command_buffer_)) {
+      continue;
+    }
+    if (check_writes) {
+      wait(group->writes);
+    }
+    if (check_reads) {
+      wait(group->reads);
     }
   }
   return conflict_within;
@@ -238,13 +161,11 @@ bool MetalBufferHazards::Encoder::Access(uint32_t start, uint32_t length,
 
 void MetalBufferHazards::Encoder::OrderPreviousAccesses() {
   assert_not_null(hazards_);
-  for (const std::unique_ptr<Group>& group_ptr : hazards_->groups_) {
-    Group& group = *group_ptr;
-    if (!hazards_->IsVisible(group, command_buffer_)) {
-      continue;
-    }
-    for (MTL::Fence* fence : group.fences) {
-      Wait(fence);
+  for (const std::unique_ptr<Group>& group : hazards_->groups_) {
+    if (hazards_->IsVisible(*group, command_buffer_)) {
+      for (const NS::SharedPtr<MTL::Fence>& fence : group->fences) {
+        Wait(fence.get(), kRenderStages);
+      }
     }
   }
 }
@@ -254,59 +175,49 @@ void MetalBufferHazards::Encoder::End() {
     return;
   }
   MetalBufferHazards& hazards = *hazards_;
-  if (!reads_.empty() || !coarse_reads_.empty() || !writes_.empty()) {
+  if (!reads_.empty() || !writes_.empty()) {
     // Give this encoder a separate output fence from the producers it waits on.
-    MTL::Fence* fence;
-    std::vector<MTL::Fence*> skipped_fences;
-    while (true) {
-      fence = hazards.AcquireFence();
-      if (std::find(waited_fences_.begin(), waited_fences_.end(), fence) ==
-          waited_fences_.end()) {
-        break;
-      }
-      skipped_fences.push_back(fence);
-    }
-    hazards.free_fences_.insert(hazards.free_fences_.end(),
-                                skipped_fences.begin(), skipped_fences.end());
-    if (render_proxy_) {
-      render_proxy_->updateFence(fence, kRenderStages);
-    } else if (render_) {
-      render_->updateFence(fence, kRenderStages);
-    } else if (compute_) {
-      compute_->updateFence(fence);
+    auto free_fence = std::find_if(
+        hazards.free_fences_.rbegin(), hazards.free_fences_.rend(),
+        [this](const NS::SharedPtr<MTL::Fence>& fence) {
+          return std::none_of(
+              waited_fences_.begin(), waited_fences_.end(),
+              [&](const auto& waited) { return waited.first == fence.get(); });
+        });
+    NS::SharedPtr<MTL::Fence> fence;
+    if (free_fence != hazards.free_fences_.rend()) {
+      fence = std::move(*free_fence);
+      hazards.free_fences_.erase(std::next(free_fence).base());
     } else {
-      blit_->updateFence(fence);
+      fence = NS::TransferPtr(hazards.device_->newFence());
     }
+    std::visit(
+        [&fence](auto* encoder) {
+          if constexpr (requires {
+                          encoder->updateFence(fence.get(), kRenderStages);
+                        }) {
+            encoder->updateFence(fence.get(), kRenderStages);
+          } else {
+            encoder->updateFence(fence.get());
+          }
+        },
+        encoder_);
     Group& group = hazards.GetGroup(command_buffer_);
-    group.fences.push_back(fence);
-    for (const RangeSet* reads : {&reads_, &coarse_reads_}) {
-      for (const Range& range : reads->Get()) {
-        group.reads.push_back(Record{range.start, range.end, fence});
-        hazards.CountBlocks(hazards.read_blocks_, range.start, range.end, 1);
+    auto record = [&](const RangeSet& ranges, std::vector<Record>& records,
+                      std::vector<uint32_t>& blocks) {
+      for (const Range& range : ranges.Get()) {
+        records.push_back(Record{range.start, range.end, fence.get()});
+        hazards.CountBlocks(blocks, range.start, range.end, 1);
       }
-    }
-    for (const Range& range : writes_.Get()) {
-      group.writes.push_back(Record{range.start, range.end, fence});
-      hazards.CountBlocks(hazards.write_blocks_, range.start, range.end, 1);
-    }
+    };
+    record(reads_, group.reads, hazards.read_blocks_);
+    record(writes_, group.writes, hazards.write_blocks_);
+    group.fences.push_back(std::move(fence));
   }
-  Deactivate();
-}
-
-void MetalBufferHazards::Encoder::Abandon() {
-  if (!hazards_) {
-    return;
-  }
-  Deactivate();
-}
-
-void MetalBufferHazards::Encoder::Deactivate() {
   hazards_ = nullptr;
-  command_buffer_ = nullptr;
-  render_ = nullptr;
-  render_proxy_ = nullptr;
-  compute_ = nullptr;
-  blit_ = nullptr;
+  reads_.Clear();
+  writes_.Clear();
+  waited_fences_.clear();
 }
 
 void MetalBufferHazards::Encoder::assert_ended() const {
@@ -326,143 +237,81 @@ MetalBufferHazards::MetalBufferHazards(MTL::Device* device,
   write_blocks_.resize(block_count);
 }
 
-MetalBufferHazards::~MetalBufferHazards() {
-  for (const std::unique_ptr<Group>& group : groups_) {
-    ReleaseGroup(*group);
-  }
-  groups_.clear();
-  for (MTL::Fence* fence : free_fences_) {
-    fence->release();
-  }
-  free_fences_.clear();
-}
-
 bool MetalBufferHazards::TryCollectPendingAccesses(
     uint32_t start, uint32_t length,
     std::vector<MTL::CommandBuffer*>& out) const {
   out.clear();
-  if (!length || start >= buffer_size_) {
-    return true;
-  }
-  uint32_t end =
-      uint32_t(std::min(uint64_t(start) + length, uint64_t(buffer_size_)));
-  if (!AnyBlock(read_blocks_, start, end) &&
-      !AnyBlock(write_blocks_, start, end)) {
+  uint32_t end = GetEnd(start, length);
+  if (!end || (!AnyBlock(read_blocks_, start, end) &&
+               !AnyBlock(write_blocks_, start, end))) {
     return true;
   }
   for (const auto& group : groups_) {
     auto status = group->command_buffer->status();
-    if (status == MTL::CommandBufferStatusCompleted ||
-        status == MTL::CommandBufferStatusError) {
-      continue;
-    }
-    auto overlaps = [start, end](const std::vector<Record>& records) {
-      return std::any_of(records.begin(), records.end(),
-                         [start, end](const Record& record) {
-                           return record.start < end && record.end > start;
-                         });
-    };
-    if (overlaps(group->reads) || overlaps(group->writes)) {
+    if (status < MTL::CommandBufferStatusCompleted &&
+        (Overlaps(group->reads, start, end) ||
+         Overlaps(group->writes, start, end))) {
       if (status < MTL::CommandBufferStatusCommitted) {
         return false;
       }
-      out.push_back(group->command_buffer);
+      out.push_back(group->command_buffer.get());
     }
   }
   return true;
 }
 
-bool MetalBufferHazards::HasPendingWrite(uint32_t start,
-                                         uint32_t length) const {
-  if (!length || start >= buffer_size_) {
-    return false;
-  }
-  uint32_t end =
-      uint32_t(std::min(uint64_t(start) + length, uint64_t(buffer_size_)));
-  if (!AnyBlock(write_blocks_, start, end)) {
-    return false;
-  }
-  for (const auto& group : groups_) {
-    auto status = group->command_buffer->status();
-    if (status == MTL::CommandBufferStatusCompleted ||
-        status == MTL::CommandBufferStatusError) {
-      continue;
-    }
-    for (const Record& record : group->writes) {
-      if (record.start < end && record.end > start) {
-        return true;
-      }
-    }
-  }
-  return false;
+bool MetalBufferHazards::HasWriteBefore(MTL::CommandBufferStatus status,
+                                        uint32_t start, uint32_t length) const {
+  uint32_t end = GetEnd(start, length);
+  return end && AnyBlock(write_blocks_, start, end) &&
+         std::any_of(groups_.begin(), groups_.end(), [&](const auto& group) {
+           return group->command_buffer->status() < status &&
+                  Overlaps(group->writes, start, end);
+         });
 }
 
-bool MetalBufferHazards::HasUncommittedWrite(uint32_t start,
-                                             uint32_t length) const {
-  if (!length || start >= buffer_size_) {
-    return false;
-  }
-  uint32_t end =
-      uint32_t(std::min(uint64_t(start) + length, uint64_t(buffer_size_)));
-  if (!AnyBlock(write_blocks_, start, end)) {
-    return false;
-  }
-  for (const auto& group : groups_) {
-    if (group->command_buffer->status() >= MTL::CommandBufferStatusCommitted) {
-      continue;
-    }
-    for (const Record& record : group->writes) {
-      if (record.start < end && start < record.end) {
-        return true;
-      }
-    }
-  }
-  return false;
+bool MetalBufferHazards::Overlaps(const std::vector<Record>& records,
+                                  uint32_t start, uint32_t end) {
+  return std::any_of(records.begin(), records.end(),
+                     [start, end](const Record& record) {
+                       return record.start < end && start < record.end;
+                     });
 }
 
 void MetalBufferHazards::GetCommittedUnfinished(
-    MTL::CommandBuffer* except, std::vector<MTL::CommandBuffer*>& out) const {
+    std::vector<MTL::CommandBuffer*>& out) const {
   for (const auto& group : groups_) {
-    if (group->command_buffer == except) {
-      continue;
-    }
     auto status = group->command_buffer->status();
     if (status >= MTL::CommandBufferStatusCommitted &&
         status < MTL::CommandBufferStatusCompleted) {
-      out.push_back(group->command_buffer);
+      out.push_back(group->command_buffer.get());
     }
   }
 }
 
 MetalBufferHazards::Group& MetalBufferHazards::GetGroup(
     MTL::CommandBuffer* command_buffer) {
-  if (last_group_ && last_group_->command_buffer == command_buffer) {
-    return *last_group_;
-  }
-  for (const std::unique_ptr<Group>& group : groups_) {
-    if (group->command_buffer == command_buffer) {
-      last_group_ = group.get();
-      return *group;
+  // Mostly the newest one.
+  for (auto it = groups_.rbegin(); it != groups_.rend(); ++it) {
+    if ((*it)->command_buffer.get() == command_buffer) {
+      return **it;
     }
   }
-  auto group = std::make_unique<Group>();
-  group->command_buffer = command_buffer;
-  command_buffer->retain();
-  last_group_ = group.get();
-  groups_.push_back(std::move(group));
-  return *last_group_;
+  groups_.push_back(std::make_unique<Group>());
+  groups_.back()->command_buffer = NS::RetainPtr(command_buffer);
+  return *groups_.back();
 }
 
 bool MetalBufferHazards::IsVisible(Group& group,
                                    MTL::CommandBuffer* command_buffer) {
-  if (group.command_buffer == command_buffer || group.committed) {
+  if (group.command_buffer.get() == command_buffer) {
     return true;
   }
-  if (group.command_buffer->status() >= MTL::CommandBufferStatusCommitted) {
-    group.committed = true;
-    return true;
+  if (!group.committed) {
+    group.committed =
+        group.command_buffer->status() >= MTL::CommandBufferStatusCommitted;
   }
-  return false;
+  return group.committed;
 }
 
 bool MetalBufferHazards::AnyBlock(const std::vector<uint32_t>& blocks,
@@ -486,15 +335,6 @@ void MetalBufferHazards::CountBlocks(std::vector<uint32_t>& blocks,
   }
 }
 
-MTL::Fence* MetalBufferHazards::AcquireFence() {
-  if (!free_fences_.empty()) {
-    MTL::Fence* fence = free_fences_.back();
-    free_fences_.pop_back();
-    return fence;
-  }
-  return device_->newFence();
-}
-
 void MetalBufferHazards::ReleaseGroup(Group& group) {
   for (const Record& record : group.reads) {
     CountBlocks(read_blocks_, record.start, record.end, -1);
@@ -502,43 +342,28 @@ void MetalBufferHazards::ReleaseGroup(Group& group) {
   for (const Record& record : group.writes) {
     CountBlocks(write_blocks_, record.start, record.end, -1);
   }
-  free_fences_.insert(free_fences_.end(), group.fences.begin(),
-                      group.fences.end());
-  group.fences.clear();
-  group.reads.clear();
-  group.writes.clear();
-  if (group.command_buffer) {
-    group.command_buffer->release();
-    group.command_buffer = nullptr;
-  }
+  std::move(group.fences.begin(), group.fences.end(),
+            std::back_inserter(free_fences_));
 }
 
 void MetalBufferHazards::Retire() {
-  last_group_ = nullptr;
-  auto it = std::remove_if(
-      groups_.begin(), groups_.end(), [this](std::unique_ptr<Group>& group) {
-        MTL::CommandBufferStatus status = group->command_buffer->status();
-        if (status != MTL::CommandBufferStatusCompleted &&
-            status != MTL::CommandBufferStatusError) {
-          return false;
-        }
-        ReleaseGroup(*group);
-        return true;
-      });
-  groups_.erase(it, groups_.end());
+  std::erase_if(groups_, [this](const std::unique_ptr<Group>& group) {
+    if (group->command_buffer->status() < MTL::CommandBufferStatusCompleted) {
+      return false;
+    }
+    ReleaseGroup(*group);
+    return true;
+  });
 }
 
 void MetalBufferHazards::Discard(MTL::CommandBuffer* command_buffer) {
-  last_group_ = nullptr;
-  auto it = std::remove_if(groups_.begin(), groups_.end(),
-                           [&](std::unique_ptr<Group>& group) {
-                             if (group->command_buffer != command_buffer) {
-                               return false;
-                             }
-                             ReleaseGroup(*group);
-                             return true;
-                           });
-  groups_.erase(it, groups_.end());
+  std::erase_if(groups_, [&](const std::unique_ptr<Group>& group) {
+    if (group->command_buffer.get() != command_buffer) {
+      return false;
+    }
+    ReleaseGroup(*group);
+    return true;
+  });
 }
 
 }  // namespace metal

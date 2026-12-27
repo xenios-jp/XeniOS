@@ -921,22 +921,14 @@ std::vector<uint32_t> BuildEdramTransferShaderSpirv(
               builder.makeUintConstant(kEdramTransferPitchTilesBits)),
           dest_tile_index_y),
       dest_tile_index_x);
-  // The destination tile index plus the base difference in an address
-  // constant: wrapped, or for strip merge (unwrapped), biased by the tile
-  // count unless far, and not wrapped.
-  auto source_tile_index_of = [&](spv::Id source_address_constant,
-                                  bool unwrapped, bool far) -> spv::Id {
-    if (unwrapped) {
-      return builder.createBinOp(
-          spv::OpISub, type_uint,
-          builder.createBinOp(
-              spv::OpIAdd, type_uint, dest_tile_index,
-              builder.createTriOp(
-                  spv::OpBitFieldUExtract, type_uint, source_address_constant,
-                  builder.makeUintConstant(kEdramTransferPitchTilesBits * 2),
-                  builder.makeUintConstant(xenos::kEdramBaseTilesBits + 1))),
-          builder.makeUintConstant(far ? 0 : edram_tile_count));
-    }
+  // The destination tile index plus the base difference in an address constant,
+  // wrapped.
+  auto source_tile_index_of = [&](spv::Id source_address_constant) -> spv::Id {
+    const uint32_t offset_bits =
+        xenos::kEdramBaseTilesBits + uint32_t(options.unwrapped_tile_offsets);
+    const uint32_t wrap_tile_count = options.unwrapped_tile_offsets
+                                         ? 2 * xenos::kEdramTileCountMax
+                                         : edram_tile_count;
     return builder.createBinOp(
         spv::OpBitwiseAnd, type_uint,
         builder.createBinOp(
@@ -944,8 +936,8 @@ std::vector<uint32_t> BuildEdramTransferShaderSpirv(
             builder.createTriOp(
                 spv::OpBitFieldUExtract, type_uint, source_address_constant,
                 builder.makeUintConstant(kEdramTransferPitchTilesBits * 2),
-                builder.makeUintConstant(xenos::kEdramBaseTilesBits))),
-        builder.makeUintConstant(edram_tile_count - 1));
+                builder.makeUintConstant(offset_bits))),
+        builder.makeUintConstant(wrap_tile_count - 1));
   };
 
   // Load the destination sample index.
@@ -1137,9 +1129,8 @@ std::vector<uint32_t> BuildEdramTransferShaderSpirv(
     // Transform the destination 32bpp tile index into the source, wrapped, the
     // base difference is stored wrapped too. Sources in the next period hold
     // their tiles a period of rows down.
-    spv::Id source_tile_index = source_tile_index_of(
-        address_constant, key.source_unwrapped, key.source_unwrapped_far);
-    if (!key.source_unwrapped) {
+    spv::Id source_tile_index = source_tile_index_of(address_constant);
+    if (!options.unwrapped_tile_offsets) {
       source_tile_index = builder.createBinOp(
           spv::OpIAdd, type_uint, source_tile_index,
           builder.createBinOp(
@@ -2082,10 +2073,9 @@ std::vector<uint32_t> BuildEdramTransferShaderSpirv(
                                           push_constants, id_vector_temp),
                 spv::NoPrecision);
             // Transform the destination tile index into the host depth source,
-            // wrapped (or, for strip merge, biased and not wrapped).
-            spv::Id host_depth_source_tile_index = source_tile_index_of(
-                host_depth_address_constant, key.host_depth_source_unwrapped,
-                key.host_depth_source_unwrapped_far);
+            // wrapped.
+            spv::Id host_depth_source_tile_index =
+                source_tile_index_of(host_depth_address_constant);
             // Split the host depth source tile index into X and Y tile index
             // within the source image.
             spv::Id host_depth_source_pitch_tiles = builder.createTriOp(

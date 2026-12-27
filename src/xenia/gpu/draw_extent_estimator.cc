@@ -17,6 +17,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/profiling.h"
+#include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/ucode.h"
 #include "xenia/gpu/xenos.h"
@@ -98,10 +99,7 @@ uint32_t DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader,
   }
 
   // Not reproducing tessellation.
-  if (xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode,
-                                 vgt_draw_initiator.prim_type) &&
-      regs.Get<reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
-          xenos::VGTOutputPath::kTessellationEnable) {
+  if (draw_util::IsTessellated(regs)) {
     return xenos::kTexture2DCubeMaxWidthHeight;
   }
 

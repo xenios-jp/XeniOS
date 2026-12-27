@@ -92,11 +92,8 @@ uint64_t SampleTimestamps(MTL::Device* device, uint64_t& gpu) {
 
 // Short keys for PassStats counters, in CountEvents order.
 constexpr const char* kEventKeys[] = {
-    "tileResolves",          "tileResolvesKeptPass",  "directResolves",
-    "edramResolves",         "depthResolvesDeferred", "transfersElided",
-    "stencilKeptDepth",      "inPassTransfers",       "standaloneTransfers",
-    "deferredResolveClears", "bandConstantClears",    "areaDrawsOnly",
-    "areaVertexRows"};
+    "tileResolves",          "tileResolvesKeptPass", "directResolves",
+    "depthResolvesDeferred", "inPassTransfers",      "standaloneTransfers"};
 
 uint8_t LoadCode(MTL::LoadAction action) {
   switch (action) {
@@ -109,36 +106,14 @@ uint8_t LoadCode(MTL::LoadAction action) {
   }
 }
 
-uint8_t StoreCode(MTL::StoreAction action) {
-  switch (action) {
-    case MTL::StoreActionStore:
-      return 'S';
-    case MTL::StoreActionMultisampleResolve:
-    case MTL::StoreActionStoreAndMultisampleResolve:
-      return 'R';
-    default:
-      return 'D';
-  }
-}
-
 }  // namespace
 
-static_assert(std::size(kEventKeys) == 13);
+static_assert(std::size(kEventKeys) == 6);
 
 MetalPassMetrics::Events MetalPassMetrics::CountEvents(const PassStats& s) {
-  return {s.tile_resolves,
-          s.tile_resolves_kept_pass,
-          s.direct_resolves,
-          s.edram_resolves,
-          s.depth_resolves_deferred,
-          s.transfers_elided,
-          s.stencil_round_trips_kept_depth,
-          s.in_pass_transfer_flushes,
-          s.standalone_transfer_flushes,
-          s.deferred_resolve_clears,
-          s.strip_merge_constant_band_clears,
-          s.render_area_draws_only,
-          s.render_area_vertex_rows};
+  return {s.tile_resolves,     s.tile_resolves_kept_pass,
+          s.direct_resolves,   s.depth_resolves_deferred,
+          s.in_pass_transfers, s.standalone_transfers};
 }
 
 std::unique_ptr<MetalSwapObserver> MetalPassMetrics::Make(
@@ -429,33 +404,23 @@ void MetalPassMetrics::Draw(uint32_t host_vertices) {
   }
 }
 
-void MetalPassMetrics::EndPass(MTL::RenderPassDescriptor* descriptor) {
-  // The descriptor is reused for passes that aren't timed.
-  descriptor->sampleBufferAttachments()->object(0)->setSampleBuffer(nullptr);
+void MetalPassMetrics::EndPass(MTL::RenderPassDescriptor* descriptor,
+                               uint32_t stored_targets) {
   if (!FrameHasPass()) {
     return;
   }
   Pass& pass = passes_.back();
-  MetalRenderTargetCache* cache = command_processor_.render_target_cache();
-  // What the render target cache will decide for the undecided ones.
-  auto store = [&](MTL::RenderPassAttachmentDescriptor* attachment) {
-    MTL::StoreAction action = attachment->storeAction();
-    if (action == MTL::StoreActionUnknown) {
-      action = cache && cache->IsStoreDead(attachment->texture())
-                   ? MTL::StoreActionDontCare
-                   : MTL::StoreActionStore;
-    }
-    return StoreCode(action);
+  auto store = [&](uint32_t target) -> uint8_t {
+    return stored_targets & (uint32_t(1) << target) ? 'S' : 'D';
   };
   size_t a = 0;
   for (uint32_t i = 0; i < 4 && a < pass.attachments.size(); ++i) {
-    auto* color = descriptor->colorAttachments()->object(i);
-    if (color->texture()) {
-      pass.attachments[a++].store = store(color);
+    if (descriptor->colorAttachments()->object(i)->texture()) {
+      pass.attachments[a++].store = store(i + 1);
     }
   }
   if (descriptor->depthAttachment()->texture() && a < pass.attachments.size()) {
-    pass.attachments[a].store = store(descriptor->depthAttachment());
+    pass.attachments[a].store = store(0);
   }
 }
 
@@ -706,7 +671,7 @@ uint32_t MetalPassMetrics::Write() {
     const Pass& pass = passes_[p];
     // Bytes the pass moves between tile memory and memory: loads and stores
     // of every sample of its render area (the whole attachment when it has
-    // none); a resolve writes one sample.
+    // none).
     uint64_t pixels = uint64_t(pass.area_width ? pass.area_width : pass.width) *
                       (pass.area_height ? pass.area_height : pass.height);
     uint64_t load_bytes = 0, store_bytes = 0;
@@ -725,9 +690,6 @@ uint32_t MetalPassMetrics::Write() {
       }
       if (att.store == 'S') {
         store_bytes += bytes * pass.samples;
-      }
-      if (att.store == 'R') {
-        store_bytes += bytes;
       }
       fmt::format_to(it, "{}\"{}:{}{}\"", a ? "," : "",
                      PassFormatName(att.format), char(att.load),

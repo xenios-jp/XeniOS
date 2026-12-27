@@ -67,6 +67,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
       kPolygonOffset,
       kFloat24TruncatingPolygonOffset,
       kFloat24RoundingPolygonOffset,
+      // No depth target is bound, so oDepth isn't written anywhere.
+      kNoDepthTarget,
       // TODO(Triang3l): Unorm24 (rounding) output mode.
     };
 
@@ -1028,6 +1030,13 @@ class SpirvShaderTranslator : public ShaderTranslator {
                                      kFloat24TruncatingPolygonOffset ||
            depth_stencil_mode ==
                Modification::DepthStencilMode::kFloat24RoundingPolygonOffset;
+  }
+  bool DSV_IsWritingDepth() const {
+    return !edram_fragment_shader_interlock_ &&
+           ((current_shader().writes_depth() &&
+             GetHostRtShaderModification().pixel.depth_stencil_mode !=
+                 Modification::DepthStencilMode::kNoDepthTarget) ||
+            DSV_IsWritingFloat24Depth() || DSV_IsApplyingPolygonOffset());
   }
   // Whether the shader runs at sample frequency - when converting depth to
   // float24 from the rasterizer's own depth (not guest oDepth), each sample

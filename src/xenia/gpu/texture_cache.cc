@@ -429,7 +429,7 @@ void TextureCache::TextureFetchConstantsWrittenIfChanged(uint32_t first_index,
   while (xe::bit_scan_forward(candidates, &index)) {
     candidates = xe::clear_lowest_bit(candidates);
     if (std::memcmp(fetch_words + index * 6,
-                    &texture_bindings_synced_fetch_[index],
+                    &fetch_decodes_[index].fetch,
                     sizeof(xenos::xe_gpu_texture_fetch_t))) {
       texture_bindings_in_sync_ &= ~(UINT32_C(1) << index);
     }
@@ -437,8 +437,6 @@ void TextureCache::TextureFetchConstantsWrittenIfChanged(uint32_t first_index,
 }
 
 void TextureCache::RequestTextures(uint32_t used_texture_mask) {
-  const auto& regs = register_file();
-
   // Clear the aggregate flag, but invalidate only actually used outdated
   // bindings below to avoid resyncing all slots on unrelated texture updates.
   {
@@ -470,15 +468,16 @@ void TextureCache::RequestTextures(uint32_t used_texture_mask) {
       uint32_t index_bit = UINT32_C(1) << index;
       textures_remaining = xe::clear_lowest_bit(textures_remaining);
       TextureBinding& binding = texture_bindings_[index];
-      xenos::xe_gpu_texture_fetch_t fetch = regs.GetTextureFetch(index);
+      const FetchDecode& decode = GetFetchDecode(index);
       TextureKey old_key = binding.key;
       uint32_t old_integer_scale_bits = binding.integer_scale_bits;
       uint8_t old_swizzled_signs = binding.swizzled_signs;
       const bool binding_was_outdated =
           old_key.is_valid && IsBindingOutdatedForUse(binding);
-      BindingInfoFromFetchConstant(fetch, binding.key, &binding.swizzled_signs);
+      binding.key = decode.key;
+      binding.swizzled_signs = decode.swizzled_signs;
+      binding.integer_scale_bits = decode.integer_scale_bits;
       texture_bindings_in_sync_ |= index_bit;
-      texture_bindings_synced_fetch_[index] = fetch;
       if (!binding.key.is_valid) {
         if (old_key.is_valid) {
           bindings_changed |= index_bit;
@@ -487,10 +486,8 @@ void TextureCache::RequestTextures(uint32_t used_texture_mask) {
         continue;
       }
       uint32_t old_host_swizzle = binding.host_swizzle;
-      binding.host_swizzle =
-          GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(binding.key));
-      binding.integer_scale_bits =
-          GetIntegerScaleBits(fetch, binding.swizzled_signs);
+      binding.host_swizzle = GuestToHostSwizzle(
+          decode.fetch.swizzle, GetHostFormatSwizzle(binding.key));
 
       // Check if need to load the unsigned and the signed versions of the
       // texture (if the format is emulated with different host bit
@@ -800,8 +797,8 @@ void TextureCache::Texture::WatchCallback(
   // invalidated before that, it may have read something else. A GPU write
   // doesn't show in guest memory until the GPU runs it either.
   LoadedGuestData& loaded = loaded_guest_data[is_mip ? 1 : 0];
-  if (invalidated_by_gpu || !loaded.load_done ||
-      !loaded.load_done->load(std::memory_order_acquire)) {
+  if (invalidated_by_gpu ||
+      loaded.read_submission > texture_cache_.GetCompletedSubmission()) {
     loaded.hash_valid = false;
   }
   if (is_mip) {
@@ -811,8 +808,6 @@ void TextureCache::Texture::WatchCallback(
   } else {
     assert_not_zero(GetGuestBaseSize());
     ++base_invalidation_count_;
-    base_outdated_fire_sequence_ =
-        texture_cache().shared_memory().fire_sequence(global_lock);
     base_last_invalidated_by_gpu_ = invalidated_by_gpu;
     base_outdated_ = true;
     base_watch_handle_ = nullptr;
@@ -958,40 +953,19 @@ uint32_t TextureCache::GetIntegerScaleBits(
   return scale_bits;
 }
 
-const TextureCache::FetchDecodeBits& TextureCache::GetFetchDecode(
+const TextureCache::FetchDecode& TextureCache::GetFetchDecode(
     uint32_t fetch_constant_index) const {
-  FetchDecodeBits& decode = fetch_decode_bits_[fetch_constant_index];
-  const uint32_t* fetch_words =
-      &register_file().values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 +
-                              fetch_constant_index * 6];
-  if (decode.valid &&
-      !std::memcmp(&decode.fetch, fetch_words, sizeof(decode.fetch))) {
-    return decode;
-  }
-  std::memcpy(&decode.fetch, fetch_words, sizeof(decode.fetch));
-  TextureKey key;
-  uint8_t swizzled_signs;
-  BindingInfoFromFetchConstant(decode.fetch, key, &swizzled_signs);
-  if (key.is_valid) {
+  FetchDecode& decode = fetch_decodes_[fetch_constant_index];
+  const xenos::xe_gpu_texture_fetch_t fetch =
+      register_file().GetTextureFetch(fetch_constant_index);
+  if (std::memcmp(&decode.fetch, &fetch, sizeof(fetch))) {
+    decode.fetch = fetch;
+    BindingInfoFromFetchConstant(fetch, decode.key, &decode.swizzled_signs);
     decode.integer_scale_bits =
-        GetIntegerScaleBits(decode.fetch, swizzled_signs);
-  } else {
-    decode.integer_scale_bits = 0;
-    swizzled_signs = kSwizzledSignsUnsigned;
+        decode.key.is_valid ? GetIntegerScaleBits(fetch, decode.swizzled_signs)
+                            : 0;
   }
-  decode.decode_bits = uint32_t(swizzled_signs) |
-                       ((uint32_t(decode.fetch.exp_adjust) & 0x3F) << 8);
-  decode.valid = true;
   return decode;
-}
-
-uint32_t TextureCache::GetFetchIntegerScaleBits(
-    uint32_t fetch_constant_index) const {
-  return GetFetchDecode(fetch_constant_index).integer_scale_bits;
-}
-
-uint32_t TextureCache::GetFetchDecodeBits(uint32_t fetch_constant_index) const {
-  return GetFetchDecode(fetch_constant_index).decode_bits;
 }
 
 void TextureCache::GpuWriteGlobalWatchCallbackThunk(
@@ -1041,7 +1015,7 @@ void TextureCache::SkipUnchangedGuestData(Texture& texture, bool& load_base,
         UINT32_C(16));
     // While the part is outdated it has no watch, so only this thread
     // accesses its record.
-    if (!enabled && !loaded.hash_valid && !loaded.load_done) {
+    if (!enabled && !loaded.hash_valid) {
       continue;
     }
     bool hash_valid;
@@ -1067,7 +1041,6 @@ void TextureCache::SkipUnchangedGuestData(Texture& texture, bool& load_base,
       }
       if (!cpu_data) {
         loaded.hash_valid = false;
-        loaded.load_done.reset();
       }
     }
     if (!cpu_data) {
@@ -1082,7 +1055,6 @@ void TextureCache::SkipUnchangedGuestData(Texture& texture, bool& load_base,
     // this until MakeUpToDateAndWatch.
     loaded.hash = hash;
     loaded.hash_valid = true;
-    loaded.load_done = std::make_shared<std::atomic<bool>>(false);
   }
 }
 
@@ -1092,7 +1064,6 @@ void TextureCache::LoadFailedForUnchangedSkip(Texture& texture, bool load_base,
   for (uint32_t part = 0; part < 2; ++part) {
     if (part ? load_mips : load_base) {
       texture.loaded_guest_data[part].hash_valid = false;
-      texture.loaded_guest_data[part].load_done.reset();
     }
   }
 }

@@ -11,7 +11,6 @@
 #define XENIA_GPU_STRIP_MERGE_H_
 
 #include <cstdint>
-#include <string>
 #include <vector>
 
 #include "xenia/base/ring_buffer.h"
@@ -111,11 +110,9 @@ class StripMerge {
     virtual ~Backend() = default;
     // Null to merge the session about to run, else why it can't be.
     virtual const char* StripMergeBegin(const Layout& layout) = 0;
-    // Band `band` of every merged render target becomes the EDRAM, with
-    // band_tile_rows only its first ones, the others being band - 1's. With
-    // carry, the bands stay for the next session's later strips.
-    virtual void StripMergeEnd(uint32_t band, bool carry,
-                               uint32_t band_tile_rows) = 0;
+    // Band `band` of every merged render target becomes the EDRAM. With carry,
+    // the bands stay for the next session's later strips.
+    virtual void StripMergeEnd(uint32_t band, bool carry) = 0;
     // What strip `band` of an unmerged session left becomes that band of the
     // carry, band 0 replacing the one there was. False if there is no carry
     // now.
@@ -135,16 +132,33 @@ class StripMerge {
     virtual void StripMergeFinishResolves() = 0;
   };
 
-  // What CheckDraw needs about the draw's shaders.
+  // What CheckDraw needs about the draw besides the registers.
   struct DrawInfo {
     const Shader* vertex_shader = nullptr;
     const Shader* pixel_shader = nullptr;
-    bool banded = false;
-    bool frame_space = false;
+    bool is_rasterization_done = false;
     bool memexport = false;
-    bool pixel_position = false;
     bool tessellated = false;
+    bool counted_by_query = false;
   };
+
+  // What becomes of a draw of the merged first strip. Nothing of it is set for
+  // any other, and for one that failed, which is drawn as that strip's own.
+  struct DrawPlan {
+    // The strip's band itself is addressed: the draw is moved into, and clamped
+    // to, each of so many bands. 0 if it's drawn once, into the frame.
+    uint32_t band_count = 0;
+    // On another surface than the strips':
+    // The first strip alone does it, and takes the tiles for itself: the later
+    // bands of the merged render targets still start from the carry.
+    bool keeps_carries = false;
+    // It is where it is in the frame (IsPlacedInFrame): the strips drew it at
+    // other rows of theirs, or only the first one did.
+    bool is_placed = false;
+    // Every strip does the same (IsEveryStripsOwnDraw).
+    bool is_every_strips = false;
+  };
+  const DrawPlan& draw_plan() const { return draw_plan_; }
 
   // What of the session decides how a draw is drawn.
   struct DrawRole {
@@ -219,8 +233,8 @@ class StripMerge {
   }
   // A merged first strip that failed stays merged to its end.
   bool failed() const { return failed_; }
-  // Why the last session failed, empty if it didn't.
-  const std::string& failure_reason() const { return failure_reason_; }
+  // Why the last session failed, null if it didn't.
+  const char* failure_reason() const { return failure_reason_; }
   // The layout the current session renders (merged) or checks against.
   const Layout& layout() const {
     return mode_ == Mode::kMerged ? layout_ : candidate_;
@@ -248,23 +262,15 @@ class StripMerge {
   bool DrawCountedInFirstStrip() const;
   // The current draw is among Layout::first_strip_draws.
   bool first_strip_only_draw() const { return first_strip_draw_; }
-  // The current draw is one every strip does the same on another surface: at
-  // the same place in its EDRAM, without a texture (a strip may have resolved
-  // it), and counted by no query.
-  bool IsEveryStripsOwnDraw(const DrawInfo& draw, bool counted_by_query) const;
   // Render targets at this pitch and MSAA are banded (merged when merging).
   bool IsBanded(uint32_t pitch_tiles_at_32bpp,
                 xenos::MsaaSamples msaa_samples) const;
-  // IsBanded for the current RB_SURFACE_INFO.
-  bool IsSurfaceBanded() const;
   // The surface's pitch in 32bpp tiles.
   static uint32_t SurfacePitchTiles(reg::RB_SURFACE_INFO surface_info);
   // The strips' windows cut the current draw into bands: drawn once into the
   // frame, others into every band.
   bool IsFrameSpace() const { return frame_space_; }
-  // The strips' windows or window offsets place the current draw in the frame.
-  bool IsPlacedInFrame() const;
-  // Fails the session for what can't be drawn merged.
+  // Makes the draw's plan, or fails the session for what can't be drawn merged.
   void CheckDraw(const DrawInfo& draw);
   // The frame rows a strip-own resolve of the merged first strip and its clear
   // reach down to, 0 for others.
@@ -283,6 +289,16 @@ class StripMerge {
   bool Fail(const char* reason) { return Fail(reason, strip_index_); }
 
  private:
+  // IsBanded for the current RB_SURFACE_INFO.
+  bool IsSurfaceBanded() const;
+  // The strips' windows or window offsets place the current draw in the frame.
+  bool IsPlacedInFrame() const;
+  // The current draw, on another surface, is one every strip does the same: at
+  // the same place in its EDRAM, without a texture (a strip may have resolved
+  // it), and counted by no query.
+  bool IsEveryStripsOwnDraw(const DrawInfo& draw) const;
+  // CheckDraw, but for the plan.
+  void NoteDraw(const DrawInfo& draw, bool banded);
   // Verified sessions with the same layout in a row before strips are merged.
   static constexpr uint32_t kLearnSessions = 2;
   // Merged sessions between two verifying (unmerged) ones.
@@ -443,8 +459,8 @@ class StripMerge {
   bool NoteOwnDrawVertices(const Shader* vertex_shader);
   // Whether the merged first strip noted the vertices of this same draw.
   bool IsNotedInFirstStrip(const Strip& strip) const;
-  // Learns from a recorded session. What became of it, for the log.
-  const char* EndRecordedSession();
+  // Learns from a recorded session.
+  void EndRecordedSession();
   void EndSession();
   // Whether another pass of the recent frames may merge and saves more draws.
   bool HasLargerCandidate() const;
@@ -556,11 +572,12 @@ class StripMerge {
   // current one is among them.
   uint32_t merged_draws_ = 0;
   bool draw_counted_ = false;
-  std::string failure_reason_;
+  const char* failure_reason_ = nullptr;
   uint32_t failure_strip_ = 0;
   bool current_packet_own_ = false;
   bool resolve_own_ = false;
   bool first_strip_draw_ = false;
+  DrawPlan draw_plan_;
   // EDRAM bases the strips before the last drew to on the strip surface.
   std::vector<uint32_t> banded_bases_;
   bool frame_space_ = false;

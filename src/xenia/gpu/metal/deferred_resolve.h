@@ -14,7 +14,6 @@
 #include <cstdint>
 
 namespace MTL {
-class CommandBuffer;
 class Texture;
 }  // namespace MTL
 namespace xe::gpu::metal {
@@ -77,7 +76,7 @@ class DeferredResolveWrites {
   void Reset() {
     unread_count_ = 0;
     count_ = 0;
-    buffer_ = nullptr;
+    can_track_ = false;
     flag_ = nullptr;
   }
 
@@ -99,17 +98,15 @@ class DeferredResolveWrites {
   }
 
   // Begin before encoding. A failed attempt never cancels a pending store.
-  void Begin(MTL::CommandBuffer* buffer) {
+  void Begin(bool can_track) {
     refresh_ = {};
     direct_ = false;
-    buffer_ = buffer;
+    can_track_ = can_track;
     flag_ = nullptr;
-    if (buffer) {
-      encoding_epoch_ = epoch_.load(std::memory_order_relaxed);
-    }
+    encoding_epoch_ = epoch_.load(std::memory_order_relaxed);
   }
 
-  bool CanTrack() const { return buffer_ != nullptr; }
+  bool CanTrack() const { return can_track_; }
 
   void SetFlag(uint32_t* flag, uint32_t mask, bool direct = true) {
     direct_ = direct;
@@ -117,13 +114,12 @@ class DeferredResolveWrites {
     mask_ = mask;
   }
 
-  // Only after the complete replacement has been encoded into the same
-  // unsubmitted buffer. A partial overlap makes us forget the old store.
-  void Encoded(MTL::CommandBuffer* buffer, const Destination& dest,
-               bool track_store) {
-    if (!buffer) {
+  // Only a complete replacement can cancel an old store, once it has been
+  // encoded. A partial overlap makes us forget it.
+  void Encoded(bool is_complete, const Destination& dest) {
+    if (!is_complete) {
       Read(dest.start, dest.length);
-      Begin(nullptr);
+      Begin(false);
       return;
     }
     for (uint32_t i = count_; i--;) {
@@ -131,7 +127,7 @@ class DeferredResolveWrites {
       if (!dest.Overlaps(old.dest.start, old.dest.length)) {
         continue;
       }
-      if (old.watched && old.buffer == buffer && dest.Covers(old.dest) &&
+      if (old.watched && dest.Covers(old.dest) &&
           epoch_.load(std::memory_order_relaxed) == old.epoch) {
         *old.flag |= old.mask;
         if (old.refresh.view && old.refresh == refresh_ &&
@@ -147,14 +143,15 @@ class DeferredResolveWrites {
       }
       pending_[i] = pending_[--count_];
     }
-    if (track_store && buffer == buffer_ && flag_ && count_ < pending_.size()) {
-      pending_[count_++] = {dest,  buffer,  flag_, mask_, encoding_epoch_,
+    if (flag_ && count_ < pending_.size()) {
+      pending_[count_++] = {dest,  flag_,   mask_, encoding_epoch_,
                             false, refresh_};
       if (refresh_.view) {
         ++unread_count_;
       }
     }
-    Begin(nullptr);
+    // A resolve left to the end of a pass runs within the one that ends it.
+    Begin(false);
   }
 
   // IssueCopy installed the read watch over the entire destination. A
@@ -171,7 +168,6 @@ class DeferredResolveWrites {
  private:
   struct Store {
     Destination dest;
-    MTL::CommandBuffer* buffer;
     uint32_t* flag;
     uint32_t mask;
     uint64_t epoch;
@@ -184,7 +180,7 @@ class DeferredResolveWrites {
   std::array<Store, 32> pending_;
   uint32_t count_ = 0;
   std::atomic<uint64_t> epoch_{0};
-  MTL::CommandBuffer* buffer_ = nullptr;
+  bool can_track_ = false;
   uint32_t* flag_ = nullptr;
   uint32_t mask_ = 0;
   uint64_t encoding_epoch_ = 0;

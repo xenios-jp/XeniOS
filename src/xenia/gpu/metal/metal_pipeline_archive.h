@@ -13,13 +13,16 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
-#include <functional>
+#include <memory>
 #include <mutex>
-#include <set>
+#include <span>
 #include <string>
 #include <vector>
 
+#include "xenia/base/platform.h"
 #include "xenia/ui/metal/metal_api.h"
+
+#if XE_PLATFORM_IOS && !XE_PLATFORM_MACCATALYST
 
 namespace xe {
 namespace gpu {
@@ -29,6 +32,9 @@ namespace metal {
 // so a later launch loads them instead of compiling them. The system shader
 // cache does the same for a while, but iOS empties it when the app is
 // installed or updated and after a restart.
+//
+// Not on the Mac, where Metal saves archives from Mac Catalyst in a form it
+// finds nothing in (macOS 27.4), and its own cache outlives app updates.
 //
 // Only pipelines are added. A pipeline's entry records the specialized
 // functions it uses (as specialized function libraries in the archive's
@@ -47,68 +53,62 @@ namespace metal {
 // Each save makes one more such part, and lookups search them all. An archive
 // is only usable on the GPU and OS build it was made on: made elsewhere, or by
 // another build of the app, the parts are discarded.
-class MetalPipelineArchive {
+class MetalPipelineArchive
+    : public std::enable_shared_from_this<MetalPipelineArchive> {
  public:
-  ~MetalPipelineArchive() { Close(false); }
+  ~MetalPipelineArchive() { Close(); }
 
   // Loads the parts in |dir|, discarding them when they were made with another
-  // |fingerprint| (to which the OS build is added) or are unusable.
+  // |fingerprint| (to which the OS build is added) or are unusable. Waits for
+  // a save that outlived its game.
   void Open(MTL::Device* device, const std::filesystem::path& dir,
             const std::string& fingerprint);
   // Writes what was compiled since the last save as a new part. Slow (each
-  // addition is compiled again for the archive): not on the draw thread.
+  // addition is compiled again for the archive), so on a thread of its own,
+  // which keeps the archive until it ends. Not while saving().
   void Save();
+  static bool saving() { return saving_.load(std::memory_order_acquire); }
   // Makes a save in progress stop at its next pipeline.
   void CancelSave() { cancel_save_.store(true, std::memory_order_relaxed); }
-  void Close(bool save);
 
   // Thread-safe. Looks the pipeline up in the parts first; on a miss, compiles
-  // it and keeps it for the next save. Never waits for a save. hit_out says
-  // which it was.
-  MTL::RenderPipelineState* NewRenderPipelineState(
+  // it and keeps it for the next save. Never waits for a save.
+  NS::SharedPtr<MTL::RenderPipelineState> NewRenderPipelineState(
       MTL::Device* device, MTL::RenderPipelineDescriptor* desc,
-      NS::Error** error, bool* hit_out = nullptr);
+      NS::Error** error);
 
-  uint32_t unsaved_additions() const {
-    return added_.load(std::memory_order_relaxed);
+  bool has_unsaved() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return !pending_pipelines_.empty();
   }
 
  private:
-  // The parts, retained, or nullptr when there are none.
-  NS::Array* GetArchives();
+  void Close();
+  void SavePending();
+  // Opens the part at |path|, or deletes it when it is unusable. Its name is
+  // kept in the opening marker while Metal reads it, so a part that ends the
+  // app is dropped at the next Open instead of ending every launch.
+  NS::SharedPtr<MTL::BinaryArchive> OpenPart(const std::filesystem::path& path);
   // With mutex_ held.
   void UpdateArchivesArray();
-  // An empty archive when |path| is empty.
-  MTL::BinaryArchive* NewArchive(const std::filesystem::path& path,
-                                 NS::Error** error);
-  // Opens the part at |path|. Its name is kept in the opening marker while
-  // Metal reads it, so a part that ends the app is dropped at the next Open
-  // instead of ending every launch.
-  MTL::BinaryArchive* OpenPart(const std::filesystem::path& path,
-                               NS::Error** error);
-  // With save_mutex_ held. Writes |additions| [begin, end) as one part, or,
-  // when that fails, halves them until what fails is found and left out.
-  // Returns how many were left out.
+  // Writes |pipelines| as one part, or, when that fails, halves them until what
+  // fails is found and left out. Returns how many were left out.
   size_t WriteParts(
-      const std::vector<std::function<bool(MTL::BinaryArchive*)>>& additions,
-      size_t begin, size_t end);
-  static void ReleasePending(
-      std::vector<MTL::RenderPipelineDescriptor*>& pipelines);
+      std::span<const NS::SharedPtr<MTL::RenderPipelineDescriptor>> pipelines);
 
-  // Held through a save, which can take seconds.
-  std::mutex save_mutex_;
+  // Of any archive: a save can still be writing when the next game opens the
+  // same directory.
+  static inline std::atomic<bool> saving_{false};
   // Held briefly; guards the rest.
   mutable std::mutex mutex_;
-  MTL::Device* device_ = nullptr;
+  NS::SharedPtr<MTL::Device> device_;
   std::filesystem::path dir_;
-  std::vector<MTL::BinaryArchive*> parts_;
-  NS::Array* archives_ = nullptr;
+  std::vector<NS::SharedPtr<MTL::BinaryArchive>> parts_;
+  // The parts, null when there are none.
+  NS::SharedPtr<NS::Array> archives_;
   uint32_t next_part_ = 0;
-  // What the system archiver's staging directories held at Open.
-  std::set<std::filesystem::path> staging_before_;
   // Copies of what was compiled since the last save.
-  std::vector<MTL::RenderPipelineDescriptor*> pending_pipelines_;
-  std::atomic<uint32_t> added_{0};
+  std::vector<NS::SharedPtr<MTL::RenderPipelineDescriptor>> pending_pipelines_;
   std::atomic<bool> cancel_save_{false};
   uint32_t hits_ = 0;
   uint32_t misses_ = 0;
@@ -117,5 +117,7 @@ class MetalPipelineArchive {
 }  // namespace metal
 }  // namespace gpu
 }  // namespace xe
+
+#endif  // XE_PLATFORM_IOS
 
 #endif  // XENIA_GPU_METAL_METAL_PIPELINE_ARCHIVE_H_

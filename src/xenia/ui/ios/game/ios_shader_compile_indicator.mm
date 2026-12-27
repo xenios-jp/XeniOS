@@ -727,18 +727,18 @@ BOOL xe_ios_shader_compile_status_enabled(void) {
 
 - (void)poll:(CADisplayLink*)link {
   CFTimeInterval now = link.timestamp;
-  const xe::gpu::metal::CompileActivitySample sample = xe::gpu::metal::SampleCompileActivity();
-  const xe::ui::ios::ShaderActivity activity = xe::ui::ios::DescribeShaderActivity(sample);
+  const xe::gpu::metal::CompileActivity& compiles = xe::gpu::metal::compile_activity;
+  const xe::ui::ios::ShaderActivity activity = xe::ui::ios::DescribeShaderActivity(compiles);
   uint64_t backlog = activity.backlog;
 
-  if (sample.storage_generation != storage_generation_) {
-    storage_generation_ = sample.storage_generation;
+  if (compiles.storage_generation != storage_generation_) {
+    storage_generation_ = compiles.storage_generation;
     explained_generation_ = NO;
     offered_generation_ = NO;
     [self resetForecast];
     [self endShaderWaitAnimated:YES];
   }
-  bool storage_empty = sample.storage_empty;
+  bool storage_empty = compiles.storage_empty;
   Phase phase = activity.phase;
   CGFloat progress = CGFloat(activity.progress);
 
@@ -757,8 +757,7 @@ BOOL xe_ios_shader_compile_status_enabled(void) {
     progress = -1.0;
   }
   [self updateShaderWaitNow:now
-                     sample:sample
-                loadingCache:phase == Phase::kLoadingCache
+               loadingCache:phase == Phase::kLoadingCache
                     progress:progress
                      thermal:thermal];
   if (backlog) {
@@ -833,7 +832,6 @@ BOOL xe_ios_shader_compile_status_enabled(void) {
 
 // The rebuild forecast and the Wait / Play now offer, once per poll.
 - (void)updateShaderWaitNow:(CFTimeInterval)now
-                     sample:(const xe::gpu::metal::CompileActivitySample&)sample
                loadingCache:(BOOL)loading_cache
                    progress:(CGFloat)progress
                     thermal:(NSProcessInfoThermalState)thermal {
@@ -848,7 +846,8 @@ BOOL xe_ios_shader_compile_status_enabled(void) {
   }
   // The live rate: the rebuild's completions over a sliding window, smoothed. The
   // game's own compiles, which go first, would make the rebuild look quicker.
-  uint64_t done = sample.storage_requests_done;
+  const xe::gpu::metal::CompileActivity& compiles = xe::gpu::metal::compile_activity;
+  uint64_t done = compiles.storage_requests_done;
   rate_samples_.emplace_back(now, done);
   while (rate_samples_.size() > 2 && now - rate_samples_.front().first > kRateWindowSeconds) {
     rate_samples_.pop_front();
@@ -864,16 +863,16 @@ BOOL xe_ios_shader_compile_status_enabled(void) {
   last_rate_time_ = now;
 
   xe::ui::ios::ShaderForecastInput input;
-  input.stored_total = sample.storage_total;
-  input.requests_total = sample.storage_requests;
+  input.stored_total = compiles.storage_total;
+  input.requests_total = compiles.storage_requests;
   input.done = done;
   input.observed_seconds = cache_since_ ? now - cache_since_ : 0.0;
   input.live_ms_per_request = live_ms_per_request_;
-  input.seed_us_per_stored = double(sample.storage_seed_us_per_stored);
+  input.seed_us_per_stored = double(compiles.storage_seed_us_per_stored);
   // Low Power Mode makes the compile threads slower than the last launch's record.
   input.seed_slowdown = [NSProcessInfo processInfo].lowPowerModeEnabled ? 2.0 : 1.0;
   // A first run has nothing stored to rebuild: compiles are found as draws arrive.
-  forecast_seconds_ = sample.storage_empty ? -1.0 : xe::ui::ios::ForecastShaderSeconds(input);
+  forecast_seconds_ = compiles.storage_empty ? -1.0 : xe::ui::ios::ForecastShaderSeconds(input);
 
   if (wait_state_ == WaitState::kIdle) {
     if (!offered_generation_ && forecast_seconds_ >= xe::ui::ios::kShaderWaitOfferSeconds &&

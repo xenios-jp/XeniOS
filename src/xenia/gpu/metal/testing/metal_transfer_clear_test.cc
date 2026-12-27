@@ -8,8 +8,10 @@
  */
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include "third_party/catch/include/catch.hpp"
 
@@ -46,8 +48,9 @@ static MTL::Texture* NewTexture(MTL::Device* device, MTL::PixelFormat format,
   return texture;
 }
 
-// Clears one attachment by a draw in a pass with the attachments of the mask,
-// each filled with a color of its own, and looks at all of them.
+// Draws a clear of all but the last row and column of one attachment in a pass
+// with the attachments of the mask, each filled with a color of its own, and
+// looks at all of them.
 static void CheckClear(MTL::CommandQueue* queue, MetalTransferEncoder& encoder,
                        uint32_t attachments, uint32_t cleared, bool is_uint,
                        uint32_t sample_count) {
@@ -59,7 +62,11 @@ static void CheckClear(MTL::CommandQueue* queue, MetalTransferEncoder& encoder,
   const double scale = is_uint ? 1.0 : 1.0 / 255.0;
   constexpr uint32_t kClearFirst = 201;
 
-  MetalTransferEncoder::TransferColorAttachmentFormats formats = {};
+  MetalTransferEncoder::PipelineKey key;
+  key.content = is_uint ? MetalTransferEncoder::Content::kColorUint
+                        : MetalTransferEncoder::Content::kColor;
+  key.color_index = cleared;
+  key.formats.sample_count = sample_count;
   std::array<MTL::Texture*, 4> drawn = {};
   std::array<MTL::Texture*, 4> read = {};
   auto* pass = MTL::RenderPassDescriptor::renderPassDescriptor();
@@ -67,7 +74,7 @@ static void CheckClear(MTL::CommandQueue* queue, MetalTransferEncoder& encoder,
     if (!(attachments & (1u << i))) {
       continue;
     }
-    formats[i] = format;
+    key.formats.color[i] = format;
     drawn[i] = NewTexture(device, format, sample_count);
     REQUIRE(drawn[i]);
     auto* attachment = pass->colorAttachments()->object(i);
@@ -87,24 +94,24 @@ static void CheckClear(MTL::CommandQueue* queue, MetalTransferEncoder& encoder,
     }
   }
 
-  MTL::RenderPipelineState* pipeline = encoder.GetOrCreateTransferClearPipeline(
-      format, is_uint, false, sample_count, cleared, &formats);
-  REQUIRE(pipeline);
+  auto* depth_stencil_desc = MTL::DepthStencilDescriptor::alloc()->init();
+  std::vector<MetalTransferEncoder::PieceDraw> draws(1);
+  MetalTransferEncoder::PieceDraw& draw = draws[0];
+  draw.pipeline = encoder.GetPipeline(key);
+  REQUIRE(draw.pipeline);
+  draw.depth_stencil_state = device->newDepthStencilState(depth_stencil_desc);
+  depth_stencil_desc->release();
+  for (uint32_t i = 0; i < 4; ++i) {
+    draw.constants[i] =
+        is_uint ? kClearFirst + i
+                : std::bit_cast<uint32_t>((kClearFirst + i) / 255.0f);
+  }
+  draw.constant_count = 4;
+  draw.rectangles = {{0.0f, 0.0f, kSize - 1.0f, kSize - 1.0f}};
   MTL::CommandBuffer* command_buffer = queue->commandBuffer();
   auto* render_encoder = command_buffer->renderCommandEncoder(pass);
-  render_encoder->setRenderPipelineState(pipeline);
-  if (is_uint) {
-    const uint32_t color[4] = {kClearFirst, kClearFirst + 1, kClearFirst + 2,
-                               kClearFirst + 3};
-    render_encoder->setFragmentBytes(color, sizeof(color), 0);
-  } else {
-    const float color[4] = {kClearFirst / 255.0f, (kClearFirst + 1) / 255.0f,
-                            (kClearFirst + 2) / 255.0f,
-                            (kClearFirst + 3) / 255.0f};
-    render_encoder->setFragmentBytes(color, sizeof(color), 0);
-  }
-  render_encoder->drawPrimitives(MTL::PrimitiveTypeTriangle, NS::UInteger(0),
-                                 NS::UInteger(3));
+  MetalTransferEncoder::EncodePieceDraws(render_encoder, draws, drawn[cleared],
+                                         kSize);
   render_encoder->endEncoding();
   command_buffer->commit();
   command_buffer->waitUntilCompleted();
@@ -118,12 +125,18 @@ static void CheckClear(MTL::CommandQueue* queue, MetalTransferEncoder& encoder,
     read[i]->getBytes(pixels.data(), kSize * sizeof(uint32_t),
                       MTL::Region::Make2D(0, 0, kSize, kSize), 0);
     std::array<uint32_t, kSize * kSize> expected;
-    expected.fill(Pixel(i == cleared ? kClearFirst : 10 * i + 1));
+    for (uint32_t pixel = 0; pixel < expected.size(); ++pixel) {
+      const bool is_inside =
+          pixel % kSize < kSize - 1 && pixel / kSize < kSize - 1;
+      expected[pixel] =
+          Pixel(i == cleared && is_inside ? kClearFirst : 10 * i + 1);
+    }
     CAPTURE(i);
     CHECK(pixels == expected);
     read[i]->release();
     drawn[i]->release();
   }
+  draw.depth_stencil_state->release();
   pool->release();
 }
 
@@ -140,9 +153,8 @@ TEST_CASE("Clear draw writes only the color attachment asked for",
     alignas(MetalCommandProcessor) static std::byte
         command_processor[sizeof(MetalCommandProcessor)];
     MetalTransferEncoder encoder(
-        reinterpret_cast<MetalRenderTargetCache&>(render_target_cache),
+        device, reinterpret_cast<MetalRenderTargetCache&>(render_target_cache),
         reinterpret_cast<MetalCommandProcessor&>(command_processor));
-    REQUIRE(encoder.Initialize(device));
     for (uint32_t attachments = 1; attachments < 16; ++attachments) {
       for (uint32_t cleared = 0; cleared < 4; ++cleared) {
         if (!(attachments & (1u << cleared))) {
@@ -156,19 +168,6 @@ TEST_CASE("Clear draw writes only the color attachment asked for",
   }
   queue->release();
   device->release();
-}
-
-TEST_CASE("The first clear of a new render target has to reach all of it",
-          "[metal_transfer]") {
-  MetalRenderTargetCache::MetalRenderTarget target({});
-  CHECK(target.needs_initial_clear());
-  CHECK(target.contents_undefined());
-  // Also when the first clear is a guest one left for the next pass.
-  target.DeferDepthClear(0.0f, 0);
-  CHECK(target.contents_undefined());
-  target.SetNeedsInitialClear(false);
-  CHECK_FALSE(target.needs_initial_clear());
-  CHECK_FALSE(target.contents_undefined());
 }
 
 }  // namespace test

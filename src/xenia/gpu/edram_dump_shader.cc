@@ -9,9 +9,7 @@
 
 #include "xenia/gpu/edram_dump_shader.h"
 
-#include <array>
 #include <initializer_list>
-#include <optional>
 #include <vector>
 
 #include "third_party/glslang/SPIRV/GLSL.std.450.h"
@@ -99,29 +97,6 @@ constexpr uint32_t ResolutionScaledGroupBlocksYLog2(
 
 }  // namespace
 
-uint32_t EmitResolveRefreshDepthTexel(SpirvBuilder& builder, uint32_t packed,
-                                      bool depth_float,
-                                      uint32_t ext_inst_glsl_std_450) {
-  if (depth_float) {
-    return SpirvShaderTranslator::Depth20e4To32(builder, packed, 8, false,
-                                                false, ext_inst_glsl_std_450);
-  }
-  auto type_uint = builder.makeUintType(32);
-  auto type_float = builder.makeFloatType(32);
-  auto depth = builder.createBinOp(spv::OpShiftRightLogical, type_uint, packed,
-                                   builder.makeUintConstant(8));
-  // Match XeUNorm24To32 exactly rather than dividing by 2^24 - 1.
-  return builder.createBinOp(
-      spv::OpFMul, type_float,
-      builder.createUnaryOp(
-          spv::OpConvertUToF, type_float,
-          builder.createBinOp(
-              spv::OpIAdd, type_uint, depth,
-              builder.createBinOp(spv::OpShiftRightLogical, type_uint, depth,
-                                  builder.makeUintConstant(23)))),
-      builder.makeFloatConstant(1.0f / 16777216.0f));
-}
-
 std::vector<uint32_t> BuildEdramDumpShaderSpirv(
     EdramDumpShaderKey key, const EdramDumpShaderOptions& options) {
   bool draw_resolution_scaled =
@@ -140,7 +115,6 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
   spv::Id type_void = builder.makeVoidType();
   spv::Id type_int = builder.makeIntType(32);
   spv::Id type_int2 = builder.makeVectorType(type_int, 2);
-  spv::Id type_int3 = builder.makeVectorType(type_int, 3);
   spv::Id type_uint = builder.makeUintType(32);
   spv::Id type_uint2 = builder.makeVectorType(type_uint, 2);
   spv::Id type_uint3 = builder.makeVectorType(type_uint, 3);
@@ -153,9 +127,6 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
   // in the 16-byte blocks a direct resolve's runs of pixels store as.
   bool format_is_64bpp = !key.is_depth && xenos::IsColorRenderTargetFormat64bpp(
                                               key.GetColorFormat());
-  bool copy_is_depth =
-      bool(key.is_depth) !=
-      bool(key.direct_resolve && key.direct_resolve_cross_depth_color);
   id_vector_temp.clear();
   id_vector_temp.push_back(builder.makeRuntimeArray(
       key.direct_resolve ? type_uint4
@@ -189,47 +160,6 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
     source_is_uint = false;
   } else {
     source_is_uint = options.source_is_uint;
-  }
-  // The optional resolve texture is binding 1 of the destination set, next to
-  // the guest-memory destination buffer at binding 0.
-  spv::Id resolve_texture = spv::NoResult;
-  std::array<spv::Id, 3> resolve_texture_aliases;
-  const uint32_t resolve_texture_alias_count =
-      key.direct_resolve_texture ? key.direct_resolve_texture_aliases : 0;
-  // The last aliases of a depth refresh may take the raw packed dwords.
-  const uint32_t resolve_texture_first_raw_alias =
-      copy_is_depth && key.direct_resolve_texture_raw_aliases <=
-                           resolve_texture_alias_count
-          ? resolve_texture_alias_count - key.direct_resolve_texture_raw_aliases
-          : resolve_texture_alias_count;
-  if (key.direct_resolve_texture) {
-    spv::Id type_resolve_texture_raw = builder.makeImageType(
-        type_uint, spv::Dim2D, false, true, false, 2,
-        format_is_64bpp ? spv::ImageFormat::Rg32ui : spv::ImageFormat::R32ui);
-    spv::Id type_resolve_texture =
-        copy_is_depth
-            ? builder.makeImageType(type_float, spv::Dim2D, false, true, false,
-                                    2, spv::ImageFormat::R32f)
-            : type_resolve_texture_raw;
-    static const char* const kResolveTextureNames[] = {
-        "xe_resolve_texture", "xe_resolve_texture_alias_0",
-        "xe_resolve_texture_alias_1", "xe_resolve_texture_alias_2"};
-    for (uint32_t i = 0; i <= resolve_texture_alias_count; ++i) {
-      spv::Id variable = builder.createVariable(
-          spv::NoPrecision, spv::StorageClassUniformConstant,
-          i > resolve_texture_first_raw_alias ? type_resolve_texture_raw
-                                              : type_resolve_texture,
-          kResolveTextureNames[i]);
-      builder.addDecoration(variable, spv::DecorationDescriptorSet,
-                            options.descriptor_set_dest);
-      builder.addDecoration(variable, spv::DecorationBinding, 1 + i);
-      builder.addDecoration(variable, spv::DecorationNonReadable);
-      if (i) {
-        resolve_texture_aliases[i - 1] = variable;
-      } else {
-        resolve_texture = variable;
-      }
-    }
   }
   spv::Id source_component_type = source_is_uint ? type_uint : type_float;
   spv::Id source_texture = builder.createVariable(
@@ -265,8 +195,6 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
       "resolve_dest_base",
       "resolve_height_div_8",
       "resolve_dispatch_tile",
-      "resolve_texture_width",
-      "resolve_texture_height",
   };
   static_assert(
       xe::countof(kPushConstantNames) == kEdramDumpShaderPushConstantCount,
@@ -845,17 +773,8 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
     // rather than one scattered dword per invocation.
     uint32_t pixels_per_store =
         kEdramDumpShaderResolvePixelsPerStore >> uint32_t(format_is_64bpp);
-    uint32_t pixels_per_thread = GetEdramDumpShaderResolvePixelsPerThread(
-        format_is_64bpp, bool(key.direct_resolve_average),
-        options.resolve_single_store_runs);
+    uint32_t pixels_per_thread = pixels_per_store * 2;
 
-    std::optional<SpirvBuilder::IfBuilder> have_output;
-    if (key.conditional_guest_store) {
-      spv::Id output =
-          load_push_constant(kEdramDumpShaderPushConstantResolveTextureHeight);
-      have_output.emplace(equals(bitwise_and(output, 0x400000u), 0u),
-                          spv::SelectionControlDontFlattenMask, builder);
-    }
     spv::Id resolve_edram_info =
         load_push_constant(kEdramDumpShaderPushConstantResolveEdramInfo);
     spv::Id resolve_coordinate_info =
@@ -868,12 +787,10 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
     // Where this thread's run of pixels is. The dispatch covers one tile
     // rectangle of one render target's ownership, so the tile it starts at
     // comes in rather than being divided back out of a linear index.
-    // With direct_resolve_samples_as_pixels, the tile is the resolve's 1x one.
-    bool samples_as_pixels = key.direct_resolve_samples_as_pixels;
-    uint32_t msaa_x_log2 = uint32_t(
-        !samples_as_pixels && key.msaa_samples >= xenos::MsaaSamples::k4X);
-    uint32_t msaa_y_log2 = uint32_t(
-        !samples_as_pixels && key.msaa_samples >= xenos::MsaaSamples::k2X);
+    uint32_t msaa_x_log2 =
+        uint32_t(key.msaa_samples >= xenos::MsaaSamples::k4X);
+    uint32_t msaa_y_log2 =
+        uint32_t(key.msaa_samples >= xenos::MsaaSamples::k2X);
     uint32_t tile_pixels_x = tile_width >> msaa_x_log2;
     uint32_t tile_pixels_y = tile_height >> msaa_y_log2;
     spv::Id dispatch_tile =
@@ -990,9 +907,8 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
       }
     }
 
-    // The sample this pixel resolves from. Except for the keyed 4x average,
-    // eligibility guarantees a single selected sample, so
-    // XeResolveFirstSampleIndex is the raw field.
+    // The sample this pixel resolves from. Eligibility guarantees a single
+    // selected sample, so XeResolveFirstSampleIndex is the raw field.
     spv::Id sample_select =
         extract(resolve_dest_coordinate_info,
                 kResolveDestCoordinateInfoSampleSelectShift, 3);
@@ -1038,22 +954,7 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
       source_pixel_y = divide_down(source_pixel_y, options.resolution_scale_y);
     }
     spv::Id source_sample_id = spv::NoResult;
-    // With samples_as_pixels, source_pixel_x/y so far are canonical 4x sample
-    // coordinates, as in a dump: the guest pixel per axis is
-    // ((c >> 2) << 1) | (c & 1), and bit 1 of each is a bit of the sample. The
-    // vertical one is the same for the whole run, the horizontal one is taken
-    // per pixel below.
-    auto sample_to_pixel = [&](spv::Id canonical) {
-      return builder.createQuadOp(spv::OpBitFieldInsert, type_uint, canonical,
-                                  shift_right(canonical, 2),
-                                  builder.makeUintConstant(1),
-                                  builder.makeUintConstant(31));
-    };
-    spv::Id sample_bit_y = spv::NoResult;
-    if (samples_as_pixels) {
-      sample_bit_y = bitwise_and(source_pixel_y, 2);
-      source_pixel_y = sample_to_pixel(source_pixel_y);
-    } else if (source_is_multisampled) {
+    if (source_is_multisampled) {
       if (key.msaa_samples >= xenos::MsaaSamples::k4X) {
         // The guest 4x sample numbering matches the host one, bit 0 horizontal
         // and bit 1 vertical, so the selected sample passes through.
@@ -1074,83 +975,6 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
       }
     }
 
-    // All the source's samples are averaged: 0123 at 4x, 01 at 2x, as the
-    // console does (ResolveEdramInfo exact_unorm8_average): per component, the
-    // sum of the samples' bytes widened to 10 bits ((b << 2) | (b >> 6)),
-    // divided truncating, then truncated to 8 bits.
-    auto load_average_rgba8 = [&](spv::Id pixel_x, spv::Id pixel_y,
-                                  spv::Id& packed_out) {
-      spv::Id type_float4 = builder.makeVectorType(type_float, 4);
-      bool average_4x = key.msaa_samples >= xenos::MsaaSamples::k4X;
-      uint32_t sample_count = average_4x ? 4 : 2;
-      std::array<spv::Id, 4> sum10 = {};
-      for (uint32_t guest_sample = 0; guest_sample < sample_count;
-           ++guest_sample) {
-        uint32_t sample =
-            average_4x
-                ? guest_sample
-                : draw_util::GetD3D10SampleIndexForGuest2xMSAA(
-                      guest_sample, options.msaa_2x_attachments_supported);
-        spv::Id value;
-        if (key.GetColorFormat() != xenos::ColorRenderTargetFormat::k_8_8_8_8) {
-          // The resolve interprets EDRAM as RGBA8, but its owner may store a
-          // different format. Match the dump-and-resolve round trip before
-          // averaging, including gamma encoding and per-sample quantization.
-          spv::Id packed[2] = {};
-          load_and_pack(pixel_x, pixel_y, builder.makeIntConstant(sample),
-                        packed);
-          value = builder.createUnaryBuiltinCall(
-              type_float4, ext_inst_glsl_std_450, GLSLstd450UnpackUnorm4x8,
-              packed[0]);
-        } else {
-          spv::Builder::TextureParameters source_texture_parameters = {};
-          source_texture_parameters.sampler =
-              builder.createLoad(source_texture, spv::NoPrecision);
-          id_vector_temp.clear();
-          id_vector_temp.push_back(
-              builder.createUnaryOp(spv::OpBitcast, type_int, pixel_x));
-          id_vector_temp.push_back(
-              builder.createUnaryOp(spv::OpBitcast, type_int, pixel_y));
-          source_texture_parameters.coords =
-              builder.createCompositeConstruct(type_int2, id_vector_temp);
-          source_texture_parameters.sample = builder.makeIntConstant(sample);
-          value = builder.createTextureCall(
-              spv::NoPrecision, type_float4, false, true, false, false, false,
-              source_texture_parameters, spv::ImageOperandsMaskNone);
-        }
-        // An RGBA8 texel is byte / 255, which this rounds back to the byte.
-        for (uint32_t component = 0; component < 4; ++component) {
-          spv::Id byte_value = builder.createUnaryOp(
-              spv::OpConvertFToU, type_uint,
-              builder.createBinOp(
-                  spv::OpFAdd, type_float,
-                  builder.createBinOp(spv::OpFMul, type_float,
-                                      builder.createCompositeExtract(
-                                          value, type_float, component),
-                                      builder.makeFloatConstant(255.0f)),
-                  builder.makeFloatConstant(0.5f)));
-          spv::Id widened =
-              bitwise_or(shift_left(byte_value, 2), shift_right(byte_value, 6));
-          sum10[component] = sum10[component] == spv::NoResult
-                                 ? widened
-                                 : add(sum10[component], widened);
-        }
-      }
-      // The truncating average, truncated to 8 bits: one shift.
-      uint32_t shift = 2 + (average_4x ? 2 : 1);
-      packed_out = spv::NoResult;
-      for (uint32_t component = 0; component < 4; ++component) {
-        spv::Id packed_component = shift_right(sum10[component], shift);
-        packed_out =
-            component == 0
-                ? packed_component
-                : builder.createQuadOp(spv::OpBitFieldInsert, type_uint,
-                                       packed_out, packed_component,
-                                       builder.makeUintConstant(8 * component),
-                                       builder.makeUintConstant(8));
-      }
-    };
-
     SpirvBuilder::IfBuilder if_write(write_condition,
                                      spv::SelectionControlMaskNone, builder);
 
@@ -1163,39 +987,13 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
       spv::Id pixel_packed[2] = {};
       spv::Id pixel_x =
           i ? add(source_pixel_x, builder.makeUintConstant(i)) : source_pixel_x;
-      if (key.direct_resolve_cross_depth_color) {
-        // A run can cross the middle of a tile (notably at 4x MSAA), so
-        // compensate per pixel rather than once at the start of the run.
-        uint32_t half = tile_pixels_x >> 1;
-        auto pixel_in_tile =
-            i ? add(pixel_in_tile_x, builder.makeUintConstant(i))
-              : pixel_in_tile_x;
-        pixel_x = add(
-            pixel_x,
-            builder.createTriOp(
-                spv::OpSelect, type_uint,
-                builder.createBinOp(spv::OpULessThan, type_bool, pixel_in_tile,
-                                    builder.makeUintConstant(half)),
-                builder.makeUintConstant(half),
-                builder.makeUintConstant(uint32_t(-int32_t(half)))));
-      }
       if (i < fill_extent_x) {
         pixel_x = add(pixel_x, fill_bias_x[i]);
       }
       if (source_native_in_scaled_dest) {
         pixel_x = divide_down(pixel_x, options.resolution_scale_x);
       }
-      spv::Id pixel_sample_id = source_sample_id;
-      if (samples_as_pixels) {
-        pixel_sample_id =
-            bitwise_or(sample_bit_y, bitwise_and(shift_right(pixel_x, 1), 1));
-        pixel_x = sample_to_pixel(pixel_x);
-      }
-      if (key.direct_resolve_average) {
-        load_average_rgba8(pixel_x, source_pixel_y, pixel_packed[0]);
-      } else {
-        load_and_pack(pixel_x, source_pixel_y, pixel_sample_id, pixel_packed);
-      }
+      load_and_pack(pixel_x, source_pixel_y, source_sample_id, pixel_packed);
       for (uint32_t j = 0; j < dwords_per_pixel; ++j) {
         run_packed[i * dwords_per_pixel + j] = pixel_packed[j];
       }
@@ -1261,31 +1059,6 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
         spv::OpLogicalOr, type_bool, endian_is_8in32,
         equals(endian, uint32_t(xenos::Endian128::k16in32)));
 
-    spv::Id texture_width = spv::NoResult;
-    spv::Id texture_height = spv::NoResult;
-    spv::Id texture_x = spv::NoResult;
-    spv::Id texture_y = spv::NoResult;
-    spv::Id loaded_resolve_texture = spv::NoResult;
-    std::array<spv::Id, 3> loaded_resolve_texture_aliases;
-    if (key.direct_resolve_texture) {
-      spv::Id texture_width_and_offset_y =
-          load_push_constant(kEdramDumpShaderPushConstantResolveTextureWidth);
-      texture_width = bitwise_and(texture_width_and_offset_y, 0xFFFF);
-      texture_y = add(dest_y, shift_right(texture_width_and_offset_y, 16));
-      spv::Id texture_height_and_offset_x =
-          load_push_constant(kEdramDumpShaderPushConstantResolveTextureHeight);
-      texture_height = bitwise_and(texture_height_and_offset_x, 0xFFFF);
-      texture_x = add(
-          dest_x, shift_left(shift_right(texture_height_and_offset_x, 24), 5));
-      loaded_resolve_texture =
-          builder.createLoad(resolve_texture, spv::NoPrecision);
-      for (uint32_t i = 0; i < resolve_texture_alias_count; ++i) {
-        loaded_resolve_texture_aliases[i] =
-            builder.createLoad(resolve_texture_aliases[i], spv::NoPrecision);
-      }
-    }
-    std::vector<spv::Id> refresh_texels(pixels_per_thread, spv::NoResult);
-    std::vector<spv::Id> refresh_raw_texels(pixels_per_thread, spv::NoResult);
     for (uint32_t i = 0; i < pixels_per_thread; ++i) {
       spv::Id* pixel = &run_packed[i * dwords_per_pixel];
       if (!format_is_64bpp) {
@@ -1312,44 +1085,15 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
                                        bitwise_and(pixel[1], 0xFFFF));
         spv::Id swapped_1 = bitwise_or(bitwise_and(pixel[1], ~uint32_t(0xFFFF)),
                                        bitwise_and(pixel[0], 0xFFFF));
-        pixel[0] = builder.createTriOp(spv::OpSelect, type_uint, swap_64bpp,
-                                       swapped_0, pixel[0]);
-        pixel[1] = builder.createTriOp(spv::OpSelect, type_uint, swap_64bpp,
-                                       swapped_1, pixel[1]);
-      }
-      if (key.direct_resolve_texture) {
-        // The texture-cache image holds what the ordinary loader would copy
-        // from the resolved memory: the swapped, not yet endian-transformed
-        // texels, as raw dwords.
-        if (!copy_is_depth ||
-            resolve_texture_first_raw_alias < resolve_texture_alias_count) {
-          id_vector_temp.clear();
-          id_vector_temp.push_back(pixel[0]);
-          id_vector_temp.push_back(format_is_64bpp ? pixel[1] : const_uint_0);
-          id_vector_temp.push_back(const_uint_0);
-          id_vector_temp.push_back(const_uint_0);
-          refresh_raw_texels[i] =
-              builder.createCompositeConstruct(type_uint4, id_vector_temp);
-        }
-        if (copy_is_depth) {
-          auto depth = EmitResolveRefreshDepthTexel(
-              builder, pixel[0], key.direct_resolve_texture_depth_float,
-              ext_inst_glsl_std_450);
-          auto zero = builder.makeFloatConstant(0.0f);
-          refresh_texels[i] = builder.createCompositeConstruct(
-              builder.makeVectorType(type_float, 4), {depth, zero, zero, zero});
-        } else {
-          refresh_texels[i] = refresh_raw_texels[i];
-        }
-      }
-      if (format_is_64bpp) {
-        // The 8in64 dword exchange, before the 32-bit swaps below.
-        spv::Id exchanged_0 = builder.createTriOp(spv::OpSelect, type_uint,
-                                                  is_8in64, pixel[1], pixel[0]);
-        spv::Id exchanged_1 = builder.createTriOp(spv::OpSelect, type_uint,
-                                                  is_8in64, pixel[0], pixel[1]);
-        pixel[0] = exchanged_0;
-        pixel[1] = exchanged_1;
+        spv::Id red_blue_0 = builder.createTriOp(
+            spv::OpSelect, type_uint, swap_64bpp, swapped_0, pixel[0]);
+        spv::Id red_blue_1 = builder.createTriOp(
+            spv::OpSelect, type_uint, swap_64bpp, swapped_1, pixel[1]);
+        // Then the 8in64 dword exchange, before the 32-bit swaps below.
+        pixel[0] = builder.createTriOp(spv::OpSelect, type_uint, is_8in64,
+                                       red_blue_1, red_blue_0);
+        pixel[1] = builder.createTriOp(spv::OpSelect, type_uint, is_8in64,
+                                       red_blue_0, red_blue_1);
       }
       for (uint32_t j = 0; j <= uint32_t(format_is_64bpp); ++j) {
         spv::Id value = pixel[j];
@@ -1364,67 +1108,7 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
         pixel[j] = value;
       }
     }
-    if (key.direct_resolve_texture) {
-      // Writing the run's texels under one check when all of them are inside
-      // the texture, rather than one check per texel, lets the writes go out
-      // together: per-texel conditions made them most of the kernel's time.
-      auto write_texel = [&](uint32_t i) {
-        spv::Id texel_x =
-            i ? add(texture_x, builder.makeUintConstant(i)) : texture_x;
-        id_vector_temp.clear();
-        id_vector_temp.push_back(
-            builder.createUnaryOp(spv::OpBitcast, type_int, texel_x));
-        id_vector_temp.push_back(
-            builder.createUnaryOp(spv::OpBitcast, type_int, texture_y));
-        id_vector_temp.push_back(builder.makeIntConstant(0));
-        spv::Id coordinates =
-            builder.createCompositeConstruct(type_int3, id_vector_temp);
-        builder.createNoResultOp(
-            spv::OpImageWrite,
-            {loaded_resolve_texture, coordinates, refresh_texels[i]});
-        for (uint32_t j = 0; j < resolve_texture_alias_count; ++j) {
-          builder.createNoResultOp(
-              spv::OpImageWrite,
-              {loaded_resolve_texture_aliases[j], coordinates,
-               j < resolve_texture_first_raw_alias ? refresh_texels[i]
-                                                   : refresh_raw_texels[i]});
-        }
-      };
-      spv::Id texture_y_inside = builder.createBinOp(
-          spv::OpULessThan, type_bool, texture_y, texture_height);
-      spv::Id run_inside = builder.createBinOp(
-          spv::OpLogicalAnd, type_bool, texture_y_inside,
-          builder.createBinOp(
-              spv::OpULessThan, type_bool,
-              add(texture_x, builder.makeUintConstant(pixels_per_thread - 1)),
-              texture_width));
-      SpirvBuilder::IfBuilder if_run_inside(
-          run_inside, spv::SelectionControlMaskNone, builder);
-      for (uint32_t i = 0; i < pixels_per_thread; ++i) {
-        write_texel(i);
-      }
-      if_run_inside.makeBeginElse();
-      for (uint32_t i = 0; i < pixels_per_thread; ++i) {
-        spv::Id texel_x =
-            i ? add(texture_x, builder.makeUintConstant(i)) : texture_x;
-        SpirvBuilder::IfBuilder if_texture_write(
-            builder.createBinOp(spv::OpLogicalAnd, type_bool, texture_y_inside,
-                                builder.createBinOp(spv::OpULessThan, type_bool,
-                                                    texel_x, texture_width)),
-            spv::SelectionControlMaskNone, builder);
-        write_texel(i);
-        if_texture_write.makeEndIf();
-      }
-      if_run_inside.makeEndIf();
-    }
 
-    std::optional<SpirvBuilder::IfBuilder> store_guest;
-    if (key.conditional_guest_store) {
-      spv::Id height =
-          load_push_constant(kEdramDumpShaderPushConstantResolveTextureHeight);
-      store_guest.emplace(equals(bitwise_and(height, 0x800000u), 0u),
-                          spv::SelectionControlDontFlattenMask, builder);
-    }
     // XeResolveDestPixelAddress for the start of the run, then
     // XeResolveLocalXAddressXor to step to the second block - within a run,
     // consecutive pixels are consecutive in both layouts, but in the tiled one
@@ -1567,27 +1251,7 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
               load_push_constant(kEdramDumpShaderPushConstantResolveDestBase));
     }
 
-    uint32_t run_dwords = pixels_per_thread * dwords_per_pixel;
-    // A run shorter than one 16-byte block stays inside one: it starts on a
-    // multiple of its own length, within four adjacent 32bpp pixels (or two
-    // 64bpp ones).
-    for (uint32_t dword = 0; run_dwords < 4 && dword < run_dwords; ++dword) {
-      spv::Id dword_address =
-          dword ? add(dest_address, builder.makeUintConstant(dword * 4))
-                : dest_address;
-      id_vector_temp.clear();
-      // The only SSBO structure member.
-      id_vector_temp.push_back(builder.makeIntConstant(0));
-      id_vector_temp.push_back(builder.createUnaryOp(
-          spv::OpBitcast, type_int, shift_right(dword_address, 4)));
-      id_vector_temp.push_back(
-          builder.createUnaryOp(spv::OpBitcast, type_int,
-                                bitwise_and(shift_right(dword_address, 2), 3)));
-      builder.createStore(run_packed[dword], builder.createAccessChain(
-                                                 spv::StorageClassUniform,
-                                                 dest_buffer, id_vector_temp));
-    }
-    for (uint32_t block = 0; block < run_dwords / 4; ++block) {
+    for (uint32_t block = 0; block < 2; ++block) {
       spv::Id block_address =
           block ? add(dest_address,
                       builder.makeUintConstant(
@@ -1614,13 +1278,7 @@ std::vector<uint32_t> BuildEdramDumpShaderSpirv(
           block_value, builder.createAccessChain(spv::StorageClassUniform,
                                                  dest_buffer, id_vector_temp));
     }
-    if (store_guest) {
-      store_guest->makeEndIf();
-    }
     if_write.makeEndIf();
-    if (have_output) {
-      have_output->makeEndIf();
-    }
   }
 
   // End the main function and make it the entry point.

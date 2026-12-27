@@ -51,15 +51,15 @@ class MetalPassObserver {
  public:
   virtual ~MetalPassObserver() = default;
   // Right before a draw pass's render encoder is created from descriptor. The
-  // observer may attach counter sample buffers to it; the descriptor is reused
-  // by later passes, so it has to set or clear them every time.
+  // observer may attach counter sample buffers to it.
   virtual void BeginPass(MTL::RenderPassDescriptor* descriptor) = 0;
   // After a draw call of host_vertices vertices has been recorded into the
   // open pass.
   virtual void Draw(uint32_t host_vertices) = 0;
-  // When the pass ends, right before its undecided store actions are set (see
-  // MetalRenderTargetCache::IsStoreDead).
-  virtual void EndPass(MTL::RenderPassDescriptor* descriptor) = 0;
+  // When the pass ends; stored_targets is what MetalRenderTargetCache::EndPass
+  // returned.
+  virtual void EndPass(MTL::RenderPassDescriptor* descriptor,
+                       uint32_t stored_targets) = 0;
   // Every command buffer of the command processor's queue made while the
   // observer is installed, before anything is encoded into it.
   virtual void AddCommandBuffer(MTL::CommandBuffer* command_buffer) {}

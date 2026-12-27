@@ -417,25 +417,47 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
         RWByteAddressBuffer name : register(hlsl_t, hlsl_t_space);
   #endif
 
+  #if XE_SLANG_MSL
+    // For Metal, Slang splits Load2, Load4, Store2 and Store4 into dwords.
+    [ForceInline]
+    T XeByteBufferLoad<T>(ByteAddressBuffer buffer, uint address) {
+      __intrinsic_asm "$TR(*(device packed_$TR*)((device char*)$0 + $1))";
+    }
+    [ForceInline]
+    void XeByteBufferStore<T>(RWByteAddressBuffer buffer, uint address,
+                              T value) {
+      __intrinsic_asm "*(device packed_$T2*)((device char*)$0 + $1) = $2";
+    }
+    #define byte_buffer_load_xe_impl(n, name, byte_address) \
+        XeByteBufferLoad<uint##n>(name, uint(byte_address))
+    #define byte_buffer_store_xe_impl(n, name, byte_address, value) \
+        XeByteBufferStore<uint##n>(name, uint(byte_address), value)
+  #else
+    #define byte_buffer_load_xe_impl(n, name, byte_address) \
+        ((name).Load##n(uint(byte_address)))
+    #define byte_buffer_store_xe_impl(n, name, byte_address, value) \
+        ((name).Store##n(uint(byte_address), value))
+  #endif
+
   #define byte_buffer_align4_load4_xe(name, byte_address) \
       ((name).Load(uint(byte_address)))
   #define byte_buffer_align4_load8u_xe(name, byte_address) \
-      ((name).Load2(uint(byte_address)))
+      byte_buffer_load_xe_impl(2, name, byte_address)
   #define byte_buffer_align4_load16u_xe(name, byte_address) \
-      ((name).Load4(uint(byte_address)))
+      byte_buffer_load_xe_impl(4, name, byte_address)
 
   #define byte_buffer_align8_load8_xe(name, byte_address) \
-      ((name).Load2(uint(byte_address)))
+      byte_buffer_load_xe_impl(2, name, byte_address)
 
   #define byte_buffer_align16_load16_xe(name, byte_address) \
-      ((name).Load4(uint(byte_address)))
+      byte_buffer_load_xe_impl(4, name, byte_address)
 
   #define byte_buffer_align4_store4_xe(name, byte_address, value) \
       ((name).Store(uint(byte_address), value))
   #define byte_buffer_align8_store8_xe(name, byte_address, value) \
-      ((name).Store2(uint(byte_address), value))
+      byte_buffer_store_xe_impl(2, name, byte_address, value)
   #define byte_buffer_align16_store16_xe(name, byte_address, value) \
-      ((name).Store4(uint(byte_address), value))
+      byte_buffer_store_xe_impl(4, name, byte_address, value)
 
 #ifndef byte_buffer_declare_xe_impl
   #define byte_buffer_declare_xe_impl(value_type, name, glsl_set, \

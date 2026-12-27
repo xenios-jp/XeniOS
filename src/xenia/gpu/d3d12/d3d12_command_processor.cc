@@ -3651,8 +3651,9 @@ bool D3D12CommandProcessor::MirrorScaledResolveToSharedMemory(
     return false;
   }
   ScaledResolveReadbackInfo scaled_info;
-  if (!GetScaledResolveReadbackInfo(written_address, written_length,
-                                    copy_dest_info, scaled_info)) {
+  if (!GetScaledResolveReadbackInfo(*texture_cache_, written_address,
+                                    written_length, copy_dest_info,
+                                    scaled_info)) {
     return false;
   }
   // Only for the memory backing the range, the pages are already valid.

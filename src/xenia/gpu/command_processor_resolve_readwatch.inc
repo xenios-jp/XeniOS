@@ -268,8 +268,10 @@ void CopyPackedRangesToGuestRam(
 
 // Records a resolve of [address, length), already recorded into the current
 // submission, for ProvideResolveOutput. is_scaled means its output is not in
-// the shared memory buffer, so it can't be copied.
-void NoteResolveForReadback(uint32_t address, uint32_t length, bool is_scaled) {
+// the shared memory buffer, so it can't be copied. is_export: memexport output
+// watched in the same way.
+void NoteResolveForReadback(uint32_t address, uint32_t length, bool is_scaled,
+                            bool is_export = false) {
   if (!is_scaled) {
     DropStagedMemexportOutput(address, length);
     // Before this resolve takes the pages over.
@@ -286,7 +288,8 @@ void NoteResolveForReadback(uint32_t address, uint32_t length, bool is_scaled) {
       ClearMemexportPages(last_page_end - 4096, 4096);
     }
   }
-  uint64_t resolve_key = MakeReadbackResolveKey(address, length);
+  uint64_t resolve_key = MakeReadbackResolveKey(address, length) |
+                         (is_export ? kExportOwnerBit : 0);
   bool read_before = TakeResolveRead(resolve_key);
   // A later read is of this resolve's output, not what it replaces.
   SetResolvePageOwner(address, length, resolve_key);
@@ -489,7 +492,9 @@ struct ScaledResolveReadbackInfo {
   uint64_t scaled_start;
   uint64_t scaled_readback_length;
 };
-bool GetScaledResolveReadbackInfo(uint32_t address, uint32_t length,
+// A template because Metal's texture cache has no scaled resolves.
+bool GetScaledResolveReadbackInfo(const auto& texture_cache, uint32_t address,
+                                  uint32_t length,
                                   reg::RB_COPY_DEST_INFO copy_dest_info,
                                   ScaledResolveReadbackInfo& info_out) {
   // Texel size from the normalized copy_dest_info, not a re-read of
@@ -519,8 +524,8 @@ bool GetScaledResolveReadbackInfo(uint32_t address, uint32_t length,
   if (!tile_count) {
     return false;
   }
-  uint32_t scale_x = texture_cache_->draw_resolution_scale_x();
-  uint32_t scale_y = texture_cache_->draw_resolution_scale_y();
+  uint32_t scale_x = texture_cache.draw_resolution_scale_x();
+  uint32_t scale_y = texture_cache.draw_resolution_scale_y();
   assert_true(scale_x >= 1 &&
               scale_x <= TextureCache::kMaxDrawResolutionScaleAlongAxis);
   assert_true(scale_y >= 1 &&
@@ -533,9 +538,9 @@ bool GetScaledResolveReadbackInfo(uint32_t address, uint32_t length,
   // The source is bound at the written extent, which starts later than the
   // destination base, so the extent has to be inside the current range.
   uint64_t range_start_scaled =
-      texture_cache_->GetCurrentScaledResolveRangeStartScaled();
+      texture_cache.GetCurrentScaledResolveRangeStartScaled();
   uint64_t range_length_scaled =
-      texture_cache_->GetCurrentScaledResolveRangeLengthScaled();
+      texture_cache.GetCurrentScaledResolveRangeLengthScaled();
   if (!range_length_scaled || scaled_start < range_start_scaled ||
       scaled_start + scaled_readback_length >
           range_start_scaled + range_length_scaled) {
@@ -583,6 +588,8 @@ void ResetResolveReadWatch() {
   resolve_read_frames_.clear();
 }
 
+// In the owner key of memexport output, above the bits of the length.
+static constexpr uint64_t kExportOwnerBit = uint64_t(1) << 31;
 // Per guest page, the key of the resolve that last wrote it, or 0. Written on
 // the GPU thread and by discards, read on faulting threads, so atomic.
 std::unique_ptr<std::atomic<uint64_t>[]> resolve_page_owners_;

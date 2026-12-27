@@ -94,7 +94,7 @@ TEST_CASE("Hazards of random ranges", "[metal_buffer_hazards]") {
       MetalBufferHazards::Encoder encoder;
       encoder.Begin(hazards, command_buffer, encoder_object);
       fence_log = FenceLog();
-      Bytes reads, coarse_reads, writes;
+      Bytes reads, writes;
       std::vector<void*> expected_waits;
       uint32_t next = 0;
       const uint32_t access_count = random() % 80;
@@ -110,16 +110,14 @@ TEST_CASE("Hazards of random ranges", "[metal_buffer_hazards]") {
         next = start + std::min(length, kBufferSize);
         const Bytes bytes = ToBytes(start, length);
         // Mostly reads, as draws do.
-        const uint32_t kind = random() % 8;
-        const bool write = kind == 0;
-        const bool coarse = kind == 1;
+        const bool write = !(random() % 8);
         // Only a write looks at the reads, so mostly many are added first.
-        const bool expected = (writes & bytes).any() ||
-                              (write && ((reads | coarse_reads) & bytes).any());
-        wrong += encoder.Access(start, length, write, coarse) != expected;
+        const bool expected =
+            (writes & bytes).any() || (write && (reads & bytes).any());
+        wrong += encoder.Access(start, length, write) != expected;
         conflicts += expected;
         ++accesses;
-        (write ? writes : coarse ? coarse_reads : reads) |= bytes;
+        (write ? writes : reads) |= bytes;
         for (const Ended& other : ended) {
           if ((((write ? other.reads | other.writes : other.writes) & bytes)
                    .any()) &&
@@ -133,7 +131,7 @@ TEST_CASE("Hazards of random ranges", "[metal_buffer_hazards]") {
           const uint32_t q_length = random() % 40;
           const Bytes q_bytes = ToBytes(q_start, q_length);
           wrong += encoder.HasAccess(q_start, q_length) !=
-                   ((reads | coarse_reads | writes) & q_bytes).any();
+                   ((reads | writes) & q_bytes).any();
           wrong += encoder.HasReadAccess(q_start, q_length) !=
                    (reads & q_bytes).any();
           wrong += encoder.HasWriteAccess(q_start, q_length) !=
@@ -145,10 +143,10 @@ TEST_CASE("Hazards of random ranges", "[metal_buffer_hazards]") {
       std::sort(expected_waits.begin(), expected_waits.end());
       wrong += fence_log.waited != expected_waits;
       waits += expected_waits.size();
-      const bool any = (reads | coarse_reads | writes).any();
+      const bool any = (reads | writes).any();
       wrong += (fence_log.updated != nullptr) != any;
       if (any) {
-        ended.push_back(Ended{fence_log.updated, reads | coarse_reads, writes});
+        ended.push_back(Ended{fence_log.updated, reads, writes});
       }
       // The records left for the encoders after it.
       for (uint32_t q = 0; q < 50; ++q) {

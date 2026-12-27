@@ -29,15 +29,6 @@
 // TODO(xenios-jp): sessions that fail verification (Learning, strip_merge.h)
 // run unmerged. Not handled: side-by-side tiles, visibility queries, and a
 // carry that is exact only while consecutive frames are equal.
-DEFINE_bool(strip_merge, true,
-            "Draw a frame that the game renders in horizontal strips "
-            "(predicated tiling) in one go, once every strip was seen to draw "
-            "the same. This is faster. Turn it off if strips of the picture "
-            "are wrong or flicker. Metal only.",
-            "GPU");
-DEFINE_bool(strip_merge_log, false,
-            "Log what strip_merge makes of each frame rendered in strips.",
-            "GPU.Debug");
 
 namespace xe {
 namespace gpu {
@@ -205,7 +196,7 @@ void StripMerge::OnBinSelect(uint64_t bin_select, bool tracing) {
     }
     EndSession();
   }
-  if (!cvars::strip_merge || !backend_ || tracing) {
+  if (!backend_ || tracing) {
     return;
   }
   uint64_t strip_bits = bin_select & kStripBitsMask;
@@ -227,7 +218,7 @@ void StripMerge::BeginSession(uint64_t bin_select) {
   failed_ = false;
   merged_resolves_ = 0;
   merged_draws_ = 0;
-  failure_reason_.clear();
+  failure_reason_ = nullptr;
   failure_strip_ = 0;
   frame_space_ = false;
   window_extended_ = false;
@@ -366,6 +357,7 @@ void StripMerge::EndStrip() {
   current_packet_own_ = false;
   resolve_own_ = false;
   first_strip_draw_ = false;
+  draw_plan_ = DrawPlan();
   // A first strip without draws: the session runs unmerged.
   merge_planned_ = false;
   if (seed_planned_ && mode_ == Mode::kLearn) {
@@ -402,7 +394,7 @@ void StripMerge::EndStrip() {
   if (mode_ == Mode::kMerged && failed_) {
     // The later strips run normally from the first strip's band, which is what
     // the first strip leaves in EDRAM.
-    backend_->StripMergeEnd(0, false, 0);
+    backend_->StripMergeEnd(0, false);
     carry_session_order_ = kNoCarry;
     mode_ = Mode::kRecovered;
   }
@@ -425,16 +417,8 @@ void StripMerge::EndSession() {
   if (!session_open_) {
     return;
   }
-  const char* outcome = dormant_ ? "dormant" : EndRecordedSession();
-  if (cvars::strip_merge_log) {
-    XELOGI(
-        "Strip merge: session {} {} strips {} band {} draws {} records {} "
-        "saved {}{}",
-        sessions_, outcome, strip_count_, layout().band_rows, strips_[0].draws,
-        strips_[0].records.size(), mode_ == Mode::kLearn ? 0 : saved_bytes_,
-        failure_reason_.empty()
-            ? std::string()
-            : fmt::format(": {} (strip {})", failure_reason_, failure_strip_));
+  if (!dormant_) {
+    EndRecordedSession();
   }
   if (cooldown_sessions_) {
     --cooldown_sessions_;
@@ -468,7 +452,7 @@ void StripMerge::EndSession() {
   resolve_own_ = false;
 }
 
-const char* StripMerge::EndRecordedSession() {
+void StripMerge::EndRecordedSession() {
   EndStrip();
   Layout derived;
   // The first strip's draws the later strips don't do: found while learning,
@@ -491,18 +475,10 @@ const char* StripMerge::EndRecordedSession() {
   const bool matched = verified && derived == candidate_;
   const bool draws_checked = candidate_.IsValid();
   SessionSlot& slot = slots_[slot_];
-  const char* outcome;
-  if (empty) {
-    // Nothing to learn from, and nothing that could differ.
-    outcome = "empty";
-  } else if (mode_ == Mode::kMerged) {
-    // Below the frame, the last band's rows are what the strip before left. A
-    // strip more than the layout has (which fails below) has no band.
-    backend_->StripMergeEnd(
-        std::min(strip_count_, layout_.strip_count) - 1, true,
-        layout_.last_band_clipped()
-            ? layout_.last_band_rows() / layout_.tile_height()
-            : 0);
+  if (mode_ == Mode::kMerged) {
+    // A strip more than the layout has (which fails below) has no band.
+    backend_->StripMergeEnd(std::min(strip_count_, layout_.strip_count) - 1,
+                            true);
     carry_session_order_ = session_order_;
     unused_swaps_ = 0;
     if (!verified || derived != layout_) {
@@ -520,11 +496,9 @@ const char* StripMerge::EndRecordedSession() {
           std::min(later_strip_failures_ + 1, kMaxLaterStripCooldownShift);
       slot.verified_sessions = 0;
       NoteFailedMerge();
-      outcome = "merged, failed";
     } else {
       slot.failed_merges = 0;
       slot.sits_out = 0;
-      outcome = "merged";
     }
   } else if (mode_ == Mode::kRecovered) {
     NoteFailedMerge();
@@ -538,15 +512,8 @@ const char* StripMerge::EndRecordedSession() {
           std::min(first_strip_failures_ + 1, kMaxFirstStripCooldownShift);
     }
     slot.verified_sessions = 0;
-    outcome = "recovered";
-  } else {
-    if (matched) {
-      ++slot.verified_sessions;
-      outcome = "verified";
-    } else {
-      slot.verified_sessions = 0;
-      outcome = verified ? "candidate" : "not mergeable";
-    }
+  } else if (!empty) {
+    slot.verified_sessions = matched ? slot.verified_sessions + 1 : 0;
     candidate_ = verified ? derived : Layout();
   }
   if (seed_planned_ && mode_ == Mode::kLearn && !empty) {
@@ -563,7 +530,7 @@ const char* StripMerge::EndRecordedSession() {
   seed_planned_ = false;
   seeding_ = false;
   if (empty) {
-    return outcome;
+    return;
   }
   slot.candidate = candidate_;
   slot.merged_since_learning = merged_since_learning_;
@@ -584,11 +551,9 @@ const char* StripMerge::EndRecordedSession() {
         "Strip merge: tiling session {} of the frame failed {} times in a row "
         "({}), {} sessions unrecorded",
         session_order_, kDormantAfterSessions,
-        failure_reason_.empty() ? "another layout each time"
-                                : failure_reason_.c_str(),
+        failure_reason_ ? failure_reason_ : "another layout each time",
         slot.dormant_sessions);
   }
-  return outcome;
 }
 
 bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
@@ -793,13 +758,6 @@ bool StripMerge::DeriveLayout(Layout& layout_out, bool check_resolves) {
     // window yet.
     if (candidate_.IsValid() &&
         step.frame_space != bool(window & kDrawWindowDiffers)) {
-      if (cvars::strip_merge_log) {
-        XELOGI(
-            "Strip merge: draw {} {} the first strip's window, the strips' "
-            "windows {}",
-            d, step.frame_space ? "has" : "doesn't have",
-            (window & kDrawWindowDiffers) ? "differ" : "are the same");
-      }
       return Fail(
           step.frame_space
               ? "a draw in the first strip's window that every strip draws "
@@ -1020,12 +978,6 @@ bool StripMerge::CheckOwnValues(uint32_t reg, const uint32_t* values,
       break;
   }
   if (!constant && reg != XE_GPU_REG_PA_SC_WINDOW_OFFSET) {
-    if (cvars::strip_merge_log) {
-      XELOGI(
-          "Strip merge: strip-own register {:04X} varies ({:08X}, {:08X}) "
-          "at a {}",
-          reg, values[0], values[1], resolve ? "resolve" : "draw");
-    }
     return Fail("a strip-own write to a register merging can't vary");
   }
   // Moved by the strip's rows of the frame: the window offset, and a constant
@@ -1333,21 +1285,10 @@ bool StripMerge::CompareStrip(uint32_t index, const Layout& layout) {
     }
     if (first.records[i].hash != strip.records[j].hash ||
         first.records[i].opcode != strip.records[j].opcode) {
-      if (cvars::strip_merge_log) {
-        XELOGI("Strip merge: strip {} shared packet {} (opcode {:02X}) differs",
-               index, j, strip.records[j].opcode);
-      }
       return Fail("shared rendering state differs between strips", index);
     }
   }
   if (first.own_draw_vertices.size() != strip.own_draw_vertices.size()) {
-    if (cvars::strip_merge_log) {
-      XELOGI(
-          "Strip merge: strip {} has {} strip-own draws with vertices, the "
-          "first {}",
-          index, strip.own_draw_vertices.size(),
-          first.own_draw_vertices.size());
-    }
     return Fail("a strip-own draw's vertices differ between strips", index);
   }
   for (size_t i = 0; i < first.own_draw_vertices.size(); ++i) {
@@ -1361,21 +1302,6 @@ bool StripMerge::CompareStrip(uint32_t index, const Layout& layout) {
     if (index + 1 == strip_count_ && MatchClippedQuad(a, b, layout)) {
       continue;
     }
-    if (cvars::strip_merge_log) {
-      std::string words;
-      for (size_t w = 0; w < a.words.size() && w < b.words.size(); ++w) {
-        float fa, fb;
-        std::memcpy(&fa, &a.words[w], sizeof(float));
-        std::memcpy(&fb, &b.words[w], sizeof(float));
-        words += fmt::format(" {}/{}", fa, fb);
-      }
-      XELOGI(
-          "Strip merge: strip {} own draw {} (vertex shader {:016X}, rows "
-          "are band rows {}/{}, {}/{} dwords) differs from the first "
-          "strip's:{}",
-          index, b.draw, b.vertex_shader_hash, a.rows_are_band_rows,
-          b.rows_are_band_rows, a.words.size(), b.words.size(), words);
-    }
     return Fail("a strip-own draw's vertices differ between strips", index);
   }
   // Merged, the states are all 0: the later strips skip their draws. What they
@@ -1384,10 +1310,6 @@ bool StripMerge::CompareStrip(uint32_t index, const Layout& layout) {
     const bool same_state = first.steps[d].state == strip.steps[d].state;
     if (same_state && first.steps[d].own_state == strip.steps[d].own_state) {
       continue;
-    }
-    if (cvars::strip_merge_log) {
-      XELOGI("Strip merge: strip {} draw {} sees different {}state", index, d,
-             same_state ? "own " : "");
     }
     return Fail(same_state
                     ? "a draw sees different strip-own state between strips"
@@ -1644,6 +1566,7 @@ bool StripMerge::BeforeDraw(bool counted_by_query,
   Strip& strip = strips_[strip_index_];
   ++strip.draws;
   first_strip_draw_ = false;
+  draw_plan_ = DrawPlan();
   draw_counted_ = false;
   if (!recording_) {
     return true;
@@ -1872,7 +1795,11 @@ bool StripMerge::SaveLaterStripRows(TraceWriter& trace_writer,
 
 void StripMerge::TakeBackFailedDraw() {
   UndoFailedResolves();
-  if (!failed_ || !draw_counted_) {
+  if (!failed_) {
+    return;
+  }
+  draw_plan_ = DrawPlan();
+  if (!draw_counted_) {
     return;
   }
   draw_counted_ = false;
@@ -2123,10 +2050,9 @@ bool StripMerge::IsPlacedInFrame() const {
   return own && !own->stale;
 }
 
-bool StripMerge::IsEveryStripsOwnDraw(const DrawInfo& draw,
-                                      bool counted_by_query) const {
-  if (!current_packet_own_ || first_strip_draw_ || draw.frame_space ||
-      draw.banded || counted_by_query) {
+bool StripMerge::IsEveryStripsOwnDraw(const DrawInfo& draw) const {
+  if (!current_packet_own_ || first_strip_draw_ || frame_space_ ||
+      draw.counted_by_query) {
     return false;
   }
   for (const Shader* shader : {draw.vertex_shader, draw.pixel_shader}) {
@@ -2342,9 +2268,28 @@ bool StripMerge::NoteOwnDrawVertices(const Shader* vertex_shader) {
 }
 
 void StripMerge::CheckDraw(const DrawInfo& draw) {
+  const bool banded = draw.is_rasterization_done && IsSurfaceBanded();
+  NoteDraw(draw, banded);
+  if (merging() && !failed_) {
+    if (banded) {
+      // One that only the first strip does goes into its band alone, as that
+      // strip draws it.
+      draw_plan_.band_count = first_strip_draw_ ? 1
+                              : frame_space_    ? 0
+                                                : layout_.strip_count;
+    } else {
+      draw_plan_.keeps_carries = first_strip_draw_;
+      draw_plan_.is_placed = first_strip_draw_ || IsPlacedInFrame();
+      draw_plan_.is_every_strips = IsEveryStripsOwnDraw(draw);
+    }
+  }
+  TakeBackFailedDraw();
+}
+
+void StripMerge::NoteDraw(const DrawInfo& draw, bool banded) {
   if (recording() && mode_ != Mode::kRecovered) {
     Step& step = strips_[strip_index_].steps.back();
-    if (draw.banded) {
+    if (banded) {
       step.window_bits |= kDrawWindowBanded;
     }
     if (register_file_.Get<reg::PA_SU_SC_MODE_CNTL>()
@@ -2394,7 +2339,7 @@ void StripMerge::CheckDraw(const DrawInfo& draw) {
   // TODO(xenios-jp): a frame-space draw reading the pixel position (PsParamGen)
   // gets the frame's row merged and the band's unmerged. That's only right if
   // the shader adds the strip's row (Halo 3) or repeats within band_rows.
-  if (draw.banded && !draw.frame_space) {
+  if (banded && !frame_space_) {
     if (WindowScissor{register_file_.values[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL],
                       register_file_.values[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR]}
             .IsEmpty()) {
@@ -2405,12 +2350,13 @@ void StripMerge::CheckDraw(const DrawInfo& draw) {
       Fail("a tessellated draw addressing the strip's band");
       return;
     }
-    if (draw.pixel_position) {
+    if (draw.pixel_shader &&
+        register_file_.Get<reg::SQ_PROGRAM_CNTL>().param_gen) {
       Fail("a draw addressing the strip's band reads the pixel position");
       return;
     }
   }
-  if (!(draw.banded && draw.frame_space) &&
+  if (!(banded && frame_space_) &&
       (ReadsOwnConstants(draw.vertex_shader, false) ||
        ReadsOwnConstants(draw.pixel_shader, true))) {
     Fail("a draw that doesn't address the frame reads strip-own constants");
@@ -2542,11 +2488,6 @@ bool StripMerge::Fail(const char* reason, uint32_t strip) {
   failed_ = true;
   failure_reason_ = reason;
   failure_strip_ = strip;
-  // EndSession warns once for the session.
-  if (mode_ == Mode::kMerged && cvars::strip_merge_log) {
-    XELOGI("Strip merge: {} in strip {} of a merged session{}", reason, strip,
-           strip_index_ ? ", the frame may be wrong" : ", recovering");
-  }
   return false;
 }
 

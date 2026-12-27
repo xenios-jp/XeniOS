@@ -53,37 +53,9 @@ union EdramDumpShaderKey {
     // is written in the group-packed layout, out of a windowed binding, so the
     // destination base push constant is unused there.
     uint32_t direct_resolve : 1;
-    // Average all samples of an RGBA8 2x or 4x source while resolving
-    // directly, as the console does (ResolveEdramInfo exact_unorm8_average):
-    // each byte widened to 10 bits by replication, the sum divided truncating,
-    // then truncated to 8 bits. Only meaningful with direct_resolve.
-    uint32_t direct_resolve_average : 1;
-    // Also store the logical texels - after the resolve's red/blue swap,
-    // before its endian transform - as raw dwords in an existing,
-    // correctly-sized texture-cache image viewed as R32Uint for 32bpp sources
-    // or RG32Uint for 64bpp ones. Depth outputs use R32Float with the same
-    // conversion as the texture loader.
-    uint32_t direct_resolve_texture : 1;
-    // Decode packed 20e4 rather than unorm24 when refreshing depth.
-    uint32_t direct_resolve_texture_depth_float : 1;
-    // A bitwise 32bpp resolve reading color as depth, or depth as color.
-    // Exactly one side of the EDRAM round trip swaps the 40-sample columns.
-    uint32_t direct_resolve_cross_depth_color : 1;
-    // Up to three compatible destination images, following binding 1.
-    uint32_t direct_resolve_texture_aliases : 2;
-    // A 1x resolve of a 4x source: the resolve reads each EDRAM sample as a
-    // pixel, so a tile holds as many resolve pixels as source samples. Only
-    // meaningful with direct_resolve and a 4x msaa_samples.
-    uint32_t direct_resolve_samples_as_pixels : 1;
-    // Of a depth refresh's aliases, how many last ones are R32Uint images
-    // taking the packed texels as raw dwords rather than the converted depth.
-    uint32_t direct_resolve_texture_raw_aliases : 2;
     // Addresses wrap at kEdramTileCountMax rather than kEdramTileCount. Only
     // the dump to the EDRAM buffer wraps, not a direct resolve.
     uint32_t extended_edram : 1;
-    // Metal direct resolve. Bit 23 in the texture height word protects only
-    // the tiled guest stores, never writes to refreshed textures.
-    uint32_t conditional_guest_store : 1;
   };
 
   EdramDumpShaderKey() : key(0) { static_assert_size(*this, sizeof(key)); }
@@ -121,20 +93,9 @@ constexpr uint32_t kEdramDumpShaderResolvePixelsPerStore = 4;
 constexpr uint32_t kEdramDumpShaderResolvePixelsPerThreadAt32bpp =
     kEdramDumpShaderResolvePixelsPerStore * 2;
 // Pixels per thread, which is halved for 64bpp - a 16-byte store covers half
-// as many of them. A resolve averaging samples reads and converts every sample
-// of every pixel of its run, and with runs of eight pixels so many of them
-// were in flight that the kernel spilled; those take one pixel per thread and
-// store dwords. Every other resolve reads one sample per pixel and keeps runs
-// of whole stores, where dword stores were slower: two stores by default, or
-// one with single_store (EdramDumpShaderOptions::resolve_single_store_runs).
-constexpr uint32_t GetEdramDumpShaderResolvePixelsPerThread(
-    bool is_64bpp, bool average = false, bool single_store = false) {
-  if (average) {
-    return 1;
-  }
-  return (single_store ? kEdramDumpShaderResolvePixelsPerStore
-                       : kEdramDumpShaderResolvePixelsPerThreadAt32bpp) >>
-         uint32_t(is_64bpp);
+// as many of them.
+constexpr uint32_t GetEdramDumpShaderResolvePixelsPerThread(bool is_64bpp) {
+  return kEdramDumpShaderResolvePixelsPerThreadAt32bpp >> uint32_t(is_64bpp);
 }
 // 64 threads per group, like the resolve copy shaders.
 constexpr uint32_t kEdramDumpShaderResolveThreadsPerGroupX = 8;
@@ -170,11 +131,6 @@ enum EdramDumpShaderPushConstant : uint32_t {
   // Where this dispatch's first tile sits in the resolve's tile grid, so the
   // threads can place themselves without dividing the linear index back out.
   kEdramDumpShaderPushConstantResolveDispatchTile,
-  // Logical consumer dimensions, not the resolve's 8-pixel-aligned extent.
-  // The upper 16 bits of width are the first output texture row, and the top
-  // byte of height the first output texture column in 32-texel tiles.
-  kEdramDumpShaderPushConstantResolveTextureWidth,
-  kEdramDumpShaderPushConstantResolveTextureHeight,
 
   kEdramDumpShaderPushConstantCount,
 };
@@ -252,12 +208,6 @@ struct EdramDumpShaderOptions {
   // samples live.
   bool msaa_2x_attachments_supported = false;
 
-  // Whether a direct resolve that doesn't average samples has each thread do
-  // one 16-byte store rather than two, which was faster on Apple GPUs. The
-  // backend sizes its dispatch with GetEdramDumpShaderResolvePixelsPerThread
-  // and the same choice.
-  bool resolve_single_store_runs = false;
-
   // Whether the backend stores this color format's ownership-transfer view as
   // an integer texture, so the source is sampled as uint rather than float.
   // Ignored for depth keys. The backends own their format policy, so this
@@ -274,12 +224,6 @@ struct EdramDumpShaderOptions {
 
 // Returns the SPIR-V words of the dump shader for one key, or an empty vector
 // if the key's format is not dumpable.
-class SpirvBuilder;
-// Decode the upper 24 bits exactly as the depth texture loader does.
-uint32_t EmitResolveRefreshDepthTexel(SpirvBuilder& builder, uint32_t packed,
-                                      bool depth_float,
-                                      uint32_t ext_inst_glsl_std_450);
-
 std::vector<uint32_t> BuildEdramDumpShaderSpirv(
     EdramDumpShaderKey key, const EdramDumpShaderOptions& options);
 

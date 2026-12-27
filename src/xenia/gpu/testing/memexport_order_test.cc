@@ -239,9 +239,9 @@ class Points {
   std::vector<draw_util::MemExportRange> Exports(
       uint32_t first, uint32_t last, bool* narrowed_out = nullptr) const {
     const draw_util::VertexIndexRange indices{first, last};
-    std::vector<draw_util::MemExportRange> whole, ranges;
+    std::vector<draw_util::MemExportRange> ranges;
     const bool narrowed =
-        draw_util::AddMemExportRanges(regs_, shader_, whole, &indices, &ranges);
+        draw_util::AddMemExportRanges(regs_, shader_, ranges, &indices);
     if (narrowed_out) {
       *narrowed_out = narrowed;
     }

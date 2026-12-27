@@ -18,39 +18,9 @@ namespace xe {
 namespace gpu {
 namespace metal {
 
-MetalGraphicsSystem::MetalGraphicsSystem() {}
-
-MetalGraphicsSystem::~MetalGraphicsSystem() {}
-
 bool MetalGraphicsSystem::IsAvailable() {
   return xe::ui::metal::MetalProvider::IsMetalAPIAvailable();
 }
-
-void MetalGraphicsSystem::AwaitGpuIdleOnWorkerThread(
-    CommandProcessor* command_processor) {
-  if (command_processor) {
-    static_cast<MetalCommandProcessor*>(command_processor)
-        ->AwaitAllQueueOperationsCompletion();
-  }
-}
-
-void MetalGraphicsSystem::SetShaderWaitCompileBoost(
-    CommandProcessor* command_processor, bool waiting) {
-  if (command_processor) {
-    static_cast<MetalCommandProcessor*>(command_processor)
-        ->SetCompileThreadBoost(waiting);
-  }
-}
-
-void MetalGraphicsSystem::SetCompileBoostAllowed(
-    CommandProcessor* command_processor, bool allowed) {
-  if (command_processor) {
-    static_cast<MetalCommandProcessor*>(command_processor)
-        ->SetCompileThreadBoostAllowed(allowed);
-  }
-}
-
-std::string MetalGraphicsSystem::name() const { return "Metal"; }
 
 X_STATUS MetalGraphicsSystem::Setup(cpu::Processor* processor,
                                     kernel::KernelState* kernel_state,

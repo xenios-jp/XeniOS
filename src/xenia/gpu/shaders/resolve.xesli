@@ -14,6 +14,11 @@
 #include "pixel_formats.xesli"
 #include "texture_address.xesli"
 
+// A canonical sample row of an EDRAM tile, for both 32bpp and 64bpp.
+#ifndef XE_RESOLVE_EDRAM_ROW_BYTES
+#define XE_RESOLVE_EDRAM_ROW_BYTES (80u * 4u)
+#endif
+
 #define kXenosCopySampleSelect_0 0u
 #define kXenosCopySampleSelect_1 1u
 #define kXenosCopySampleSelect_2 2u
@@ -71,7 +76,7 @@ push_const_end_xe
       byte_buffer_binding_xe(xe_resolve_edram, buffer(2))
 #endif
 
-#ifdef XE_RESOLVE_FORMATS_KNOWN_WHEN_COMPILING
+#if XE_SLANG_MSL
   // For a pipeline made for one kind of copy: the bits of the constants that
   // choose formats, endianness, swaps and samples, so what depends on them is
   // resolved when compiling. The others stay in the constants.
@@ -83,11 +88,12 @@ push_const_end_xe
 
   // With the formats known, fast math could merge the unpacking of a unorm with
   // its packing, and round differently than the pipeline for all copies. The
-  // lowest bit of the destination address is always 0, but the compiler can't
-  // know that.
+  // highest bit of the coordinate info is always 0, but the compiler can't know
+  // that.
   float4_xe XeResolveKeepUnpacked(float4_xe value) {
     if (kXeResolveFormats != 0u) {
-      value = asfloat(asuint(value) ^ (push_const_xe(xe_resolve_dest_base) & 1u));
+      value = asfloat(asuint(value) ^
+                      (push_const_xe(xe_resolve_coordinate_info) >> 31u));
     }
     return value;
   }
@@ -133,7 +139,7 @@ XeResolveInfo XeResolveGetInfo(param_push_consts_xe) {
   XeResolveInfo resolve_info;
   uint edram_info = push_const_xe(xe_resolve_edram_info);
   uint coordinate_info = push_const_xe(xe_resolve_coordinate_info);
-  #ifdef XE_RESOLVE_FORMATS_KNOWN_WHEN_COMPILING
+  #if XE_SLANG_MSL
     if (kXeResolveFormats != 0u) {
       edram_info = (edram_info & 0x03FFE3FFu) | kXeResolveEdramFormat;
     }
@@ -174,7 +180,7 @@ XeResolveInfo XeResolveGetInfo(param_push_consts_xe) {
     uint dest_info = push_const_xe(xe_resolve_dest_info);
     uint dest_coordinate_info =
         push_const_xe(xe_resolve_dest_coordinate_info);
-    #ifdef XE_RESOLVE_FORMATS_KNOWN_WHEN_COMPILING
+    #if XE_SLANG_MSL
       if (kXeResolveFormats != 0u) {
         dest_info =
             (dest_info & 0xFEFF0070u) | (kXeResolveFormats & 0x0100FF8Fu);
@@ -780,7 +786,7 @@ XeResolveInfo XeResolveGetInfo(param_push_consts_xe) {
       return uint2_xe(
           (2u * 4u * resolve_info.resolution_scale.x) <<
               resolve_info.edram_format_ints_log2,
-          2u * (80u * 4u) * resolve_info.resolution_scale.x *
+          2u * XE_RESOLVE_EDRAM_ROW_BYTES * resolve_info.resolution_scale.x *
               resolve_info.resolution_scale.y);
     }
 
@@ -884,9 +890,8 @@ XeResolveInfo XeResolveGetInfo(param_push_consts_xe) {
                                   sample_stride_bytes * 5u);
       }
       if (resolve_info.edram_msaa_samples == kXenosMsaaSamples_2X) {
-        // The second pair is two canonical sample rows below the first. A
-        // canonical EDRAM row is always 320 bytes for both 32bpp and 64bpp.
-        const uint second_pair_offset_bytes = 640u;
+        // The second pair is two canonical sample rows below the first.
+        const uint second_pair_offset_bytes = 2u * XE_RESOLVE_EDRAM_ROW_BYTES;
         return address +
                uint4_xe(0u, sample_stride_bytes, second_pair_offset_bytes,
                         second_pair_offset_bytes + sample_stride_bytes);

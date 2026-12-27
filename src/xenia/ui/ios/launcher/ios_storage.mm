@@ -179,8 +179,9 @@ bool TitleIdOfName(std::string_view name, uint32_t* title_id_out) {
   return true;
 }
 
-// Where saving a Metal archive leaves its staging copies, as GpuArchiverStagingDirs in
-// metal_pipeline_archive.cc finds them: the caches on iOS, the per-user cache directory on a Mac.
+// Where saving a Metal archive leaves its staging copies: the caches on iOS, as
+// GpuArchiverStagingDirs in metal_pipeline_archive.cc finds them, and the per-user cache directory
+// on a Mac, where only earlier versions saved archives.
 std::vector<fs::path> ArchiverStagingDirs() {
   std::vector<fs::path> dirs;
   const std::string bundle = BundleId();

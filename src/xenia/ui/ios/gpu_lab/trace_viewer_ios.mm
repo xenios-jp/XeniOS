@@ -56,8 +56,6 @@ const char* StoreName(TraceViewer::Store store) {
       return "store";
     case TraceViewer::Store::kDontCare:
       return "discard";
-    case TraceViewer::Store::kResolve:
-      return "resolve";
     default:
       return "?";
   }
