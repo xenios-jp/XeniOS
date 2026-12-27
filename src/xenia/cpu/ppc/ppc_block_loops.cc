@@ -15,6 +15,7 @@
 #include <cstring>
 
 #include "xenia/cpu/ppc/ppc_opcode_info.h"
+#include "xenia/cpu/processor.h"
 #include "xenia/memory.h"
 
 namespace xe {
@@ -776,8 +777,11 @@ bool RunBlockLoop(const BlockLoop& loop, PPCContext* ppc_context) {
   const uint32_t target = Evaluate(loop.target, context);
   // With the last round.
   const uint64_t size = (uint64_t(all) + 1) * loop.stride;
+  // User mode has page tables of its own, so its ranges can be in pieces.
   if (all <= loop.kept_rounds || target & loop.target_alignment ||
-      !IsPlainRange(target, size)) {
+      !IsPlainRange(target, size) ||
+      ppc_context->virtual_membase !=
+          ppc_context->processor->memory()->virtual_membase()) {
     return false;
   }
   for (const auto& [reg, value] : loop.expected) {

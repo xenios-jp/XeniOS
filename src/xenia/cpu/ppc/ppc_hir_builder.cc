@@ -11,8 +11,11 @@
 
 #include <stddef.h>
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "third_party/fmt/include/fmt/format.h"
@@ -82,6 +85,7 @@ void PPCHIRBuilder::Reset() {
   instr_count_ = 0;
   instr_offset_list_ = NULL;
   label_list_ = NULL;
+  block_loops_.clear();
   with_debug_info_ = false;
   HIRBuilder::Reset();
 }
@@ -125,6 +129,8 @@ bool PPCHIRBuilder::Emit(GuestFunction* function, uint32_t flags) {
   // Always mark entry with label.
   label_list_[0] = NewLabel();
 
+  FindBlockLoops();
+
   uint32_t start_address = function_->address();
   uint32_t end_address = function_->end_address();
   for (uint32_t address = start_address, offset = 0; address <= end_address;
@@ -132,6 +138,13 @@ bool PPCHIRBuilder::Emit(GuestFunction* function, uint32_t flags) {
     uint32_t code = xe::load_and_swap<uint32_t>(module->TranslateCode(address));
     auto opcode = LookupOpcode(code);
     auto& opcode_info = GetOpcodeInfo(opcode);
+
+    // In front of the label, so that the loop's own branch doesn't come here.
+    if (auto it = block_loops_.find(address); it != block_loops_.end()) {
+      EnterBlockLoop(*it->second);
+      // Backends optimize loops that are only entered from the block before.
+      SourceOffset(address);
+    }
 
     // Mark label, if we were assigned one earlier on in the walk.
     // We may still get a label, but it'll be inserted by LookupLabel
@@ -293,6 +306,70 @@ void PPCHIRBuilder::MaybeBreakOnInstruction(uint32_t address) {
   } else {
     assert_always();
   }
+}
+
+void PPCHIRBuilder::FindBlockLoops() {
+  Processor* processor = frontend_->processor();
+  // Counts would miss the rounds that a block does.
+  if (processor->trace_counts_enabled()) {
+    return;
+  }
+  uint32_t widest = 0;
+  std::vector<uint32_t> words(instr_count_);
+  for (size_t i = 0; i < words.size(); i++) {
+    words[i] = xe::load_and_swap<uint32_t>(
+        function_->module()->TranslateCode(uint32_t(start_address_ + i * 4)));
+    // Saves LR, so it calls others. The loops of such functions are mostly too
+    // short to be worth the check in front of them.
+    if ((words[i] & 0xFC1FFFFF) == 0x7C0802A6) {
+      block_loops_.clear();
+      return;
+    }
+    // bcx to an earlier instruction, without AA and LK.
+    const size_t distance = (0x10000 - (words[i] & 0xFFFC)) / 4;
+    if ((words[i] & 0xFC008003) != 0x40008000 || distance > i) {
+      continue;
+    }
+    const std::span<const uint32_t> read(words.data(), i + 1);
+    const size_t first = i - distance;
+    auto loop = FindBlockLoop(read.first(first), read.subspan(first));
+    // Next to a wider loop, others do the start and the rest of a copy.
+    if (loop && loop->stride >= widest) {
+      if (loop->stride > widest) {
+        widest = loop->stride;
+        block_loops_.clear();
+      }
+      block_loops_.emplace(
+          uint32_t(start_address_ + first * 4),
+          &function_->block_loops().emplace_back(std::move(*loop)));
+    }
+  }
+}
+
+void PPCHIRBuilder::EnterBlockLoop(const BlockLoop& loop) {
+  // RunBlockLoop takes about as long as this many instructions of the loop.
+  constexpr uint32_t kCost = 96;
+  const uint32_t least = loop.kept_rounds + 2 + kCost / loop.instructions;
+  const uint32_t step = std::abs(loop.step);
+  const BlockLoop::Sum& high = loop.step < 0 ? loop.counter : loop.limit;
+  const BlockLoop::Sum& low = loop.step < 0 ? loop.limit : loop.counter;
+  // The last round can go past the limit by less than a step.
+  Value* left = LoadConstantUint32(high.offset - low.offset + step);
+  for (const auto* sum : {&high, &low}) {
+    for (uint32_t reg : sum->registers) {
+      if (reg != BlockLoop::kNone) {
+        Value* value = Truncate(LoadContext(reg, INT64_TYPE), INT32_TYPE);
+        left = sum == &high ? Add(left, value) : Sub(left, value);
+      }
+    }
+  }
+  Value* many = CompareUGE(left, LoadConstantUint32(least * step));
+  Label* few = NewLabel();
+  BranchFalse(many, few);
+  StoreContext(offsetof(PPCContext, scratch),
+               LoadConstantUint64(reinterpret_cast<uint64_t>(&loop)));
+  CallExtern(builtins()->run_block_loop, CALL_LEAF);
+  MarkLabel(few);
 }
 
 void PPCHIRBuilder::AnnotateLabel(uint32_t address, Label* label) {

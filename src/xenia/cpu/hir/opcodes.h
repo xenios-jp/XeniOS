@@ -19,6 +19,8 @@ namespace hir {
 enum CallFlags {
   CALL_TAIL = (1 << 1),
   CALL_POSSIBLE_RETURN = (1 << 2),
+  // Host code that runs no guest code on this thread and leaves the FPRs alone.
+  CALL_LEAF = (1 << 3),
 };
 
 enum BranchFlags {

@@ -912,8 +912,8 @@ void HIRBuilder::CallIndirectTrue(Value* cond, Value* value,
   EndBlock();
 }
 
-void HIRBuilder::CallExtern(Function* symbol) {
-  Instr* i = AppendInstr(OPCODE_CALL_EXTERN_info, 0);
+void HIRBuilder::CallExtern(Function* symbol, uint16_t call_flags) {
+  Instr* i = AppendInstr(OPCODE_CALL_EXTERN_info, call_flags);
   i->src1.symbol = symbol;
   i->src2.value = i->src3.value = NULL;
   EndBlock();

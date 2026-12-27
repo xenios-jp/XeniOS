@@ -95,12 +95,13 @@ bool ClobbersGuestContext(const Instr* i) {
     case OPCODE_CALL_TRUE:
     case OPCODE_CALL_INDIRECT:
     case OPCODE_CALL_INDIRECT_TRUE:
-    case OPCODE_CALL_EXTERN:
     case OPCODE_TRAP:
     case OPCODE_TRAP_TRUE:
     case OPCODE_DEBUG_BREAK:
     case OPCODE_DEBUG_BREAK_TRUE:
       return true;
+    case OPCODE_CALL_EXTERN:
+      return !(i->flags & CALL_LEAF);
     default:
       return false;
   }

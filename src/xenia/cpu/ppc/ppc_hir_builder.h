@@ -11,6 +11,7 @@
 #define XENIA_CPU_PPC_PPC_HIR_BUILDER_H_
 
 #include <initializer_list>
+#include <unordered_map>
 
 #include "xenia/base/string_buffer.h"
 #include "xenia/cpu/function.h"
@@ -129,6 +130,10 @@ class PPCHIRBuilder : public hir::HIRBuilder {
  private:
   void MaybeBreakOnInstruction(uint32_t address);
   void AnnotateLabel(uint32_t address, Label* label);
+  // Finds the loops that only copy or fill memory.
+  void FindBlockLoops();
+  // Comes before such a loop. Runs most rounds at once if many are left.
+  void EnterBlockLoop(const BlockLoop& loop);
   void StoreFPSCRSummary(Value* raised, bool update_cr1);
   Value* FpInvalidFromOperands(std::initializer_list<Value*> operands);
 
@@ -145,6 +150,7 @@ class PPCHIRBuilder : public hir::HIRBuilder {
   uint64_t instr_count_;
   Instr** instr_offset_list_;
   Label** label_list_;
+  std::unordered_map<uint32_t, const BlockLoop*> block_loops_;
 };
 
 }  // namespace ppc

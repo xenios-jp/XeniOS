@@ -35,6 +35,7 @@ struct PPCBuiltins {
   Function* leave_global_lock;
   Function* syscall_handler;
   Function* log_lr_handler;
+  Function* run_block_loop;  // The one in PPCContext::scratch.
 };
 
 class PPCFrontend {

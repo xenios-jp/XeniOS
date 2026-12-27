@@ -984,6 +984,7 @@ bool A64Emitter::MakesCall(const hir::Instr* instr) const {
       return !tail;
     // Host code can run guest code, which unwinds into this frame.
     case hir::OPCODE_CALL_EXTERN:
+      return !(instr->flags & hir::CALL_LEAF);
     case hir::OPCODE_TRAP:
     case hir::OPCODE_TRAP_TRUE:
     case hir::OPCODE_DEBUG_BREAK:

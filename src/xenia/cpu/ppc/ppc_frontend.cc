@@ -143,6 +143,16 @@ void SyscallHandler(PPCContext* ppc_context, void* arg0, void* arg1) {
   }
 }
 
+void RunBlockLoopHandler(PPCContext* ppc_context, void* arg0, void* arg1) {
+  const auto& loop = *reinterpret_cast<const BlockLoop*>(ppc_context->scratch);
+  while (RunBlockLoop(loop, ppc_context)) {
+    ppc_context->preempt_requested = 0;
+    if (auto yield = backend::preempt_yield_handler) {
+      yield(ppc_context);
+    }
+  }
+}
+
 bool PPCFrontend::Initialize() {
   void* arg0 = reinterpret_cast<void*>(&xe::global_critical_region::mutex());
   void* arg1 = reinterpret_cast<void*>(&builtins_.global_lock_count);
@@ -156,6 +166,8 @@ bool PPCFrontend::Initialize() {
       "SyscallHandler", SyscallHandler, nullptr, nullptr);
   builtins_.log_lr_handler =
       processor_->DefineBuiltin("LogLr", LogLrHandler, nullptr, nullptr);
+  builtins_.run_block_loop = processor_->DefineBuiltin(
+      "RunBlockLoop", RunBlockLoopHandler, nullptr, nullptr);
   return true;
 }
 

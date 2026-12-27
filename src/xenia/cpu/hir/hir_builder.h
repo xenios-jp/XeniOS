@@ -132,7 +132,7 @@ class HIRBuilder {
   void CallTrue(Value* cond, Function* symbol, uint16_t call_flags = 0);
   void CallIndirect(Value* value, uint16_t call_flags = 0);
   void CallIndirectTrue(Value* cond, Value* value, uint16_t call_flags = 0);
-  void CallExtern(Function* symbol);
+  void CallExtern(Function* symbol, uint16_t call_flags = 0);
   void Return();
   void ReturnTrue(Value* cond);
   void SetReturnAddress(Value* value);
