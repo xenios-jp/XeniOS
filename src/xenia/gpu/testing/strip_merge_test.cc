@@ -52,11 +52,12 @@ class TestShader : public Shader {
       : Shader(type, hash, nullptr, 0) {
     is_ucode_analyzed_ = true;
   }
-  TestShader& ReadFloat(uint32_t vector, bool with_effect = true) {
+  TestShader& ReadFloat(uint32_t vector, bool with_effect = true,
+                        uint32_t components = 0xF) {
     constant_register_map_.float_bitmap[vector >> 6] |= uint64_t(1)
                                                         << (vector & 63);
     constant_register_map_.float_component_bitmap[vector >> 4] |=
-        uint64_t(0xF) << ((vector & 15) * 4);
+        uint64_t(components) << ((vector & 15) * 4);
     float_constants_with_effect_[vector >> 6] |= uint64_t(with_effect)
                                                  << (vector & 63);
     ++constant_register_map_.float_count;
@@ -3072,6 +3073,41 @@ TEST_CASE("strip_merge_own_constants", "[strip_merge]") {
       rows(100.0f, 256.0f)(g, s);
     });
   }
+  // Odd at a draw that doesn't read it, but another component of its vector, or
+  // no other of many own constants. The strip's row at the one that reads it.
+  TestShader x_shader(xenos::ShaderType::kPixel, 20);
+  TestShader y_shader(xenos::ShaderType::kPixel, 21);
+  TestShader last_shader(xenos::ShaderType::kPixel, 22);
+  x_shader.ReadFloat(100, true, 0b0001);
+  y_shader.ReadFloat(100, true, 0b0010);
+  last_shader.ReadFloat(150);
+  constexpr uint32_t kFloats = XE_GPU_REG_SHADER_CONSTANT_000_X;
+  auto odd_then_row = [](uint32_t constant, const Shader* first,
+                         const Shader* second, uint32_t others) {
+    return [=](Game& g, Scene& s) {
+      s.draws[1].pixel_shader = first;
+      s.draws[2].pixel_shader = second;
+      s.before_draw = [=, &g, &s](const Game::Draw& draw, uint32_t) {
+        for (uint32_t j = 0; j < s.strips; ++j) {
+          const uint64_t strip = Game::StripBits(s, j);
+          if (draw.id == s.draws[1].id) {
+            for (uint32_t i = 1; i <= others; ++i) {
+              g.Set(kFloats + 4 * i, 1, strip);
+            }
+            g.Set(constant, Game::FloatBits(j ? 0.25f : 7.5f), strip);
+          } else if (draw.id == s.draws[2].id) {
+            g.Set(constant, Game::FloatBits(float(j * s.band_rows)), strip);
+          }
+        }
+      };
+    };
+  };
+  constexpr uint32_t kY = kFloats + 4 * (256 + 100) + 1;
+  constexpr uint32_t kLast = kFloats + 4 * (256 + 150);
+  Merges(odd_then_row(kY, &x_shader, &y_shader, 0));
+  Refused(kReason, odd_then_row(kY, &y_shader, &y_shader, 0));
+  Merges(odd_then_row(kLast, &x_shader, &last_shader, 64));
+  Refused(kReason, odd_then_row(kLast, &last_shader, &last_shader, 64));
   // In a vertex shader as well, and on another surface even in the strips'
   // windows.
   TestShader row_vertex_shader(xenos::ShaderType::kVertex, 8);

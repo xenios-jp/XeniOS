@@ -10,6 +10,7 @@
 #ifndef XENIA_GPU_RENDER_TARGET_CACHE_H_
 #define XENIA_GPU_RENDER_TARGET_CACHE_H_
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -623,8 +624,13 @@ class RenderTargetCache {
     // fills one band per transfer.
     uint8_t band_first = 0;
     uint8_t band_count = 0;
-    // For strip-merged sources, the band read minus the band written.
+    // For a strip-merged source and host depth source, the band read minus the
+    // band written.
     int8_t source_band_shift = 0;
+    int8_t host_depth_source_band_shift = 0;
+    // Appends the transfer, or extends the one it continues.
+    static void Append(std::vector<Transfer>& transfers,
+                       const Transfer& transfer);
     struct Rectangle {
       uint32_t x_pixels;
       uint32_t y_pixels;
@@ -668,7 +674,9 @@ class RenderTargetCache {
              host_depth_source == other_transfer.host_depth_source &&
              band_first == other_transfer.band_first &&
              band_count == other_transfer.band_count &&
-             source_band_shift == other_transfer.source_band_shift;
+             source_band_shift == other_transfer.source_band_shift &&
+             host_depth_source_band_shift ==
+                 other_transfer.host_depth_source_band_shift;
     }
 
    private:
@@ -1227,6 +1235,22 @@ class RenderTargetCache {
 
   // For host render targets.
 
+  // A key in the ownership, compared as the key alone.
+  struct RangeOwner {
+    RenderTargetKey key;
+    // For a strip-merged render target of an ended session, the band holding
+    // what the EDRAM has in the range (EndStripMerge), -1 for any other.
+    int8_t ended_band = -1;
+    RangeOwner(RenderTargetKey key) : key(key) {}
+    operator RenderTargetKey() const { return key; }
+    bool operator==(RenderTargetKey other_key) const {
+      return key == other_key;
+    }
+    bool operator!=(RenderTargetKey other_key) const {
+      return key != other_key;
+    }
+  };
+
   struct OwnershipRange {
     uint32_t end_tiles;
     // Need to store keys, not pointers to render targets themselves, because
@@ -1234,10 +1258,10 @@ class RenderTargetCache {
     // barriers with pixel shader interlock, and in this case there are no host
     // render targets.
     // Render target this range is last used by.
-    RenderTargetKey render_target;
+    RangeOwner render_target;
     // Host target containing the current depth bits (8:31).
     // Stencil-only color writes leave it current.
-    RenderTargetKey depth_bits_target;
+    RangeOwner depth_bits_target;
     // Last host-side depth render targets that used this range even if it has
     // been used by a different render target since then, only used if the
     // respective format has a different encoding on the host. They are tracked
@@ -1253,8 +1277,8 @@ class RenderTargetCache {
     // float32 value to that of an unorm24 with a totally wrong value). If the
     // range hasn't been used yet (render_target.IsEmpty() == true), these are
     // empty too.
-    RenderTargetKey host_depth_render_target_unorm24;
-    RenderTargetKey host_depth_render_target_float24;
+    RangeOwner host_depth_render_target_unorm24;
+    RangeOwner host_depth_render_target_float24;
     OwnershipRange(uint32_t end_tiles, RenderTargetKey render_target,
                    RenderTargetKey host_depth_render_target_unorm24,
                    RenderTargetKey host_depth_render_target_float24)
@@ -1263,7 +1287,7 @@ class RenderTargetCache {
           depth_bits_target(render_target),
           host_depth_render_target_unorm24(host_depth_render_target_unorm24),
           host_depth_render_target_float24(host_depth_render_target_float24) {}
-    const RenderTargetKey& GetHostDepthRenderTarget(
+    const RangeOwner& GetHostDepthRenderTarget(
         xenos::DepthRenderTargetFormat resource_format) const {
       assert_true(
           resource_format == xenos::DepthRenderTargetFormat::kD24S8 ||
@@ -1273,9 +1297,9 @@ class RenderTargetCache {
                  ? host_depth_render_target_unorm24
                  : host_depth_render_target_float24;
     }
-    RenderTargetKey& GetHostDepthRenderTarget(
+    RangeOwner& GetHostDepthRenderTarget(
         xenos::DepthRenderTargetFormat resource_format) {
-      return const_cast<RenderTargetKey&>(
+      return const_cast<RangeOwner&>(
           const_cast<const OwnershipRange*>(this)->GetHostDepthRenderTarget(
               resource_format));
     }
@@ -1294,13 +1318,21 @@ class RenderTargetCache {
       }
       return true;
     }
+    std::array<RangeOwner*, 4> GetOwners() {
+      return {&render_target, &depth_bits_target,
+              &host_depth_render_target_unorm24,
+              &host_depth_render_target_float24};
+    }
     bool AreOwnersSame(const OwnershipRange& other_range) const {
-      return render_target == other_range.render_target &&
-             depth_bits_target == other_range.depth_bits_target &&
-             host_depth_render_target_unorm24 ==
-                 other_range.host_depth_render_target_unorm24 &&
-             host_depth_render_target_float24 ==
-                 other_range.host_depth_render_target_float24;
+      auto is_same = [](const RangeOwner& a, const RangeOwner& b) {
+        return a == b && a.ended_band == b.ended_band;
+      };
+      return is_same(render_target, other_range.render_target) &&
+             is_same(depth_bits_target, other_range.depth_bits_target) &&
+             is_same(host_depth_render_target_unorm24,
+                     other_range.host_depth_render_target_unorm24) &&
+             is_same(host_depth_render_target_float24,
+                     other_range.host_depth_render_target_float24);
     }
   };
 
@@ -1483,11 +1515,14 @@ class RenderTargetCache {
       last_update_transfers_[1 + xenos::kMaxColorRenderTargets];
 
   // Strip merge.
-  // Appends the transfers into a strip-merged destination for one range.
+  // Appends the transfers into a strip-merged destination for one range, each
+  // source out of its band if it is of an ended session (-1 if not).
   void AppendStripMergeTransfers(std::vector<Transfer>& transfers,
                                  uint32_t start_tiles, uint32_t end_tiles,
                                  RenderTargetKey dest, RenderTarget* source,
-                                 RenderTarget* host_depth_source);
+                                 int32_t source_ended_band,
+                                 RenderTarget* host_depth_source,
+                                 int32_t host_depth_source_ended_band);
   // The ranges an active session claimed for dest no longer start from the
   // previous session's carry. Notes those another surface took
   // (strip_merge_first_strip_starts_), but for what clear_cutout overwrites.
@@ -1579,44 +1614,23 @@ class RenderTargetCache {
   // The strip-merged key an active session draws to, strip_merge_alt set for
   // the carried keys.
   RenderTargetKey GetStripMergeSessionKey(RenderTargetKey key) const;
-  // Strip-merged render targets of ended sessions still in the EDRAM
-  // ownership, and the band holding what the EDRAM has (EndStripMerge). Never
-  // a key an active session draws to.
-  struct StripMergePending {
-    RenderTargetKey key;
-    uint32_t band;
-    // Nonzero: band holds the EDRAM in the tile rows above this one alone,
-    // band - 1 below (EndStripMerge).
-    uint32_t band_tile_rows = 0;
-  };
-  std::vector<StripMergePending> strip_merge_pending_;
-  // The band an ended session left the key's EDRAM in, -1 if it's not one.
-  // With rows below the last strip's, the band of the rows above them.
-  int32_t GetStripMergePendingBand(RenderTargetKey key) const;
-  const StripMergePending* GetStripMergePending(RenderTargetKey key) const;
-  // The pieces of [start_tiles, end_tiles) (in the EDRAM, not wrapping) by the
-  // band of the pending render target holding their EDRAM.
-  struct StripMergePendingPiece {
-    uint32_t start_tiles;
-    uint32_t end_tiles;
-    uint32_t band;
-  };
-  static constexpr uint32_t kMaxStripMergePendingPieces = 3;
-  uint32_t GetStripMergePendingPieces(const StripMergePending& pending,
-                                      uint32_t start_tiles, uint32_t end_tiles,
-                                      StripMergePendingPiece* pieces_out) const;
-  // Whether two pending render targets hold the EDRAM of the same tiles in the
-  // same bands (one band shift fits both in a transfer).
-  bool AreStripMergePendingBandsSame(const StripMergePending& a,
-                                     const StripMergePending& b) const;
-  // Drops the keys no longer in the ownership.
-  void PruneStripMergePending();
+  // Whether a strip-merged render target is one an ended session left in the
+  // EDRAM ownership. An active session never draws to one.
+  bool IsStripMergeEnded(RenderTargetKey key) const {
+    return key.strip_merged &&
+           !(strip_merge_active_ && GetStripMergeSessionKey(key) == key);
+  }
+  // Those owning tiles or holding depth, each once.
+  std::vector<RenderTargetKey> GetStripMergeEnded() const;
+  // And only those a resolve of the tiles reads.
+  std::vector<RenderTargetKey> GetStripMergeEndedInResolve(
+      uint32_t base, uint32_t row_length, uint32_t rows, uint32_t pitch) const;
   // Copies the band into the twin, which takes the key's place in the
   // ownership.
   void MaterializeStripMergeTwin(RenderTargetKey key, const char* reason);
   // Puts replacement wherever the key is an owner of an EDRAM range, without
-  // merging the ranges; whether there was any.
-  bool ReplaceOwnershipKey(RenderTargetKey key, RenderTargetKey replacement);
+  // merging the ranges.
+  void ReplaceOwnershipKey(RenderTargetKey key, RenderTargetKey replacement);
   // Merges the adjacent ranges with the same owners.
   void MergeSameOwnershipRanges();
 };

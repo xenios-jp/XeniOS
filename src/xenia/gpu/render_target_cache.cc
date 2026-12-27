@@ -417,6 +417,24 @@ bool RenderTargetCache::ColorOverlapsDepthStencil(
   return (color_written_bits & depth_stencil_used_bits) != 0;
 }
 
+void RenderTargetCache::Transfer::Append(std::vector<Transfer>& transfers,
+                                         const Transfer& transfer) {
+  for (Transfer& other : transfers) {
+    if (other.end_tiles == transfer.start_tiles &&
+        other.source == transfer.source &&
+        other.host_depth_source == transfer.host_depth_source &&
+        other.band_first == transfer.band_first &&
+        other.band_count == transfer.band_count &&
+        other.source_band_shift == transfer.source_band_shift &&
+        other.host_depth_source_band_shift ==
+            transfer.host_depth_source_band_shift) {
+      other.end_tiles = transfer.end_tiles;
+      return;
+    }
+  }
+  transfers.push_back(transfer);
+}
+
 uint32_t RenderTargetCache::Transfer::GetRangeRectangles(
     uint32_t start_tiles, uint32_t end_tiles, RenderTargetKey key,
     bool is_64bpp, uint32_t edram_tile_count, Rectangle* rectangles_out,
@@ -611,7 +629,6 @@ void RenderTargetCache::InitializeCommon() {
 void RenderTargetCache::DestroyAllRenderTargets(bool shutting_down) {
   ++ownership_changes_;
   ownership_ranges_.clear();
-  strip_merge_pending_.clear();
   if (!shutting_down) {
     ownership_ranges_.emplace(
         std::piecewise_construct, std::forward_as_tuple(uint32_t(0)),
@@ -1727,7 +1744,7 @@ bool RenderTargetCache::GetDepthClearRetarget(
       return false;
     }
     owner_key.msaa_samples =
-        std::prev(first_it)->second.render_target.msaa_samples;
+        std::prev(first_it)->second.render_target.key.msaa_samples;
     // In the merged first strip, the strip surface's depth is every strip's,
     // whoever has the tiles before the strips' first draw to it.
     if (strip_merge_ && strip_merge_active_ &&
@@ -1857,8 +1874,7 @@ bool RenderTargetCache::GetDepthClearRetarget(
   if (owner_it == render_targets_.end() || !owner_it->second) {
     return false;
   }
-  if (!strip_merge_pending_.empty() &&
-      (GetStripMergePending(owner_key) || GetStripMergePending(draw_key))) {
+  if (IsStripMergeEnded(owner_key) || IsStripMergeEnded(draw_key)) {
     return false;
   }
   retarget_out.owner = owner_it->second;
@@ -2541,7 +2557,7 @@ bool RenderTargetCache::IsRenderTargetDataOnlyInRectangle(
 bool RenderTargetCache::AreTilesOwnedOnlyBy(RenderTargetKey key,
                                             uint32_t start_tiles_base_relative,
                                             uint32_t length_tiles) const {
-  if (GetStripMergePendingBand(key) >= 0) {
+  if (IsStripMergeEnded(key)) {
     return false;
   }
   if (!length_tiles) {
@@ -2554,7 +2570,8 @@ bool RenderTargetCache::AreTilesOwnedOnlyBy(RenderTargetKey key,
   auto owned_only = [&](uint32_t extent_start, uint32_t extent_end) {
     return ForEachOwnershipRangeInExtent(
         extent_start, extent_end, [&](uint32_t, const OwnershipRange& range) {
-          return range.render_target.IsEmpty() || range.render_target == key;
+          return range.render_target.key.IsEmpty() ||
+                 range.render_target == key;
         });
   };
   return owned_only(start_tiles, std::min(end_tiles, edram_tile_count_)) &&
@@ -3392,81 +3409,49 @@ void RenderTargetCache::ChangeOwnership(
               GetRangeRectangles(it->first, transfer_end_tiles, dest,
                                  dest.Is64bpp(), nullptr,
                                  resolve_clear_cutout)) {
-            RenderTargetKey transfer_host_depth_source =
+            RangeOwner transfer_host_depth_source =
                 host_depth_encoding_different
                     ? it->second.GetHostDepthRenderTarget(dest.GetDepthFormat())
-                    : RenderTargetKey();
+                    : RangeOwner(RenderTargetKey());
             if (transfer_host_depth_source == transfer_source) {
               // Same render target, don't provide a separate host depth source.
               transfer_host_depth_source = RenderTargetKey();
             }
-            // A strip-merged render target of an ended session holds the
-            // EDRAM in one band, or in two by row (EndStripMerge): one
-            // transfer per band.
-            const StripMergePending* transfer_pending =
-                GetStripMergePending(transfer_source);
-            if (!transfer_pending && !transfer_host_depth_source.IsEmpty()) {
-              transfer_pending =
-                  GetStripMergePending(transfer_host_depth_source);
-            }
-            StripMergePendingPiece transfer_pieces[kMaxStripMergePendingPieces];
-            uint32_t transfer_piece_count = 1;
-            if (transfer_pending) {
-              transfer_piece_count = GetStripMergePendingPieces(
-                  *transfer_pending, it->first, transfer_end_tiles,
-                  transfer_pieces);
-            } else {
-              transfer_pieces[0] = {it->first, transfer_end_tiles, 0};
-            }
-            if (!dest.strip_merged && transfer_piece_count == 1 &&
-                !transfers_append_out->empty() &&
-                transfers_append_out->back().source_band_shift ==
-                    int8_t(transfer_pieces[0].band) &&
-                transfers_append_out->back().end_tiles == it->first &&
-                transfers_append_out->back().source->key() == transfer_source &&
-                ((transfers_append_out->back().host_depth_source == nullptr) ==
-                 transfer_host_depth_source.IsEmpty()) &&
-                (transfer_host_depth_source.IsEmpty() ||
-                 transfers_append_out->back().host_depth_source->key() ==
-                     transfer_host_depth_source)) {
-              // Extend the last transfer if, for example, transferring color,
-              // but host depth is different.
-              transfers_append_out->back().end_tiles = transfer_end_tiles;
-            } else {
-              auto transfer_source_rt_it =
-                  render_targets_.find(transfer_source);
-              if (transfer_source_rt_it != render_targets_.end()) {
-                assert_not_null(transfer_source_rt_it->second);
-                auto transfer_host_depth_source_rt_it =
-                    !transfer_host_depth_source.IsEmpty()
-                        ? render_targets_.find(transfer_host_depth_source)
-                        : render_targets_.end();
-                if (transfer_host_depth_source.IsEmpty() ||
-                    transfer_host_depth_source_rt_it != render_targets_.end()) {
-                  assert_false(transfer_host_depth_source_rt_it !=
-                                   render_targets_.end() &&
-                               !transfer_host_depth_source_rt_it->second);
-                  RenderTarget* transfer_host_depth_source_rt =
-                      transfer_host_depth_source_rt_it != render_targets_.end()
-                          ? transfer_host_depth_source_rt_it->second
-                          : nullptr;
-                  if (dest.strip_merged) {
-                    AppendStripMergeTransfers(*transfers_append_out, it->first,
-                                              transfer_end_tiles, dest,
-                                              transfer_source_rt_it->second,
-                                              transfer_host_depth_source_rt);
-                  } else {
-                    for (uint32_t piece_index = 0;
-                         piece_index < transfer_piece_count; ++piece_index) {
-                      const StripMergePendingPiece& piece =
-                          transfer_pieces[piece_index];
-                      Transfer& transfer = transfers_append_out->emplace_back(
-                          piece.start_tiles, piece.end_tiles,
-                          transfer_source_rt_it->second,
-                          transfer_host_depth_source_rt);
-                      transfer.source_band_shift = int8_t(piece.band);
-                    }
-                  }
+            auto transfer_source_rt_it = render_targets_.find(transfer_source);
+            if (transfer_source_rt_it != render_targets_.end()) {
+              assert_not_null(transfer_source_rt_it->second);
+              auto transfer_host_depth_source_rt_it =
+                  !transfer_host_depth_source.key.IsEmpty()
+                      ? render_targets_.find(transfer_host_depth_source)
+                      : render_targets_.end();
+              if (transfer_host_depth_source.key.IsEmpty() ||
+                  transfer_host_depth_source_rt_it != render_targets_.end()) {
+                assert_false(transfer_host_depth_source_rt_it !=
+                                 render_targets_.end() &&
+                             !transfer_host_depth_source_rt_it->second);
+                RenderTarget* transfer_host_depth_source_rt =
+                    transfer_host_depth_source_rt_it != render_targets_.end()
+                        ? transfer_host_depth_source_rt_it->second
+                        : nullptr;
+                const int32_t source_ended_band =
+                    it->second.render_target.ended_band;
+                const int32_t host_depth_source_ended_band =
+                    transfer_host_depth_source.ended_band;
+                if (dest.strip_merged) {
+                  AppendStripMergeTransfers(
+                      *transfers_append_out, it->first, transfer_end_tiles,
+                      dest, transfer_source_rt_it->second, source_ended_band,
+                      transfer_host_depth_source_rt,
+                      host_depth_source_ended_band);
+                } else {
+                  Transfer transfer(it->first, transfer_end_tiles,
+                                    transfer_source_rt_it->second,
+                                    transfer_host_depth_source_rt);
+                  transfer.source_band_shift =
+                      int8_t(std::max(source_ended_band, 0));
+                  transfer.host_depth_source_band_shift =
+                      int8_t(std::max(host_depth_source_ended_band, 0));
+                  Transfer::Append(*transfers_append_out, transfer);
                 }
               }
             }
@@ -3514,71 +3499,6 @@ void RenderTargetCache::ChangeOwnership(
   uint32_t start_tiles =
       (dest.base_tiles + start_tiles_base_relative) & (edram_tile_count_ - 1);
   uint32_t end_tiles = start_tiles + length_tiles;
-  if (!strip_merge_pending_.empty() && transfers_append_out) {
-    // A transfer reads a strip-merged render target of an ended session in the
-    // band holding the EDRAM, but with one band shift for its source and its
-    // host depth source. Where those would need different ones, the ended
-    // session's one moves into its twin first, before anything here is
-    // gathered.
-    std::vector<RenderTargetKey> twins_needed;
-    auto need_twin = [&](RenderTargetKey key) {
-      if (std::find(twins_needed.cbegin(), twins_needed.cend(), key) ==
-          twins_needed.cend()) {
-        twins_needed.push_back(key);
-      }
-    };
-    auto check_extent = [&](uint32_t extent_start, uint32_t extent_end) {
-      ForEachOwnershipRangeInExtent(
-          extent_start, extent_end, [&](uint32_t, const OwnershipRange& range) {
-            RenderTargetKey source = range.render_target;
-            if (!is_claim_needed(range) || source.IsEmpty() || source == dest) {
-              return true;
-            }
-            RenderTargetKey host_depth_source =
-                host_depth_encoding_different
-                    ? range.GetHostDepthRenderTarget(dest.GetDepthFormat())
-                    : RenderTargetKey();
-            if (host_depth_source == source) {
-              host_depth_source = RenderTargetKey();
-            }
-            const StripMergePending* source_pending =
-                GetStripMergePending(source);
-            const StripMergePending* host_depth_pending =
-                host_depth_source.IsEmpty()
-                    ? nullptr
-                    : GetStripMergePending(host_depth_source);
-            int32_t source_band =
-                source_pending ? int32_t(source_pending->band) : -1;
-            int32_t host_depth_band =
-                host_depth_pending ? int32_t(host_depth_pending->band) : -1;
-            bool source_active = source.strip_merged && source_band < 0;
-            bool host_depth_active =
-                host_depth_source.strip_merged && host_depth_band < 0;
-            if (host_depth_band >= 0 &&
-                (source_active ||
-                 (source_band >= 0 &&
-                  !AreStripMergePendingBandsSame(*source_pending,
-                                                 *host_depth_pending)))) {
-              need_twin(host_depth_source);
-            } else if (source_band >= 0 && host_depth_active) {
-              need_twin(source);
-            }
-            return true;
-          });
-    };
-    check_extent(start_tiles, std::min(end_tiles, edram_tile_count_));
-    if (end_tiles > edram_tile_count_) {
-      check_extent(0,
-                   std::min(end_tiles & (edram_tile_count_ - 1), start_tiles));
-    }
-    // Never drawn to (BeginStripMerge), but not to read its own old bands.
-    if (GetStripMergePendingBand(dest) >= 0) {
-      need_twin(dest);
-    }
-    for (RenderTargetKey key : twins_needed) {
-      MaterializeStripMergeTwin(key, "a transfer");
-    }
-  }
   change_ownership_in_extent(start_tiles,
                              std::min(end_tiles, edram_tile_count_));
   if (end_tiles > edram_tile_count_) {

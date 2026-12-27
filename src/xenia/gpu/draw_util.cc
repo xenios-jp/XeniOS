@@ -1568,7 +1568,7 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
 
   // A strip-own resolve of a merged tiling session's first strip resolves
   // every strip's rows at once: the first strip's band and the rows the later
-  // strips' own resolves reached below it (strip_merge.h, resolve_bottoms).
+  // strips' own resolves reached below it (StripMerge::Layout::resolves).
   if (strip_merge_bottom && y1 > y0) {
     y1 = std::max(y1, int32_t(strip_merge_bottom));
   }
