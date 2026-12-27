@@ -121,6 +121,23 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
     r = Xbyak_aarch64::VReg(MapReg(v, vec_reg_map_, VEC_COUNT, "vec"));
   }
 
+  // The N:immr:imms bits of `imm` as an AArch64 logical immediate (AND/ORR/EOR
+  // immediate forms) for the given register size (32 or 64), or -1. A logical
+  // immediate is a power-of-two-sized element (2..64 bits) containing a single
+  // circular run of ones, replicated to fill the register. All-zeros and
+  // all-ones are not encodable.
+  static int EncodeLogicalImm(uint64_t imm, unsigned reg_size);
+
+  // Those of xbyak_aarch64 allocate memory for each element size they try.
+  using CodeGenerator::and_;
+  void and_(const Xbyak_aarch64::XReg& rd, const Xbyak_aarch64::XReg& rn,
+            uint64_t imm);
+  template <typename Rd, typename Rn>
+  void mov(const Rd& rd, const Rn& rn) {
+    CodeGenerator::mov(rd, rn);
+  }
+  void mov(const Xbyak_aarch64::XReg& rd, uint64_t imm);
+
   Xbyak_aarch64::Label& epilog_label() { return *epilog_label_; }
 
   FunctionDebugInfo* debug_info() const { return debug_info_; }

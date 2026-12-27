@@ -9,6 +9,7 @@
 
 #include "xenia/cpu/backend/a64/a64_emitter.h"
 
+#include <bit>
 #include <cstring>
 
 #include "xenia/base/backend_failure.h"
@@ -1396,6 +1397,55 @@ void A64Emitter::MoveCallerSavedSlots(const PromotedLoop& loop, bool store) {
       str(XReg(reg), ptr(x20, slot.offset));
     } else {
       ldr(XReg(reg), ptr(x20, slot.offset));
+    }
+  }
+}
+
+int A64Emitter::EncodeLogicalImm(uint64_t imm, unsigned reg_size) {
+  if (reg_size == 32) {
+    imm &= 0xFFFFFFFFull;
+    imm |= imm << 32;
+  }
+  if (imm == 0 || imm == ~0ull) {
+    return -1;
+  }
+  // Find the smallest power-of-two period of the pattern.
+  unsigned size = 64;
+  while (size > 2 && imm == std::rotr(imm, size / 2)) {
+    size /= 2;
+  }
+  // The element must be a single run of ones once that starts at bit 0.
+  const unsigned start = std::countr_zero(imm & ~std::rotl(imm, 1));
+  const uint64_t element = std::rotr(imm, start) & (~0ull >> (64 - size));
+  if (element & (element + 1)) {
+    return -1;
+  }
+  return (size == 64) << 12 | (size - start) % size << 6 |
+         (~(size * 2 - 1) & 0x3F) | (std::popcount(element) - 1);
+}
+
+void A64Emitter::and_(const XReg& rd, const XReg& rn, uint64_t imm) {
+  const int encoded = EncodeLogicalImm(imm, 64);
+  assert_true(encoded >= 0);
+  dd(0x92000000 | encoded << 10 | rn.getIdx() << 5 | rd.getIdx());
+}
+
+void A64Emitter::mov(const XReg& rd, uint64_t imm) {
+  unsigned zeros = 0, ones = 0;
+  for (unsigned shift = 0; shift < 64; shift += 16) {
+    zeros += uint16_t(imm >> shift) == 0;
+    ones += uint16_t(imm >> shift) == 0xFFFF;
+  }
+  if (zeros == 4 || ones >= 3 ||
+      (zeros < 3 && EncodeLogicalImm(imm, 64) >= 0)) {
+    CodeGenerator::mov(rd, imm);  // One instruction.
+    return;
+  }
+  bool first = true;
+  for (unsigned shift = 0; shift < 64; shift += 16) {
+    if (const uint16_t field = uint16_t(imm >> shift)) {
+      first ? movz(rd, field, shift) : movk(rd, field, shift);
+      first = false;
     }
   }
 }

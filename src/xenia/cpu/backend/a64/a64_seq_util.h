@@ -90,35 +90,8 @@ inline bool IsMovi64Imm(uint64_t value) {
   return true;
 }
 
-// True iff `imm` is encodable as an AArch64 logical immediate (AND/ORR/EOR
-// immediate forms) for the given register size (32 or 64). A logical
-// immediate is a power-of-two-sized element (2..64 bits) containing a single
-// circular run of ones, replicated to fill the register. All-zeros and
-// all-ones are not encodable.
 inline bool IsValidLogicalImm(uint64_t imm, unsigned reg_size) {
-  if (reg_size == 32) {
-    imm &= 0xFFFFFFFFull;
-    imm |= imm << 32;
-  }
-  if (imm == 0 || imm == ~0ull) {
-    return false;
-  }
-  // Find the smallest power-of-two period of the pattern.
-  unsigned size = 64;
-  do {
-    const unsigned half = size / 2;
-    const uint64_t mask = (1ull << half) - 1;
-    if ((imm & mask) != ((imm >> half) & mask)) {
-      break;
-    }
-    size = half;
-  } while (size > 2);
-  // The element must be a single circular run of ones: exactly two 0<->1
-  // transitions when traversed circularly.
-  const uint64_t elem_mask = (size == 64) ? ~0ull : ((1ull << size) - 1);
-  const uint64_t elem = imm & elem_mask;
-  const uint64_t rot1 = ((elem >> 1) | (elem << (size - 1))) & elem_mask;
-  return xe::bit_count(elem ^ rot1) == 2;
+  return A64Emitter::EncodeLogicalImm(imm, reg_size) >= 0;
 }
 
 // Try to see if the provided double value can be compressed into an 8-bit value
