@@ -60,9 +60,16 @@ void XNotifyListener::EnqueueNotification(XNotificationID id, uint32_t data,
   auto global_lock = global_critical_region_.Acquire();
   // A repeat replaces the pending one's data, and still signals.
   notifications_[QueueKey(id)] = {id, data};
+  held_.erase(QueueKey(id));
   if (signal) {
     wait_handle_->Set();
   }
+}
+
+void XNotifyListener::HoldNotification(XNotificationID id, uint32_t data) {
+  auto global_lock = global_critical_region_.Acquire();
+  held_[QueueKey(id)] = {id, data};
+  wait_handle_->Set();
 }
 
 // The console keeps a queue per area and clears the signal when a read empties
@@ -77,29 +84,32 @@ void XNotifyListener::RemoveNotification(Notifications::iterator it) {
   }
 }
 
+bool XNotifyListener::ReadNotification(Notifications::iterator it,
+                                       XNotificationID* out_id,
+                                       uint32_t* out_data) {
+  const bool found = it != notifications_.end();
+  if (found) {
+    *out_id = it->second.first;
+    *out_data = it->second.second;
+    RemoveNotification(it);
+  }
+  if (!held_.empty()) {
+    notifications_.merge(held_);
+    wait_handle_->Set();
+  }
+  return found;
+}
+
 bool XNotifyListener::DequeueNotification(XNotificationID* out_id,
                                           uint32_t* out_data) {
   auto global_lock = global_critical_region_.Acquire();
-  if (notifications_.empty()) {
-    return false;
-  }
-  auto it = notifications_.begin();
-  *out_id = it->second.first;
-  *out_data = it->second.second;
-  RemoveNotification(it);
-  return true;
+  return ReadNotification(notifications_.begin(), out_id, out_data);
 }
 
 bool XNotifyListener::DequeueNotification(XNotificationID id,
                                           uint32_t* out_data) {
   auto global_lock = global_critical_region_.Acquire();
-  auto it = notifications_.find(QueueKey(id));
-  if (it == notifications_.end()) {
-    return false;
-  }
-  *out_data = it->second.second;
-  RemoveNotification(it);
-  return true;
+  return ReadNotification(notifications_.find(QueueKey(id)), &id, out_data);
 }
 
 bool XNotifyListener::Save(ByteStream* stream) {

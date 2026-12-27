@@ -59,6 +59,9 @@ class XNotifyListener : public XObject {
   // listener then returns.
   void EnqueueNotification(XNotificationID id, uint32_t data,
                            bool signal = true);
+  // Queues |id| with |data| once the next read of the listener is over. A wait
+  // on the listener returns already.
+  void HoldNotification(XNotificationID id, uint32_t data);
   bool DequeueNotification(XNotificationID* out_id, uint32_t* out_data);
   bool DequeueNotification(XNotificationID id, uint32_t* out_data);
 
@@ -75,6 +78,8 @@ class XNotifyListener : public XObject {
   using Notifications =
       std::map<uint32_t, std::pair<XNotificationID, uint32_t>>;
 
+  bool ReadNotification(Notifications::iterator it, XNotificationID* out_id,
+                        uint32_t* out_data);
   void RemoveNotification(Notifications::iterator it);
 
   std::unique_ptr<xe::threading::Event> wait_handle_;
@@ -82,6 +87,8 @@ class XNotifyListener : public XObject {
   // One entry per notification, keyed by its area and number, so the map's
   // order is the order they're read in.
   Notifications notifications_;
+  // Moved to |notifications_| by the next read.
+  Notifications held_;
   uint64_t mask_ = 0;
   uint32_t is_system_ = 0;
   uint32_t max_version_ = 0;

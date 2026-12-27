@@ -1332,6 +1332,13 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
       listener->EnqueueNotification(kXNotificationSystemStorageDevicesChanged,
                                     0);
     }
+  } else if (listener->mask() == (kXNotifySystem | kXNotifyLive)) {
+    // A later listener for both system and Live messages gets the signed-in
+    // users again (from the Netplay fork): 4E4D07ED and 58410869 can't create
+    // Live sessions, and 4D5307D4 won't open its Live menus, without it. Held
+    // as 55530825 reads its listener once before it can handle a sign-in.
+    listener->HoldNotification(kXNotificationSystemSignInChanged,
+                               SignedInUserMask());
   }
   // Every Live listener hears the connection state, not only the first: the
   // Dashboard makes new listeners for its social pages long after start, and
@@ -1353,14 +1360,6 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
       XELOGI("Live invite: telling the title user {} accepted one", user);
       listener->EnqueueNotification(kXNotificationLiveInviteAccepted, user);
     }
-  }
-
-  // A listener for both system and Live messages gets the signed-in users
-  // again (from the Netplay fork): 4E4D07ED and 58410869 can't create Live
-  // sessions, and 4D5307D4 won't open its Live menus, without it.
-  if (listener->mask() == (kXNotifySystem | kXNotifyLive)) {
-    listener->EnqueueNotification(kXNotificationSystemSignInChanged,
-                                  SignedInUserMask());
   }
 
   if (!has_notified_party_startup_ && listener->mask() & kXNotifyParty) {
