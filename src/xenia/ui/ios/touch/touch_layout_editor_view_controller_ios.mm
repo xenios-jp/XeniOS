@@ -44,6 +44,7 @@
 }
 
 - (void)dealloc {
+  [[NSNotificationCenter defaultCenter] removeObserver:self];
   [game_title_ release];
   [coordinator_ release];
   [overlay_ release];
@@ -122,6 +123,16 @@
   [coordinator_ applyLayoutModelForTitleID:title_id_];
   [overlay_ setGameplayOverlayVisible:YES animated:NO];
   [overlay_ setEditingControlsEnabled:YES animated:NO];
+
+  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(handleAppDidEnterBackground:)
+                                               name:UIApplicationDidEnterBackgroundNotification
+                                             object:nil];
+}
+
+- (void)handleAppDidEnterBackground:(NSNotification* __unused)note {
+  // The app may end in the background without another call.
+  [coordinator_ saveCurrentLayoutForTitleID:title_id_];
 }
 
 - (void)viewDidAppear:(BOOL)animated {

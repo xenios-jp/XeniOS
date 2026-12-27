@@ -995,6 +995,10 @@ static bool XeCanInterpret() {
 // A scan doesn't go on while the library isn't on screen: on a network folder it would hold the
 // connection for nothing. The return scans again (handleAppDidBecomeActive).
 - (void)handleAppDidEnterBackground:(NSNotification* __unused)note {
+  // The app may end in the background without another call.
+  if (touch_layout_edit_mode_active_) {
+    [self.touchLayoutCoordinator saveCurrentLayoutForTitleID:active_game_title_id_];
+  }
   library_left_since_scan_ = YES;
   [self stopFillingLibraryNames];
   if (library_scan_stop_ && !*library_scan_stop_) {
@@ -8021,7 +8025,7 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
 
 #pragma mark - Public API
 
-- (void)showLauncherOverlay {
+- (void)leaveGame {
   if (touch_layout_edit_mode_active_) {
     [self saveTouchLayoutModelForTitleID:active_game_title_id_];
     [self setTouchLayoutEditModeActive:NO animated:NO];
@@ -8046,6 +8050,10 @@ static constexpr NSUInteger kXeniaIOSTouchLayoutURLMaxLength = 2048;
     [self dismissViewControllerAnimated:NO completion:nil];
   }
   [self hideInGameMenuOverlay];
+}
+
+- (void)showLauncherOverlay {
+  [self leaveGame];
   self.launcherOverlayView.hidden = NO;
   [self refreshSignedInProfileUI];
   [self updateJITStatusIndicator];

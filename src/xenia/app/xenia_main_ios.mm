@@ -2752,6 +2752,10 @@ void EmulatorAppIOS::StartEmulatorThread(std::filesystem::path game_path, bool r
         game_stop_requested_.store(false, std::memory_order_release);
         app_context().CallInUIThread([this]() { StartQueuedLaunchIfIdle(); });
       }
+      if (emulator_ && !emulator_->kernel_state()) {
+        // ShutdownForExit left memory and generated code to the end of the process.
+        (void)emulator_.release();
+      }
       emulator_.reset();
       worker_running_.store(false, std::memory_order_release);
     });
@@ -3157,6 +3161,11 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
       ClearPresenterForTitleExit();
 
       static_cast<ui::IOSWindowedAppContext&>(app_context()).SetProfileServicesReady(false);
+      if (shutting_down_.load(std::memory_order_acquire)) {
+        // No next title needs a kernel, and iOS gives a quitting app little time.
+        emulator_->ShutdownForExit();
+        return;
+      }
       // Edge stops the GPU worker, scheduler and guest threads in order.
       // Retain its freshly reset kernel and input drivers for the next title.
       emulator_->ResetTitle();

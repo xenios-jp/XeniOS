@@ -558,6 +558,9 @@ void HandleMacQuitSignals() {
   // main run loop for a while after this returns, and timers that hold them (controller
   // navigation, Live friends) still fire.
   if (app_) {
+    // No library for a quitting app: its scan and pictures would only take time from the quit.
+    XeniaViewController* vc = static_cast<XeniaViewController*>(app_context_->view_controller());
+    app_context_->set_game_exited_callback([vc]() { [vc leaveGame]; });
     app_->InvokeOnDestroy();
   }
   // exit() destroys statics that background threads (a library scan, a patch check) still use and

@@ -541,6 +541,41 @@ uint32_t LoadGameConfigForFile(const std::filesystem::path& game_path) {
   return title_id;
 }
 
+// Where this process writes a file that replaces |path| when complete.
+static std::filesystem::path TempPath(std::filesystem::path path) {
+#if XE_PLATFORM_WIN32
+  path += fmt::format(".{}.tmp", GetCurrentProcessId());
+#else
+  path += fmt::format(".{}.tmp", getpid());
+#endif
+  return path;
+}
+
+// Writes |path| through a file of this process's own, so that copies of the app
+// saving at once, or one that ends here, never leave a mix or a part of it.
+static bool WriteFileAtomically(const std::filesystem::path& path,
+                                std::string_view text) {
+  std::error_code ec;
+  std::filesystem::path target = std::filesystem::canonical(path, ec);
+  if (ec) {
+    target = path;
+  }
+  const std::filesystem::path temp = TempPath(target);
+  bool written = false;
+  if (auto handle = xe::filesystem::OpenFile(temp, "wb")) {
+    written = fwrite(text.data(), 1, text.size(), handle) == text.size();
+    written &= fclose(handle) == 0;
+  }
+  if (written) {
+    std::filesystem::rename(temp, target, ec);
+    written = !ec;
+  }
+  if (!written) {
+    std::filesystem::remove(temp, ec);
+  }
+  return written;
+}
+
 void SaveGameConfig(uint32_t title_id, const toml::table& config_table) {
   const auto game_config_path = GetGameConfigPath(title_id);
   if (game_config_path.empty()) {
@@ -550,15 +585,13 @@ void SaveGameConfig(uint32_t title_id, const toml::table& config_table) {
 
   try {
     xe::filesystem::CreateParentFolder(game_config_path);
-    std::ofstream file(game_config_path);
-    if (!file.is_open()) {
-      throw std::runtime_error("Failed to open file for writing");
+    std::ostringstream text;
+    text << "# Game-specific config overrides\n";
+    text << "# Title ID: " << fmt::format("{:08X}", title_id) << "\n\n";
+    text << config_table << "\n";
+    if (!WriteFileAtomically(game_config_path, text.str())) {
+      throw std::runtime_error("Failed to write file");
     }
-
-    file << "# Game-specific config overrides\n";
-    file << "# Title ID: " << fmt::format("{:08X}", title_id) << "\n\n";
-    file << config_table << "\n";
-    file.close();
 
     XELOGI("Saved game config for title {:08X}", title_id);
   } catch (const std::exception& e) {
@@ -706,16 +739,6 @@ void ReloadConfig() {
   }
 }
 
-// Where this process writes a file that replaces |path| when complete.
-static std::filesystem::path TempPath(std::filesystem::path path) {
-#if XE_PLATFORM_WIN32
-  path += fmt::format(".{}.tmp", GetCurrentProcessId());
-#else
-  path += fmt::format(".{}.tmp", getpid());
-#endif
-  return path;
-}
-
 // Writes every non-transient cvar to the config file, with the value
 // |value_of| gives for it.
 static void WriteConfig(
@@ -811,28 +834,9 @@ static void WriteConfig(
 
   // save the config file
   xe::filesystem::CreateParentFolder(config_path);
-
-  // Through a file of this process's own, so that copies of the app saving at
-  // once, or one that ends here, never leave a mix or a part of it.
-  std::error_code ec;
-  std::filesystem::path target = std::filesystem::canonical(config_path, ec);
-  if (ec) {
-    target = config_path;
-  }
-  const std::filesystem::path temp = TempPath(target);
-  bool written = false;
-  if (auto handle = xe::filesystem::OpenFile(temp, "wb")) {
-    written = fwrite(sb.buffer(), 1, sb.length(), handle) == sb.length();
-    written &= fclose(handle) == 0;
-  }
-  if (written) {
-    std::filesystem::rename(temp, target, ec);
-    written = !ec;
-  }
-  if (!written) {
+  if (!WriteFileAtomically(config_path, {sb.buffer(), sb.length()})) {
     XELOGE("Failed to write '{}'.",
            xe::strip_pii(xe::path_to_utf8(config_path)));
-    std::filesystem::remove(temp, ec);
   }
 
   // Notify that config was saved

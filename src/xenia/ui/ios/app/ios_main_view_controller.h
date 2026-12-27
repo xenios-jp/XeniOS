@@ -42,6 +42,8 @@ class IOSWindowedAppContext;
 @property(nonatomic, assign) xe::ui::IOSWindowedAppContext* appContext;
 
 - (void)refreshSignedInProfileUI;
+// The game ended: saves its touch layout and closes what it left on screen.
+- (void)leaveGame;
 - (void)showLauncherOverlay;
 - (void)showStatusToast:(NSString*)message style:(XeniaIOSStatusToastStyle)style;
 // Launches a game named at startup (Mac Catalyst: the command line) as the library would.

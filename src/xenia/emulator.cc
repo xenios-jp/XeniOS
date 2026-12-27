@@ -303,16 +303,7 @@ std::filesystem::path Emulator::patches_path() const {
 
 Emulator::~Emulator() { Shutdown(); }
 
-void Emulator::Shutdown() {
-  XELOGI("Emulator::Shutdown: starting teardown");
-
-  // During relaunch, notify listeners before teardown so they can disconnect
-  // UI resources while subsystems are still alive. Skip during normal
-  // destructor — the UI loop may not be running.
-  if (relaunching_) {
-    on_before_shutdown();
-  }
-
+void Emulator::ShutdownTitleSystems() {
   // Note that we delete things in the reverse order they were initialized.
 
   // Give the systems time to shutdown before we delete them.
@@ -335,6 +326,19 @@ void Emulator::Shutdown() {
   audio_system_.reset();
 
   kernel_state_.reset();
+}
+
+void Emulator::Shutdown() {
+  XELOGI("Emulator::Shutdown: starting teardown");
+
+  // During relaunch, notify listeners before teardown so they can disconnect
+  // UI resources while subsystems are still alive. Skip during normal
+  // destructor — the UI loop may not be running.
+  if (relaunching_) {
+    on_before_shutdown();
+  }
+
+  ShutdownTitleSystems();
   file_system_.reset();
   patcher_.reset();
   plugin_loader_.reset();
@@ -2052,6 +2056,38 @@ void Emulator::ResetTitle() {
   XELOGI("ResetTitle: stopping title and resetting kernel");
 
   relaunching_ = true;
+  StopTitle();
+  Shutdown();
+  // Nothing is left in the drive for the next launch.
+  EjectXboxGame();
+  SetupAgain();
+
+  relaunching_ = false;
+  XELOGI("ResetTitle: complete");
+}
+
+void Emulator::ShutdownForExit() {
+  ++relaunch_requests_;
+  std::lock_guard<std::recursive_mutex> launch_lock(launch_mutex_);
+  if (!kernel_state_) {
+    return;
+  }
+  XELOGI("ShutdownForExit: stopping title");
+  relaunching_ = true;
+  // The GPU worker finishes its work and closes the shader storage.
+  StopTitle();
+  // No thread is left to start the motors again.
+  if (input_system_) {
+    input_system_->ResetKeystrokes();
+  }
+  // The kernel cuts or deletes the files the title left open, writes the
+  // profiles, and leaves sessions and parties.
+  ShutdownTitleSystems();
+  input_system_.reset();
+  XELOGI("ShutdownForExit: complete");
+}
+
+void Emulator::StopTitle() {
   on_title_closing();
 
   kernel_state_->ShutdownDispatchThread();
@@ -2079,7 +2115,7 @@ void Emulator::ResetTitle() {
     auto threads =
         kernel_state()->object_table()->GetObjectsByType<kernel::XThread>(
             kernel::XObject::Type::Thread);
-    XELOGI("ResetTitle: terminating {} threads", threads.size());
+    XELOGI("Emulator: terminating {} threads", threads.size());
     for (auto thread : threads) {
       // Their owners stop host threads. Killing one could leave a lock it
       // holds taken for good.
@@ -2089,14 +2125,6 @@ void Emulator::ResetTitle() {
       thread->Terminate(0);
     }
   }
-
-  Shutdown();
-  // Nothing is left in the drive for the next launch.
-  EjectXboxGame();
-  SetupAgain();
-
-  relaunching_ = false;
-  XELOGI("ResetTitle: complete");
 }
 
 void Emulator::MountStandardDrives() {

@@ -491,6 +491,12 @@ class Emulator {
   // (no title loaded). Must be called from a non-guest thread.
   void ResetTitle();
 
+  // For the end of the process: stops the current title and finishes what
+  // others see, files and connections. Memory and generated code are left to
+  // the system, as freeing them can outlast the time an app has to quit. Leave
+  // the emulator undeleted then. Must be called from a non-guest thread.
+  void ShutdownForExit();
+
   struct TitleDisc {
     std::string label;
     std::filesystem::path path;
@@ -675,6 +681,10 @@ class Emulator {
   bool PlayBootAnimation();
   // Forgets the title being launched, leaving none open.
   void ResetTitleState();
+  // Ends the threads of the title and the host workers it uses.
+  void StopTitle();
+  // Deletes everything that runs a title, down to the kernel.
+  void ShutdownTitleSystems();
   // Sets the emulator up again after Shutdown(). Nothing runs without it, so a
   // failure is fatal.
   void SetupAgain();
