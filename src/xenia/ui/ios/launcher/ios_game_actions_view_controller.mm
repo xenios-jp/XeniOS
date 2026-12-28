@@ -10,7 +10,6 @@
 #import "xenia/ui/ios/launcher/ios_game_actions_view_controller.h"
 
 #include <algorithm>
-#include <set>
 #include <memory>
 #include <string>
 #include <utility>
@@ -113,7 +112,6 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
 // A tap copies what it shows (its handler does), so it has a copy symbol.
 @property(nonatomic, assign) BOOL copies;
 // A tap opens or closes rows under it, where it is (|on|: open), so it has a chevron that turns.
-@property(nonatomic, assign) BOOL opensInPlace;
 // A tap, or a switch flipped (|on| is already the new state).
 @property(nonatomic, copy) void (^handler)(XeniaGameRowChild* child, UIView* source);
 // Swiping it away: the swipe action's title and what it does.
@@ -206,8 +204,6 @@ typedef NS_ENUM(NSInteger, XeniaGameRowChildKind) {
   // A panel's Patches tab: its groups, each @{title, color, rows}; the title and colour may be
   // missing. The patches load off the main thread there, the newest load wins.
   NSArray<NSDictionary*>* panel_sections_;
-  // The Patches tab's list of patches for other versions of the game is open.
-  BOOL panel_others_open_;
   uint64_t patches_generation_;
   std::string copy_path_;
   // Why the copy's patch check couldn't check it (a CopyCheckFailure name), or empty.
@@ -1043,7 +1039,7 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
       }
       for (const auto& patch : file.patches) {
         patches_.emplace_back(file.filename, patch);
-        if (patch.apply_status == "needs_update" &&
+        if (patch.is_enabled && patch.apply_status == "needs_update" &&
             std::find(unavailable_.begin(), unavailable_.end(), patch.name) == unavailable_.end()) {
           unavailable_.push_back(patch.name);
         }
@@ -1243,14 +1239,13 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
       if (!patches_loaded_ || patches_.empty()) {
         return nil;
       }
-      // As the switches: a file's patches of one name are one.
-      std::set<std::pair<std::string, std::string>> on;
-      for (const auto& [file, patch] : patches_) {
-        if (patch.is_enabled) {
-          on.emplace(file, patch.name);
-        }
+      size_t enabled = 0;
+      for (const auto& rows :
+           XeniaPatchLayoutForFiles(patch_files_, title_update_installed_, nullptr).sections) {
+        enabled += std::count_if(rows.begin(), rows.end(), [&](const auto& row) {
+          return patches_[row.front()].second.is_enabled;
+        });
       }
-      const size_t enabled = on.size();
       return enabled ? [NSString stringWithFormat:NSLocalizedString(
                                                       @"%lu On", @"game page: Patches row; %lu "
                                                                  @"is how many patches are on"),
@@ -1512,16 +1507,12 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
   return children;
 }
 
-// A patch's switch, with what went wrong with it and its description under it.
+// A patch's switch, with its description under it.
 - (XeniaGameRowChild*)patchChildAtIndex:(size_t)i {
   __unsafe_unretained XeniaIOSGameActionsViewController* unsafe_self = self;
   const auto& patch = patches_[i].second;
   // Only what went wrong; "Applied" under every switch that is on says nothing new.
-  NSString* state = patch.apply_status == "applied" ? nil : XeniaPatchStateText(patch);
   NSString* detail = patch.description.empty() ? nil : ToNSString(patch.description);
-  if (state) {
-    detail = detail ? [NSString stringWithFormat:@"%@\n%@", state, detail] : state;
-  }
   if (patch.picture_screen) {
     // Not a switch: the game's Picture setting, set in the game's menu.
     return [self newChild:XeniaGameRowChildKindInfo
@@ -1565,7 +1556,6 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
   return child;
 }
 
-// The builds a patch is for, as the file names them ("tu10, tu26"), or nil for every build.
 // The note over the patches while the copy's version isn't known: why, from its patch check's
 // reason (a CopyCheckFailure name; empty while it hasn't been checked).
 static NSString* XeniaCopyNotCheckedNote(const std::string& failure) {
@@ -1590,34 +1580,9 @@ static NSString* XeniaCopyNotCheckedNote(const std::string& failure) {
                            @"first run, when its version isn't known yet");
 }
 
-static NSString* XeniaPatchBuildsText(const xe::ui::IOSPatchEntrySummary& patch) {
-  if (patch.builds.empty()) {
-    return nil;
-  }
-  NSMutableArray<NSString*>* names = [NSMutableArray array];
-  for (const std::string& build : patch.builds) {
-    // "tu26" as a player knows it; "stock" and "disc" are the game without an update.
-    if (xe::ui::patch_layout::IsTitleUpdateBuild(build)) {
-      [names addObject:[NSString stringWithFormat:NSLocalizedString(
-                                                      @"Title Update %d",
-                                                      @"game panel: Patches tab; a version of "
-                                                      @"the game"),
-                                                  std::atoi(build.c_str() + 2)]];
-    } else if (build == "stock" || build == "disc" || build == "tu0") {
-      [names addObject:NSLocalizedString(@"the game without an update",
-                                         @"game panel: Patches tab; a version of the game")];
-    } else {
-      [names addObject:[ToNSString(build) stringByReplacingOccurrencesOfString:@"_"
-                                                                      withString:@" "]];
-    }
-  }
-  return [names componentsJoinedByString:@", "];
-}
-
 // The Patches tab, the same on a Mac's panel and on the game page: what applies to the copy
-// (XeniaPatchLayoutForFiles, as its cover's chips) in groups by what it does;
-// then one closed row with the patches for other versions of the game, the only place a version
-// is named; then the game's version, once it has run. Before the patches have loaded, nothing.
+// (XeniaPatchLayoutForFiles, as its cover's chips) in groups by what it does, one switch per name;
+// then the game's version, once it has run. Before the patches have loaded, nothing.
 - (NSArray<NSDictionary*>*)newPanelSections {
   NSMutableArray<NSDictionary*>* sections = [NSMutableArray array];
   if (!patches_loaded_) {
@@ -1630,7 +1595,6 @@ static NSString* XeniaPatchBuildsText(const xe::ui::IOSPatchEntrySummary& patch)
   namespace layout_ns = xe::ui::patch_layout;
   const layout_ns::Layout layout =
       XeniaPatchLayoutForFiles(patch_files_, title_update_installed_, nullptr);
-  __unsafe_unretained XeniaIOSGameActionsViewController* unsafe_self = self;
   if (XeniaGameRowChild* damaged = [self newDamagedCopyChild]) {
     [sections addObject:@{@"rows" : @[ damaged ]}];
   } else if (!module_hash_) {
@@ -1640,48 +1604,23 @@ static NSString* XeniaPatchBuildsText(const xe::ui::IOSPatchEntrySummary& patch)
                            detail:nil] ]
     }];
   }
-  size_t applicable = 0;
-  for (const auto& rows : layout.sections) {
-    applicable += rows.size();
-  }
-  size_t other_count = layout.others.size();
-  for (const auto& group : layout.by_version) {
-    other_count += group.second.size();
-  }
-  if (!applicable) {
-    XeniaGameRowChild* none = [self
-        newChild:XeniaGameRowChildKindInfo
-           title:module_hash_ ? NSLocalizedString(@"None of this game's patches are for your "
-                                                  @"version of the game.",
-                                                  @"game panel: Patches tab")
-                              : NSLocalizedString(@"None of this game's patches are known to be "
-                                                  @"for your copy yet.",
-                                                  @"game panel: Patches tab; before the game's "
-                                                  @"first run")
-          detail:nil];
+  if (std::all_of(std::begin(layout.sections), std::end(layout.sections),
+                  [](const auto& rows) { return rows.empty(); })) {
+    XeniaGameRowChild* none =
+        [self newChild:XeniaGameRowChildKindInfo
+                 title:NSLocalizedString(@"None of this game's patches are for your version of the "
+                                         @"game.",
+                                         @"game panel: Patches tab")
+                detail:nil];
     [sections addObject:@{@"rows" : @[ none ]}];
   }
-  // A name the list would show twice gets a number.
-  NSCountedSet* names = [[[NSCountedSet alloc] init] autorelease];
-  for (const auto& rows : layout.sections) {
-    for (const auto& row : rows) {
-      [names addObject:XeniaPatchDisplayName(patches_[row.front()].second)];
-    }
-  }
-  NSMutableDictionary<NSString*, NSNumber*>* seen = [NSMutableDictionary dictionary];
   static const XeniaPatchKind kSectionKinds[layout_ns::kSectionCount] = {
       XeniaPatchKindScreen, XeniaPatchKindFrameRate, XeniaPatchKindGraphics, XeniaPatchKindOther};
   for (int s = 0; s < layout_ns::kSectionCount; ++s) {
     NSMutableArray<XeniaGameRowChild*>* rows = [NSMutableArray array];
     for (const auto& row : layout.sections[s]) {
-      // A row's switch turns every patch of its name in the file (setPatch:enabled:).
-      XeniaGameRowChild* child = [self patchChildAtIndex:row.front()];
-      if ([names countForObject:child.title] > 1) {
-        const NSInteger nth = [seen[child.title] integerValue] + 1;
-        seen[child.title] = @(nth);
-        child.title = [NSString stringWithFormat:@"%@ (%ld)", child.title, (long)nth];
-      }
-      [rows addObject:child];
+      // A row's switch turns every patch of its name (setPatch:enabled:).
+      [rows addObject:[self patchChildAtIndex:row.front()]];
     }
     if (!rows.count) {
       continue;
@@ -1693,61 +1632,6 @@ static NSString* XeniaPatchBuildsText(const xe::ui::IOSPatchEntrySummary& patch)
       section[@"color"] = color;
     }
     [sections addObject:section];
-  }
-  if (other_count) {
-    NSMutableArray<XeniaGameRowChild*>* rows = [NSMutableArray array];
-    XeniaGameRowChild* heading = [self
-        newChild:XeniaGameRowChildKindItem
-           title:[NSString stringWithFormat:NSLocalizedString(
-                                                @"Other versions (%zu)",
-                                                @"game panel: Patches tab; the patches for other "
-                                                @"versions of the game; %zu is how many"),
-                                            other_count]
-          detail:nil];
-    heading.opensInPlace = YES;
-    heading.on = panel_others_open_;
-    heading.handler = ^(XeniaGameRowChild* __unused child, UIView* __unused source) {
-      unsafe_self->panel_others_open_ = !unsafe_self->panel_others_open_;
-      [unsafe_self refreshChildrenForAction:XeniaIOSGameActionPatches];
-    };
-    [rows addObject:heading];
-    if (panel_others_open_) {
-      // The title updates the copy may be, before it has run: their switches.
-      for (const auto& [key, version_rows] : layout.by_version) {
-        for (const auto& row : version_rows) {
-          XeniaGameRowChild* child = [self patchChildAtIndex:row.front()];
-          NSString* builds = XeniaPatchBuildsText(patches_[row.front()].second);
-          NSString* line = [NSString
-              stringWithFormat:NSLocalizedString(@"For %@",
-                                                 @"game panel: Patches tab; %@ lists the "
-                                                 @"versions a patch is for"),
-                               builds];
-          child.detail = child.detail.length
-                             ? [NSString stringWithFormat:@"%@\n%@", line, child.detail]
-                             : line;
-          [rows addObject:child];
-        }
-      }
-      // Read only: what each is and the versions it is for.
-      for (size_t i : layout.others) {
-        const auto& patch = patches_[i].second;
-        NSString* builds = XeniaPatchBuildsText(patch);
-        [rows addObject:[self newChild:XeniaGameRowChildKindInfo
-                                 title:XeniaPatchDisplayName(patch)
-                                detail:builds ? [NSString stringWithFormat:NSLocalizedString(
-                                                                               @"For %@",
-                                                                               @"game panel: "
-                                                                               @"Patches tab; %@ "
-                                                                               @"lists the "
-                                                                               @"versions a "
-                                                                               @"patch is for"),
-                                                                           builds]
-                                              : NSLocalizedString(
-                                                    @"For another version",
-                                                    @"game panel: Patches tab")]];
-      }
-    }
-    [sections addObject:@{@"rows" : rows}];
   }
   for (const auto& file : patch_files_) {
     if (file.from_patches_folder) {
@@ -2006,16 +1890,7 @@ static NSString* XeniaPatchBuildsText(const xe::ui::IOSPatchEntrySummary& patch)
   if (child.opensPage) {
     cell.accessoryView = [self newChevron];
   }
-  if (child.opensInPlace) {
-    UIImageView* chevron = [self newChevron];
-    chevron.transform = child.on ? CGAffineTransformMakeRotation(M_PI_2) : CGAffineTransformIdentity;
-    cell.accessoryView = chevron;
-    cell.accessibilityValue =
-        child.on ? NSLocalizedString(@"Open", @"game page: accessibility value of a list shown")
-                 : NSLocalizedString(@"Closed", @"game page: accessibility value of a list hidden");
-  } else {
-    cell.accessibilityValue = nil;
-  }
+  cell.accessibilityValue = nil;
   if (child.opensLink) {
     UIImageView* arrow = [[[UIImageView alloc]
         initWithImage:[UIImage systemImageNamed:@"arrow.up.right"]] autorelease];
@@ -2355,8 +2230,8 @@ static NSString* XeniaPatchBuildsText(const xe::ui::IOSPatchEntrySummary& patch)
   }
 }
 
-// One switch per name: the file's patches of that name for other versions of the game (its
-// title updates, or campaign and multiplayer) are turned with it, so a patch that is on stays on
+// One switch per name: the patches of that name for other versions of the game (its title
+// updates, or campaign and multiplayer) are turned with it, so a patch that is on stays on
 // in the version the game runs as next.
 - (void)setPatch:(size_t)index enabled:(BOOL)enabled {
   if (index >= patches_.size()) {
@@ -2364,8 +2239,7 @@ static NSString* XeniaPatchBuildsText(const xe::ui::IOSPatchEntrySummary& patch)
   }
   std::vector<size_t> same = {index};
   for (size_t j = 0; j < patches_.size() && !patches_[index].second.name.empty(); ++j) {
-    if (j != index && patches_[j].first == patches_[index].first &&
-        patches_[j].second.name == patches_[index].second.name) {
+    if (j != index && patches_[j].second.name == patches_[index].second.name) {
       same.push_back(j);
     }
   }

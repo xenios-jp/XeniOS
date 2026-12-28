@@ -201,25 +201,17 @@ struct ChipGives {
   const xe::ui::patch_layout::Layout layout =
       XeniaPatchLayoutForFiles(files, titleUpdateInstalled, &entries);
   ChipGives gives;
-  for (const auto& section : layout.sections) {
-    for (const auto& row : section) {
-      for (size_t i : row) {
-        if (entries[i]->is_enabled) {
-          gives.Add(*entries[i]);
-        }
-      }
+  for (size_t i : layout.applies) {
+    if (entries[i]->is_enabled) {
+      gives.Add(*entries[i]);
     }
   }
   if (!layout.ambiguous_builds.empty()) {
     std::map<std::string, ChipGives> by_build;
-    for (const auto& [key, rows] : layout.by_version) {
-      for (const auto& row : rows) {
-        for (size_t i : row) {
-          if (entries[i]->is_enabled) {
-            for (const std::string& name : entries[i]->builds) {
-              by_build[name].Add(*entries[i]);
-            }
-          }
+    for (size_t i : layout.by_version) {
+      if (entries[i]->is_enabled) {
+        for (const std::string& name : entries[i]->builds) {
+          by_build[name].Add(*entries[i]);
         }
       }
     }

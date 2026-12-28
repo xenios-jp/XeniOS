@@ -89,9 +89,6 @@ struct IOSPatchEntrySummary {
   // Last known outcome for the running build, when available.
   std::string apply_status;
   std::string apply_reason;
-  // The same patch for the title's other modules or versions (file name and
-  // index), which is switched along with it.
-  std::vector<std::pair<std::string, size_t>> others;
   // What the patch is, from its file, whatever its switch says: it fits the picture to the screen
   // (it has aspect_auto), it lets the game run past the console's rate (refresh_cap = false), it
   // draws frames larger than the console's EDRAM holds (edram = "extended").
@@ -472,22 +469,13 @@ class IOSWindowedAppContext final : public WindowedAppContext {
   bool SetPatchEnabled(uint32_t title_id, const std::string& filename,
                        const IOSPatchEntrySummary& patch, bool enabled,
                        std::string* status_out) const {
-    bool is_saved = SetPatchEnabled(title_id, filename, patch.patch_index, enabled, status_out);
-    for (const auto& [other_file, other_index] : patch.others) {
-      is_saved =
-          is_saved && SetPatchEnabled(title_id, other_file, other_index, enabled, status_out);
-    }
-    return is_saved;
-  }
-  bool SetPatchEnabled(uint32_t title_id, const std::string& filename, size_t patch_index,
-                       bool enabled, std::string* status_out) const {
     if (!patch_set_enabled_callback_) {
       if (status_out) {
         *status_out = "Patch management is unavailable.";
       }
       return false;
     }
-    return patch_set_enabled_callback_(title_id, filename, patch_index, enabled, status_out);
+    return patch_set_enabled_callback_(title_id, filename, patch.patch_index, enabled, status_out);
   }
 
   void set_controller_state_callback(ControllerStateCallback callback) {

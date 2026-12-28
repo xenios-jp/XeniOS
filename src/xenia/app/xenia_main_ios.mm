@@ -31,7 +31,6 @@
 #include <string_view>
 #include <thread>
 #include <tuple>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -454,42 +453,6 @@ ui::IOSPatchFileSummary BuildIOSPatchFileSummary(const patcher::PatchSourceFile&
     summary.patches.push_back(std::move(patch));
   }
   return summary;
-}
-
-// A patch file is for one module, so a patch of a title with code in several,
-// or with several versions, is in several files. It's shown and switched once.
-void JoinIOSPatchesOfSameName(std::vector<ui::IOSPatchFileSummary>* files) {
-  for (size_t i = 0; i < files->size(); ++i) {
-    for (ui::IOSPatchEntrySummary& patch : (*files)[i].patches) {
-      for (size_t j = i + 1; j < files->size() && !patch.name.empty(); ++j) {
-        std::erase_if((*files)[j].patches, [&](const ui::IOSPatchEntrySummary& other) {
-          if (other.name != patch.name) {
-            return false;
-          }
-          patch.others.emplace_back((*files)[j].filename, other.patch_index);
-          patch.is_enabled |= other.is_enabled;
-          patch.fills_screen |= other.fills_screen;
-          patch.lifts_refresh_cap |= other.lifts_refresh_cap;
-          patch.extended_edram |= other.extended_edram;
-          patch.picture_screen |= other.picture_screen;
-          patch.picture_alternative |= other.picture_alternative;
-          return true;
-        });
-      }
-    }
-  }
-  // Files without any patch were there before; those emptied above go.
-  std::unordered_set<std::string> joined;
-  for (const ui::IOSPatchFileSummary& file : *files) {
-    for (const ui::IOSPatchEntrySummary& patch : file.patches) {
-      for (const auto& other : patch.others) {
-        joined.insert(other.first);
-      }
-    }
-  }
-  std::erase_if(*files, [&](const ui::IOSPatchFileSummary& file) {
-    return file.patches.empty() && joined.contains(file.filename);
-  });
 }
 
 // The upstream keyboard driver, playing as a controller only while a hardware keyboard is there
@@ -2287,7 +2250,6 @@ bool EmulatorAppIOS::OnInitialize() {
               [](const ui::IOSPatchFileSummary& a, const ui::IOSPatchFileSummary& b) {
                 return a.display_name < b.display_name;
               });
-    JoinIOSPatchesOfSameName(&summaries);
     return summaries;
   });
 

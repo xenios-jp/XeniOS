@@ -336,22 +336,21 @@ inline std::vector<Candidates> FileCandidates(
   return out;
 }
 
-// The tab, by entry index. A row is the entries one switch turns: a file's
-// patches of one name are variants of one patch, for the game's versions or
-// its executables (campaign and multiplayer).
+// The tab, by entry index. A row is the entries one switch turns: patches of
+// one name are one patch, for the game's versions or its executables (campaign
+// and multiplayer). The first is the one shown.
 struct Layout {
   using Row = std::vector<size_t>;
-  // The patches for the copy, by Section, in the files' order; in SCREEN and
-  // FRAME RATE XeniOS's own first.
+  // The patches that can be for the copy, by Section, in the files' order; in
+  // SCREEN and FRAME RATE XeniOS's own first. All while the version isn't
+  // known.
   std::vector<Row> sections[kSectionCount];
+  // Of those, the ones known to be for the copy.
+  std::vector<size_t> applies;
   // The version isn't known and the copy can be one of several title updates:
-  // their patches, one group per set of builds ("tu26"), in the order the files
-  // name them.
-  std::vector<std::pair<std::string, std::vector<Row>>> by_version;
-  // The title updates' builds those groups are for.
+  // their patches, and their builds.
+  std::vector<size_t> by_version;
   std::set<std::string> ambiguous_builds;
-  // The patches for versions the copy isn't.
-  std::vector<size_t> others;
 };
 
 // |module_hash| and |build|: the version the game last ran as (0 before its
@@ -373,112 +372,50 @@ inline Layout Arrange(
       }
     }
   }
-  enum class Place { kApplies, kByVersion, kOther };
-  std::vector<Place> place(entries.size(), Place::kOther);
+  std::vector<Row> rows;
   for (size_t i = 0; i < entries.size(); ++i) {
     const Entry& entry = entries[i];
-    if (entry.needs_update) {
-      place[i] = Place::kOther;
-    } else if (entry.builds.empty()) {
-      place[i] = Place::kApplies;
-    } else if (module_hash) {
-      place[i] = std::find(entry.builds.begin(), entry.builds.end(), build) !=
-                         entry.builds.end()
-                     ? Place::kApplies
-                     : Place::kOther;
-    } else if (entry.file < candidates.size()) {
-      const Candidates& file = candidates[entry.file];
-      const bool executable = std::any_of(
+    const auto is_for = [&](const std::set<std::string>& builds) {
+      return std::any_of(
           entry.builds.begin(), entry.builds.end(),
-          [&](const std::string& b) { return file.executable.contains(b); });
-      const bool candidate = std::any_of(
-          entry.builds.begin(), entry.builds.end(),
-          [&](const std::string& b) { return file.builds.contains(b); });
-      // A DLL's patch is for the copy whenever the DLL loads.
-      place[i] = !executable      ? Place::kApplies
-                 : !candidate     ? Place::kOther
-                 : file.ambiguous ? Place::kByVersion
-                                  : Place::kApplies;
-    } else {
-      place[i] = Place::kApplies;
+          [&](const std::string& b) { return builds.contains(b); });
+    };
+    // A DLL's patch is for the copy whenever the DLL loads. On a version the
+    // file doesn't name, the patcher finds by pattern what fits.
+    const bool names_versions = entry.file < candidates.size() &&
+                                is_for(candidates[entry.file].executable);
+    if (entry.needs_update ||
+        (names_versions && !build.empty() && !is_for({build}))) {
+      continue;
     }
-  }
-  auto same_patch = [&](size_t a, size_t b) {
-    return entries[a].name == entries[b].name &&
-           entries[a].file == entries[b].file;
-  };
-  // Rows: one per name and file. In SCREEN and FRAME RATE every patch does what
-  // the others do (fill the screen, unlock the rate), so a third-party one ("60
-  // FPS") goes under XeniOS's own ("Uncapped frame rate"). The other groups
-  // keep the file's order, which its authors chose.
-  auto add_rows = [&](std::vector<size_t> indices, Section section,
-                      std::vector<Row>* rows) {
-    if (section == Section::kScreen || section == Section::kFrameRate) {
-      std::stable_partition(indices.begin(), indices.end(),
-                            [&](size_t i) { return entries[i].ours; });
+    if (module_hash || !names_versions) {
+      layout.applies.push_back(i);
+    } else if (is_for(candidates[entry.file].builds)) {
+      (candidates[entry.file].ambiguous ? layout.by_version : layout.applies)
+          .push_back(i);
     }
-    for (size_t i : indices) {
-      auto same = std::find_if(rows->begin(), rows->end(), [&](const Row& row) {
-        return same_patch(row.front(), i);
-      });
-      if (same != rows->end()) {
-        same->push_back(i);
-      } else {
-        rows->push_back({i});
-      }
-    }
-  };
-  std::vector<size_t> by_section[kSectionCount];
-  for (size_t i = 0; i < entries.size(); ++i) {
-    switch (place[i]) {
-      case Place::kApplies:
-        by_section[int(SectionOf(entries[i].kind, entries[i].name))].push_back(
-            i);
-        break;
-      case Place::kByVersion: {
-        std::string key;
-        for (const std::string& b : entries[i].builds) {
-          key += (key.empty() ? "" : ", ") + b;
-        }
-        auto group =
-            std::find_if(layout.by_version.begin(), layout.by_version.end(),
-                         [&](const auto& g) { return g.first == key; });
-        if (group == layout.by_version.end()) {
-          layout.by_version.push_back({key, {}});
-          group = layout.by_version.end() - 1;
-        }
-        group->second.push_back({i});
-      } break;
-      case Place::kOther:
-        // Variants that name no build would all read the same.
-        if (std::none_of(layout.others.begin(), layout.others.end(),
-                         [&](size_t j) {
-                           return entries[i].builds.empty() &&
-                                  entries[j].builds.empty() &&
-                                  same_patch(i, j);
-                         })) {
-          layout.others.push_back(i);
-        }
-        break;
-    }
-  }
-  for (int s = 0; s < kSectionCount; ++s) {
-    add_rows(by_section[s], Section(s), &layout.sections[s]);
-  }
-  // Within a version's group, in the sections' order.
-  for (auto& [key, rows] : layout.by_version) {
-    std::vector<size_t> indices;
-    for (const Row& row : rows) {
-      indices.push_back(row.front());
-    }
-    std::stable_sort(indices.begin(), indices.end(), [&](size_t a, size_t b) {
-      return int(SectionOf(entries[a].kind, entries[a].name)) <
-             int(SectionOf(entries[b].kind, entries[b].name));
+    auto same = std::find_if(rows.begin(), rows.end(), [&](const Row& row) {
+      return !entry.name.empty() && entries[row.front()].name == entry.name;
     });
-    rows.clear();
-    for (size_t i : indices) {
+    if (same != rows.end()) {
+      same->push_back(i);
+    } else {
       rows.push_back({i});
     }
+  }
+  for (Row& row : rows) {
+    const Entry& entry = entries[row.front()];
+    layout.sections[int(SectionOf(entry.kind, entry.name))].push_back(
+        std::move(row));
+  }
+  // In SCREEN and FRAME RATE every patch does what the others do (fill the
+  // screen, unlock the rate), so a third-party one ("60 FPS") goes under
+  // XeniOS's own ("Uncapped frame rate"). The other groups keep the file's
+  // order, which its authors chose.
+  for (Section s : {Section::kScreen, Section::kFrameRate}) {
+    std::stable_partition(
+        layout.sections[int(s)].begin(), layout.sections[int(s)].end(),
+        [&](const Row& row) { return entries[row.front()].ours; });
   }
   return layout;
 }

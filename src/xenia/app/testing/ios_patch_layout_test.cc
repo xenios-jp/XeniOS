@@ -101,34 +101,31 @@ TEST_CASE("Patch kinds come from whole words of the name",
 
 TEST_CASE("A disc copy leads with the disc's patches", "[ios_patch_layout]") {
   const auto entries = GtaV();
+  // The version isn't known yet: every name once, ours first.
   const Layout layout = Arrange(entries, kGtaVBuilds, 0, "", false);
   CHECK(Names(entries, layout.sections[int(Section::kScreen)]) ==
-        std::vector<std::string>{"Fill Screen"});
+        std::vector<std::string>{"Fill Screen", "Aspect Ratio"});
   CHECK(Names(entries, layout.sections[int(Section::kFrameRate)]) ==
-        std::vector<std::string>{"Uncapped frame rate"});
+        std::vector<std::string>{"Uncapped frame rate", "60 FPS", "FPS Uncap"});
   CHECK(Names(entries, layout.sections[int(Section::kGraphics)]) ==
         std::vector<std::string>{"16x anisotropic filtering", "HDR"});
-  CHECK(layout.sections[int(Section::kMore)].empty());
+  CHECK(Names(entries, layout.sections[int(Section::kMore)]) ==
+        std::vector<std::string>{"Skip Intro", "Skip Intro Logos"});
+  // The chips count only the disc's.
+  CHECK(layout.applies == std::vector<size_t>{8, 9, 10, 11});
   CHECK(layout.by_version.empty());
-  CHECK(layout.others.size() == 8);
 }
 
-TEST_CASE("A copy with one of several title updates groups them by version",
+TEST_CASE("A copy with one of several title updates may be any of them",
           "[ios_patch_layout]") {
   const auto entries = GtaV();
   const Layout layout = Arrange(entries, kGtaVBuilds, 0, "", true);
-  CHECK(Names(entries, layout.sections[int(Section::kGraphics)]) ==
-        std::vector<std::string>{"HDR"});
-  CHECK(layout.sections[int(Section::kScreen)].empty());
-  REQUIRE(layout.by_version.size() == 3);
-  CHECK(layout.by_version[0].first == "tu10");
-  // In the sections' order: frame rate before the rest.
-  CHECK(Names(entries, layout.by_version[1].second) ==
-        std::vector<std::string>{"Aspect Ratio", "FPS Uncap", "60 FPS",
-                                 "Skip Intro Logos"});
+  CHECK(layout.sections[int(Section::kScreen)] ==
+        std::vector<Layout::Row>{{8}, {2, 6}});
+  CHECK(layout.applies == std::vector<size_t>{11});
+  CHECK(layout.by_version == std::vector<size_t>{0, 1, 2, 3, 4, 5, 6, 7});
   CHECK(layout.ambiguous_builds ==
         std::set<std::string>{"tu10", "tu26", "tu27"});
-  CHECK(layout.others.size() == 3);
 }
 
 TEST_CASE("A known version shows its patches, ours first",
@@ -155,19 +152,14 @@ TEST_CASE("One title update installed is that update", "[ios_patch_layout]") {
   };
   const std::vector<std::vector<std::string>> builds = {{"tu8", "stock"}};
   const Layout disc = Arrange(entries, builds, 0, "", false);
-  CHECK(disc.sections[int(Section::kScreen)].empty());
-  CHECK(Names(entries, disc.sections[int(Section::kMore)]) ==
-        std::vector<std::string>{"Skip Legal Screens"});
-  CHECK(disc.sections[int(Section::kMore)][0].front() == 1);
+  CHECK(disc.sections[int(Section::kMore)] == std::vector<Layout::Row>{{0, 1}});
+  CHECK(disc.applies == std::vector<size_t>{1});
   const Layout updated = Arrange(entries, builds, 0, "", true);
-  CHECK(Names(entries, updated.sections[int(Section::kScreen)]) ==
-        std::vector<std::string>{"Fill Screen"});
+  CHECK(updated.applies == std::vector<size_t>{0, 2, 3});
   CHECK(updated.by_version.empty());
-  CHECK(updated.sections[int(Section::kMore)][0].front() == 0);
 }
 
-TEST_CASE("Campaign and multiplayer share a switch; a prototype's go aside",
-          "[ios_patch_layout]") {
+TEST_CASE("Campaign and multiplayer share a switch", "[ios_patch_layout]") {
   // As call_of_duty_world_at_war.patch.toml.
   const std::vector<Entry> entries = {
       Make("Fill Screen", {"campaign"}, false, true),
@@ -183,27 +175,52 @@ TEST_CASE("Campaign and multiplayer share a switch; a prototype's go aside",
   REQUIRE(layout.sections[int(Section::kScreen)].size() == 2);
   CHECK(layout.sections[int(Section::kScreen)][0] == Layout::Row{0, 2});
   CHECK(layout.sections[int(Section::kScreen)][1] == Layout::Row{1, 3});
-  CHECK(layout.others == std::vector<size_t>{4, 5});
+  CHECK(layout.applies == std::vector<size_t>{0, 1, 2, 3});
 }
 
-TEST_CASE("Variants of a patch that name no build share a switch",
-          "[ios_patch_layout]") {
+TEST_CASE("Patches of one name share a switch", "[ios_patch_layout]") {
+  const int kMore = int(Section::kMore);
   // As minecraft.patch.toml: the patcher finds the variant that fits.
   std::vector<Entry> entries = {
-      Make("Performance", {}, true),
-      Make("HDR", {"tu0"}, true),
-      Make("Performance", {}, true),
-      Make("Performance", {}, true),
+      Make("Performance", {}), Make("Debug Menu", {"tu0"}),
+      Make("Performance", {}), Make("Performance", {}),
+      Make("Performance", {}),
   };
-  entries[3].file = 1;
-  const Layout layout = Arrange(entries, {{"tu0"}, {}}, 0, "", false);
-  CHECK(layout.sections[int(Section::kMore)] ==
-        std::vector<Layout::Row>{{0, 2}, {3}});
+  const std::vector<std::vector<std::string>> builds = {{"tu0", "tu75"}};
+  const std::vector<Layout::Row> both = {{0, 2, 3, 4}, {1}};
+  CHECK(Arrange(entries, builds, 0, "", false).sections[kMore] == both);
+  CHECK(Arrange(entries, builds, 1, "tu0", false).sections[kMore] == both);
+  CHECK(Arrange(entries, builds, 1, "tu75", false).sections[kMore] ==
+        std::vector<Layout::Row>{{0, 2, 3, 4}});
 
-  // None fits: said once.
-  entries[0].needs_update = entries[2].needs_update = true;
-  CHECK(Arrange(entries, {{"tu0"}, {}}, 0x1234, "", false).others ==
-        std::vector<size_t>{0, 1});
+  // None fits.
+  for (Entry& entry : entries) {
+    entry.needs_update = entry.name == "Performance";
+  }
+  CHECK(Arrange(entries, builds, 1, "tu0", false).sections[kMore] ==
+        std::vector<Layout::Row>{{1}});
+
+  // The switch shows the state of the variant for the version, also from
+  // another file. A name of one entry is a row as well.
+  entries = {Make("Debug Menu", {"tu0"}), Make("Debug Menu", {"tu75"}),
+             Make("Skip Intro", {}), Make("Debug Menu", {})};
+  entries[3].file = 1;
+  CHECK(Arrange(entries, {builds[0], {}}, 1, "tu75", false).sections[kMore] ==
+        std::vector<Layout::Row>{{1, 3}, {2}});
+}
+
+TEST_CASE("A version the file doesn't name keeps what fits it",
+          "[ios_patch_layout]") {
+  std::vector<Entry> entries = {Make("Skip Intro", {"tu0"}),
+                                Make("Infinite Ammo", {"tu0"}),
+                                Make("Skip Logos", {"game_dll"})};
+  entries[1].needs_update = true;
+  const std::vector<std::vector<std::string>> builds = {{"tu0", "tu75"}};
+  CHECK(Arrange(entries, builds, 1, "", false).sections[int(Section::kMore)] ==
+        std::vector<Layout::Row>{{0}, {2}});
+  // A DLL's patch stays once the executable's version is known.
+  CHECK(Arrange(entries, builds, 1, "tu75", false)
+            .sections[int(Section::kMore)] == std::vector<Layout::Row>{{2}});
 }
 
 TEST_CASE("Graphics keep the file's order", "[ios_patch_layout]") {

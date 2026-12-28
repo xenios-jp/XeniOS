@@ -19,6 +19,7 @@
 
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/patcher/patch_db.h"
+#include "xenia/patcher/patch_file_editor.h"
 
 #include "third_party/catch/include/catch.hpp"
 
@@ -228,6 +229,41 @@ TEST_CASE("A switch is the user's, over whichever file is used", "[patcher]") {
   CHECK(files[0].in_folder);
   CHECK_FALSE(SwitchOf(dir, "Mine"));
   CHECK(SwitchOf(dir, "No motion blur"));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("Patches of one name share a saved switch", "[patcher]") {
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / "xenia-patch-name-test";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir / "halo_3");
+  // Variants the file sets differently.
+  const std::string text =
+      "title_name = \"Halo 3\"\ntitle_ids = [\"4D5307E6\"]\n"
+      "hash = \"0123456789ABCDEF\"\n\n[[patch]]\n    name = \"Speed\"\n"
+      "    is_enabled = true\n    [[patch.be32]]\n"
+      "    address = 0x82000000\n    value = 1\n\n[[patch]]\n"
+      "    name = \"Speed\"\n    is_enabled = false\n"
+      "    [[patch.be32]]\n    address = 0x82000004\n    value = 2\n";
+  std::ofstream(dir / "halo_3" / "halo_3.patch.toml") << text;
+  const auto states = [&] {
+    std::vector<bool> on;
+    for (const auto& file :
+         xe::patcher::EnumeratePatchesForTitle(dir, 0x4D5307E6)) {
+      for (const auto& patch : file.entry.patch_info) {
+        on.push_back(patch.is_enabled);
+      }
+    }
+    return on;
+  };
+  // Each its own until the player chooses, then all as chosen.
+  CHECK(states() == std::vector<bool>{true, false});
+  xe::patcher::PatchFileEditor editor(text, dir / "halo_3.patch.toml");
+  REQUIRE(editor.patches().size() == 1);
+  REQUIRE(editor.SetEnabled(0, false));
+  CHECK(states() == std::vector<bool>{false, false});
+  REQUIRE(editor.SetEnabled(0, true));
+  CHECK(states() == std::vector<bool>{true, true});
   std::filesystem::remove_all(dir);
 }
 

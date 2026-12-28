@@ -9,6 +9,7 @@
 
 #include "xenia/patcher/patch_file_editor.h"
 
+#include <algorithm>
 #include <fstream>
 #include <regex>
 #include <sstream>
@@ -64,6 +65,12 @@ PatchFileEditor::PatchFileEditor(std::string_view source_text,
     PatchEntry info;
     if (auto v = (*tbl)["name"].value<std::string>()) {
       info.name = *v;
+    }
+    // The patches of one name are one patch, for the game's versions, and share
+    // a switch.
+    if (!info.name.empty() &&
+        std::ranges::count(patches_, info.name, &PatchEntry::name)) {
+      continue;
     }
     if (auto v = (*tbl)["desc"].value<std::string>()) {
       info.description = *v;
