@@ -964,6 +964,12 @@ const TextureCache::FetchDecode& TextureCache::GetFetchDecode(
     decode.integer_scale_bits =
         decode.key.is_valid ? GetIntegerScaleBits(fetch, decode.swizzled_signs)
                             : 0;
+    decode.level_independent =
+        decode.key.is_valid &&
+        (!decode.key.mip_max_level ||
+         fetch.mip_filter == xenos::TextureFilter::kBaseMap) &&
+        fetch.mag_filter == fetch.min_filter &&
+        fetch.aniso_filter <= xenos::AnisoFilter::kMax_1_1;
   }
   return decode;
 }

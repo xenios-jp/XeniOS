@@ -1547,8 +1547,9 @@ bool MetalPipelineCache::UpdateDescriptionConstants(
         set(description.texture_scale_bits[pixel][binding.fetch_constant],
             decode.integer_scale_bits);
         set(description.texture_decode_bits[pixel][binding.fetch_constant],
-            decode.swizzled_signs | (uint32_t(decode.fetch.exp_adjust) & 0x3F)
-                                        << 8);
+            decode.swizzled_signs |
+                (uint32_t(decode.fetch.exp_adjust) & 0x3F) << 8 |
+                (decode.level_independent ? kDecodeLevelIndependent : 0));
       }
       set(to[0], GetNonFiniteTextures(shader, regs));
     }
@@ -1665,16 +1666,26 @@ MTL::RenderPipelineState* MetalPipelineCache::GetOrCreatePipelineState(
     }
   }
   if (pixel_translation) {
-    // The pipeline for this draw's finite multiply state isn't built. If the
-    // general variant of the same pair is (a set bit only takes a proof away,
-    // so it's right for every draw), draw with it and build the exact one
-    // behind the draws instead of waiting or using the placeholder.
+    // The pipeline for this draw's finite multiply state and textures isn't
+    // built. If one that expects less of them is (a set finite multiply bit
+    // only takes a proof away and no texture has to be level independent, so
+    // it's right for every draw), draw with it and build the exact one behind
+    // the draws instead of waiting or using the placeholder.
     PipelineCompileRequest general_request = request;
-    SetGeneralFiniteMultiplyState(general_request);
-    if (MTL::RenderPipelineState* general =
-            FindBuiltPipelineState(general_request.description.GetHash())) {
-      AcquirePipelineState(request, PipelineUse::kBackground, nullptr);
-      return general;
+    for (auto& bits : general_request.description.texture_decode_bits) {
+      for (uint32_t& texture_bits : bits) {
+        texture_bits &= ~kDecodeLevelIndependent;
+      }
+    }
+    for (bool any_multiply : {false, true}) {
+      if (any_multiply) {
+        SetGeneralFiniteMultiplyState(general_request);
+      }
+      if (MTL::RenderPipelineState* general =
+              FindBuiltPipelineState(general_request.description.GetHash())) {
+        AcquirePipelineState(request, PipelineUse::kBackground, nullptr);
+        return general;
+      }
     }
   }
   // A pipeline with no pixel shader is quick to link and is what a placeholder

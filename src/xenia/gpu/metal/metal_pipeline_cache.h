@@ -63,6 +63,9 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
     kPatchTessellation = 3,
   };
 
+  // In PipelineDescription::texture_decode_bits.
+  static constexpr uint32_t kDecodeLevelIndependent = UINT32_C(1) << 14;
+
   // Everything that distinguishes one pipeline, in a form that survives to
   // disk. Its hash is the cache key, so replay lands where a draw looks.
   // Update kVersion if anything here changes!
@@ -92,8 +95,10 @@ class MetalPipelineCache : private GuestSpirvShaderCache::Host {
     // TextureCache::GetIntegerScaleBits of the fetch constants the shader
     // samples, selecting the fetch conversions it needs.
     uint32_t texture_scale_bits[2][32];
-    // The swizzled signs (bits 0:7) and the exponent bias (bits 8:13) of the
-    // fetch constants the shader samples.
+    // The swizzled signs (bits 0:7), the exponent bias (bits 8:13) and
+    // TextureCache::FetchDecode::level_independent (bit 14) of the fetch
+    // constants the shader samples. Bit 14 clear is right for every texture, so
+    // descriptions stored before it existed stay valid.
     uint32_t texture_decode_bits[2][32];
 
     PipelineKind kind : 2;                          // 2

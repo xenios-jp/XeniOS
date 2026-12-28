@@ -577,6 +577,8 @@ class TextureCache {
     // As in TextureBinding.
     uint32_t integer_scale_bits = 0;
     uint8_t swizzled_signs = kSwizzledSignsUnsigned;
+    // The fetch constant's filters give the same result at any level of detail.
+    bool level_independent = false;
   };
   // Of the current words, whether RequestTextures has bound them yet or not.
   const FetchDecode& GetFetchDecode(uint32_t fetch_constant_index) const;

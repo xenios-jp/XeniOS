@@ -586,8 +586,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
   static constexpr uint32_t kFetchStateFiniteMultiplyBinding = 18;
   // The integer scale bits of 4 texture fetch constants each.
   static constexpr uint32_t kFetchStateTextureScaleBinding = 19;
-  // The swizzled signs (bits 0:7) and exponent bias (bits 8:13) of 4 texture
-  // fetch constants each.
+  // The swizzled signs (bits 0:7), exponent bias (bits 8:13) and whether the
+  // level of detail doesn't matter (bit 14) of 4 texture fetch constants each.
   static constexpr uint32_t kFetchStateTextureDecodeBinding = 27;
   // host_render_target_feedback: the RB_BLENDCONTROL (masked with 0x1FFF1FFF)
   // of each color target the pixel shader blends itself, 0x00010001 for the
@@ -1328,6 +1328,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
   // set internally, optionally doing linear interpolation between the an
   // existing value and the new one (the result location may be the same as for
   // the first lerp endpoint, but not across signedness).
+  // level_independent, if set, is a pipeline constant: whether level 0 may be
+  // sampled instead of the computed level.
   void SampleTexture(spv::Builder::TextureParameters& texture_parameters,
                      spv::ImageOperandsMask image_operands_mask,
                      spv::Id image_unsigned, spv::Id image_signed,
@@ -1336,7 +1338,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
                      spv::Id& result_signed_out,
                      spv::Id lerp_factor = spv::NoResult,
                      spv::Id lerp_first_unsigned = spv::NoResult,
-                     spv::Id lerp_first_signed = spv::NoResult);
+                     spv::Id lerp_first_signed = spv::NoResult,
+                     spv::Id level_independent = spv::NoResult);
   // `texture_parameters` need to be set up except for `sampler`, which will be
   // set internally.
   spv::Id QueryTextureLod(spv::Builder::TextureParameters& texture_parameters,
