@@ -49,6 +49,8 @@ class ProvenDrawFlags {
     settled_draws_ = kSettledDraws;
   }
 
+  bool empty() const { return !flags_; }
+
  private:
   uint32_t flags_ = UINT32_MAX;
   uint32_t settled_draws_ = 0;

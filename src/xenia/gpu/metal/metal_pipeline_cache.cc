@@ -566,7 +566,9 @@ void MetalPipelineCache::UpdateDrawExactness(
   draw_exact_key_flags_ = 0;
   const SpirvShaderTranslator::DrawExactAnalysis& analysis =
       GetArithmetic(vertex_shader).draw_exact;
-  if (!analysis.flag_count) {
+  // Once the shader has lost its last flag, only estimates can still vary.
+  if (!analysis.flag_count ||
+      (!analysis.estimate_count && vertex_shader.proven_draw_flags().empty())) {
     std::memset(draw_exact_estimates_, 0, sizeof(draw_exact_estimates_));
     return;
   }
