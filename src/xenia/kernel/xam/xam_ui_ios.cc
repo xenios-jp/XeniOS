@@ -16,6 +16,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
 #include "xenia/emulator.h"
+#include "xenia/hid/input_system.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
@@ -71,6 +72,13 @@ ui::IOSWindowedAppContext* GetContext(KernelState* state) {
 // Native prompts marshal presentation to UIKit and wait for the user's answer.
 // A cooperative guest must yield its dispatcher rather than block that CPU.
 X_RESULT RunPrompt(const std::function<X_RESULT()>& run) {
+  // Like the ImGui dialogs: a button still held after answering the prompt
+  // doesn't press in the title.
+  struct InputBlock {
+    hid::InputSystem* input = kernel_state()->emulator()->input_system();
+    InputBlock() { input->AddUIInputBlocker(); }
+    ~InputBlock() { input->RemoveUIInputBlocker(); }
+  } input_block;
   if (!XThread::GetCurrentFiberThread()) {
     ScopedAutoreleasePool pool("iOS guest prompt");
     return run();
