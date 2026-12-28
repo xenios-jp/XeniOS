@@ -87,6 +87,11 @@ class IOSInputDriver final : public InputDriver {
       physical_->OnUnboundFromSlot(slot);
     }
   }
+  void DiscardKeystrokes() override {
+    if (physical_) {
+      physical_->DiscardKeystrokes();
+    }
+  }
   void ResetKeystrokes() override {
     touch_->ResetKeystrokes();
     if (physical_) {
