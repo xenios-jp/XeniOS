@@ -593,7 +593,7 @@ void MetalPipelineCache::UpdateDrawExactness(
       vertex_index_bound = base + 65535.0;
     }
   }
-  const uint32_t flags = SpirvShaderTranslator::EvaluateDrawExactness(
+  const uint32_t flags = vertex_shader.proven_draw_flags().Evaluate(
       analysis, &regs.values[XE_GPU_REG_SHADER_CONSTANT_000_X],
       vertex_index_bound, draw_exact_estimates_);
   // What this draw proves depends on the values of its constants. A pipeline

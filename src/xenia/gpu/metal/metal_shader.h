@@ -30,6 +30,10 @@ class ProvenDrawFlags {
   // Draws in a row that must agree before their flags key pipelines.
   static constexpr uint32_t kSettledDraws = 32;
 
+  uint32_t Evaluate(const SpirvShaderTranslator::DrawExactAnalysis& analysis,
+                    const uint32_t* constants, double index_bound,
+                    float* estimates);
+
   // The flags pipelines are keyed by after a draw that proved |draw_flags|.
   // They only ever lose bits.
   uint32_t NoteDraw(uint32_t draw_flags) {
@@ -52,6 +56,12 @@ class ProvenDrawFlags {
   bool empty() const { return !flags_; }
 
  private:
+  struct Input {
+    uint32_t index;
+    uint32_t bits;
+  };
+  std::vector<Input> inputs_;
+  double proven_bound_ = -2.0;
   uint32_t flags_ = UINT32_MAX;
   uint32_t settled_draws_ = 0;
 };

@@ -25,6 +25,38 @@ namespace metal {
 // The first with the perspective barycentrics that centroids need.
 static_assert(std::string_view(spirv2air::kVersion) >= "spirv2air 1.1.0");
 
+uint32_t ProvenDrawFlags::Evaluate(
+    const SpirvShaderTranslator::DrawExactAnalysis& analysis,
+    const uint32_t* constants, double index_bound, float* estimates) {
+  using Analysis = SpirvShaderTranslator::DrawExactAnalysis;
+  const uint32_t all = (uint32_t(1) << analysis.flag_count) - 1;
+  // A proof for every index in a range covers a smaller range. A negative
+  // bound means the index is unknown, not that the range is smaller.
+  if (index_bound <= proven_bound_ &&
+      (index_bound >= 0 || !analysis.uses_vertex_index) &&
+      std::all_of(inputs_.begin(), inputs_.end(), [&](const Input& input) {
+        return constants[input.index] == input.bits;
+      })) {
+    std::fill_n(estimates, Analysis::kMaxEstimates, 0.0f);
+    return all;
+  }
+  const uint32_t flags = SpirvShaderTranslator::EvaluateDrawExactness(
+      analysis, constants, index_bound, estimates);
+  // A smaller range could prove more flags. Only reuse the full set, with no
+  // folded estimates to recompute.
+  if (flags == all && !analysis.estimate_count) {
+    inputs_.clear();
+    for (const auto& node : analysis.nodes) {
+      if (node.op == Analysis::Op::kConstant) {
+        const uint32_t index = 4u * node.a + node.b;
+        inputs_.push_back({index, constants[index]});
+      }
+    }
+    proven_bound_ = index_bound;
+  }
+  return flags;
+}
+
 Shader::Translation* MetalShader::CreateTranslationInstance(
     uint64_t modification) {
   return new MetalTranslation(*this, modification);
