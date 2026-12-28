@@ -23,6 +23,8 @@ struct MachineInfo {
   // COMPARE_EQ, COMPARE_SLT and COMPARE_SGT of floats are false when either
   // operand is a NaN, and IS_UNORDERED is implemented.
   bool supports_ordered_float_compare;
+  // LOAD and STORE take a vector at any address.
+  bool supports_unaligned_vectors;
 
   struct RegisterSet {
     enum Types {

@@ -116,6 +116,13 @@ PPCTranslator::PPCTranslator(PPCFrontend* frontend) : frontend_(frontend) {
   }
   compiler_->AddPass(std::move(sap));
 
+  if (backend->machine_info()->supports_unaligned_vectors) {
+    compiler_->AddPass(
+        std::make_unique<passes::UnalignedVectorCombinationPass>());
+    if (validate) {
+      compiler_->AddPass(std::make_unique<passes::ValidationPass>());
+    }
+  }
   if (backend->machine_info()->supports_extended_load_store) {
     // Backend supports the advanced LOAD/STORE instructions.
     // These will save us a lot of HIR opcodes.
