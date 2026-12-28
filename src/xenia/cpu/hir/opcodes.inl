@@ -214,6 +214,12 @@ DEFINE_OPCODE(
     0)
 
 DEFINE_OPCODE(
+    OPCODE_STORE_CONDITION,
+    "store_condition",
+    OPCODE_SIG_X_V_V,
+    0)
+
+DEFINE_OPCODE(
     OPCODE_CONTEXT_BARRIER,
     "context_barrier",
     OPCODE_SIG_X,

@@ -19,6 +19,7 @@
 #include "xenia/base/profiling.h"
 #include "xenia/cpu/backend/a64/a64_backend.h"
 #include "xenia/cpu/backend/a64/a64_code_cache.h"
+#include "xenia/cpu/backend/a64/a64_condition_register.h"
 #include "xenia/cpu/backend/a64/a64_function.h"
 #include "xenia/cpu/backend/a64/a64_sequences.h"
 #include "xenia/cpu/backend/a64/a64_stack_layout.h"
@@ -109,6 +110,7 @@ bool A64Emitter::Emit(GuestFunction* function, hir::HIRBuilder* builder,
 
   EmitFunctionInfo func_info = {};
   bool emitted = false;
+  PlanConditionRegister(builder);
   // Once for both tries: it recolors values, and the plan puts them back.
   PlanLoopPromotion(builder, &loop_plan_);
   // The short branch forms nearly always reach, so a function is emitted with

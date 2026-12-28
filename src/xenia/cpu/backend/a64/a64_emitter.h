@@ -473,8 +473,7 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
   // Two registers hold the same thing wherever guest code runs. The thunks load
   // them on the way in from host code, and nothing else in the backend uses
   // them:
-  //   w7   0xE0000000 for the physical remap, where the host maps coarser than
-  //        4 KB
+  //   w7   0xE0000000 for the physical remap and the results of compares
   //   w13  the stackpoint depth, which the thunks store for host code
   // Adds 0x1000 to the guest address in w0 when it is 0xE0000000 or above.
   // Few are, so the addition is a branch away: an access after a select would

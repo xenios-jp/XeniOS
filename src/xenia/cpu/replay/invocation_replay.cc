@@ -241,6 +241,7 @@ std::string InvocationReplay::Check(const JitCorpus::Invocation& invocation,
   }
   thread_state_->context()->fpscr.value =
       thread_state_->context()->fpscr_value();
+  thread_state_->context()->set_cr(thread_state_->context()->cr());
   const auto* registers =
       reinterpret_cast<const uint8_t*>(thread_state_->context());
   for (size_t i = 0; i < JitCorpus::kRegistersSize; ++i) {

@@ -31,6 +31,13 @@ uint64_t PPCContext::cr() const {
       };
     } crf;
     crf.value = *(&cr0.value + i);
+    if (crf.value & kConditionResult) {
+      const uint32_t result = crf.value;
+      crf.lt = result == kConditionLess;
+      crf.gt = result == kConditionGreater;
+      crf.eq = result == kConditionEqual;
+      crf.so = xer_so;
+    }
     uint64_t bits = (crf.lt & 0x1) << 3 | (crf.gt & 0x1) << 2 |
                     (crf.eq & 0x1) << 1 | (crf.so & 0x1) << 0;
     final_bits |= bits << ((7 - i) * 4);
@@ -69,6 +76,8 @@ uint32_t PPCContext::xer() const {
 }
 
 void PPCContext::set_xer(uint32_t value) {
+  // Results of compares take SO from here.
+  set_cr(cr());
   xer_so = (value >> 31) & 0x1;
   xer_ov = (value >> 30) & 0x1;
   xer_ca = (value >> 29) & 0x1;

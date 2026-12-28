@@ -395,7 +395,15 @@ typedef struct alignas(64) PPCContext_s {
 
   // Condition registers:
   // These are split to make it easier to do DCE on unused stores.
+  // The A64 backend leaves the result of an integer compare in the field it
+  // sets, one of these values with kConditionResult set, and SO in xer_so.
+  // Otherwise a field holds its bits as bytes.
+  static constexpr uint32_t kConditionResult = 0x20000000;
+  static constexpr uint32_t kConditionLess = 0x20000000;
+  static constexpr uint32_t kConditionGreater = 0xE0000000;
+  static constexpr uint32_t kConditionEqual = 0xE0000001;
   uint64_t cr() const;
+  // Leaves bytes in every field.
   void set_cr(uint64_t value);
   // Only CA, OV, SO and the byte count are modelled, the rest read as zero.
   uint32_t xer() const;

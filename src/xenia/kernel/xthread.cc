@@ -1541,6 +1541,7 @@ bool XThread::Save(ByteStream* stream) {
     std::memcpy(state.context.r, context->r, 32 * 8);
     std::memcpy(state.context.f, context->f, 32 * 8);
     std::memcpy(state.context.v, context->v, 128 * 16);
+    context->set_cr(context->cr());  // Saved as bytes.
     state.context.cr[0] = context->cr0.value;
     state.context.cr[1] = context->cr1.value;
     state.context.cr[2] = context->cr2.value;

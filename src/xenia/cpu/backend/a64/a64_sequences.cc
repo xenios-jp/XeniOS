@@ -24,6 +24,7 @@
 #include "xenia/base/math.h"
 #include "xenia/base/memory.h"
 #include "xenia/cpu/backend/a64/a64_backend.h"
+#include "xenia/cpu/backend/a64/a64_condition_register.h"
 #include "xenia/cpu/backend/a64/a64_emitter.h"
 #include "xenia/cpu/backend/a64/a64_op.h"
 #include "xenia/cpu/backend/a64/a64_seq_util.h"
@@ -223,6 +224,9 @@ struct LOAD_CONTEXT_I8
     : Sequence<LOAD_CONTEXT_I8, I<OPCODE_LOAD_CONTEXT, I8Op, OffsetOp>> {
   static void Emit(A64Emitter& e, const EmitArgType& i) {
     // ldrb wD, [x20, #offset]
+    if (EmitConditionAccess(e, i.instr, i.dest)) {
+      return;
+    }
     auto offset = static_cast<uint32_t>(i.src1.value);
     e.ldrb(i.dest, ptr(e.GetContextReg(), offset));
   }
@@ -280,6 +284,7 @@ struct STORE_CONTEXT_I8
     : Sequence<STORE_CONTEXT_I8,
                I<OPCODE_STORE_CONTEXT, VoidOp, OffsetOp, I8Op>> {
   static void Emit(A64Emitter& e, const EmitArgType& i) {
+    EmitConditionAccess(e, i.instr, i.src2.is_constant ? e.w0 : i.src2.reg());
     auto offset = static_cast<uint32_t>(i.src1.value);
     if (i.src2.is_constant) {
       if ((i.src2.constant() & 0xFF) == 0) {
@@ -454,7 +459,7 @@ static void EmitAddConstant(A64Emitter& e, const XReg& dest, const XReg& src,
 // cmp src, #imm in a single instruction whenever possible. For small
 // negative immediates uses cmn: cmp a, -n and cmn a, n compute the same
 // a + n and set identical NZCV for n in [1, 4095] (and shifted forms).
-static void EmitCmpConstant(A64Emitter& e, const WReg& src, uint32_t imm) {
+void EmitCmpConstant(A64Emitter& e, const WReg& src, uint32_t imm) {
   const uint32_t neg = 0u - imm;
   if (imm <= 0xFFF) {
     e.cmp(src, imm);
@@ -469,7 +474,7 @@ static void EmitCmpConstant(A64Emitter& e, const WReg& src, uint32_t imm) {
     e.cmp(src, e.w0);
   }
 }
-static void EmitCmpConstant(A64Emitter& e, const XReg& src, uint64_t imm) {
+void EmitCmpConstant(A64Emitter& e, const XReg& src, uint64_t imm) {
   const uint64_t neg = 0ull - imm;
   if (imm <= 0xFFF) {
     e.cmp(src, static_cast<uint32_t>(imm));
@@ -1255,6 +1260,7 @@ inline bool TruncationOnlyReadAsWord(const hir::Instr* instr) {
   }
   for (const hir::Value::Use* use = result->use_head; use; use = use->next) {
     switch (use->instr->GetOpcodeNum()) {
+      case hir::OPCODE_STORE_CONDITION:
       case hir::OPCODE_COMPARE_EQ:
       case hir::OPCODE_COMPARE_NE:
       case hir::OPCODE_COMPARE_SLT:
@@ -3031,6 +3037,7 @@ inline bool CompareFlagsAlreadySet(const hir::Instr* instr) {
     return false;
   }
   switch (prev->GetOpcodeNum()) {
+    case hir::OPCODE_STORE_CONDITION:
     case hir::OPCODE_COMPARE_EQ:
     case hir::OPCODE_COMPARE_NE:
     case hir::OPCODE_COMPARE_SLT:
@@ -5736,6 +5743,9 @@ struct SET_NJM : Sequence<SET_NJM, I<OPCODE_SET_NJM, VoidOp, I8Op>> {
 EMITTER_OPCODE_TABLE(OPCODE_SET_NJM, SET_NJM);
 
 // Force-link the split sequence files so their static initializers run.
+extern volatile int anchor_condition_register;
+static int anchor_condition_register_dest = anchor_condition_register;
+
 extern volatile int anchor_control;
 static int anchor_control_dest = anchor_control;
 

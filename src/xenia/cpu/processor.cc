@@ -2114,8 +2114,7 @@ bool TestPpcCondition(const xe::cpu::ppc::PPCContext* context, uint32_t bo,
     if (select_bits(bo, 4, 4)) {
       cond_ok = true;
     } else {
-      uint8_t cr = *(reinterpret_cast<const uint8_t*>(&context->cr0) +
-                     (4 * (bi >> 2)) + (bi & 3));
+      const uint32_t cr = (context->cr() >> (31 - bi)) & 1;
       if (select_bits(bo, 3, 3)) {
         cond_ok = cr != 0;
       } else {

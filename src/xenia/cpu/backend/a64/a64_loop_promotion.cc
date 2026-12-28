@@ -54,6 +54,7 @@ bool IsPromotableOpcode(Opcode num) {
     case OPCODE_STORE_LOCAL:
     case OPCODE_LOAD_CONTEXT:
     case OPCODE_STORE_CONTEXT:
+    case OPCODE_STORE_CONDITION:
     case OPCODE_LOAD_OFFSET:
     case OPCODE_STORE_OFFSET:
     case OPCODE_LOAD:
@@ -146,10 +147,6 @@ bool IsPromotableSlot(uint32_t offset, TypeName type) {
       return offset == offsetof(PPCContext, ctr) ||
              offset == offsetof(PPCContext, lr);
     case INT8_TYPE:
-      if (offset >= offsetof(PPCContext, cr0) &&
-          offset < offsetof(PPCContext, cr7) + sizeof(PPCContext::cr7)) {
-        return true;
-      }
       return offset == offsetof(PPCContext, xer_ca) ||
              offset == offsetof(PPCContext, xer_ov) ||
              offset == offsetof(PPCContext, xer_so);
@@ -509,6 +506,10 @@ void PlanLoop(const std::vector<Block*>& blocks, size_t head, size_t tail,
           info.valid = false;
         }
         info.dirty |= store;
+        // Expanding the result of a compare reads it from memory.
+        if (store && offset == offsetof(ppc::PPCContext, xer_so)) {
+          info.valid = false;
+        }
         ++info.uses;
         info.accesses.push_back({i, store});
       }

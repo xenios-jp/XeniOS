@@ -254,9 +254,7 @@ A64HelperEmitter::A64HelperEmitter(A64Backend* backend,
     : A64Emitter(backend, allocator) {}
 
 void A64HelperEmitter::EmitLoadGuestState() {
-  if (xe::memory::allocation_granularity() > 0x1000) {
-    mov(w7, uint64_t(0xE0000000u));
-  }
+  mov(w7, uint64_t(0xE0000000u));
   ldr(w13, ptr(x19, static_cast<uint32_t>(offsetof(A64BackendContext,
                                                    current_stackpoint_depth))));
 }

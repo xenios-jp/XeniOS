@@ -45,6 +45,10 @@ using Xbyak_aarch64::VReg;
 using Xbyak_aarch64::WReg;
 using Xbyak_aarch64::XReg;
 
+// In a64_sequences.cc.
+void EmitCmpConstant(A64Emitter& e, const WReg& src, uint32_t imm);
+void EmitCmpConstant(A64Emitter& e, const XReg& src, uint64_t imm);
+
 template <typename Fn>
 inline void EmitWithFpcrMode(A64Emitter& e, FPCRMode mode, Fn&& emit_op) {
   // Enter the requested FPCR mode using tracked lazy switching.  If the
