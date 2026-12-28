@@ -3302,17 +3302,20 @@ void MetalCommandProcessor::WriteRegisterRangeFromRing(xe::RingBuffer* ring,
 void MetalCommandProcessor::WriteRegisterRangeFromMem(uint32_t start_index,
                                                       uint32_t* base,
                                                       uint32_t num_registers) {
-  uint32_t unchanged = 0;
-  while (unchanged < num_registers &&
-         (register_file_->values[start_index + unchanged] ==
-              xe::load_and_swap<uint32_t>(base + unchanged) ||
-          IsPerDrawRegister(start_index + unchanged))) {
-    ++unchanged;
-  }
-  xe::copy_and_swap_32_unaligned(&register_file_->values[start_index], base,
-                                 num_registers);
-  if (unchanged < num_registers) {
-    NoteRegistersChanged(start_index + unchanged, num_registers - unchanged);
+  uint32_t* const dest = &register_file_->values[start_index];
+  for (uint32_t i = 0; i < num_registers; ++i) {
+    const uint32_t value = xe::load_and_swap<uint32_t>(base + i);
+    if (dest[i] == value) {
+      continue;
+    }
+    // Index offsets and the other per-draw registers still need the write.
+    if (IsPerDrawRegister(start_index + i)) {
+      dest[i] = value;
+      continue;
+    }
+    xe::copy_and_swap_32_unaligned(dest + i, base + i, num_registers - i);
+    NoteRegistersChanged(start_index + i, num_registers - i);
+    return;
   }
 }
 
