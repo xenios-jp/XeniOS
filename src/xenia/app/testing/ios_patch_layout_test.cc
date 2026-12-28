@@ -186,6 +186,26 @@ TEST_CASE("Campaign and multiplayer share a switch; a prototype's go aside",
   CHECK(layout.others == std::vector<size_t>{4, 5});
 }
 
+TEST_CASE("Variants of a patch that name no build share a switch",
+          "[ios_patch_layout]") {
+  // As minecraft.patch.toml: the patcher finds the variant that fits.
+  std::vector<Entry> entries = {
+      Make("Performance", {}, true),
+      Make("HDR", {"tu0"}, true),
+      Make("Performance", {}, true),
+      Make("Performance", {}, true),
+  };
+  entries[3].file = 1;
+  const Layout layout = Arrange(entries, {{"tu0"}, {}}, 0, "", false);
+  CHECK(layout.sections[int(Section::kMore)] ==
+        std::vector<Layout::Row>{{0, 2}, {3}});
+
+  // None fits: said once.
+  entries[0].needs_update = entries[2].needs_update = true;
+  CHECK(Arrange(entries, {{"tu0"}, {}}, 0x1234, "", false).others ==
+        std::vector<size_t>{0, 1});
+}
+
 TEST_CASE("Graphics keep the file's order", "[ios_patch_layout]") {
   // As halo_3.patch.toml: one of Canary's among ours.
   const std::vector<Entry> entries = {

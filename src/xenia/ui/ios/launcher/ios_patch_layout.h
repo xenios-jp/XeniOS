@@ -336,9 +336,9 @@ inline std::vector<Candidates> FileCandidates(
   return out;
 }
 
-// The tab, by entry index. A row is the entries one switch turns: a patch the
-// file gives each of the game's executables (campaign and multiplayer) under
-// one name is one switch.
+// The tab, by entry index. A row is the entries one switch turns: a file's
+// patches of one name are variants of one patch, for the game's versions or
+// its executables (campaign and multiplayer).
 struct Layout {
   using Row = std::vector<size_t>;
   // The patches for the copy, by Section, in the files' order; in SCREEN and
@@ -403,11 +403,14 @@ inline Layout Arrange(
       place[i] = Place::kApplies;
     }
   }
-  // Rows: one per name among a section's patches that name builds; one per
-  // patch otherwise. In SCREEN and FRAME RATE every patch does what the others
-  // do (fill the screen, unlock the rate), so a third-party one ("60 FPS") goes
-  // under XeniOS's own ("Uncapped frame rate"). The other groups keep the
-  // file's order, which its authors chose.
+  auto same_patch = [&](size_t a, size_t b) {
+    return entries[a].name == entries[b].name &&
+           entries[a].file == entries[b].file;
+  };
+  // Rows: one per name and file. In SCREEN and FRAME RATE every patch does what
+  // the others do (fill the screen, unlock the rate), so a third-party one ("60
+  // FPS") goes under XeniOS's own ("Uncapped frame rate"). The other groups
+  // keep the file's order, which its authors chose.
   auto add_rows = [&](std::vector<size_t> indices, Section section,
                       std::vector<Row>* rows) {
     if (section == Section::kScreen || section == Section::kFrameRate) {
@@ -415,19 +418,14 @@ inline Layout Arrange(
                             [&](size_t i) { return entries[i].ours; });
     }
     for (size_t i : indices) {
-      if (!entries[i].builds.empty()) {
-        auto same =
-            std::find_if(rows->begin(), rows->end(), [&](const Row& row) {
-              const Entry& first = entries[row.front()];
-              return !first.builds.empty() && first.name == entries[i].name &&
-                     first.file == entries[i].file;
-            });
-        if (same != rows->end()) {
-          same->push_back(i);
-          continue;
-        }
+      auto same = std::find_if(rows->begin(), rows->end(), [&](const Row& row) {
+        return same_patch(row.front(), i);
+      });
+      if (same != rows->end()) {
+        same->push_back(i);
+      } else {
+        rows->push_back({i});
       }
-      rows->push_back({i});
     }
   };
   std::vector<size_t> by_section[kSectionCount];
@@ -452,7 +450,15 @@ inline Layout Arrange(
         group->second.push_back({i});
       } break;
       case Place::kOther:
-        layout.others.push_back(i);
+        // Variants that name no build would all read the same.
+        if (std::none_of(layout.others.begin(), layout.others.end(),
+                         [&](size_t j) {
+                           return entries[i].builds.empty() &&
+                                  entries[j].builds.empty() &&
+                                  same_patch(i, j);
+                         })) {
+          layout.others.push_back(i);
+        }
         break;
     }
   }

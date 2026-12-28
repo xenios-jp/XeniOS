@@ -1243,10 +1243,14 @@ static BOOL XeniaTitleUpdateInstalled(uint32_t title_id) {
       if (!patches_loaded_ || patches_.empty()) {
         return nil;
       }
-      NSUInteger enabled = 0;
-      for (const auto& entry : patches_) {
-        enabled += entry.second.is_enabled ? 1 : 0;
+      // As the switches: a file's patches of one name are one.
+      std::set<std::pair<std::string, std::string>> on;
+      for (const auto& [file, patch] : patches_) {
+        if (patch.is_enabled) {
+          on.emplace(file, patch.name);
+        }
       }
+      const size_t enabled = on.size();
       return enabled ? [NSString stringWithFormat:NSLocalizedString(
                                                       @"%lu On", @"game page: Patches row; %lu "
                                                                  @"is how many patches are on"),
