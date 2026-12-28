@@ -310,11 +310,13 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
       break;
     case Arm64LoadStoreOp::kSTR_s:
     case Arm64LoadStoreOp::kSTR_d:
+    case Arm64LoadStoreOp::kSTR_q:
       decoded_out.is_load = false;
       value_reg_base = DecodedLoadStore::kArm64ValueRegV0;
       break;
     case Arm64LoadStoreOp::kLDR_s:
     case Arm64LoadStoreOp::kLDR_d:
+    case Arm64LoadStoreOp::kLDR_q:
       decoded_out.is_load = true;
       value_reg_base = DecodedLoadStore::kArm64ValueRegV0;
       break;
@@ -322,8 +324,13 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
       return false;
   }
 
-  // `size` field.
-  const uint32_t size_shift = instruction >> 30;
+  // `size` field, 0 for 128 bits too.
+  const Arm64LoadStoreOp op =
+      Arm64LoadStoreOp(instruction & kArm64LoadStoreMask);
+  const uint32_t size_shift =
+      op == Arm64LoadStoreOp::kSTR_q || op == Arm64LoadStoreOp::kLDR_q
+          ? 4
+          : instruction >> 30;
   decoded_out.size = size_t(1) << size_shift;
   // `Rt` field (load / store register).
   decoded_out.value_reg = value_reg_base + (instruction & 31);
@@ -418,22 +425,22 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
 #endif  // XE_ARCH
 }
 
-uint64_t MMIOHandler::ReadRange(const MMIORange& range, uint32_t address,
+vec128_t MMIOHandler::ReadRange(const MMIORange& range, uint32_t address,
                                 size_t size) {
-  uint32_t words[3] = {};
+  uint32_t words[5] = {};
   const size_t offset = address & 3;
   for (size_t i = 0; i * 4 < offset + size; ++i) {
     words[i] = xe::byte_swap(range.read(nullptr, range.callback_context,
                                         (address & ~3u) + uint32_t(i * 4)));
   }
-  uint64_t value = 0;
+  vec128_t value = {};
   std::memcpy(&value, reinterpret_cast<const uint8_t*>(words) + offset, size);
   return value;
 }
 
 void MMIOHandler::WriteRange(const MMIORange& range, uint32_t address,
-                             size_t size, uint64_t value) {
-  uint32_t words[3] = {};
+                             size_t size, const vec128_t& value) {
+  uint32_t words[5] = {};
   const size_t offset = address & 3;
   const size_t end = offset + size;
   const uint32_t first = address & ~3u;
@@ -597,7 +604,8 @@ bool MMIOHandler::HandleAccessViolation(Exception* ex) {
   if (decoded_load_store.is_load) {
     // Load of a memory value - read from range and store in the register.
     const size_t size = decoded_load_store.size;
-    uint64_t value = ReadRange(*range, fault_guest_virtual_address, size);
+    const vec128_t bytes = ReadRange(*range, fault_guest_virtual_address, size);
+    uint64_t value = bytes.low;
     if (decoded_load_store.byte_swap) {
       // A movbe.
       value = xe::byte_swap(uint32_t(value));
@@ -619,10 +627,8 @@ bool MMIOHandler::HandleAccessViolation(Exception* ex) {
     } else if (value_reg >= DecodedLoadStore::kArm64ValueRegV0 &&
                value_reg <= (DecodedLoadStore::kArm64ValueRegV0 + 31)) {
       // The rest of the register is zeroed.
-      vec128_t& vector =
-          ex->ModifyVRegister(value_reg - DecodedLoadStore::kArm64ValueRegV0);
-      vector.low = value;
-      vector.high = 0;
+      ex->ModifyVRegister(value_reg - DecodedLoadStore::kArm64ValueRegV0) =
+          bytes;
     } else {
       assert_true(value_reg == DecodedLoadStore::kArm64ValueRegZero);
       // Register write is ignored for X31.
@@ -633,6 +639,7 @@ bool MMIOHandler::HandleAccessViolation(Exception* ex) {
   } else {
     // Store of a register value - read register, write to range.
     uint64_t value;
+    uint64_t value_high = 0;
     if (decoded_load_store.is_constant) {
       value = xe::byte_swap(uint32_t(decoded_load_store.constant));
     } else {
@@ -645,8 +652,10 @@ bool MMIOHandler::HandleAccessViolation(Exception* ex) {
             thread_context.x[value_reg - DecodedLoadStore::kArm64ValueRegX0];
       } else if (value_reg >= DecodedLoadStore::kArm64ValueRegV0 &&
                  value_reg <= (DecodedLoadStore::kArm64ValueRegV0 + 31)) {
-        value = thread_context.v[value_reg - DecodedLoadStore::kArm64ValueRegV0]
-                    .low;
+        const vec128_t& vector =
+            thread_context.v[value_reg - DecodedLoadStore::kArm64ValueRegV0];
+        value = vector.low;
+        value_high = vector.high;
       } else {
         assert_true(value_reg == DecodedLoadStore::kArm64ValueRegZero);
         value = 0;
@@ -660,7 +669,7 @@ bool MMIOHandler::HandleAccessViolation(Exception* ex) {
       }
     }
     WriteRange(*range, fault_guest_virtual_address, decoded_load_store.size,
-               value);
+               vec128q(value, value_high));
   }
 
 #if XE_ARCH_ARM64

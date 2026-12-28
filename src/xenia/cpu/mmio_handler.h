@@ -147,7 +147,7 @@ class MMIOHandler {
     size_t length;
     // Inidicates this is a load (or conversely a store).
     bool is_load;
-    // Bytes of memory accessed, from 1 to 8.
+    // Bytes of memory accessed, from 1 to 16.
     size_t size;
     // For a load that extends the sign, the bytes of the register it fills.
     // Otherwise 0.
@@ -164,7 +164,7 @@ class MMIOHandler {
     // - kArm64ValueRegZero: Zero constant for register read, ignored register
     //   write (though memory must still be accessed - a MMIO load may have side
     //   effects even if the result is discarded).
-    // - kArm64ValueRegV0 + [0...31]: Vn (Sn for 32 bits).
+    // - kArm64ValueRegV0 + [0...31]: Vn (Sn for 32 bits, Qn for 128).
     uint8_t value_reg;
     // [base + (index * scale) + displacement]
     bool mem_has_base;
@@ -189,13 +189,13 @@ class MMIOHandler {
   static bool TryDecodeLoadStore(const uint8_t* p,
                                  DecodedLoadStore& decoded_out);
 
-  // Reads or writes up to 8 bytes at any address in the range, as the host
+  // Reads or writes up to 16 bytes at any address in the range, as the host
   // would in memory. The registers behind it are 32-bit, so a store to a part
   // of one reads the rest of it first.
-  static uint64_t ReadRange(const MMIORange& range, uint32_t address,
+  static vec128_t ReadRange(const MMIORange& range, uint32_t address,
                             size_t size);
   static void WriteRange(const MMIORange& range, uint32_t address, size_t size,
-                         uint64_t value);
+                         const vec128_t& value);
 };
 
 }  // namespace cpu
