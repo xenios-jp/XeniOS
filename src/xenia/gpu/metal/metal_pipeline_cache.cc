@@ -909,6 +909,7 @@ bool MetalPipelineCache::InitializeShaderTranslation() {
   spirv_features.centroid_from_raster_coverage =
       command_processor_.device_->supportsShaderBarycentricCoordinates();
   spirv_features.xenos_sample_positions = true;
+  spirv_features.fragment_subgroup_any = true;
   // Metal fast-math doesn't guarantee IEEE NaN/Inf preservation.
   spirv_features.signed_zero_inf_nan_preserve_float32 = false;
   // Metal fast-math flushes denorms.

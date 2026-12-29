@@ -737,6 +737,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
     // VK_EXT_shader_subgroup_vote, to decide predicated control flow for the
     // whole subgroup like the Xenos does for its vector.
     bool subgroup_vote = false;
+    // The same in pixel shaders only, voting with OpGroupNonUniformAny.
+    bool fragment_subgroup_any = false;
 
     bool fragment_shader_barycentric;
 
@@ -983,7 +985,10 @@ class SpirvShaderTranslator : public ShaderTranslator {
   }
 
   // Whether predicated control flow is decided for the whole subgroup.
-  bool UsesSubgroupVotes() const { return features_.subgroup_vote; }
+  bool UsesSubgroupVotes() const {
+    return features_.subgroup_vote ||
+           (features_.fragment_subgroup_any && is_pixel_shader());
+  }
 
   // The host render target path's fields of the pixel modification. The FSI
   // path keeps the EDRAM ROP's specialization in those same bits, so reading

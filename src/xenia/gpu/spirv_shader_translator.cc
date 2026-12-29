@@ -4777,6 +4777,22 @@ spv::Id SpirvShaderTranslator::LoadBoolConstant(uint32_t bool_constant_index) {
 }
 
 spv::Id SpirvShaderTranslator::SubgroupVotePredicate(bool condition, bool all) {
+  if (features_.fragment_subgroup_any && is_pixel_shader()) {
+    // All lanes match if none has the opposite predicate.
+    const bool any_condition = condition != all;
+    builder_->addCapability(spv::CapabilityGroupNonUniformVote);
+    spv::Id value = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
+    if (!any_condition) {
+      value = builder_->createUnaryOp(spv::OpLogicalNot, type_bool_, value);
+    }
+    value = builder_->createBinOp(
+        spv::OpGroupNonUniformAny, type_bool_,
+        builder_->makeUintConstant(
+            static_cast<unsigned int>(spv::ScopeSubgroup)),
+        value);
+    return all ? builder_->createUnaryOp(spv::OpLogicalNot, type_bool_, value)
+               : value;
+  }
   builder_->addExtension("SPV_KHR_subgroup_vote");
   builder_->addCapability(spv::Capability::SubgroupVoteKHR);
   spv::Id predicate =
