@@ -2608,6 +2608,15 @@ struct PendingDataFault {
 };
 static thread_local PendingDataFault pending_data_fault;
 
+// Where a thread whose game code is interpreted goes on after a guest load or
+// store that faulted.
+[[noreturn]] static void InterpreterDataFaultThunk() {
+  const PendingDataFault fault = pending_data_fault;
+  fault.emulator->HaltCrashedGuestThread(
+      fault.pc, DescribeGuestAccess(fault.emulator->memory(), fault.is_store,
+                                    fault.address));
+}
+
 // VEH-resume target for a guest load or store that faulted. Guest code can't
 // run inside the vectored exception handler, so the guest's handlers run here,
 // on the faulting thread. One that raises an exception, as the CLR's does for a
@@ -2646,11 +2655,32 @@ bool Emulator::ExceptionCallback(Exception* ex) {
   }
 
   // Check to see if the exception occurred in guest code. Before a title loads
-  // there is no code cache, so the fault is the host's own.
+  // there is no backend, so the fault is the host's own.
   auto* backend = processor() ? processor()->backend() : nullptr;
-  auto* code_cache = backend ? backend->code_cache() : nullptr;
-  if (!code_cache) {
+  if (!backend) {
     return false;
+  }
+  const uint64_t fault_offset =
+      ex->fault_address() -
+      reinterpret_cast<uint64_t>(memory()->virtual_membase());
+  auto* code_cache = backend->code_cache();
+  if (!code_cache) {
+    // The interpreter has no code cache, and which guest instruction it was at
+    // isn't known. A fiber that touched guest memory it can't is halted, as it
+    // is with generated code, there also when a kernel function faulted.
+    if (ex->code() != Exception::Code::kAccessViolation ||
+        fault_offset > UINT32_MAX ||
+        !kernel::XThread::GetCurrentFiberThread() ||
+        debugging::IsDebuggerAttached()) {
+      return false;
+    }
+    halted_fault_count_.fetch_add(1, std::memory_order_relaxed);
+    pending_data_fault = {this, 0,
+                          ex->access_violation_operation() ==
+                              Exception::AccessViolationOperation::kWrite,
+                          uint32_t(fault_offset)};
+    DivertToThunk(ex, &InterpreterDataFaultThunk);
+    return true;
   }
   auto code_base = code_cache->execute_base_address();
   auto code_end = code_base + code_cache->total_size();
@@ -2748,9 +2778,6 @@ bool Emulator::ExceptionCallback(Exception* ex) {
   // dispatches the access violation to the frame-based handlers on the stack,
   // and the CLR, for one, turns a read through a null reference into a
   // NullReferenceException there.
-  const uint64_t fault_offset =
-      ex->fault_address() -
-      reinterpret_cast<uint64_t>(memory()->virtual_membase());
   if (ex->code() == Exception::Code::kAccessViolation && guest_function &&
       processor()->data_fault_hook() && fault_offset <= UINT32_MAX) {
     const uint32_t pc = guest_function->MapMachineCodeToGuestAddress(ex->pc());
