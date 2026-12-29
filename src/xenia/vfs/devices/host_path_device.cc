@@ -60,6 +60,13 @@ bool HostPathDevice::Initialize() {
   return true;
 }
 
+void HostPathDevice::Close() {
+  // Registered without its entries when the folder is missing.
+  if (root_entry_) {
+    static_cast<HostPathEntry*>(root_entry_.get())->Close();
+  }
+}
+
 void HostPathDevice::Dump(StringBuffer* string_buffer) {
   auto global_lock = global_critical_region_.Acquire();
   root_entry_->Dump(string_buffer, 0);

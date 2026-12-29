@@ -42,12 +42,15 @@ class DriveTiming {
   uint64_t head_offset_ = 0;
 };
 
-class Device {
+class Device : public std::enable_shared_from_this<Device> {
  public:
   explicit Device(const std::string_view mount_path);
   virtual ~Device();
 
   virtual bool Initialize() = 0;
+  // Finishes what waits for a file's last handle, as a later release must not
+  // change a folder that can be mounted again by then.
+  virtual void Close() {}
 
   const std::string& mount_path() const { return mount_path_; }
   virtual bool is_read_only() const { return true; }

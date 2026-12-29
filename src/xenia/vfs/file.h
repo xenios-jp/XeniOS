@@ -12,19 +12,22 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <span>
 
+#include "xenia/vfs/device.h"
+#include "xenia/vfs/entry.h"
 #include "xenia/xbox.h"
 
 namespace xe {
 namespace vfs {
 
-class Entry;
-
 class File {
  public:
   File(uint32_t file_access, Entry* entry)
-      : file_access_(file_access), entry_(entry) {}
+      : file_access_(file_access),
+        entry_(entry),
+        device_(entry->device()->weak_from_this().lock()) {}
   virtual ~File() = default;
 
   virtual void Destroy() = 0;
@@ -69,6 +72,10 @@ class File {
   // xe::filesystem::FileAccess
   uint32_t file_access_ = 0;
   Entry* entry_ = nullptr;
+
+ private:
+  // Owns |entry_|, and can be unregistered while a request holds the file.
+  std::shared_ptr<Device> device_;
 };
 
 }  // namespace vfs

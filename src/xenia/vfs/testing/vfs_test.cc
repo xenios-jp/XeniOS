@@ -1258,6 +1258,82 @@ TEST_CASE("Host deletion waits for the last open handle", "[host_file]") {
     REQUIRE_FALSE(std::filesystem::exists(temporary.path / "dir"));
     REQUIRE(device.ResolvePath("dir") == nullptr);
   }
+
+  SECTION("A file open while its device is unregistered") {
+    VirtualFileSystem vfs;
+    // Its folder is missing, so it has no entries to close.
+    vfs.RegisterDevice(std::make_unique<HostPathDevice>(
+        "\\Missing", temporary.path / "none", false));
+    const auto path = temporary.path / "shared.tmp";
+    auto mount_and_write = [&](std::string_view text) {
+      auto mounted =
+          std::make_unique<HostPathDevice>("\\Save", temporary.path, false);
+      REQUIRE(mounted->Initialize());
+      vfs.RegisterDevice(std::move(mounted));
+      File* file = nullptr;
+      FileAction action;
+      REQUIRE(vfs.OpenFile(nullptr, "\\Save\\shared.tmp",
+                           FileDisposition::kOverwriteIf,
+                           FileAccess::kGenericAll, false, true, &file,
+                           &action) == X_STATUS_SUCCESS);
+      size_t written = 0;
+      REQUIRE(file->WriteSync(
+                  {reinterpret_cast<const uint8_t*>(text.data()), text.size()},
+                  0, &written) == X_STATUS_SUCCESS);
+      return std::unique_ptr<File, decltype(close)>(file, close);
+    };
+    auto late = mount_and_write("a");
+    const auto owner = late->entry()->device()->weak_from_this();
+    auto unmount = [&] {
+      REQUIRE(vfs.UnregisterDevice("\\Save"));
+      REQUIRE_FALSE(owner.expired());
+    };
+    SECTION("Overwritten") {
+      unmount();
+      CHECK(std::filesystem::file_size(path) == 1);
+    }
+    SECTION("Deleted") {
+      late->entry()->SetForDeletion(true);
+      unmount();
+      CHECK_FALSE(std::filesystem::exists(path));
+    }
+    SECTION("Deleted afterwards") {
+      unmount();
+      late->entry()->SetForDeletion(true);
+    }
+    // The late release leaves a save written after it alone.
+    mount_and_write("new save").reset();
+    late.reset();
+    CHECK(owner.expired());
+    CHECK(std::filesystem::file_size(path) == 8);
+  }
+
+  SECTION("A device unregistered while a file on it is opened") {
+    struct TestDevice : HostPathDevice {
+      using HostPathDevice::HostPathDevice;
+      // OpenFile asks once it has looked up the path.
+      bool is_read_only() const override {
+        if (vfs) {
+          const auto self = weak_from_this();
+          vfs->UnregisterDevice("\\Save");
+          REQUIRE_FALSE(self.expired());
+        }
+        return true;
+      }
+      VirtualFileSystem* vfs = nullptr;
+    };
+    VirtualFileSystem vfs;
+    auto mounted = std::make_unique<TestDevice>("\\Save", temporary.path, true);
+    REQUIRE(mounted->Initialize());
+    mounted->vfs = &vfs;
+    vfs.RegisterDevice(std::move(mounted));
+    File* file = nullptr;
+    FileAction action;
+    vfs.OpenFile(nullptr, "\\Save\\shared.tmp", FileDisposition::kOpen,
+                 FileAccess::kGenericAll, false, true, &file, &action);
+    CHECK(vfs.GetDevice("\\Save") == nullptr);
+    close(file);
+  }
 }
 
 }  // namespace xe::vfs::test

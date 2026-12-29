@@ -45,6 +45,8 @@ class HostPathEntry : public Entry {
   void RetainFile() override { open_files_.fetch_add(1); }
   void ReleaseFile() override;
   bool Overwrite() override;
+  // Called on the root when the device closes.
+  void Close();
 
   // Sets the FILETIMEs that aren't 0 through |file_handle|, one of this
   // entry's.
@@ -60,6 +62,8 @@ class HostPathEntry : public Entry {
   friend class HostPathDevice;
   friend class HostPathFile;
 
+  // Drops the old bytes of an overwritten file.
+  void TrimOverwritten();
   // Sets the size the entry reports without asking the host.
   void SetSize(size_t size);
 

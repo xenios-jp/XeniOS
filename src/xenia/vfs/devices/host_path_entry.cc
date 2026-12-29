@@ -47,18 +47,43 @@ void HostPathEntry::ReleaseFile() {
   }
   if (delete_on_close() && parent()) {
     Delete();
-  } else if (overwritten_) {
-    // The old bytes past the size go with the last handle. A host file
-    // already that size is left alone so its times stay.
-    overwritten_ = false;
-    auto file_info = xe::filesystem::GetInfo(host_path_);
-    if (file_info && file_info->total_size != size_) {
+  } else {
+    TrimOverwritten();
+  }
+}
+
+void HostPathEntry::Close() {
+  auto global_lock = global_critical_region_.Acquire();
+  for (const auto& child : children_) {
+    static_cast<HostPathEntry*>(child.get())->Close();
+  }
+  if (open_files_.load()) {
+    if (delete_on_close() && parent() && !is_read_only()) {
       std::error_code ec;
-      std::filesystem::resize_file(host_path_, size_, ec);
-      if (ec) {
-        XELOGE("{}: Cannot trim {}: {}", __func__,
-               xe::strip_pii(xe::path_to_utf8(host_path_)), ec.message());
-      }
+      std::filesystem::remove(host_path_, ec);
+    } else {
+      TrimOverwritten();
+    }
+  }
+  // A late release can't trim, delete or rename from here on.
+  overwritten_ = false;
+  parent_ = nullptr;
+}
+
+void HostPathEntry::TrimOverwritten() {
+  if (!overwritten_) {
+    return;
+  }
+  // The old bytes past the size go with the last handle. A host file already
+  // that size is left alone so its times stay.
+  overwritten_ = false;
+  auto file_info = xe::filesystem::GetInfo(host_path_);
+  if (file_info && file_info->total_size != size_) {
+    std::error_code ec;
+    std::filesystem::resize_file(host_path_, size_, ec);
+    if (ec) {
+      XELOGE("{}: Cannot trim {}: {}", __func__,
+             xe::strip_pii(xe::path_to_utf8(host_path_)), ec.message());
     }
   }
 }

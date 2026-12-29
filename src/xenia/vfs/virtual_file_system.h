@@ -71,7 +71,7 @@ class VirtualFileSystem {
 
  private:
   xe::global_critical_region global_critical_region_;
-  std::vector<std::unique_ptr<Device>> devices_;
+  std::vector<std::shared_ptr<Device>> devices_;
   std::unordered_map<std::string, std::string> symlinks_;
 
   bool ResolveSymbolicLink(const std::string_view path, std::string& result);

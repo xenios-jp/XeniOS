@@ -34,6 +34,7 @@ VirtualFileSystem::~VirtualFileSystem() {
 void VirtualFileSystem::Clear() {
   // Newest first so a device reading through another's file goes before it.
   while (!devices_.empty()) {
+    devices_.back()->Close();
     devices_.pop_back();
   }
   symlinks_.clear();
@@ -50,6 +51,7 @@ bool VirtualFileSystem::UnregisterDevice(const std::string_view path) {
   for (auto it = devices_.begin(); it != devices_.end(); ++it) {
     if ((*it)->mount_path() == path) {
       XELOGD("Unregistered device: {}", (*it)->mount_path());
+      (*it)->Close();
       devices_.erase(it);
       return true;
     }
@@ -311,6 +313,7 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
 
   // Lookup host device/parent path.
   // If no device or parent, fail.
+  auto global_lock = global_critical_region_.Acquire();
   Entry* parent_entry = nullptr;
   Entry* entry = nullptr;
 
@@ -355,6 +358,14 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
   } else {
     entry = !root_entry ? ResolvePath(path) : root_entry->GetChild(path);
   }
+
+  // Another thread can unregister the devices from here on, and they own the
+  // entries.
+  const auto parent_device =
+      parent_entry ? parent_entry->device()->weak_from_this().lock() : nullptr;
+  const auto device =
+      entry ? entry->device()->weak_from_this().lock() : nullptr;
+  global_lock.unlock();
 
   if (entry) {
     if (entry->attributes() & kFileAttributeDirectory && is_non_directory) {
