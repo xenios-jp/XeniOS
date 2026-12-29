@@ -26,13 +26,16 @@ namespace kernel {
 
 XFile::XFile(KernelState* kernel_state, vfs::File* file, bool synchronous,
              bool alertable, bool buffered)
-    : XObject(kernel_state, kObjectType),
+    : XObject(kObjectType),
       file_(file),
       is_synchronous_(synchronous),
       is_alertable_(alertable),
       is_buffered_(buffered) {
+  kernel_state_ = kernel_state;
   async_event_ = threading::Event::CreateManualResetEvent(false);
   assert_not_null(async_event_);
+  // Other threads can find the file from here on, so it has to be complete.
+  kernel_state->object_table()->AddHandle(this, nullptr);
 }
 
 XFile::XFile() : XObject(kObjectType), completion_port_lock_() {
