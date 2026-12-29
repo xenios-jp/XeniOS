@@ -12,6 +12,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <memory>
+#include <thread>
 #include <vector>
 
 #include "xenia/base/platform.h"
@@ -948,6 +950,72 @@ TEST_CASE("JIT_UNWIND_INFO_FOLLOWS_THE_PROCESSOR", "[backend]") {
     }
 #endif
   }
+}
+
+static void ThrowAddress(ppc::PPCContext* ctx, void* arg0, void* arg1) {
+  throw uint32_t(ctx->r[3]);
+}
+
+// A fiber switch throws through generated code, also while another thread
+// compiles.
+TEST_CASE("THROW_THROUGH_GUEST_CODE_WHILE_COMPILING", "[backend]") {
+  constexpr uint32_t kFirst = 0x80000000;
+  constexpr uint32_t kCount = 4000;
+  auto memory = std::make_unique<Memory>();
+  memory->Initialize();
+  auto processor = std::make_unique<Processor>(memory.get(), nullptr);
+  processor->Setup(CreateBackend());
+  auto* thrower =
+      processor->DefineBuiltin("ThrowAddress", ThrowAddress, nullptr, nullptr);
+  processor->AddModule(std::make_unique<TestModule>(
+      processor.get(), "Test",
+      [](uint32_t address) {
+        return address >= kFirst && address < kFirst + kCount * 4;
+      },
+      [thrower](HIRBuilder& b) {
+        b.CallExtern(thrower);
+        b.Return();
+        return true;
+      },
+      /*skip_cf_simplification=*/true));
+  processor->backend()->CommitExecutableRange(kFirst, kFirst + 0x10000);
+  constexpr uint32_t kStackSize = 64 * 1024;
+  const uint32_t stack = memory->SystemHeapAlloc(kStackSize);
+  auto thread_state =
+      std::make_unique<ThreadState>(processor.get(), 0x100, stack + kStackSize);
+
+  std::atomic<uint32_t> compiled{0};
+  std::thread compiler([&]() {
+    for (uint32_t i = 0; i < kCount; ++i) {
+      processor->ResolveFunction(kFirst + i * 4);
+      compiled.store(i + 1, std::memory_order_release);
+    }
+  });
+  uint32_t wrong = 0;
+  uint32_t while_compiling = 0;
+  for (uint32_t i = 0; i < kCount; ++i) {
+    uint32_t ready;
+    while (!(ready = compiled.load(std::memory_order_acquire))) {
+    }
+    while_compiling += ready < kCount;
+    thread_state->context()->r[3] = i;
+    // The newest function.
+    auto* fn = processor->ResolveFunction(kFirst + (ready - 1) * 4);
+    try {
+      fn->Call(thread_state.get(), 0xBCBCBCBC);
+      ++wrong;
+    } catch (uint32_t address) {
+      wrong += address != i;
+    }
+    // The state the skipped return in Call would have put back.
+    ThreadState::Bind(nullptr);
+    processor->backend()->PrepareForReentry(thread_state->context());
+  }
+  compiler.join();
+  REQUIRE(wrong == 0);
+  REQUIRE(while_compiling > 0);
+  thread_state.reset();
+  memory->SystemHeapFree(stack);
 }
 #endif  // !XE_PLATFORM_WIN32
 

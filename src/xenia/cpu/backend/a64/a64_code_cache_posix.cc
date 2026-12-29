@@ -9,7 +9,10 @@
 
 #include "xenia/cpu/backend/a64/a64_code_cache.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 #include "xenia/base/assert.h"
@@ -23,6 +26,21 @@
 // per FDE, so on XE_PLATFORM_APPLE we walk the buffer ourselves.
 extern "C" void __register_frame(void*);
 extern "C" void __deregister_frame(void*);
+
+#if XE_PLATFORM_APPLE
+#include <dlfcn.h>
+
+// From LLVM's libunwind, not in Apple's headers, so looked up at run time.
+struct unw_dynamic_unwind_sections {
+  uintptr_t dso_base;
+  uintptr_t dwarf_section;
+  size_t dwarf_section_length;
+  uintptr_t compact_unwind_section;
+  size_t compact_unwind_section_length;
+};
+using FindUnwindSections = int (*)(uintptr_t pc,
+                                   unw_dynamic_unwind_sections* info);
+#endif
 
 namespace xe {
 namespace cpu {
@@ -115,6 +133,21 @@ class PosixA64CodeCache : public A64CodeCache {
                              void* code_execute_address,
                              const EmitFunctionInfo& func_info);
 
+#if XE_PLATFORM_APPLE
+  // The unwinder goes through every registered frame for every step through
+  // generated code, so it asks for the function by address instead where it
+  // can. It calls this on any throwing thread, also while another one places
+  // code, so nothing is locked: functions are only ever added, in address
+  // order, and count once their unwind info is written.
+  bool StartUnwindLookup();
+  void StopUnwindLookup();
+  static int FindUnwindInfo(uintptr_t pc, unw_dynamic_unwind_sections* info);
+  static std::atomic<PosixA64CodeCache*> unwind_lookup_cache_;
+  // The offset of each function's code in the high half, of its unwind info in
+  // the low. Null while the frames are registered one by one.
+  std::unique_ptr<uint64_t[]> unwind_lookup_;
+  std::atomic<uint32_t> unwind_lookup_count_{0};
+#endif
   std::vector<void*> registered_frames_;
   uint32_t unwind_table_count_ = 0;
 };
@@ -126,6 +159,9 @@ std::unique_ptr<A64CodeCache> A64CodeCache::Create() {
 PosixA64CodeCache::PosixA64CodeCache() = default;
 
 PosixA64CodeCache::~PosixA64CodeCache() {
+#if XE_PLATFORM_APPLE
+  StopUnwindLookup();
+#endif
   // Last first: on Apple's systems each call goes through all frames that are
   // left, and moves those registered after the one it removes.
   for (auto it = registered_frames_.rbegin(); it != registered_frames_.rend();
@@ -138,9 +174,83 @@ bool PosixA64CodeCache::Initialize() {
   if (!A64CodeCache::Initialize()) {
     return false;
   }
+#if XE_PLATFORM_APPLE
+  if (StartUnwindLookup()) {
+    return true;
+  }
+#endif
   registered_frames_.reserve(kMaximumFunctionCount);
   return true;
 }
+
+#if XE_PLATFORM_APPLE
+std::atomic<PosixA64CodeCache*> PosixA64CodeCache::unwind_lookup_cache_;
+
+bool PosixA64CodeCache::StartUnwindLookup() {
+  auto add = reinterpret_cast<int (*)(FindUnwindSections)>(
+      dlsym(RTLD_DEFAULT, "__unw_add_find_dynamic_unwind_sections"));
+  // What StopUnwindLookup needs.
+  if (!add ||
+      !dlsym(RTLD_DEFAULT, "__unw_remove_find_dynamic_unwind_sections") ||
+      !dlsym(RTLD_DEFAULT, "__unw_remove_dynamic_eh_frame_section")) {
+    return false;
+  }
+  PosixA64CodeCache* none = nullptr;
+  if (!unwind_lookup_cache_.compare_exchange_strong(none, this)) {
+    return false;
+  }
+  if (add(FindUnwindInfo)) {
+    unwind_lookup_cache_ = nullptr;
+    return false;
+  }
+  unwind_lookup_ =
+      std::make_unique_for_overwrite<uint64_t[]>(kMaximumFunctionCount);
+  return true;
+}
+
+void PosixA64CodeCache::StopUnwindLookup() {
+  if (!unwind_lookup_) {
+    return;
+  }
+  reinterpret_cast<int (*)(FindUnwindSections)>(
+      dlsym(RTLD_DEFAULT, "__unw_remove_find_dynamic_unwind_sections"))(
+      FindUnwindInfo);
+  // The unwinder keeps what it was told about this base, and the next cache can
+  // get the same addresses.
+  reinterpret_cast<void (*)(uintptr_t)>(
+      dlsym(RTLD_DEFAULT, "__unw_remove_dynamic_eh_frame_section"))(
+      reinterpret_cast<uintptr_t>(generated_code_execute_base_));
+  unwind_lookup_cache_ = nullptr;
+}
+
+int PosixA64CodeCache::FindUnwindInfo(uintptr_t pc,
+                                      unw_dynamic_unwind_sections* info) {
+  const auto* cache = unwind_lookup_cache_.load(std::memory_order_acquire);
+  if (!cache) {
+    return 0;
+  }
+  const uintptr_t base =
+      reinterpret_cast<uintptr_t>(cache->generated_code_execute_base_);
+  const uint64_t* begin = cache->unwind_lookup_.get();
+  const uint64_t* end =
+      begin + cache->unwind_lookup_count_.load(std::memory_order_acquire);
+  if (pc < base || pc - base >= kGeneratedCodeSize || begin == end) {
+    return 0;
+  }
+  const uint32_t offset = uint32_t(pc - base);
+  const uint64_t* next =
+      std::upper_bound(begin, end, uint64_t(offset) << 32 | UINT32_MAX);
+  if (next == begin || offset >= uint32_t(next[-1])) {
+    return 0;
+  }
+  const uintptr_t unwind = base + uint32_t(next[-1]);
+  // The CIE and the FDE, without the terminator.
+  size_t length = 4 + *reinterpret_cast<const uint32_t*>(unwind);
+  length += 4 + *reinterpret_cast<const uint32_t*>(unwind + length);
+  *info = {base, unwind, length, 0, 0};
+  return 1;
+}
+#endif
 
 A64CodeCache::UnwindReservation PosixA64CodeCache::RequestUnwindReservation(
     uint8_t* entry_address) {
@@ -171,6 +281,16 @@ void PosixA64CodeCache::PlaceCode(uint32_t guest_address, void* machine_code,
                                     generated_code_write_base_ +
                                     generated_code_execute_base_;
 #if XE_PLATFORM_APPLE
+  if (unwind_lookup_) {
+    const uint32_t count = unwind_lookup_count_.load(std::memory_order_relaxed);
+    unwind_lookup_[count] =
+        uint64_t(static_cast<uint8_t*>(code_execute_address) -
+                 generated_code_execute_base_)
+            << 32 |
+        uint32_t(unwind_execute_address - generated_code_execute_base_);
+    unwind_lookup_count_.store(count + 1, std::memory_order_release);
+    return;
+  }
   // Walk [CIE | FDE | terminator] and register each FDE individually.
   const uint8_t* p = unwind_reservation.entry_address;
   uint8_t* p_execute = unwind_execute_address;
